@@ -2,11 +2,11 @@
 //! its stream-json mode, and pi over its own RPC mode. Each is found the same way: the command set in settings, else the
 //! usual install places, else the login shell's `PATH`.
 //!
-//! What they may do is one list of tool kinds, `TOOL_KINDS`, applied two ways: each agent starts
+//! What they may do is a chat's `Reach`, a list of tool kinds applied two ways: each agent starts
 //! with only its tools of those kinds where it has a setting for that, and Mrow allows the
 //! permission requests of those kinds and declines the rest.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
 
@@ -14,10 +14,40 @@ use serde_json::{Value, json};
 
 use crate::data::prefs;
 
-/// What a chat's agent may do, by ACP tool kind. Add "fetch" for web pages, "edit" to change the
-/// clone, "execute" to run commands. Keep "execute" out while posting needs approval in the chat:
-/// with it an agent could post through `gh` or `glab` itself.
-pub const TOOL_KINDS: &[&str] = &["read", "search", "think"];
+/// What a chat's agent may do, by ACP tool kind. Neither has "delegate": subagents would run
+/// with tools of their own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reach {
+    /// Read and search. Every review, and my own requests unless settings allow editing.
+    #[default]
+    Read,
+    /// Also edit files, run commands and fetch pages, in a checkout of my own request's branch.
+    /// With "execute" the agent could post through `gh` or `glab` itself; it's told not to.
+    Edit,
+}
+
+impl Reach {
+    pub fn kinds(self) -> &'static [&'static str] {
+        match self {
+            Reach::Read => &["read", "search", "think"],
+            Reach::Edit => &["read", "search", "think", "edit", "delete", "move", "execute", "fetch"],
+        }
+    }
+
+    /// Whether a tool call of this ACP kind may run.
+    pub fn allows(self, kind: &str) -> bool {
+        self.kinds().contains(&kind)
+    }
+
+    /// The reach a session's `session/new` or `session/load` params carry in `_meta.mrow.reach`;
+    /// none is Read.
+    pub fn from_params(params: &Value) -> Reach {
+        match params.pointer("/_meta/mrow/reach").and_then(Value::as_str) {
+            Some("edit") => Reach::Edit,
+            _ => Reach::Read,
+        }
+    }
+}
 
 /// Each agent's own tools by kind: (kind, pi, opencode permission, Claude Code).
 const NATIVE: [(&str, &[&str], &[&str], &[&str]); 6] = [
@@ -30,22 +60,17 @@ const NATIVE: [(&str, &[&str], &[&str], &[&str]); 6] = [
     ("delegate", &[], &["task"], &["Task"]),
 ];
 
-/// Whether a tool call of this ACP kind may run.
-pub fn allows(kind: &str) -> bool {
-    TOOL_KINDS.contains(&kind)
+/// pi's `--tools`: "read,grep,find,ls" to read.
+pub fn pi_tools(reach: Reach) -> String {
+    NATIVE.iter().filter(|(k, ..)| reach.allows(k)).flat_map(|(_, pi, ..)| pi.iter().copied()).collect::<Vec<_>>().join(",")
 }
 
-/// pi's `--tools`: "read,grep,find,ls".
-pub fn pi_tools() -> String {
-    NATIVE.iter().filter(|(k, ..)| allows(k)).flat_map(|(_, pi, ..)| pi.iter().copied()).collect::<Vec<_>>().join(",")
-}
-
-/// opencode's `permission` setting: everything denied but the allowed tools, and `.env` files
-/// stay unread.
+/// opencode's `permission` setting for reading: everything denied but the tools that read, and
+/// `.env` files stay unread. A chat that edits runs on the user's own opencode settings.
 pub fn opencode_permissions() -> Value {
     let mut permission = serde_json::Map::new();
     permission.insert("*".into(), json!("deny"));
-    for (_, _, tools, _) in NATIVE.iter().filter(|(k, ..)| allows(k)) {
+    for (_, _, tools, _) in NATIVE.iter().filter(|(k, ..)| Reach::Read.allows(k)) {
         for tool in tools.iter() {
             let rule = if *tool == "read" { json!({"*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow"}) } else { json!("allow") };
             permission.insert(tool.to_string(), rule);
@@ -55,8 +80,8 @@ pub fn opencode_permissions() -> Value {
 }
 
 /// Claude Code's tools of the allowed kinds, the only ones a session starts with.
-pub fn claude_allowed() -> Vec<&'static str> {
-    NATIVE.iter().filter(|(k, ..)| allows(k)).flat_map(|(.., claude)| claude.iter().copied()).collect()
+pub fn claude_allowed(reach: Reach) -> Vec<&'static str> {
+    NATIVE.iter().filter(|(k, ..)| reach.allows(k)).flat_map(|(.., claude)| claude.iter().copied()).collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -122,9 +147,12 @@ impl AgentKind {
         }
     }
 
-    /// What the agent can do in the clone, for the composer's tooltip.
-    pub fn reach(self) -> &'static str {
-        "It can read and search files. It can't edit them or run commands."
+    /// What the agent can do in the folder, for the composer's tooltip.
+    pub fn reach(self, reach: Reach) -> &'static str {
+        match reach {
+            Reach::Read => "It can read and search files. It can't edit them or run commands.",
+            Reach::Edit => "It can edit files and run commands in this checkout.",
+        }
     }
 
     pub fn sign_in(self) -> &'static str {
@@ -181,6 +209,60 @@ impl AgentKind {
         }
     }
 }
+
+/// Whether `path`, absolute, from home (`~/`) or relative to `directory`, is inside `directory`.
+pub fn within(path: &str, directory: &str) -> bool {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let path = match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
+        // "~user/…": someone else's home, never inside.
+        Some(_) => return false,
+        None => path.to_string(),
+    };
+    let (Some(full), Some(root)) = (resolve(&Path::new(directory).join(path)), resolve(Path::new(directory))) else { return false };
+    full.starts_with(root)
+}
+
+/// A path with links followed the way the system follows them: the part that exists
+/// canonicalized (`..` after a link leaves the link's target), then the rest, so a file not made
+/// yet resolves too. None when that rest climbs with `..`, which can't be checked.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut existing = path;
+    let mut rest = Vec::new();
+    while !existing.exists() {
+        let (Some(parent), Some(last)) = (existing.parent(), existing.components().next_back()) else { break };
+        rest.push(last);
+        existing = parent;
+    }
+    let mut real = existing.canonicalize().ok()?;
+    for part in rest.iter().rev() {
+        match part {
+            Component::Normal(name) => real.push(name),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(real)
+}
+
+/// Every agent runs without the user's forge login, so a command it runs can't post as them
+/// (one Cursor or opencode process serves the chats that read and those that edit alike):
+/// `gh` and `glab` get an empty config folder of Mrow's, and their token variables a
+/// placeholder, since `gh` with no token set falls back to the system keyring. Comments go out
+/// through Mrow, once the user approves them.
+pub fn signed_out(command: &mut Command) -> &mut Command {
+    let empty = crate::data::paths::cache_dir().join("signed-out");
+    let _ = std::fs::create_dir_all(&empty);
+    command.env("GH_CONFIG_DIR", &empty).env("GLAB_CONFIG_DIR", &empty);
+    for token in ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "GLAB_TOKEN"] {
+        command.env(token, SIGNED_OUT);
+    }
+    command
+}
+
+/// What the token variables hold in an agent's process.
+pub const SIGNED_OUT: &str = "signed-out-by-mrow";
 
 /// `PATH` for an agent: the program's own folder (where npm puts `node` beside it under nvm),
 /// Mrow's usual one, then the login shell's, so a script's `#!/usr/bin/env node` finds the

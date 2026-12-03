@@ -1,4 +1,4 @@
-//! The settings sheet: accounts, the queue and the appearance. Changes apply as they're made;
+//! The settings sheet: accounts, the queue, notifications, Ask and the appearance. Changes apply as they're made;
 //! the queue refreshes when the sheet closes if an account changed.
 
 use rune::{El, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
@@ -43,7 +43,12 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     for forge in Forge::ALL {
         sections = sections.child(account(s, p, k, &prefs, forge));
     }
-    sections = sections.child(queue(p, k, &prefs)).child(notifications(p, k, &prefs)).child(appearance(p, k, &prefs)).child(updates(s, p, k, &prefs));
+    sections = sections
+        .child(queue(p, k, &prefs))
+        .child(notifications(p, k, &prefs))
+        .child(ask(p, k, &prefs))
+        .child(appearance(p, k, &prefs))
+        .child(updates(s, p, k, &prefs));
     let body = body.child(sections).modal_tx(true, |s: &mut App, tx: &mut Tx| close(s, tx));
     vec![
         el().key("settings-scrim").absolute(0.0, 0.0).w_full().h_full().fill(crate::ui::theme::shade(0.25)).a11y_hidden(),
@@ -238,6 +243,16 @@ fn notifications(p: &Pal, k: &Kit, prefs: &Prefs) -> El {
         rows.push(line(p, kind.label(), el().key(format!("level-{kind:?}")).child(control)));
     }
     section(p, "Notifications", rows)
+}
+
+/// Whether the agent in Ask may change my own requests' branches.
+fn ask(p: &Pal, k: &Kit, prefs: &Prefs) -> El {
+    let toggle = check(k, "Let the agent edit and run commands", prefs.ask_can_edit, |p| p.ask_can_edit = !p.ask_can_edit, false);
+    let caption = text("It works in a checkout of the request's branch, signed out of GitHub and GitLab, and is told not to commit or push unless you ask. Turning this off starts those chats afresh.")
+        .font(ui(12.0, 400.0))
+        .color(p.secondary)
+        .wrap();
+    section(p, "Ask", vec![line(p, "My own requests", col().w_full().gap(4.0).child(toggle).child(caption))])
 }
 
 fn step(p: &Pal, key: &'static str, label: &'static str, enabled: bool, by: i64) -> El {

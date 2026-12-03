@@ -29,6 +29,7 @@ fn pull_fields(mine: bool) -> String {
     headRefName headRefOid baseRefName mergeStateStatus totalCommentsCount body
     additions deletions changedFiles
     repository {{ nameWithOwner name{method} }}
+    headRepository {{ nameWithOwner name }}
     author {{ {ACTOR} }}
     reviewRequests(first: 20) {{
       nodes {{ requestedReviewer {{ ... on User {{ login name avatarUrl }} ... on Team {{ slug name }} }} }}
@@ -218,6 +219,7 @@ struct PullNode {
     deletions: i64,
     changed_files: i64,
     repository: Repo,
+    head_repository: Option<Repo>,
     author: Option<Actor>,
     review_requests: Option<Nodes<ReviewRequest>>,
     latest_reviews: Option<Nodes<ReviewNode>>,
@@ -460,6 +462,7 @@ fn build(node: &PullNode, me: &str, pending: bool) -> MergeRequest {
         merge_method: node.repository.viewer_default_merge_method.as_ref().map(|m| m.to_lowercase()),
         my_review_at,
         pushed_since_review,
+        source_project: node.head_repository.as_ref().map(|r| r.name_with_owner.clone()),
     }
 }
 

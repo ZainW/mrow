@@ -81,7 +81,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     if s.ask_visible {
         if let Some(item) = s.store.selected().cloned() {
-            s.ask.prepare(&item);
+            let mine = s.store.is_mine(&item);
+            s.ask.prepare(&item, mine);
             // A reopened chat's drafted comments need the diff to find their lines.
             if s.ask.chat(&item.id).is_some_and(|c| !c.entries.is_empty()) {
                 s.store.load_details_if_needed(&item);
@@ -373,6 +374,45 @@ fn scene_ask_chat(s: &mut App) {
         ],
         ask::Phase::Working,
     );
+}
+
+/// One of my own requests with editing allowed, before the first question: the greeting and
+/// suggestions for a chat that changes the branch.
+fn scene_ask_edit_new(s: &mut App) {
+    scene_mine(s);
+    prefs::set_ephemeral(None);
+    prefs::update(|p| p.ask_can_edit = true);
+    s.ask_visible = true;
+    let id = s.store.mine().iter().find(|m| m.iid == "90").map(|m| m.id.clone()).unwrap_or_default();
+    s.store.select(Some(id.clone()));
+    s.ask.insert_fixture(&id, Some("/Users/robin/code/hooks".into()), vec![], ask::Phase::Idle);
+    s.ask.chat_mut(&id).mine = true;
+}
+
+/// A chat on my own request that changed the branch: edits, a test run, then what it did.
+fn scene_ask_edit(s: &mut App) {
+    use ask::EntryKind as K;
+    scene_ask_edit_new(s);
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    s.ask.insert_fixture(
+        &id,
+        Some("/Users/robin/code/hooks".into()),
+        vec![
+            (K::Question, "Address the open review threads: make the changes, then run the relevant tests", 90.0),
+            (K::Context, "Description, 2 changed files, 2 threads", 90.0),
+            (K::Thought, "Maya wants the signature compared in constant time, and the second thread asks for a test with a stale timestamp.", 84.0),
+            (K::Tool { kind: "read".into(), done: Some(true) }, "Read src/hooks/receive.rs", 80.0),
+            (K::Tool { kind: "edit".into(), done: Some(true) }, "Edit src/hooks/receive.rs", 70.0),
+            (K::Tool { kind: "edit".into(), done: Some(true) }, "Edit tests/hooks.rs", 60.0),
+            (K::Tool { kind: "execute".into(), done: Some(true) }, "cargo test --test hooks", 50.0),
+            (K::Answer, "Both threads are addressed.\n\n- **Constant-time compare.** `verify` now checks the signature with `subtle::ConstantTimeEq` instead of `==`.\n- **Stale timestamps.** A new test, `rejects_a_stale_timestamp`, sends a delivery signed six minutes ago and expects a 401.\n\nI ran `cargo test --test hooks`: all 9 tests pass. Nothing is committed yet.", 20.0),
+        ],
+        ask::Phase::Idle,
+    );
+    let chat = s.ask.chat_mut(&id);
+    chat.reach = ask::agents::Reach::Edit;
+    let folder = "/Users/robin/Library/Application Support/Mrow/worktrees/fieldnotes-hooks/robin-verify-signatures-5c1e09ab".into();
+    chat.workspace = Some(ask::workspace::Workspace { folder, detached_from: Some("origin".into()) });
 }
 
 /// A message sent mid-answer, waiting while the agent stops.
@@ -693,6 +733,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("diff-context", scene_diff_context),
     ("ask", scene_ask),
     ("ask-chat", scene_ask_chat),
+    ("ask-edit", scene_ask_edit),
+    ("ask-edit-new", scene_ask_edit_new),
     ("ask-steer", scene_ask_steer),
     ("ask-comment", scene_ask_comment),
     ("bench", bench::scene),

@@ -1,16 +1,17 @@
 //! "Ask": a chat about the merge request beside the card, with a coding agent (Cursor, Claude,
-//! opencode or pi) that can read and search the clone. A greeting and the composer in the middle
+//! opencode or pi) that can read and search the clone, and on my own requests, when settings
+//! allow it, edit a checkout of the branch and run commands there. A greeting and the composer in the middle
 //! until the first question, then the transcript with the composer at the foot. Comments the
 //! agent drafts show as cards, posted only when the user approves each one.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rune::text::Span;
 use rune::{Cursor, Drag, El, FileDialogOptions, Phase as DragPhase, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
 use rune_kit::{Kit, TextArea};
 
 use crate::app::{App, DraftKey, ProposalState, ProposalTarget};
-use crate::data::ask::agents::AgentKind;
+use crate::data::ask::agents::{AgentKind, Reach};
 use crate::data::ask::citations;
 use crate::data::ask::model::{AgentModel, MAKERS, aliases, featured};
 use crate::data::ask::proposals::{self, Proposal, Segment};
@@ -30,6 +31,13 @@ const SUGGESTIONS: [(&str, &rune::Icon, &str); 4] = [
     ("What could break?", &I::WARNING, "What could break, and where should I look first?"),
     ("Missing tests", &I::TESTS, "Are any tests missing for this change?"),
     ("Trickiest part", &I::PUZZLE, "Explain the trickiest part of the diff"),
+];
+
+/// Suggestions for a chat that can change the branch.
+const EDIT_SUGGESTIONS: [(&str, &rune::Icon, &str); 3] = [
+    ("Address threads", &I::BUBBLE_TEXT, "Address the open review threads: make the changes, then run the relevant tests"),
+    ("Run the tests", &I::TESTS, "Run the tests that cover this change and fix what fails"),
+    ("Tidy up", &I::SEAL_CHECK, "Tidy this change: fix lint and formatting, then check it still builds"),
 ];
 
 /// Claude Code's working glyph: an asterisk that blooms and folds while the agent works.
@@ -62,7 +70,7 @@ pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
             .child(el().grow(1.0).min_h(12.0))
             .child(greeting(s, p, item))
             .child(el().w_full().px(12.0).child(composer(s, p, k, item, chat)))
-            .child(chips(p, item))
+            .child(chips(p, item, chat.is_some_and(Chat::edits)))
             .child(el().grow(1.0).min_h(12.0));
     } else {
         let chat = chat.unwrap();
@@ -170,10 +178,19 @@ fn greeting(s: &App, p: &Pal, item: &MergeRequest) -> El {
                 .child(text(format!("Ask about {}", item.reference())).font(serif(22.0, SEMIBOLD)).color(p.text).single_line()),
         )
         .child(
-            text(format!(
-                "{} reads the description, the diff, the threads and your clone. It can't edit files or run commands, and the comments it drafts post only when you approve them.",
-                s.ask.agent_for(&item.id).name()
-            ))
+            text(if s.ask.chat(&item.id).is_some_and(Chat::edits) {
+                format!(
+                    "{} reads the description, the diff and the threads, and works in a checkout of {}: it can edit files and run commands there. It's asked not to commit or push unless you say so. It isn't signed in to {}, so the comments it drafts post only when you approve them.",
+                    s.ask.agent_for(&item.id).name(),
+                    item.source_branch,
+                    item.kind().name()
+                )
+            } else {
+                format!(
+                    "{} reads the description, the diff, the threads and your clone. It can't edit files or run commands, and the comments it drafts post only when you approve them.",
+                    s.ask.agent_for(&item.id).name()
+                )
+            })
             .font(ui(13.0, 400.0).lines(1.45))
             .color(p.secondary)
             .wrap()
@@ -181,9 +198,10 @@ fn greeting(s: &App, p: &Pal, item: &MergeRequest) -> El {
         )
 }
 
-fn chips(p: &Pal, item: &MergeRequest) -> El {
+fn chips(p: &Pal, item: &MergeRequest, edits: bool) -> El {
     let mut r = row().key("ask-chips").w_full().px(16.0).pt(12.0).gap(6.0).flex_wrap().justify_center();
-    for (label, glyph, prompt) in SUGGESTIONS {
+    let suggestions: &[(&str, &rune::Icon, &'static str)] = if edits { &EDIT_SUGGESTIONS } else { &SUGGESTIONS };
+    for &(label, glyph, prompt) in suggestions {
         let id = item.id.clone();
         r = r.child(
             row()
@@ -298,13 +316,15 @@ fn transcript(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat) -> El
     if shows_working {
         let label = if chat.reopening {
             "Opening the earlier chat".to_string()
+        } else if chat.preparing() {
+            format!("Checking out {}", item.source_branch)
         } else if chat.phase == Phase::Starting {
             format!("Starting {}", chat.agent.name())
         } else {
             verb(chat.turn_started).to_string()
         };
         let since = if chat.reopening { None } else { chat.turn_started };
-        c = c.child(working_line(s, p, &label, since, chat.phase == Phase::Working));
+        c = c.child(working_line(s, p, &label, since, chat.stoppable()));
     }
     if let Some(steer) = &chat.steer {
         c = c.child(steering(p, chat, steer));
@@ -332,7 +352,7 @@ fn turn_answer(items: &[Item<'_>], index: usize, chat: &Chat) -> String {
     for earlier in items[..=index].iter().rev() {
         match earlier {
             Item::Question(..) => break,
-            Item::Answer(e) => parts.insert(0, citations::expand(&e.text, chat.checkout.as_deref()).trim().to_string()),
+            Item::Answer(e) => parts.insert(0, citations::expand(&e.text, chat.folder()).trim().to_string()),
             _ => {}
         }
     }
@@ -391,7 +411,7 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
     for (index, segment) in segments.into_iter().enumerate() {
         c = c.child(match segment {
             Segment::Text(text) => {
-                let source = expanded(&text, chat.checkout.as_deref());
+                let source = expanded(&text, chat.folder());
                 let key = format!("ask-{}-{}-{index}", item.id, e.id);
                 markdown::markdown(s, p, k, Doc { key: &key, source: &source, base: item.project_url(), size: 14.0, serif: true })
             }
@@ -677,6 +697,11 @@ fn live_label(steps: &[&Entry]) -> String {
                 "search" if rest.is_empty() => "Searching the code".into(),
                 "search" => format!("Searching {rest}"),
                 "fetch" => format!("Fetching {rest}"),
+                "edit" if !rest.is_empty() => format!("Editing {rest}"),
+                "execute" => {
+                    let line = last.text.lines().next().unwrap_or_default();
+                    format!("Running {}", line.strip_prefix("Run ").unwrap_or(line))
+                }
                 _ => last.text.clone(),
             }
         }
@@ -687,6 +712,7 @@ fn live_label(steps: &[&Entry]) -> String {
 /// "Thought for 12s, read 2 files and searched the code".
 pub fn summary(steps: &[&Entry]) -> String {
     let (mut reads, mut searches, mut fetches, mut others, mut declined) = (Vec::new(), 0, 0, 0, 0);
+    let (mut edits, mut commands) = (0, 0);
     let (mut thinking, mut thought) = (0.0, false);
     for step in steps {
         match &step.kind {
@@ -698,6 +724,8 @@ pub fn summary(steps: &[&Entry]) -> String {
                 "read" => reads.push(split_title(&step.text).1.split(' ').next().unwrap_or("").to_string()),
                 "search" => searches += 1,
                 "fetch" => fetches += 1,
+                "edit" | "delete" | "move" => edits += 1,
+                "execute" => commands += 1,
                 _ => others += 1,
             },
             EntryKind::Declined => declined += 1,
@@ -719,6 +747,12 @@ pub fn summary(steps: &[&Entry]) -> String {
     }
     if fetches > 0 {
         parts.push(plural(fetches, "fetched 1 page", "fetched # pages"));
+    }
+    if edits > 0 {
+        parts.push(plural(edits, "made 1 change", "made # changes"));
+    }
+    if commands > 0 {
+        parts.push(plural(commands, "ran 1 command", "ran # commands"));
     }
     if others > 0 {
         parts.push(plural(others, "used 1 tool", "used # tools"));
@@ -879,7 +913,7 @@ fn elapsed(p: &Pal, since: f64, stoppable: bool) -> El {
 fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>) -> El {
     let empty_edit = rune::TextEdit::new("");
     let edit = chat.map_or(&empty_edit, |c| &c.draft);
-    let working = chat.is_some_and(|c| c.phase == Phase::Working);
+    let working = chat.is_some_and(Chat::stoppable);
     let idle = chat.is_none_or(|c| c.phase == Phase::Idle);
     let typed = !edit.text.trim().is_empty();
     // While the agent works, a typed message steers it; an empty composer's button stops it.
@@ -908,7 +942,7 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
                 send(s, tx, &key_id, &draft);
                 true
             }
-            rune::Key::Escape if s.ask.chat(&key_id).is_some_and(|c| c.phase == Phase::Working) => {
+            rune::Key::Escape if s.ask.chat(&key_id).is_some_and(Chat::stoppable) => {
                 s.ask.stop(&key_id);
                 true
             }
@@ -995,33 +1029,50 @@ fn composer_chip(p: &Pal, key: &str, glyph: Option<&'static rune::Icon>, title: 
     r.child(icon(&I::CHEVRON_DOWN, 8.0).color(p.tertiary))
 }
 
-/// Which clone the agent reads: click it to pick another.
+/// Which clone the agent reads, or for a chat that edits, the checkout it works in: click it to
+/// pick another clone.
 fn clone_chip(p: &Pal, item: &MergeRequest, chat: Option<&Chat>, agent: AgentKind) -> El {
     let checkout = chat.and_then(|c| c.checkout.clone());
+    let folder = chat.and_then(Chat::folder).map(Path::to_path_buf);
     let looked = chat.is_some_and(|c| c.checkout_looked);
     let started = chat.is_some_and(|c| !c.entries.is_empty());
-    let title = match (&checkout, looked) {
-        (Some(c), _) => c.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+    let edits = chat.is_some_and(Chat::edits);
+    let home = std::env::var("HOME").unwrap_or_default();
+    let shown = |f: &Path| f.to_string_lossy().replacen(&home, "~", 1);
+    let another = if started { " (starts a new chat)." } else { "." };
+    let title = match (&folder, looked) {
+        _ if edits => item.source_branch.clone(),
+        (Some(f), _) => f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
         (None, true) => "No clone".into(),
         (None, false) => "Looking…".into(),
     };
-    let read = format!("{} It doesn't post to {}.", agent.reach(), item.kind().name());
-    let help = match &checkout {
-        None => format!("No clone of {} found, so {} sees only the {}. Click to choose one.\n{read}", item.project_path, agent.name(), item.kind().noun()),
-        Some(c) => {
-            let home = std::env::var("HOME").unwrap_or_default();
-            let shown = c.to_string_lossy().replacen(&home, "~", 1);
+    let read = format!("{} It doesn't post to {}.", agent.reach(Reach::Read), item.kind().name());
+    let help = match &folder {
+        _ if edits => {
+            let place = match chat.and_then(|c| c.workspace.as_ref()) {
+                Some(w) => format!("works in {}, a checkout of {}", shown(&w.folder), item.source_branch),
+                None => format!("works in a checkout of {}, made when you ask", item.source_branch),
+            };
             format!(
-                "{} reads {shown} as it is, whatever branch it's on; the {}'s own changes come from the diff.\nClick to choose another clone{}\n{read}",
+                "{} {place}. {} It isn't signed in to {}, and is told not to commit or push unless you ask.{}\nClick to choose another clone{another}",
                 agent.name(),
-                item.kind().noun(),
-                if started { " (starts a new chat)." } else { "." }
+                agent.reach(Reach::Edit),
+                item.kind().name(),
+                if agent == AgentKind::Claude { " Claude runs in auto mode, which holds back pushes and deletions you didn't ask for." } else { "" },
             )
         }
+        None => format!("No clone of {} found, so {} sees only the {}. Click to choose one.\n{read}", item.project_path, agent.name(), item.kind().noun()),
+        Some(f) => format!(
+            "{} reads {} as it is, whatever branch it's on; the {}'s own changes come from the diff.\nClick to choose another clone{another}\n{read}",
+            agent.name(),
+            shown(f),
+            item.kind().noun(),
+        ),
     };
-    let tint = if checkout.is_none() && looked { p.amber } else { p.secondary };
+    let tint = if folder.is_none() && looked { p.amber } else { p.secondary };
     let (project, id, directory) = (item.project_path.clone(), item.id.clone(), checkout.clone());
-    composer_chip(p, "ask-clone", Some(&I::FOLDER), title, None, tint).help(help).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+    let glyph: &'static rune::Icon = if edits { &I::PENCIL_SQUARE } else { &I::FOLDER };
+    composer_chip(p, "ask-clone", Some(glyph), title, None, tint).help(help).on_press_tx(move |s: &mut App, tx: &mut Tx| {
         let home = std::env::var("HOME").map(PathBuf::from).ok();
         let options = FileDialogOptions {
             title: format!("Choose your local clone of {project}{}", if started { ". This starts a new chat." } else { "" }),
@@ -1147,4 +1198,22 @@ pub fn open_model_menu(s: &mut App, tx: &mut Tx, chat: &str) {
 /// The working glyph and timers move while any chat works: a few redraws a second.
 pub fn animating(s: &App) -> bool {
     s.ask_visible && s.store.selected_id.as_ref().and_then(|id| s.ask.chat(id)).is_some_and(|c| c.phase != Phase::Idle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(kind: &str, text: &str) -> Entry {
+        Entry { id: 1, kind: EntryKind::Tool { kind: kind.into(), done: None }, text: text.into(), tool_id: None, started: 0.0, finished: 0.0 }
+    }
+
+    #[test]
+    fn a_running_command_is_named_once() {
+        let label = |kind: &str, text: &str| live_label(&[&step(kind, text)]);
+        assert_eq!(label("execute", "Run cargo test"), "Running cargo test");
+        assert_eq!(label("execute", "cargo test --test hooks"), "Running cargo test --test hooks");
+        assert_eq!(label("execute", "cd app &&\ncargo build"), "Running cd app &&");
+        assert_eq!(summary(&[&step("execute", "cargo test"), &step("other", "Read a command's output")]), "Ran 1 command and used 1 tool");
+    }
 }

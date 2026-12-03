@@ -103,9 +103,15 @@ fn models_come_from_settings_or_the_model_list() {
 
 #[test]
 fn tools_follow_one_list() {
-    assert_eq!(super::agents::pi_tools(), "read,grep,find,ls");
-    let claude = super::agents::claude_allowed();
+    use super::agents::Reach;
+    assert_eq!(super::agents::pi_tools(Reach::Read), "read,grep,find,ls");
+    assert_eq!(super::agents::pi_tools(Reach::Edit), "read,grep,find,ls,edit,write,bash");
+    let claude = super::agents::claude_allowed(Reach::Read);
     assert!(!claude.contains(&"Bash") && !claude.contains(&"Edit") && claude.contains(&"Read"));
+    assert!(super::agents::claude_allowed(Reach::Edit).contains(&"Edit"));
+    assert_eq!(Reach::from_params(&serde_json::json!({"_meta": {"mrow": {"reach": "edit"}}})), Reach::Edit);
+    assert_eq!(Reach::from_params(&serde_json::json!({"cwd": "/"})), Reach::Read);
+    assert!(!Reach::Edit.allows("delegate"));
     let oc = super::agents::opencode_permissions();
     assert_eq!((oc["*"].as_str(), oc["bash"].as_str(), oc["grep"].as_str()), (Some("deny"), None, Some("allow")));
     assert_eq!(oc["read"]["*.env"], "deny");
@@ -153,4 +159,43 @@ fn stopping_returns_a_steer_to_the_composer() {
     ask.stop("mr");
     let chat = ask.chat("mr").unwrap();
     assert_eq!((chat.steer.is_none(), chat.draft.text.as_str()), (true, "Actually, never mind"));
+}
+
+#[test]
+fn stopping_while_the_checkout_is_made_drops_the_question() {
+    use super::{AskStore, EntryKind, Msg, Phase, Reach, workspace::Workspace};
+    crate::data::prefs::set_ephemeral(None);
+    let mut store = AskStore { remembers_sessions: false, ..AskStore::default() };
+    store.ask("x", "Fix the threads");
+    let chat = store.chat_mut("x");
+    chat.reach = Reach::Edit;
+    chat.preparing = true;
+    assert!(chat.stoppable() && chat.preparing());
+    store.stop("x");
+    let chat = store.chat("x").unwrap();
+    assert_eq!(chat.phase, Phase::Idle);
+    assert!(chat.pending.is_none() && !chat.stoppable());
+    assert_eq!(chat.entries.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(), [EntryKind::Question, EntryKind::Note]);
+
+    // The checkout arriving late changes nothing.
+    let (generation, before) = (chat.generation, chat.entries.len());
+    let made = Workspace { folder: "/tmp/mrow-late".into(), detached_from: None };
+    store.land(Msg::Workspace { chat: "x".into(), generation, result: Ok(made) });
+    store.land(Msg::Workspace { chat: "x".into(), generation, result: Err("Couldn't check out x".into()) });
+    let chat = store.chat("x").unwrap();
+    assert_eq!((chat.workspace.is_none(), chat.reach, chat.entries.len(), chat.phase), (true, Reach::Edit, before, Phase::Idle));
+    assert!(!chat.preparing);
+}
+
+#[test]
+fn a_saved_checkout_on_another_branch_reopens_to_read() {
+    use super::{AskStore, EntryKind, Msg, Reach, agents::AgentKind};
+    crate::data::prefs::set_ephemeral(None);
+    let mut store = AskStore { remembers_sessions: false, offline: true, ..AskStore::default() };
+    let saved = Some((AgentKind::Claude, "s1".to_string(), Some("/tmp/mrow-moved".into())));
+    store.land(Msg::Checkout { chat: "x".into(), path: Some("/tmp/mrow-clone".into()), saved, fits: false });
+    let chat = store.chat("x").unwrap();
+    assert_eq!((chat.reach, chat.workspace.is_none()), (Reach::Read, true));
+    assert_eq!(chat.folder(), Some(std::path::Path::new("/tmp/mrow-clone")));
+    assert!(chat.entries.iter().any(|e| e.kind == EntryKind::Note && e.text.contains("only reads")));
 }

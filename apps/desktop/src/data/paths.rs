@@ -29,6 +29,14 @@ pub fn cache_dir() -> PathBuf {
     return xdg("XDG_CACHE_HOME", ".cache").join("mrow");
 }
 
+/// Files Mrow makes for the user and keeps, such as the checkouts an agent chat edits.
+pub fn data_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    return home().join("Library/Application Support/Mrow");
+    #[cfg(not(target_os = "macos"))]
+    return xdg("XDG_DATA_HOME", ".local/share").join("mrow");
+}
+
 /// Folders a package manager installs CLIs into. An app opened from Finder or a desktop
 /// launcher gets a minimal PATH, so these are searched first and added to children's PATH.
 pub fn tool_dirs() -> Vec<PathBuf> {
