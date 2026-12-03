@@ -7,6 +7,8 @@ use rune::color::hex;
 use rune::tok::{Family, TextStyle};
 use rune_kit::{Kit, PaletteSeed};
 
+use super::rex_themes::{self, RexTheme, Rgba};
+
 /// The strip across the top of the window with the window buttons and actions.
 pub const HEADER_HEIGHT: f32 = 40.0;
 /// The margin between the card and the window's edges.
@@ -130,6 +132,65 @@ impl Pal {
     }
 }
 
+/// The id of Mrow's own theme, the default for both appearances.
+pub const MROW_THEME: &str = "mrow";
+
+/// The themes offered for an appearance as (id, name): Mrow's own, then Rex's.
+pub fn theme_options(dark: bool) -> Vec<(&'static str, &'static str)> {
+    let rex = rex_themes::THEMES.iter().filter(|t| t.dark == dark).map(|t| (t.id, t.name));
+    std::iter::once((MROW_THEME, "Mrow")).chain(rex).collect()
+}
+
+/// The palette for an appearance and theme id; an id that isn't offered for it is Mrow's.
+pub fn pal_for(dark: bool, id: &str) -> Pal {
+    match rex_themes::THEMES.iter().find(|t| t.id == id && t.dark == dark) {
+        Some(t) => Pal::from_rex(t),
+        None => Pal::new(dark),
+    }
+}
+
+fn rgba((h, a): Rgba) -> Color {
+    let color = c(h);
+    if a < 1.0 { color.alpha(a) } else { color }
+}
+
+impl Pal {
+    /// A Rex theme's colours in Mrow's roles. Dark themes put the chrome on `bg`; light ones
+    /// put it on the sidebar tone, with cards on the raised one.
+    pub fn from_rex(t: &RexTheme) -> Pal {
+        let dark = t.dark;
+        let (bg, sidebar, raised, pane) = (rgba(t.bg), rgba(t.sidebar), rgba(t.raised), rgba(t.pane));
+        let (chrome, paper, elevated, well) =
+            if dark { (bg, sidebar, raised, pane) } else { (sidebar, raised, raised.mix(c("#FFFFFF"), 0.5), sidebar.mix(raised, 0.5)) };
+        let (success, danger) = (rgba(t.success), rgba(t.danger));
+        Pal {
+            dark,
+            chrome,
+            paper,
+            elevated,
+            well,
+            text: rgba(t.text),
+            secondary: rgba(t.text_secondary),
+            tertiary: rgba(t.text_tertiary),
+            line: rgba(t.border),
+            strong_line: rgba(t.border_strong),
+            hover: rgba(t.hover),
+            selected: rgba(t.selected),
+            accent: rgba(t.accent),
+            accent_soft: rgba(t.accent_dim),
+            green: success,
+            red: danger,
+            amber: rgba(t.warning),
+            blue: rgba(t.info),
+            added_line: success.alpha(0.11),
+            removed: danger,
+            removed_line: danger.alpha(if dark { 0.11 } else { 0.09 }),
+            added_word: success.alpha(0.22),
+            removed_word: danger.alpha(if dark { 0.22 } else { 0.2 }),
+        }
+    }
+}
+
 /// Inter, the interface face.
 ///
 /// Sizes are whole points on a short scale, so glyphs sit on the pixel grid of a 1x screen:
@@ -183,5 +244,53 @@ impl LineHeight for TextStyle {
     fn lines(self, multiple: f32) -> Self {
         let size = self.size;
         self.lh((size * multiple * 2.0).round() / 2.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rex_themes_are_well_formed() {
+        let mut ids = std::collections::HashSet::new();
+        for t in rex_themes::THEMES {
+            assert!(ids.insert(t.id), "duplicate id {}", t.id);
+            assert_ne!(t.id, MROW_THEME);
+            for (h, a) in [
+                t.bg,
+                t.sidebar,
+                t.raised,
+                t.pane,
+                t.border,
+                t.border_strong,
+                t.hover,
+                t.selected,
+                t.text,
+                t.text_secondary,
+                t.text_tertiary,
+                t.accent,
+                t.accent_dim,
+                t.danger,
+                t.success,
+                t.warning,
+                t.info,
+            ] {
+                assert!(hex(h).is_some(), "{} has bad colour {h}", t.id);
+                assert!((0.0..=1.0).contains(&a));
+            }
+            assert_eq!(pal_for(t.dark, t.id).dark, t.dark);
+        }
+        for dark in [false, true] {
+            assert_eq!(theme_options(dark)[0].0, MROW_THEME);
+        }
+    }
+
+    #[test]
+    fn unknown_or_wrong_appearance_theme_is_mrow() {
+        let m = Pal::new(true);
+        assert_eq!(pal_for(true, "nope").chrome, m.chrome);
+        let light = rex_themes::THEMES.iter().find(|t| !t.dark).unwrap();
+        assert_eq!(pal_for(true, light.id).chrome, m.chrome);
     }
 }

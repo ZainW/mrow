@@ -14,6 +14,7 @@ pub mod menus;
 pub mod mine;
 pub mod palette;
 pub mod pipeline;
+mod rex_themes;
 pub mod settings;
 pub mod sidebar;
 pub mod smooth_scroll;
@@ -40,18 +41,27 @@ pub struct Look {
 }
 
 thread_local! {
-    static LOOKS: RefCell<[Option<Rc<Look>>; 2]> = const { RefCell::new([None, None]) };
+    /// Per appearance, the theme id it was built for and the look.
+    static LOOKS: RefCell<[Option<(String, Rc<Look>)>; 2]> = const { RefCell::new([None, None]) };
 }
 
+/// The look for an appearance in the theme picked for it, rebuilt only when that pick changes.
 pub fn look(dark: bool) -> Rc<Look> {
-    LOOKS.with(|l| {
-        let mut l = l.borrow_mut();
-        l[dark as usize]
-            .get_or_insert_with(|| {
-                let p = Pal::new(dark);
-                Rc::new(Look { p, k: Rc::new(p.kit()) })
-            })
-            .clone()
+    prefs::read(|p| {
+        let id = if dark { &p.dark_theme } else { &p.light_theme };
+        LOOKS.with(|l| {
+            let mut l = l.borrow_mut();
+            let slot = &mut l[dark as usize];
+            if let Some((built, look)) = slot {
+                if built == id {
+                    return look.clone();
+                }
+            }
+            let p = theme::pal_for(dark, id);
+            let look = Rc::new(Look { p, k: Rc::new(p.kit()) });
+            *slot = Some((id.clone(), look.clone()));
+            look
+        })
     })
 }
 

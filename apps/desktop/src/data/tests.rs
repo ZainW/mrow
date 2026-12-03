@@ -2330,3 +2330,16 @@ mod comes_back {
         let _ = MovedBack::new(&waits, Utc::now());
     }
 }
+
+#[test]
+fn prefs_round_trip_theme_ids() {
+    let d = super::prefs::Prefs::default();
+    assert_eq!((d.light_theme.as_str(), d.dark_theme.as_str()), ("mrow", "mrow"));
+    let old: super::prefs::Prefs = serde_json::from_str("{}").unwrap();
+    assert_eq!(old.dark_theme, "mrow");
+    let mut p = d;
+    p.light_theme = "alpine-milk".into();
+    p.dark_theme = "abyssal-trench".into();
+    let back: super::prefs::Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+    assert_eq!((back.light_theme.as_str(), back.dark_theme.as_str()), ("alpine-milk", "abyssal-trench"));
+}

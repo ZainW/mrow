@@ -23,7 +23,8 @@ type Styles = Rc<Vec<LineStyle<Paint>>>;
 thread_local! {
     /// Styled files by "id|digest", most recent last; the oldest go past `LIMIT`.
     static STYLED: RefCell<(HashMap<String, Styles>, Vec<String>)> = RefCell::new((HashMap::new(), Vec::new()));
-    static THEMES: RefCell<[Option<Rc<SyntaxTheme>>; 2]> = const { RefCell::new([None, None]) };
+    /// Per appearance, the syntax theme and the colours it was derived from, so a theme switch rebuilds it.
+    static THEMES: RefCell<[Option<(ThemeKey, Rc<SyntaxTheme>)>; 2]> = const { RefCell::new([None, None]) };
     /// Files' texts styled whole, by "commit|path": the lines a diff's gaps show.
     static TEXTS: RefCell<HashMap<String, Styles>> = RefCell::new(HashMap::new());
 }
@@ -69,8 +70,21 @@ pub fn forget_styles() {
     STYLED.with(|s| *s.borrow_mut() = (HashMap::new(), Vec::new()));
 }
 
+type ThemeKey = (rune::Color, rune::Color, rune::Color);
+
 fn theme(p: &Pal, k: &Kit) -> Rc<SyntaxTheme> {
-    THEMES.with(|t| t.borrow_mut()[p.dark as usize].get_or_insert_with(|| Rc::new(SyntaxTheme::from_kit(k))).clone())
+    let key = (p.paper, p.text, p.accent);
+    THEMES.with(|t| {
+        let slot = &mut t.borrow_mut()[p.dark as usize];
+        match slot {
+            Some((built, theme)) if *built == key => theme.clone(),
+            _ => {
+                let theme = Rc::new(SyntaxTheme::from_kit(k));
+                *slot = Some((key, theme.clone()));
+                theme
+            }
+        }
+    })
 }
 
 /// The spans for line `l` of `file`: syntax colours, then changed-word backgrounds.
