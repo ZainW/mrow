@@ -3,8 +3,9 @@
 //! `session/set_config_option`, `session/cancel`) and turns pi's events into ACP session updates.
 //!
 //! A pi process holds one session, so each chat gets its own. Each runs with only the tools of
-//! the allowed kinds (`agents::TOOL_KINDS`): `read`, `grep`, `find` and `ls`. A session's id is its file,
-//! kept under Mrow's cache, so a chat reopens with `--session`.
+//! the kinds its `agents::Reach` allows: `read`, `grep`, `find` and `ls` to read, and `edit`,
+//! `write` and `bash` as well to edit. A session's id is its file, kept under Mrow's cache, so a
+//! chat reopens with `--session`.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use super::acp::{Agent, Update, deliver, explain, log};
-use super::agents::AgentKind;
+use super::agents::{AgentKind, Reach};
 
 #[derive(Default)]
 pub struct Pi {
@@ -50,7 +51,7 @@ impl Agent for Pi {
         let s = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         match method {
             "session/new" => {
-                let proc = launch(Path::new(&s("cwd")), None)?;
+                let proc = launch(Path::new(&s("cwd")), None, Reach::from_params(&params))?;
                 let state = proc.command(json!({"type": "get_state"}))?;
                 let session =
                     state.get("sessionFile").or_else(|| state.get("sessionId")).and_then(Value::as_str).ok_or("pi didn't start a session.")?.to_string();
@@ -64,7 +65,7 @@ impl Agent for Pi {
                 if !Path::new(&session).is_file() {
                     return Err("That pi session is gone.".into());
                 }
-                let proc = launch(Path::new(&s("cwd")), Some(&session))?;
+                let proc = launch(Path::new(&s("cwd")), Some(&session), Reach::from_params(&params))?;
                 *proc.session.lock().unwrap() = session.clone();
                 let messages = proc.command(json!({"type": "get_messages"}))?;
                 replay(&session, messages.get("messages").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default());
@@ -137,17 +138,17 @@ impl Pi {
     }
 }
 
-fn launch(cwd: &Path, session: Option<&str>) -> Result<Arc<Proc>, String> {
+fn launch(cwd: &Path, session: Option<&str>, reach: Reach) -> Result<Arc<Proc>, String> {
     let command = AgentKind::Pi.command()?;
     let sessions = crate::data::paths::cache_dir().join("pi-sessions");
     let _ = std::fs::create_dir_all(&sessions);
     let mut args: Vec<String> = command[1..].to_vec();
-    args.extend(["--mode".to_string(), "rpc".to_string(), "--tools".to_string(), super::agents::pi_tools()]);
+    args.extend(["--mode".to_string(), "rpc".to_string(), "--tools".to_string(), super::agents::pi_tools(reach)]);
     args.extend(["--session-dir".to_string(), sessions.to_string_lossy().into_owned()]);
     if let Some(session) = session {
         args.extend(["--session".to_string(), session.to_string()]);
     }
-    let mut child = Command::new(&command[0])
+    let mut child = super::agents::signed_out(&mut Command::new(&command[0]))
         .args(&args)
         .current_dir(cwd)
         .env("PATH", super::agents::child_path(&command[0]))

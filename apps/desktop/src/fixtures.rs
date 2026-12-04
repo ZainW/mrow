@@ -102,6 +102,7 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         // Reviewed three quarters of the way from the ask to now; nothing has landed since.
         my_review_at: (s.my_state != ReviewState::Unreviewed).then(|| ago(s.hours * 3 / 4)),
         pushed_since_review: None,
+        source_project: None,
     }
 }
 

@@ -12,6 +12,7 @@ const MR_FIELDS: &str = "
     id iid title webUrl createdAt updatedAt mergedAt closedAt state draft
     sourceBranch targetBranch detailedMergeStatus userNotesCount description
     project { fullPath name }
+    sourceProject { fullPath name }
     author { username name avatarUrl }
     reviewers { nodes { username name avatarUrl mergeRequestInteraction { reviewState approved } } }
     approvedBy { nodes { username } }
@@ -157,6 +158,7 @@ struct MrNode {
     user_notes_count: Option<i64>,
     description: Option<String>,
     project: ProjectNode,
+    source_project: Option<ProjectNode>,
     author: Option<Author>,
     reviewers: Connection<ReviewerNode>,
     approved_by: Option<Connection<Username>>,
@@ -441,6 +443,7 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote]) -> MergeRequest {
         merge_method: None,
         my_review_at,
         pushed_since_review,
+        source_project: node.source_project.as_ref().map(|p| p.full_path.clone()),
         unresolved_threads: node.resolvable_discussions_count.map(|all| (all - node.resolved_discussions_count.unwrap_or(0)).max(0)),
         failed_job: node.head_pipeline.as_ref().and_then(|p| p.jobs.as_ref()).and_then(|j| j.nodes.iter().find_map(|n| n.name.clone())),
     }

@@ -86,6 +86,9 @@ pub struct Prefs {
     pub ask_posted: BTreeSet<String>,
     /// Ask: the agent new chats use.
     pub ask_agent: String,
+    /// Ask: on my own merge requests, the agent may edit files and run commands in a checkout of
+    /// the branch.
+    pub ask_can_edit: bool,
     /// Ask: each agent's models, picks and effort settings, by agent ("cursor", "claude"…).
     /// Cursor's moved here from the `ask_model…` fields below, which are only read once.
     pub ask_rosters: BTreeMap<String, Value>,
@@ -148,6 +151,7 @@ impl Default for Prefs {
             agent_commands: BTreeMap::new(),
             ask_posted: BTreeSet::new(),
             ask_agent: String::new(),
+            ask_can_edit: false,
             ask_rosters: BTreeMap::new(),
             last_seen: BTreeMap::new(),
             tabs: Vec::new(),

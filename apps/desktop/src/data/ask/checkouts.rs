@@ -64,19 +64,22 @@ pub fn remember(folder: &Path, project: &str) {
 /// A clone (not a worktree: those have a `.git` file) with a remote ending in the project path.
 pub fn matches(folder: &Path, project: &str) -> bool {
     let Ok(text) = std::fs::read_to_string(folder.join(".git/config")) else { return false };
-    let wanted = project.to_lowercase();
     text.lines().any(|line| {
-        let trimmed = line.trim().to_lowercase();
-        if !trimmed.starts_with("url") {
-            return false;
-        }
-        let mut url = trimmed.split_once('=').map(|(_, u)| u.trim().to_string()).unwrap_or_default();
-        if let Some(u) = url.strip_suffix(".git") {
-            url = u.to_string();
-        }
-        if let Some(u) = url.strip_suffix('/') {
-            url = u.to_string();
-        }
-        url.ends_with(&format!(":{wanted}")) || url.ends_with(&format!("/{wanted}"))
+        let trimmed = line.trim();
+        trimmed.to_lowercase().starts_with("url") && trimmed.split_once('=').is_some_and(|(_, url)| names(url, project))
     })
+}
+
+/// Whether a remote's URL ends in the project path: `git@host:group/name.git`,
+/// `https://host/group/name/`.
+pub fn names(url: &str, project: &str) -> bool {
+    let mut url = url.trim().to_lowercase();
+    if let Some(u) = url.strip_suffix(".git") {
+        url = u.to_string();
+    }
+    if let Some(u) = url.strip_suffix('/') {
+        url = u.to_string();
+    }
+    let wanted = project.to_lowercase();
+    url.ends_with(&format!(":{wanted}")) || url.ends_with(&format!("/{wanted}"))
 }

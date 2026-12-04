@@ -103,9 +103,15 @@ fn models_come_from_settings_or_the_model_list() {
 
 #[test]
 fn tools_follow_one_list() {
-    assert_eq!(super::agents::pi_tools(), "read,grep,find,ls");
-    let claude = super::agents::claude_allowed();
+    use super::agents::Reach;
+    assert_eq!(super::agents::pi_tools(Reach::Read), "read,grep,find,ls");
+    assert_eq!(super::agents::pi_tools(Reach::Edit), "read,grep,find,ls,edit,write,bash");
+    let claude = super::agents::claude_allowed(Reach::Read);
     assert!(!claude.contains(&"Bash") && !claude.contains(&"Edit") && claude.contains(&"Read"));
+    assert!(super::agents::claude_allowed(Reach::Edit).contains(&"Edit"));
+    assert_eq!(Reach::from_params(&serde_json::json!({"_meta": {"mrow": {"reach": "edit"}}})), Reach::Edit);
+    assert_eq!(Reach::from_params(&serde_json::json!({"cwd": "/"})), Reach::Read);
+    assert!(!Reach::Edit.allows("delegate"));
     let oc = super::agents::opencode_permissions();
     assert_eq!((oc["*"].as_str(), oc["bash"].as_str(), oc["grep"].as_str()), (Some("deny"), None, Some("allow")));
     assert_eq!(oc["read"]["*.env"], "deny");
@@ -153,4 +159,96 @@ fn stopping_returns_a_steer_to_the_composer() {
     ask.stop("mr");
     let chat = ask.chat("mr").unwrap();
     assert_eq!((chat.steer.is_none(), chat.draft.text.as_str()), (true, "Actually, never mind"));
+}
+
+#[test]
+fn stopping_while_the_checkout_is_made_drops_the_question() {
+    use super::{AskStore, EntryKind, Msg, Phase, Reach, workspace::Workspace};
+    crate::data::prefs::set_ephemeral(None);
+    let mut store = AskStore { remembers_sessions: false, ..AskStore::default() };
+    store.ask("x", "Fix the threads");
+    let chat = store.chat_mut("x");
+    chat.reach = Reach::Edit;
+    chat.prepares = 1;
+    chat.preparing = Some(1);
+    assert!(chat.stoppable() && chat.preparing());
+    store.stop("x");
+    let chat = store.chat("x").unwrap();
+    assert_eq!(chat.phase, Phase::Idle);
+    assert!(chat.pending.is_none() && !chat.stoppable() && chat.preparing.is_none());
+    assert_eq!(chat.entries.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(), [EntryKind::Question, EntryKind::Note]);
+
+    // The checkout arriving late changes nothing.
+    let (generation, before) = (chat.generation, chat.entries.len());
+    let late = |folder: &str| Workspace { folder: folder.into(), detached_from: None, at_tip: false };
+    store.land(Msg::Workspace { chat: "x".into(), generation, prepare: 1, result: Ok(late("/tmp/mrow-late")) });
+    store.land(Msg::Workspace { chat: "x".into(), generation, prepare: 1, result: Err("Couldn't check out x".into()) });
+    let chat = store.chat("x").unwrap();
+    assert_eq!((chat.workspace.is_none(), chat.reach, chat.entries.len(), chat.phase), (true, Reach::Edit, before, Phase::Idle));
+
+    // Nor once the next question is making its own: only that one's result lands.
+    store.ask("x", "Fix the threads, please");
+    let chat = store.chat_mut("x");
+    chat.prepares = 2;
+    chat.preparing = Some(2);
+    store.land(Msg::Workspace { chat: "x".into(), generation, prepare: 1, result: Ok(late("/tmp/mrow-late")) });
+    let chat = store.chat("x").unwrap();
+    assert_eq!((chat.preparing, chat.workspace.is_none()), (Some(2), true));
+    store.land(Msg::Workspace { chat: "x".into(), generation, prepare: 2, result: Ok(late("/tmp/mrow-fresh")) });
+    let chat = store.chat("x").unwrap();
+    assert_eq!(chat.preparing, None);
+    assert_eq!(chat.workspace.as_ref().map(|w| w.folder.as_path()), Some(std::path::Path::new("/tmp/mrow-fresh")));
+}
+
+#[test]
+fn a_saved_checkout_thats_gone_starts_over_to_read() {
+    use super::{AskStore, EntryKind, Msg, Phase, Reach, agents::AgentKind};
+    crate::data::prefs::set_ephemeral(None);
+    let mut store = AskStore { remembers_sessions: false, offline: true, ..AskStore::default() };
+    let saved = Some((AgentKind::Claude, "s1".to_string(), Some("/tmp/mrow-gone-for-good".into())));
+    store.land(Msg::Checkout { chat: "x".into(), path: Some("/tmp/mrow-clone".into()), saved, reopened: None });
+    let chat = store.chat("x").unwrap();
+    assert_eq!((chat.reach, chat.workspace.is_none(), chat.session.is_none(), chat.phase), (Reach::Read, true, true, Phase::Idle));
+    assert_eq!(chat.folder(), Some(std::path::Path::new("/tmp/mrow-clone")));
+    assert!(chat.entries.iter().any(|e| e.kind == EntryKind::Note && e.text.contains("is gone")));
+    assert!(!chat.edits(), "it says it only reads, and does");
+}
+
+#[test]
+fn a_saved_checkout_on_another_branch_reopens_there_to_read() {
+    use super::{AskStore, EntryKind, Msg, Reach, agents::AgentKind};
+    crate::data::prefs::set_ephemeral(None);
+    let moved = std::env::temp_dir().join(format!("mrow-moved-{}", std::process::id()));
+    std::fs::create_dir_all(&moved).unwrap();
+    let mut store = AskStore { remembers_sessions: false, offline: true, ..AskStore::default() };
+    let saved = Some((AgentKind::Claude, "s1".to_string(), Some(moved.clone())));
+    store.land(Msg::Checkout { chat: "x".into(), path: Some("/tmp/mrow-clone".into()), saved, reopened: None });
+    let chat = store.chat("x").unwrap();
+    assert_eq!((chat.reach, chat.workspace.is_none(), chat.session.as_deref(), chat.reopening), (Reach::Read, true, Some("s1"), true));
+    // Offline, picking it up fails; the note saying why it only reads stays.
+    for msg in store.rx.try_iter().collect::<Vec<_>>() {
+        store.land(msg);
+    }
+    let chat = store.chat("x").unwrap();
+    assert!(chat.session.is_none() && !chat.reopening);
+    assert_eq!(chat.entries.len(), 1);
+    assert!(chat.entries[0].kind == EntryKind::Note && chat.entries[0].text.contains("only reads"));
+    let _ = std::fs::remove_dir_all(moved);
+}
+
+#[test]
+fn opencode_only_reads() {
+    use super::{AskStore, Reach, agents::AgentKind};
+    crate::data::prefs::set_ephemeral(None);
+    crate::data::prefs::update(|p| p.ask_can_edit = true);
+    let mut store = AskStore { remembers_sessions: false, offline: true, ..AskStore::default() };
+    for (agent, edits) in [(AgentKind::Opencode, false), (AgentKind::Claude, true)] {
+        let chat = store.chat_mut(agent.raw());
+        (chat.agent, chat.mine, chat.checkout, chat.checkout_looked) = (agent, true, Some("/tmp/mrow-clone".into()), true);
+        assert_eq!((chat.edits(), chat.agent_only_reads()), (edits, !edits), "{agent:?}");
+        store.agent = agent;
+        store.ask(agent.raw(), "Fix it");
+        assert_eq!(store.chat(agent.raw()).unwrap().reach, if edits { Reach::Edit } else { Reach::Read });
+    }
+    crate::data::prefs::update(|p| p.ask_can_edit = false);
 }

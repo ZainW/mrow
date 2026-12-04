@@ -2,7 +2,9 @@
 //! serves every chat.
 //!
 //! Mrow offers it no file or terminal access of its own. It allows the agent's permission
-//! requests for the tool kinds in `agents::TOOL_KINDS` and declines the rest.
+//! requests for the tool kinds in the session's `agents::Reach`, which the session's params
+//! carry, as long as a change names only files inside the session's folder, and declines the
+//! rest.
 //!
 //! Requests block their (worker) thread until the reply; session updates go to the UI thread
 //! through the sink, with a wake.
@@ -16,7 +18,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use rune::Waker;
 use serde_json::{Value, json};
 
-use super::agents::AgentKind;
+use super::agents::{AgentKind, Reach};
 
 /// A session update (streamed text, a tool call) for the UI thread.
 pub struct Update {
@@ -32,6 +34,8 @@ struct State {
     waiting: HashMap<i64, Sender<Result<Value, String>>>,
     errors: String,
     declined: usize,
+    /// Each session's reach and folder, from its `session/new` or `session/load`.
+    sessions: HashMap<String, (Reach, String)>,
     /// Bumped per launch, so a stale reader's exit doesn't end a newer process's requests.
     generation: u64,
 }
@@ -102,7 +106,18 @@ pub struct Client {
 impl Agent for Client {
     fn request(self: Arc<Self>, method: &str, params: Value) -> Result<Value, String> {
         self.start()?;
-        self.send(method, params)
+        let scope = (Reach::from_params(&params), params.get("cwd").and_then(Value::as_str).unwrap_or("").to_string());
+        if method == "session/load" {
+            let session = params.get("sessionId").and_then(Value::as_str).unwrap_or("").to_string();
+            self.state.lock().unwrap().sessions.insert(session, scope.clone());
+        }
+        let reply = self.send(method, params)?;
+        if method == "session/new" {
+            if let Some(session) = reply.get("sessionId").and_then(Value::as_str) {
+                self.state.lock().unwrap().sessions.insert(session.to_string(), scope);
+            }
+        }
+        Ok(reply)
     }
 
     fn notify(&self, method: &str, params: Value) {
@@ -185,7 +200,7 @@ impl Client {
         let name = self.kind.process();
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
         let path_env = super::agents::child_path(&command[0]);
-        let mut child = Command::new(&command[0])
+        let mut child = super::agents::signed_out(&mut Command::new(&command[0]))
             .args(&command[1..])
             .current_dir(&home)
             .env("PATH", path_env)
@@ -292,15 +307,18 @@ impl Client {
         }
     }
 
-    /// The agent's own requests. A permission request is allowed when its tool's kind is on the
-    /// list (`agents::TOOL_KINDS`) and declined otherwise; there's nothing else it may ask Mrow for.
+    /// The agent's own requests. A permission request is allowed when `permits` says so (Read
+    /// for a session Mrow didn't start) and declined otherwise; there's nothing else it may ask
+    /// Mrow for.
     fn answer(&self, id: Value, method: &str, params: Option<&Value>) {
         if method != "session/request_permission" {
             self.write(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("Mrow doesn't offer {method}.")}}));
             return;
         }
         let call = params.and_then(|p| p.get("toolCall")).cloned().unwrap_or(json!({}));
-        let allowed = call.get("kind").and_then(Value::as_str).is_some_and(super::agents::allows);
+        let session = params.and_then(|p| p.get("sessionId")).and_then(Value::as_str);
+        let (reach, folder) = session.and_then(|s| self.state.lock().unwrap().sessions.get(s).cloned()).unwrap_or_default();
+        let allowed = permits(reach, &folder, &call);
         let options = params.and_then(|p| p.get("options")).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
         let pick = |prefix: &str| {
             options.iter().find(|o| o.get("kind").and_then(Value::as_str).is_some_and(|k| k.starts_with(prefix))).and_then(|o| o.get("optionId").cloned())
@@ -316,10 +334,26 @@ impl Client {
         }
         self.state.lock().unwrap().declined += 1;
         // Shown in the chat, so it's clear what the agent wanted and didn't get.
-        if let Some(session) = params.and_then(|p| p.get("sessionId")).and_then(Value::as_str) {
+        if let Some(session) = session {
             deliver(Update { session: session.to_string(), update: json!({"sessionUpdate": "mrow_declined", "toolCall": call}) });
         }
     }
+}
+
+/// Whether a tool call may run: its kind is in the session's reach, and a change (an edit, a
+/// delete or a move) names at least one file and only files inside `folder`, in its locations
+/// or its raw input.
+fn permits(reach: Reach, folder: &str, call: &Value) -> bool {
+    let Some(kind) = call.get("kind").and_then(Value::as_str).filter(|k| reach.allows(k)) else { return false };
+    if !matches!(kind, "edit" | "delete" | "move") {
+        return true;
+    }
+    let located = call.get("locations").and_then(Value::as_array).into_iter().flatten().filter_map(|l| l.get("path").and_then(Value::as_str));
+    let input = call.get("rawInput");
+    let keys = ["path", "file_path", "filePath", "abs_path", "source", "destination", "target", "old_path", "oldPath", "new_path", "newPath"];
+    let named = keys.into_iter().filter_map(|k| input?.get(k)?.as_str());
+    let paths: Vec<&str> = located.chain(named).collect();
+    !folder.is_empty() && !paths.is_empty() && paths.iter().all(|path| super::agents::within(path, folder))
 }
 
 pub fn explain(kind: AgentKind, message: &str) -> String {
@@ -336,5 +370,38 @@ pub fn log(direction: &str, line: &str) {
         LazyLock::new(|| std::env::var_os("MROW_ACP_LOG").and_then(|p| std::fs::File::create(p).ok()).map(Mutex::new));
     if let Some(file) = FILE.as_ref() {
         let _ = file.lock().unwrap().write_all(format!("{direction}{line}").as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_stay_inside_the_sessions_folder() {
+        let dir = std::env::temp_dir().join(format!("mrow-acp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = dir.to_string_lossy().into_owned();
+        let inner = dir.join("src/a.rs").to_string_lossy().into_owned();
+        let edit = |locations: Value, input: Value| json!({"kind": "edit", "locations": locations, "rawInput": input});
+
+        assert!(permits(Reach::Edit, &folder, &edit(json!([{"path": inner}]), json!({"path": inner}))));
+        assert!(!permits(Reach::Edit, &folder, &edit(json!([{"path": "/etc/hosts"}]), json!({}))));
+        assert!(!permits(Reach::Edit, &folder, &edit(json!([{"path": inner}]), json!({"file_path": "/etc/hosts"}))));
+        assert!(!permits(Reach::Edit, &folder, &edit(json!([]), json!({"filePath": dir.join("../elsewhere.rs").to_string_lossy()}))));
+        assert!(!permits(Reach::Edit, &folder, &json!({"kind": "move", "rawInput": {"path": inner, "destination": "/tmp/x.rs"}})));
+        assert!(!permits(Reach::Edit, &folder, &json!({"kind": "delete", "locations": [{"path": "/home"}]})));
+        assert!(!permits(Reach::Edit, &folder, &json!({"kind": "move", "rawInput": {"source": "/etc/hosts", "newPath": inner}})));
+        assert!(!permits(Reach::Edit, &folder, &json!({"kind": "move", "rawInput": {"oldPath": inner, "target": "/tmp/x.rs"}})));
+        assert!(permits(Reach::Edit, &folder, &json!({"kind": "move", "rawInput": {"old_path": inner, "newPath": dir.join("b.rs").to_string_lossy()}})));
+        // A change that names no file at all is declined. Commands aren't confined by path.
+        assert!(!permits(Reach::Edit, &folder, &json!({"kind": "edit"})));
+        assert!(!permits(Reach::Edit, &folder, &json!({"kind": "delete", "locations": [], "rawInput": {}})));
+        assert!(permits(Reach::Edit, &folder, &json!({"kind": "execute", "locations": [{"path": "/"}]})));
+        // Reading declines changes wherever they are; a session with no folder allows none that name a file.
+        assert!(!permits(Reach::Read, &folder, &edit(json!([{"path": inner}]), json!({}))));
+        assert!(permits(Reach::Read, &folder, &json!({"kind": "read"})));
+        assert!(!permits(Reach::Edit, "", &edit(json!([{"path": inner}]), json!({}))));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

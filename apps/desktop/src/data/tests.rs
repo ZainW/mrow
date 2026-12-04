@@ -237,6 +237,7 @@ mod mine {
             merge_method: None,
             my_review_at: None,
             pushed_since_review: None,
+            source_project: None,
         }
     }
 
@@ -668,6 +669,7 @@ mod inbox {
             merge_method: None,
             my_review_at: None,
             pushed_since_review: None,
+            source_project: None,
         }
     }
 
@@ -1948,6 +1950,7 @@ mod snooze {
             merge_method: None,
             my_review_at: None,
             pushed_since_review: None,
+            source_project: None,
         }
     }
 

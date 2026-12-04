@@ -1,4 +1,4 @@
-//! The settings sheet: tabs for accounts, the queue, notifications, the appearance and updates. Changes apply as they're made;
+//! The settings sheet: tabs for accounts, the queue, notifications, Ask, the appearance and updates. Changes apply as they're made;
 //! the queue refreshes when the sheet closes if an account changed.
 
 use rune::{El, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
@@ -21,18 +21,20 @@ pub enum Tab {
     Accounts,
     Queue,
     Notifications,
+    Ask,
     Appearance,
     Updates,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Accounts, Tab::Queue, Tab::Notifications, Tab::Appearance, Tab::Updates];
+    pub const ALL: [Tab; 6] = [Tab::Accounts, Tab::Queue, Tab::Notifications, Tab::Ask, Tab::Appearance, Tab::Updates];
 
     fn name(self) -> &'static str {
         match self {
             Tab::Accounts => "Accounts",
             Tab::Queue => "Queue",
             Tab::Notifications => "Notifications",
+            Tab::Ask => "Ask",
             Tab::Appearance => "Appearance",
             Tab::Updates => "Updates",
         }
@@ -43,6 +45,7 @@ impl Tab {
             Tab::Accounts => "settings-tab-accounts",
             Tab::Queue => "settings-tab-queue",
             Tab::Notifications => "settings-tab-notifications",
+            Tab::Ask => "settings-tab-ask",
             Tab::Appearance => "settings-tab-appearance",
             Tab::Updates => "settings-tab-updates",
         }
@@ -53,6 +56,7 @@ impl Tab {
             Tab::Accounts => &I::PERSON,
             Tab::Queue => &I::TRAY,
             Tab::Notifications => &I::BELL,
+            Tab::Ask => &I::BRAIN,
             Tab::Appearance => &I::APPEARANCE,
             Tab::Updates => &I::ARROW_UP,
         }
@@ -86,6 +90,7 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         Tab::Accounts => ("Accounts", Forge::ALL.iter().map(|f| account(s, p, k, &prefs, *f)).collect()),
         Tab::Queue => ("Queue", queue(p, k, &prefs)),
         Tab::Notifications => ("Notifications", notifications(p, k, &prefs)),
+        Tab::Ask => ("Ask", ask(p, k, &prefs)),
         Tab::Appearance => ("Appearance", appearance(p, k, &prefs)),
         Tab::Updates => ("Updates", updates(s, p, k, &prefs)),
     };
@@ -370,6 +375,25 @@ fn notifications(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
         rows.push(line(p, kind.label(), None, el().key(format!("level-{kind:?}")).child(control)));
     }
     vec![master, group(p, Some("Events"), rows)]
+}
+
+/// Whether the agent in Ask may change my own requests' branches.
+fn ask(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
+    vec![group(
+        p,
+        Some("My own requests"),
+        vec![check(
+            p,
+            k,
+            "Let the agent edit and run commands",
+            Some(
+                "It works in a checkout of the request's branch, signed out of gh and glab. It commits only when you ask, and leaves pushing to you. Claude, Cursor and pi can; opencode only reads. Turning this off starts those chats afresh.",
+            ),
+            prefs.ask_can_edit,
+            |p| p.ask_can_edit = !p.ask_can_edit,
+            false,
+        )],
+    )]
 }
 
 fn step(p: &Pal, key: &'static str, label: &'static str, enabled: bool, by: i64) -> El {

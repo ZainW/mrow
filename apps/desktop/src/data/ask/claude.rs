@@ -9,9 +9,10 @@
 //! permission for any tool call outside its read-only defaults (`can_use_tool`, through
 //! `--permission-prompt-tool stdio`).
 //!
-//! The session is small and hermetic, which also keeps it fast: only the tools of the allowed
-//! kinds (`agents::TOOL_KINDS`), no MCP servers, and none of the user's settings files, whose
-//! allow rules (or a tool that posts a comment) would get around the list.
+//! The session is small and hermetic, which also keeps it fast: only the tools of the kinds its
+//! `agents::Reach` allows, no MCP servers, and none of the user's settings files, whose allow
+//! rules (or a tool that posts a comment) would get around the list. Files it reads or changes
+//! stay inside its folder; a session that edits may also run commands and fetch pages.
 //!
 //! It answers the ACP calls a chat makes (`session/new`, `session/load`, `session/prompt`,
 //! `session/set_config_option`, `session/cancel`, `session/close`) and reports in ACP's shapes,
@@ -19,20 +20,26 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::acp::{Agent, Update, deliver, explain, log};
-use super::agents::{self, AgentKind};
+use super::agents::{self, AgentKind, Reach};
+use crate::data::cli;
 
 /// What Mrow tells Claude when it declines a tool call.
-const DECLINED: &str = "Mrow doesn't allow this here: only reading and searching this folder.";
+fn declined(reach: Reach) -> &'static str {
+    match reach {
+        Reach::Read => "Mrow doesn't allow this here: only reading and searching this folder.",
+        Reach::Edit => "Mrow doesn't allow this here: only changes inside this folder.",
+    }
+}
 
 /// How long a request other than a prompt may take, so a hung process (at a login prompt, say)
 /// can't hold a worker forever.
@@ -73,6 +80,7 @@ struct State {
 struct Session {
     id: String,
     directory: String,
+    reach: Reach,
     state: Mutex<State>,
 }
 
@@ -80,11 +88,11 @@ impl Agent for Claude {
     fn request(self: Arc<Self>, method: &str, params: Value) -> Result<Value, String> {
         let s = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         match method {
-            "session/new" => self.start(&s("cwd"), None),
+            "session/new" => self.start(&s("cwd"), None, Reach::from_params(&params)),
             "session/load" => {
                 let id = s("sessionId");
                 let transcript = transcript(&id).ok_or("That chat with Claude is gone.")?;
-                let reply = self.start(&s("cwd"), Some(&id))?;
+                let reply = self.start(&s("cwd"), Some(&id), Reach::from_params(&params))?;
                 replay(&id, &transcript);
                 Ok(reply)
             }
@@ -157,16 +165,20 @@ impl Claude {
 
     /// Starts a chat in `directory`, or picks up an earlier one: the process, then the SDK's
     /// `initialize`.
-    fn start(self: &Arc<Self>, directory: &str, resume: Option<&str>) -> Result<Value, String> {
+    fn start(self: &Arc<Self>, directory: &str, resume: Option<&str>, reach: Reach) -> Result<Value, String> {
         let program = AgentKind::Claude.command()?;
         let id = resume.map(str::to_string).unwrap_or_else(uuid);
         let directory = if directory.is_empty() { "/" } else { directory };
-        let tools = claude_tools();
+        let tools = claude_tools(reach);
+        let mode = permission_mode(reach, || takes_auto(&program));
+        if reach == Reach::Edit {
+            EDITS_IN_AUTO.store(mode == "auto", Ordering::Relaxed);
+        }
         let mut command = Command::new(&program[0]);
-        command
+        agents::signed_out(&mut command)
             .args(&program[1..])
             .args(["--output-format", "stream-json", "--input-format", "stream-json", "--verbose"])
-            .args(["--permission-prompt-tool", "stdio", "--permission-mode", "default"])
+            .args(["--permission-prompt-tool", "stdio", "--permission-mode", mode])
             .args(["--tools", &tools, "--setting-sources=", "--strict-mcp-config"])
             .args(["--mcp-config", r#"{"mcpServers":{}}"#])
             .args(["--include-partial-messages", "--thinking", "adaptive", "--thinking-display", "summarized"]);
@@ -191,6 +203,7 @@ impl Claude {
         let s = Arc::new(Session {
             id: id.clone(),
             directory: directory.to_string(),
+            reach,
             state: Mutex::new(State { stdin: child.stdin.take(), child: Some(child), model: "default".into(), ..State::default() }),
         });
         let me = s.clone();
@@ -240,9 +253,44 @@ impl Claude {
     }
 }
 
+/// A chat that reads runs in the default mode, so every call outside Claude Code's read-only
+/// defaults comes to `permission`. One that edits runs in auto mode where the installed Claude
+/// Code has it: its classifier lets routine edits and commands through and holds back pushes,
+/// posts and destruction it wasn't asked for; what it would still ask about comes to
+/// `permission` too. Without auto mode, every edit and command comes to `permission`.
+fn permission_mode(reach: Reach, auto: impl FnOnce() -> bool) -> &'static str {
+    match reach {
+        Reach::Edit if auto() => "auto",
+        _ => "default",
+    }
+}
+
+/// Each Claude Code program's answer to whether it takes `--permission-mode auto`.
+static AUTO: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+
+/// Whether `program` takes auto mode: an older Claude Code rejects the choice and exits.
+fn takes_auto(program: &[String]) -> bool {
+    if let Some(known) = AUTO.lock().unwrap_or_else(|e| e.into_inner()).get(&program[0]) {
+        return *known;
+    }
+    let mut command = Command::new(&program[0]);
+    command.args(&program[1..]).args(["--permission-mode", "auto", "--version"]).env("PATH", agents::child_path(&program[0])).env_remove("CLAUDECODE");
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let takes = matches!(cli::run_within(&mut command, None, Duration::from_secs(20)), Ok((Some(status), ..)) if status.success());
+    AUTO.lock().unwrap_or_else(|e| e.into_inner()).insert(program[0].clone(), takes);
+    takes
+}
+
+/// Whether the last Claude chat that edits started in auto mode.
+static EDITS_IN_AUTO: AtomicBool = AtomicBool::new(false);
+
+pub fn edits_in_auto_mode() -> bool {
+    EDITS_IN_AUTO.load(Ordering::Relaxed)
+}
+
 /// Claude Code's tools of the allowed kinds, for `--tools`.
-fn claude_tools() -> String {
-    agents::claude_allowed().join(",")
+fn claude_tools(reach: Reach) -> String {
+    agents::claude_allowed(reach).join(",")
 }
 
 /// A random version 4 UUID, for `--session-id`.
@@ -567,9 +615,10 @@ impl Session {
         let _ = tx.send(reply.map(|r| json!({"stopReason": r})));
     }
 
-    /// `can_use_tool`: a tool of an allowed kind inside the folder runs; anything else is
-    /// declined and shown in the chat. Claude Code asks about a read only when it's outside the
-    /// folder, so in practice this declines those.
+    /// `can_use_tool`: a tool of an allowed kind runs when the files it names are inside the
+    /// folder (a command or a fetch names none); anything else is declined and shown in the chat.
+    /// Claude Code asks about a read only when it's outside the folder, so in practice this
+    /// declines those.
     fn permission(&self, message: &Value) -> Option<usize> {
         let request_id = message.get("request_id").and_then(Value::as_str).unwrap_or("").to_string();
         let request = message.get("request").unwrap_or(&Value::Null);
@@ -581,12 +630,13 @@ impl Session {
         }
         let input = request.get("input").cloned().unwrap_or(json!({}));
         let (kind, title) = describe(s("tool_name"), &input);
-        if agents::allows(kind) && self.inside(kind, &input) {
+        let confined = !matches!(kind, "execute" | "fetch");
+        if self.reach.allows(kind) && (!confined || self.inside(kind, &input)) {
             let response = json!({"behavior": "allow", "updatedInput": input});
             self.write(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}}));
             return None;
         }
-        let response = json!({"behavior": "deny", "message": DECLINED});
+        let response = json!({"behavior": "deny", "message": declined(self.reach)});
         self.write(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}}));
         let call = json!({"toolCallId": s("tool_use_id"), "title": title, "kind": kind, "rawInput": input});
         // Shown in the chat, so it's clear what the agent wanted and didn't get.
@@ -605,7 +655,7 @@ impl Session {
         if paths.is_empty() {
             return kind == "search";
         }
-        paths.iter().all(|p| within(p, &self.directory))
+        paths.iter().all(|p| agents::within(p, &self.directory))
     }
 }
 
@@ -620,6 +670,8 @@ fn assistant_updates(message: &Value, streamed: bool, status: &str) -> Vec<Value
             "tool_use" => {
                 let input = block.get("input").cloned().unwrap_or(json!({}));
                 let (kind, title) = describe(s("name"), &input);
+                // Checking on or stopping a command already counted isn't running another.
+                let kind = if matches!(s("name"), "BashOutput" | "KillShell") { "other" } else { kind };
                 out.push(json!({"sessionUpdate": "tool_call", "toolCallId": s("id"), "title": title, "kind": kind, "status": status, "rawInput": input}));
             }
             "text" if !streamed && !s("text").is_empty() => out.push(chunk("agent_message_chunk", s("text"))),
@@ -636,15 +688,28 @@ fn result_updates(message: &Value) -> Vec<Value> {
     blocks
         .iter()
         .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
-        .map(|block| {
+        .flat_map(|block| {
             let failed = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
-            json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": block.get("tool_use_id").and_then(Value::as_str).unwrap_or(""),
-                "status": if failed { "failed" } else { "completed" },
-            })
+            let id = block.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
+            let mut updates = vec![json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "status": if failed { "failed" } else { "completed" }})];
+            if failed && result_text(block).contains(AUTO_DENIED) {
+                updates.push(json!({"sessionUpdate": "mrow_declined", "toolCall": {"toolCallId": id}, "by": "auto"}));
+            }
+            updates
         })
         .collect()
+}
+
+/// How Claude Code's auto mode words a call its classifier held back.
+const AUTO_DENIED: &str = "denied by the Claude Code auto mode classifier";
+
+/// A tool result's text, which comes as a string or as text blocks.
+fn result_text(block: &Value) -> String {
+    match block.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"),
+        _ => String::new(),
+    }
 }
 
 /// A tool's ACP kind and title.
@@ -658,48 +723,14 @@ fn describe(tool: &str, input: &Value) -> (&'static str, String) {
         "Edit" | "MultiEdit" | "NotebookEdit" => ("edit", format!("Edit {}", s("file_path"))),
         "Write" => ("edit", format!("Write {}", s("file_path"))),
         "Bash" => ("execute", s("command").to_string()),
+        "BashOutput" => ("execute", "Read a command's output".into()),
+        "KillShell" => ("execute", "Stop a command".into()),
         "WebFetch" => ("fetch", format!("Fetch {}", s("url"))),
         "WebSearch" => ("fetch", format!("Search the web for {}", s("query"))),
         "TodoWrite" => ("think", "Plan".into()),
         "Task" | "Agent" => ("delegate", s("description").to_string()),
         other => ("other", other.to_string()),
     }
-}
-
-/// Whether `path`, absolute, from home (`~/`) or relative to `directory`, is inside `directory`.
-fn within(path: &str, directory: &str) -> bool {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let path = match path.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
-        // "~user/…": someone else's home, never inside.
-        Some(_) => return false,
-        None => path.to_string(),
-    };
-    let (Some(full), Some(root)) = (resolve(&Path::new(directory).join(path)), resolve(Path::new(directory))) else { return false };
-    full.starts_with(root)
-}
-
-/// A path with links followed the way the system follows them: the part that exists
-/// canonicalized (`..` after a link leaves the link's target), then the rest, so a file not made
-/// yet resolves too. None when that rest climbs with `..`, which can't be checked.
-fn resolve(path: &Path) -> Option<PathBuf> {
-    use std::path::Component;
-    let mut existing = path;
-    let mut rest = Vec::new();
-    while !existing.exists() {
-        let (Some(parent), Some(last)) = (existing.parent(), existing.components().next_back()) else { break };
-        rest.push(last);
-        existing = parent;
-    }
-    let mut real = existing.canonicalize().ok()?;
-    for part in rest.iter().rev() {
-        match part {
-            Component::Normal(name) => real.push(name),
-            Component::CurDir => {}
-            _ => return None,
-        }
-    }
-    Some(real)
 }
 
 /// An earlier chat's record, kept by Claude Code under its projects folder by session id.
@@ -752,7 +783,7 @@ mod tests {
         assert_eq!(describe("Bash", &json!({"command": "gh pr comment"})).0, "execute");
         let dir = std::env::temp_dir().join(format!("mrow-claude-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let session = Session { id: "s".into(), directory: dir.to_string_lossy().into(), state: Mutex::default() };
+        let session = Session { id: "s".into(), directory: dir.to_string_lossy().into(), reach: Reach::Read, state: Mutex::default() };
         assert!(session.inside("read", &json!({"file_path": dir.join("a.rs").to_string_lossy()})));
         assert!(session.inside("read", &json!({"file_path": "sub/new.rs"})));
         assert!(session.inside("search", &json!({"pattern": "*.rs"})));
@@ -766,13 +797,53 @@ mod tests {
         std::os::unix::fs::symlink("/etc/ssl", dir.join("docs")).unwrap();
         assert!(!session.inside("read", &json!({"file_path": dir.join("docs/../hostname").to_string_lossy()})));
         assert!(!session.inside("read", &json!({"file_path": dir.join("docs/x").to_string_lossy()})));
+        // Reading declines changes and commands; editing allows them, but only inside the folder.
+        let asks = |s: &Session, tool: &str, input: Value| {
+            s.permission(&json!({"request_id": "r", "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}})).is_none()
+        };
+        let inner = dir.join("src/a.rs").to_string_lossy().into_owned();
+        assert!(asks(&session, "Read", json!({"file_path": inner})));
+        assert!(!asks(&session, "Edit", json!({"file_path": inner})));
+        assert!(!asks(&session, "Bash", json!({"command": "cargo test"})));
+        let editing = Session { reach: Reach::Edit, ..session };
+        assert!(asks(&editing, "Edit", json!({"file_path": inner})));
+        assert!(asks(&editing, "Write", json!({"file_path": "src/new.rs"})));
+        assert!(!asks(&editing, "Write", json!({"file_path": "/etc/hosts"})));
+        assert!(!asks(&editing, "Edit", json!({})));
+        assert!(asks(&editing, "Bash", json!({"command": "cargo test"})));
+        assert!(!asks(&editing, "Task", json!({"description": "look around"})));
         let _ = std::fs::remove_dir_all(dir);
-        assert_eq!(claude_tools(), "Read,NotebookRead,Grep,Glob,LS");
+        assert_eq!(claude_tools(Reach::Read), "Read,NotebookRead,Grep,Glob,LS");
+        assert!(claude_tools(Reach::Edit).split(',').any(|t| t == "Bash") && !claude_tools(Reach::Edit).contains("Task"));
+    }
+
+    #[test]
+    fn checking_on_a_command_isnt_running_one() {
+        let message = json!({"content": [
+            {"type": "tool_use", "id": "a", "name": "Bash", "input": {"command": "cargo test"}},
+            {"type": "tool_use", "id": "b", "name": "BashOutput", "input": {"bash_id": "1"}},
+        ]});
+        let kinds: Vec<Value> = assistant_updates(&message, true, "pending").iter().map(|u| u["kind"].clone()).collect();
+        assert_eq!(kinds, [json!("execute"), json!("other")]);
+        assert_eq!(describe("KillShell", &json!({})).0, "execute", "still allowed as a command");
+    }
+
+    #[test]
+    fn auto_mode_denials_show_as_declined() {
+        let denied = json!({"content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive]."}]});
+        let updates = result_updates(&denied);
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[1]["sessionUpdate"], "mrow_declined");
+        assert_eq!(updates[1]["by"], "auto");
+        let failed = json!({"content": [{"type": "tool_result", "tool_use_id": "t2", "is_error": true, "content": [{"type": "text", "text": "Exit code 1"}]}]});
+        assert_eq!(result_updates(&failed).len(), 1);
+        assert_eq!((permission_mode(Reach::Read, || true), permission_mode(Reach::Edit, || true)), ("default", "auto"));
+        assert_eq!(permission_mode(Reach::Edit, || false), "default", "an older Claude Code without auto mode");
     }
 
     #[test]
     fn a_stopped_turns_result_doesnt_end_the_next() {
-        let s = Session { id: "t".into(), directory: "/".into(), state: Mutex::default() };
+        let s = Session { id: "t".into(), directory: "/".into(), reach: Reach::Read, state: Mutex::default() };
         let (old, old_rx) = channel();
         s.begin(old).unwrap();
         s.interrupt();
