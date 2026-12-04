@@ -412,7 +412,7 @@ fn scene_ask_edit(s: &mut App) {
     let chat = s.ask.chat_mut(&id);
     chat.reach = ask::agents::Reach::Edit;
     let folder = "/Users/robin/Library/Application Support/Mrow/worktrees/fieldnotes-hooks/robin-verify-signatures-5c1e09ab".into();
-    chat.workspace = Some(ask::workspace::Workspace { folder, detached_from: Some("origin".into()) });
+    chat.workspace = Some(ask::workspace::Workspace { folder, detached_from: Some("origin".into()), at_tip: true });
 }
 
 /// A message sent mid-answer, waiting while the agent stops.

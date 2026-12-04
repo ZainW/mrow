@@ -180,15 +180,21 @@ fn greeting(s: &App, p: &Pal, item: &MergeRequest) -> El {
         .child(
             text(if s.ask.chat(&item.id).is_some_and(Chat::edits) {
                 format!(
-                    "{} reads the description, the diff and the threads, and works in a checkout of {}: it can edit files and run commands there. It's asked not to commit or push unless you say so. It isn't signed in to {}, so the comments it drafts post only when you approve them.",
+                    "{} reads the description, the diff and the threads, and works in a checkout of {}: it can edit files and run commands there. It commits only when you say so, and leaves pushing to you. It isn't signed in to {}, so the comments it drafts post only when you approve them.",
                     s.ask.agent_for(&item.id).name(),
                     item.source_branch,
                     item.kind().name()
                 )
             } else {
+                let agent = s.ask.agent_for(&item.id);
+                let only = if s.ask.chat(&item.id).is_some_and(Chat::agent_only_reads) {
+                    format!(" {} only reads here; to edit and run commands, ask Claude, Cursor or pi.", agent.name())
+                } else {
+                    String::new()
+                };
                 format!(
-                    "{} reads the description, the diff, the threads and your clone. It can't edit files or run commands, and the comments it drafts post only when you approve them.",
-                    s.ask.agent_for(&item.id).name()
+                    "{} reads the description, the diff, the threads and your clone. It can't edit files or run commands, and the comments it drafts post only when you approve them.{only}",
+                    agent.name()
                 )
             })
             .font(ui(13.0, 400.0).lines(1.45))
@@ -714,8 +720,10 @@ pub fn summary(steps: &[&Entry]) -> String {
     let (mut reads, mut searches, mut fetches, mut others, mut declined) = (Vec::new(), 0, 0, 0, 0);
     let (mut edits, mut commands) = (0, 0);
     let (mut thinking, mut thought) = (0.0, false);
+    let refused: Vec<&str> = steps.iter().filter(|s| s.kind == EntryKind::Declined).filter_map(|s| s.tool_id.as_deref()).collect();
     for step in steps {
         match &step.kind {
+            EntryKind::Tool { .. } if step.tool_id.as_deref().is_some_and(|id| refused.contains(&id)) => {}
             EntryKind::Thought => {
                 thought = true;
                 thinking += step.finished - step.started;
@@ -1054,11 +1062,15 @@ fn clone_chip(p: &Pal, item: &MergeRequest, chat: Option<&Chat>, agent: AgentKin
                 None => format!("works in a checkout of {}, made when you ask", item.source_branch),
             };
             format!(
-                "{} {place}. {} It isn't signed in to {}, and is told not to commit or push unless you ask.{}\nClick to choose another clone{another}",
+                "{} {place}. {} It isn't signed in to {}, commits only when you ask, and doesn't push: it tells you how.{}\nClick to choose another clone{another}",
                 agent.name(),
                 agent.reach(Reach::Edit),
                 item.kind().name(),
-                if agent == AgentKind::Claude { " Claude runs in auto mode, which holds back pushes and deletions you didn't ask for." } else { "" },
+                if agent == AgentKind::Claude && crate::data::ask::claude::edits_in_auto_mode() {
+                    " Claude runs in auto mode, which holds back pushes and deletions you didn't ask for."
+                } else {
+                    ""
+                },
             )
         }
         None => format!("No clone of {} found, so {} sees only the {}. Click to choose one.\n{read}", item.project_path, agent.name(), item.kind().noun()),
@@ -1215,5 +1227,13 @@ mod tests {
         assert_eq!(label("execute", "cargo test --test hooks"), "Running cargo test --test hooks");
         assert_eq!(label("execute", "cd app &&\ncargo build"), "Running cd app &&");
         assert_eq!(summary(&[&step("execute", "cargo test"), &step("other", "Read a command's output")]), "Ran 1 command and used 1 tool");
+    }
+
+    #[test]
+    fn declined_calls_arent_counted_as_done() {
+        let call = |kind: &str, id: &str| Entry { tool_id: Some(id.into()), ..step(kind, "Edit /etc/hosts") };
+        let declined = Entry { kind: EntryKind::Declined, text: "Declined a change outside this folder".into(), ..call("edit", "t1") };
+        let ran = [call("edit", "t1"), declined, call("edit", "t2"), call("execute", "t3")];
+        assert_eq!(summary(&ran.iter().collect::<Vec<_>>()), "Made 1 change, ran 1 command, and declined 1 request");
     }
 }

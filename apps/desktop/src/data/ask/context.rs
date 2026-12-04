@@ -41,20 +41,26 @@ pub fn build(item: &MergeRequest, files: &[FileDiff], threads: &[Discussion], ch
         item.target_branch,
         item.web_url
     );
+    let branch = &item.source_branch;
     match (workspace, checkout) {
-        (Some(Workspace { folder, detached_from: Some(remote) }), _) => {
+        (Some(Workspace { folder, detached_from: Some(_), at_tip: true }), _) => {
             text += &format!(
-                "This is my own {}. You're working in a checkout of it at {}, with HEAD detached at the tip of `{branch}`. If I ask you to push, push with `git push {remote} HEAD:{branch}`.\n\n",
+                "This is my own {}. You're working in a checkout of it at {}, with HEAD detached at the tip of `{branch}`.\n\n",
                 kind.noun(),
-                folder.display(),
-                branch = item.source_branch,
+                folder.display()
             )
         }
-        (Some(Workspace { folder, detached_from: None }), _) => {
+        (Some(Workspace { folder, detached_from: Some(remote), at_tip: false }), _) => {
             text += &format!(
-                "This is my own {}. You're working in a checkout of its branch `{}` at {}. It may be behind the remote: check `git status` before changing things.\n\n",
+                "This is my own {}. You're working in a checkout of it at {}, with HEAD detached on `{branch}`. It may be behind `{remote}/{branch}`, or hold changes and commits of its own from earlier: check `git status` and `git log` before changing things.\n\n",
                 kind.noun(),
-                item.source_branch,
+                folder.display()
+            )
+        }
+        (Some(Workspace { folder, detached_from: None, .. }), _) => {
+            text += &format!(
+                "This is my own {}. You're working in a checkout of its branch `{branch}` at {}. It may be behind the remote: check `git status` before changing things.\n\n",
+                kind.noun(),
                 folder.display()
             )
         }
@@ -74,10 +80,16 @@ pub fn build(item: &MergeRequest, files: &[FileDiff], threads: &[Discussion], ch
         kind.noun()
     );
     text += &match workspace {
-        Some(_) => format!(
-            "You may edit files in that checkout and run commands there (tests, builds, linters, scripts) to make and verify changes; keep to that folder. Don't commit, push, or post to {} unless I ask. `gh` and `glab` aren't signed in in this chat: Mrow posts the comments you draft only after I approve them. When you change files, end by saying what you changed and how you verified it.\n",
-            kind.name()
-        ),
+        Some(w) => {
+            let push = match &w.detached_from {
+                Some(remote) => format!("`git push {remote} HEAD:{branch}` from that folder, after committing"),
+                None => "`git push` from that folder, after committing".to_string(),
+            };
+            format!(
+                "You may edit files in that checkout and run commands there (tests, builds, linters, scripts) to make and verify changes; keep to that folder. Don't commit unless I ask, and never push or post to {}: `gh` and `glab` aren't signed in in this chat, and Mrow posts the comments you draft only after I approve them. When you change files, end by saying what you changed, how you verified it, and how I push it: {push}.\n",
+                kind.name()
+            )
+        }
         None => "Don't change any files or run commands; suggest code in your answer instead.\n".to_string(),
     };
     text += "\n## How to write your answers\n\nFollow these two guides in every answer. I may post your answers as review comments, so write them as I'd want them posted.\n\n";

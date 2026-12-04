@@ -100,7 +100,10 @@ pub struct Chat {
     pub reach: Reach,
     /// For a chat that edits, the checkout of the branch it works in, once ready.
     pub workspace: Option<Workspace>,
-    preparing: bool,
+    /// The checkout being made for the waiting question, by its number: Stop forgets it, so its
+    /// late result is dropped while the next question makes its own.
+    preparing: Option<u64>,
+    prepares: u64,
     /// When the question being answered was asked, for the working line's timer.
     pub turn_started: Option<f64>,
     /// Reopening a chat from an earlier launch, while the agent replays it.
@@ -131,7 +134,8 @@ impl Chat {
             mine: false,
             reach: Reach::Read,
             workspace: None,
-            preparing: false,
+            preparing: None,
+            prepares: 0,
             turn_started: None,
             reopening: false,
             session: None,
@@ -159,7 +163,7 @@ impl Chat {
 
     /// A chat that edits is checking out the branch before its question goes.
     pub fn preparing(&self) -> bool {
-        self.preparing && self.pending.is_some()
+        self.preparing.is_some() && self.pending.is_some()
     }
 
     /// The folder the agent runs in: the workspace of a chat that edits, else the clone.
@@ -175,8 +179,18 @@ impl Chat {
         }
     }
 
-    /// A new chat edits on my own merge request with a clone, when settings allow it.
+    /// A new chat edits on my own merge request with a clone, when settings allow it and its
+    /// agent can.
     fn would_edit(&self) -> bool {
+        self.agent.edits() && self.mine_to_edit()
+    }
+
+    /// A new chat would edit, but its agent only reads.
+    pub fn agent_only_reads(&self) -> bool {
+        self.is_empty() && self.session.is_none() && !self.agent.edits() && self.mine_to_edit()
+    }
+
+    fn mine_to_edit(&self) -> bool {
         self.mine && self.checkout.is_some() && prefs::read(|p| p.ask_can_edit)
     }
 
@@ -212,7 +226,9 @@ impl Chat {
     }
 
     fn update_tool(&mut self, tool_id: &str, title: Option<String>, done: Option<bool>) {
-        let Some(entry) = self.entries.iter_mut().rev().find(|e| e.tool_id.as_deref() == Some(tool_id)) else { return };
+        let Some(entry) = self.entries.iter_mut().rev().find(|e| e.tool_id.as_deref() == Some(tool_id) && matches!(e.kind, EntryKind::Tool { .. })) else {
+            return;
+        };
         let EntryKind::Tool { kind, done: was } = entry.kind.clone() else { return };
         if let Some(title) = title.filter(|t| !t.is_empty()) {
             entry.text = title;
@@ -256,7 +272,7 @@ impl Chat {
         self.reopening = false;
         self.reach = Reach::Read;
         self.workspace = None;
-        self.preparing = false;
+        self.preparing = None;
         self.generation += 1;
     }
 }
@@ -267,13 +283,13 @@ type Saved = (AgentKind, String, Option<PathBuf>);
 
 /// What a worker reports.
 enum Msg {
-    /// The clone found, and a chat saved from an earlier launch with whether its checkout still
+    /// The clone found, and a chat saved from an earlier launch with its checkout, if that still
     /// holds the branch.
     Checkout {
         chat: String,
         path: Option<PathBuf>,
         saved: Option<Saved>,
-        fits: bool,
+        reopened: Option<Workspace>,
     },
     Session {
         chat: String,
@@ -303,6 +319,7 @@ enum Msg {
     Workspace {
         chat: String,
         generation: u64,
+        prepare: u64,
         result: Result<Workspace, String>,
     },
     Models(AgentKind, Vec<AgentModel>),
@@ -564,13 +581,15 @@ impl AskStore {
             return;
         }
         chat.looking = true;
+        let chosen = chat.checkout.clone();
         let saved = self.saved_session(&item.id);
         let workspace = saved.as_ref().and_then(|(.., w)| w.clone());
-        let (id, project, branch) = (item.id.clone(), item.project_path.clone(), item.source_branch.clone());
+        let (id, project, source, branch) = (item.id.clone(), item.project_path.clone(), item.source_project.clone(), item.source_branch.clone());
         self.spawn(move |tx| {
             let path = checkouts::find(&project);
-            let fits = workspace.is_none_or(|w| workspace::fits(&w, &project, &branch));
-            let _ = tx.send(Msg::Checkout { chat: id, path, saved, fits });
+            let clone = chosen.or(path.clone());
+            let reopened = workspace.and_then(|w| workspace::reopen(&w, clone.as_deref(), &project, source.as_deref(), &branch));
+            let _ = tx.send(Msg::Checkout { chat: id, path, saved, reopened });
         });
     }
 
@@ -610,6 +629,7 @@ impl AskStore {
             if let Some(c) = chat.turn_context.take() {
                 chat.remove(c);
             }
+            chat.preparing = None;
             chat.append(EntryKind::Note, "Stopped", None);
             chat.phase = Phase::Idle;
             chat.turn_started = None;
@@ -724,18 +744,19 @@ impl AskStore {
             // and makes one if not; the worker's wake brings it back here.
             if chat.reach == Reach::Edit && !self.offline && !chat.pending.as_ref().unwrap().checked {
                 if let Some(item) = &item {
-                    if !chat.preparing {
-                        chat.preparing = true;
+                    if chat.preparing.is_none() {
+                        chat.prepares += 1;
+                        chat.preparing = Some(chat.prepares);
                         let (saved, clone) = (chat.workspace.clone(), chat.checkout.clone());
                         let (project, source, branch) = (item.project_path.clone(), item.source_project.clone(), item.source_branch.clone());
-                        let (generation, id) = (chat.generation, id.clone());
+                        let (generation, prepare, id) = (chat.generation, chat.prepares, id.clone());
                         self.spawn(move |tx| {
                             let result = match (saved, clone) {
-                                (Some(w), _) if workspace::fits(&w.folder, &project, &branch) => Ok(w),
+                                (Some(w), clone) if workspace::fits(&w.folder, clone.as_deref(), &project, source.as_deref(), &branch) => Ok(w),
                                 (_, Some(clone)) => workspace::prepare(&clone, &project, source.as_deref(), &branch),
                                 (_, None) => Err(format!("Couldn't find a clone of {project} to check out {branch} in.")),
                             };
-                            let _ = tx.send(Msg::Workspace { chat: id, generation, result });
+                            let _ = tx.send(Msg::Workspace { chat: id, generation, prepare, result });
                         });
                     }
                     continue;
@@ -823,7 +844,7 @@ impl AskStore {
 
     fn land(&mut self, msg: Msg) {
         match msg {
-            Msg::Checkout { chat: id, path, saved, fits } => {
+            Msg::Checkout { chat: id, path, saved, reopened } => {
                 let chat = self.chat_mut(&id);
                 chat.looking = false;
                 chat.checkout_looked = true;
@@ -835,20 +856,27 @@ impl AskStore {
                     let chat = self.chat_mut(&id);
                     chat.agent = agent;
                     // A chat that edited reopens in its checkout, and goes on editing while
-                    // settings still allow it. One whose checkout has gone or moved to another
-                    // branch reopens in the clone, and only reads.
-                    match workspace {
-                        Some(folder) if fits => {
-                            chat.reach = if prefs::read(|p| p.ask_can_edit) { Reach::Edit } else { Reach::Read };
-                            chat.workspace = Some(Workspace { folder, detached_from: None });
+                    // settings and its agent still allow it. One whose checkout moved to another
+                    // branch reopens there (its agent's session belongs to that folder), and only
+                    // reads; one whose checkout is gone can't be picked up, and starts over.
+                    match (workspace, reopened) {
+                        (Some(_), Some(w)) => {
+                            chat.reach = if prefs::read(|p| p.ask_can_edit) && agent.edits() { Reach::Edit } else { Reach::Read };
+                            chat.workspace = Some(w);
+                            self.resume(&id, session, None);
                         }
-                        Some(folder) => {
+                        (Some(folder), None) if folder.is_dir() => {
                             let text = format!("{} no longer holds this branch, so this chat only reads.", folder.display());
                             chat.append(EntryKind::Note, text, None);
+                            self.resume(&id, session, Some(folder));
                         }
-                        None => {}
+                        (Some(folder), None) => {
+                            let text = format!("{} is gone, so the earlier chat can't be reopened. This one only reads.", folder.display());
+                            chat.append(EntryKind::Note, text, None);
+                            self.save_session(&id, None);
+                        }
+                        (None, _) => self.resume(&id, session, None),
                     }
-                    self.resume(&id, session);
                 }
             }
             Msg::Session { chat: id, generation, session } => {
@@ -936,7 +964,8 @@ impl AskStore {
                     chat.shared_context = true;
                     chat.trim_context();
                 } else {
-                    chat.entries.clear();
+                    // Why it reopened as it did still holds.
+                    chat.entries.retain(|e| e.kind == EntryKind::Note);
                     chat.workspace = None;
                     if let Some(s) = chat.session.take() {
                         self.by_session.remove(&s);
@@ -944,13 +973,13 @@ impl AskStore {
                 }
                 self.send_steer(&id);
             }
-            Msg::Workspace { chat: id, generation, result } => {
+            Msg::Workspace { chat: id, generation, prepare, result } => {
                 let chat = self.chat_mut(&id);
-                if chat.generation != generation {
+                // Stopped while it was being made: kept for nothing; the next question checks again.
+                if chat.generation != generation || chat.preparing != Some(prepare) {
                     return;
                 }
-                chat.preparing = false;
-                // Stopped while it was being made: kept for nothing; the next question checks again.
+                chat.preparing = None;
                 let Some(pending) = chat.pending.as_mut() else { return };
                 pending.checked = true;
                 let before = chat.workspace.as_ref().map(|w| w.folder.clone());
@@ -1010,13 +1039,14 @@ impl AskStore {
         self.save_session(id, None);
     }
 
-    fn resume(&mut self, id: &str, session: String) {
+    /// Picks up a saved chat with its agent, in `folder` when that's not the chat's own.
+    fn resume(&mut self, id: &str, session: String, folder: Option<PathBuf>) {
         let chat = self.chat_mut(id);
         chat.phase = Phase::Starting;
         chat.reopening = true;
         chat.session = Some(session.clone());
         let generation = chat.generation;
-        let (folder, reach) = (chat.folder().map(Path::to_path_buf), chat.reach);
+        let (folder, reach) = (folder.or_else(|| chat.folder().map(Path::to_path_buf)), chat.reach);
         let agent = chat.agent;
         self.by_session.insert(session.clone(), id.to_string());
         let choice = self.choice(agent);
@@ -1068,6 +1098,7 @@ impl AskStore {
                 let call = update.get("toolCall").cloned().unwrap_or(json!({}));
                 let call_id = call.get("toolCallId").and_then(Value::as_str).unwrap_or("");
                 chat.update_tool(call_id, None, Some(false));
+                let call_id = Some(call_id).filter(|c| !c.is_empty()).map(str::to_string);
                 let auto = update.get("by").and_then(Value::as_str) == Some("auto");
                 let what = match (call.get("kind").and_then(Value::as_str), chat.reach) {
                     _ if auto => "Claude's auto mode held this back",
@@ -1076,7 +1107,7 @@ impl AskStore {
                     (Some("execute"), Reach::Read) => "Declined running a command",
                     _ => "Declined a change",
                 };
-                chat.append(EntryKind::Declined, what, None);
+                chat.append(EntryKind::Declined, what, call_id);
             }
             _ => {}
         }
@@ -1274,13 +1305,13 @@ fn new_session(agent: AgentKind, folder: Option<&Path>, reach: Reach) -> Result<
 }
 
 /// Where a session runs and what it starts with. Most run in the chat's folder (or an empty
-/// one). opencode takes its tool limits only from an `opencode.json` where it runs, so to read
-/// it runs in a folder of Mrow's with one, and reads the clone as an extra directory; to edit it
-/// runs in the workspace on the user's own settings, and Mrow answers its permission requests.
-/// Claude and pi limit their own tools when they start, by the reach in `_meta`.
+/// one). opencode takes its tool limits only from an `opencode.json` where it runs, so it runs
+/// in a folder of Mrow's with one, and reads the clone as an extra directory; it never edits
+/// (`AgentKind::edits`). Claude and pi limit their own tools when they start, by the reach in
+/// `_meta`.
 fn session_params(agent: AgentKind, folder: Option<&Path>, reach: Reach) -> Value {
-    let mut params = match (agent, reach) {
-        (AgentKind::Opencode, Reach::Read) => {
+    let mut params = match agent {
+        AgentKind::Opencode => {
             let mut params = json!({"cwd": opencode_folder().to_string_lossy(), "mcpServers": []});
             if let Some(clone) = folder {
                 params["additionalDirectories"] = json!([clone.to_string_lossy()]);

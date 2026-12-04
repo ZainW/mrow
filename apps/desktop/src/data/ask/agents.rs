@@ -65,8 +65,8 @@ pub fn pi_tools(reach: Reach) -> String {
     NATIVE.iter().filter(|(k, ..)| reach.allows(k)).flat_map(|(_, pi, ..)| pi.iter().copied()).collect::<Vec<_>>().join(",")
 }
 
-/// opencode's `permission` setting for reading: everything denied but the tools that read, and
-/// `.env` files stay unread. A chat that edits runs on the user's own opencode settings.
+/// opencode's `permission` setting: everything denied but the tools that read, and `.env` files
+/// stay unread.
 pub fn opencode_permissions() -> Value {
     let mut permission = serde_json::Map::new();
     permission.insert("*".into(), json!("deny"));
@@ -145,6 +145,13 @@ impl AgentKind {
             AgentKind::Opencode => "opencode",
             AgentKind::Pi => "pi",
         }
+    }
+
+    /// Whether a chat on this agent may edit. opencode merges its settings from the user's own
+    /// files and the repository's, so their MCP servers, plugins and subagents can't be shut out
+    /// of a session that edits; it only reads.
+    pub fn edits(self) -> bool {
+        self != AgentKind::Opencode
     }
 
     /// What the agent can do in the folder, for the composer's tooltip.

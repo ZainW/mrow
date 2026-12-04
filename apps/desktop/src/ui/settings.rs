@@ -248,7 +248,7 @@ fn notifications(p: &Pal, k: &Kit, prefs: &Prefs) -> El {
 /// Whether the agent in Ask may change my own requests' branches.
 fn ask(p: &Pal, k: &Kit, prefs: &Prefs) -> El {
     let toggle = check(k, "Let the agent edit and run commands", prefs.ask_can_edit, |p| p.ask_can_edit = !p.ask_can_edit, false);
-    let caption = text("It works in a checkout of the request's branch, signed out of GitHub and GitLab, and is told not to commit or push unless you ask. Turning this off starts those chats afresh.")
+    let caption = text("It works in a checkout of the request's branch, signed out of gh and glab. It commits only when you ask, and leaves pushing to you. Claude, Cursor and pi can; opencode only reads. Turning this off starts those chats afresh.")
         .font(ui(12.0, 400.0))
         .color(p.secondary)
         .wrap();

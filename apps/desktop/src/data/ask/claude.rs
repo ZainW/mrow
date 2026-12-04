@@ -22,15 +22,16 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::acp::{Agent, Update, deliver, explain, log};
 use super::agents::{self, AgentKind, Reach};
+use crate::data::cli;
 
 /// What Mrow tells Claude when it declines a tool call.
 fn declined(reach: Reach) -> &'static str {
@@ -169,11 +170,15 @@ impl Claude {
         let id = resume.map(str::to_string).unwrap_or_else(uuid);
         let directory = if directory.is_empty() { "/" } else { directory };
         let tools = claude_tools(reach);
+        let mode = permission_mode(reach, || takes_auto(&program));
+        if reach == Reach::Edit {
+            EDITS_IN_AUTO.store(mode == "auto", Ordering::Relaxed);
+        }
         let mut command = Command::new(&program[0]);
         agents::signed_out(&mut command)
             .args(&program[1..])
             .args(["--output-format", "stream-json", "--input-format", "stream-json", "--verbose"])
-            .args(["--permission-prompt-tool", "stdio", "--permission-mode", permission_mode(reach)])
+            .args(["--permission-prompt-tool", "stdio", "--permission-mode", mode])
             .args(["--tools", &tools, "--setting-sources=", "--strict-mcp-config"])
             .args(["--mcp-config", r#"{"mcpServers":{}}"#])
             .args(["--include-partial-messages", "--thinking", "adaptive", "--thinking-display", "summarized"]);
@@ -249,14 +254,38 @@ impl Claude {
 }
 
 /// A chat that reads runs in the default mode, so every call outside Claude Code's read-only
-/// defaults comes to `permission`. One that edits runs in auto mode: Claude Code's classifier
-/// lets routine edits and commands through and holds back pushes, posts and destruction it
-/// wasn't asked for; what it would still ask about comes to `permission` too.
-fn permission_mode(reach: Reach) -> &'static str {
+/// defaults comes to `permission`. One that edits runs in auto mode where the installed Claude
+/// Code has it: its classifier lets routine edits and commands through and holds back pushes,
+/// posts and destruction it wasn't asked for; what it would still ask about comes to
+/// `permission` too. Without auto mode, every edit and command comes to `permission`.
+fn permission_mode(reach: Reach, auto: impl FnOnce() -> bool) -> &'static str {
     match reach {
-        Reach::Read => "default",
-        Reach::Edit => "auto",
+        Reach::Edit if auto() => "auto",
+        _ => "default",
     }
+}
+
+/// Each Claude Code program's answer to whether it takes `--permission-mode auto`.
+static AUTO: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+
+/// Whether `program` takes auto mode: an older Claude Code rejects the choice and exits.
+fn takes_auto(program: &[String]) -> bool {
+    if let Some(known) = AUTO.lock().unwrap_or_else(|e| e.into_inner()).get(&program[0]) {
+        return *known;
+    }
+    let mut command = Command::new(&program[0]);
+    command.args(&program[1..]).args(["--permission-mode", "auto", "--version"]).env("PATH", agents::child_path(&program[0])).env_remove("CLAUDECODE");
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let takes = matches!(cli::run_within(&mut command, None, Duration::from_secs(20)), Ok((Some(status), ..)) if status.success());
+    AUTO.lock().unwrap_or_else(|e| e.into_inner()).insert(program[0].clone(), takes);
+    takes
+}
+
+/// Whether the last Claude chat that edits started in auto mode.
+static EDITS_IN_AUTO: AtomicBool = AtomicBool::new(false);
+
+pub fn edits_in_auto_mode() -> bool {
+    EDITS_IN_AUTO.load(Ordering::Relaxed)
 }
 
 /// Claude Code's tools of the allowed kinds, for `--tools`.
@@ -808,7 +837,8 @@ mod tests {
         assert_eq!(updates[1]["by"], "auto");
         let failed = json!({"content": [{"type": "tool_result", "tool_use_id": "t2", "is_error": true, "content": [{"type": "text", "text": "Exit code 1"}]}]});
         assert_eq!(result_updates(&failed).len(), 1);
-        assert_eq!((permission_mode(Reach::Read), permission_mode(Reach::Edit)), ("default", "auto"));
+        assert_eq!((permission_mode(Reach::Read, || true), permission_mode(Reach::Edit, || true)), ("default", "auto"));
+        assert_eq!(permission_mode(Reach::Edit, || false), "default", "an older Claude Code without auto mode");
     }
 
     #[test]

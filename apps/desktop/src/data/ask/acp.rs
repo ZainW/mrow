@@ -341,8 +341,8 @@ impl Client {
 }
 
 /// Whether a tool call may run: its kind is in the session's reach, and a change (an edit, a
-/// delete or a move) names only files inside `folder`, in its locations or its raw input. A
-/// change that names none goes ahead.
+/// delete or a move) names at least one file and only files inside `folder`, in its locations
+/// or its raw input.
 fn permits(reach: Reach, folder: &str, call: &Value) -> bool {
     let Some(kind) = call.get("kind").and_then(Value::as_str).filter(|k| reach.allows(k)) else { return false };
     if !matches!(kind, "edit" | "delete" | "move") {
@@ -350,8 +350,10 @@ fn permits(reach: Reach, folder: &str, call: &Value) -> bool {
     }
     let located = call.get("locations").and_then(Value::as_array).into_iter().flatten().filter_map(|l| l.get("path").and_then(Value::as_str));
     let input = call.get("rawInput");
-    let named = ["path", "file_path", "filePath", "abs_path", "destination", "new_path"].into_iter().filter_map(|k| input?.get(k)?.as_str());
-    located.chain(named).all(|path| !folder.is_empty() && super::agents::within(path, folder))
+    let keys = ["path", "file_path", "filePath", "abs_path", "source", "destination", "target", "old_path", "oldPath", "new_path", "newPath"];
+    let named = keys.into_iter().filter_map(|k| input?.get(k)?.as_str());
+    let paths: Vec<&str> = located.chain(named).collect();
+    !folder.is_empty() && !paths.is_empty() && paths.iter().all(|path| super::agents::within(path, folder))
 }
 
 pub fn explain(kind: AgentKind, message: &str) -> String {
@@ -389,8 +391,12 @@ mod tests {
         assert!(!permits(Reach::Edit, &folder, &edit(json!([]), json!({"filePath": dir.join("../elsewhere.rs").to_string_lossy()}))));
         assert!(!permits(Reach::Edit, &folder, &json!({"kind": "move", "rawInput": {"path": inner, "destination": "/tmp/x.rs"}})));
         assert!(!permits(Reach::Edit, &folder, &json!({"kind": "delete", "locations": [{"path": "/home"}]})));
-        // Nothing named: allowed as before. Commands aren't confined by path.
-        assert!(permits(Reach::Edit, &folder, &json!({"kind": "edit"})));
+        assert!(!permits(Reach::Edit, &folder, &json!({"kind": "move", "rawInput": {"source": "/etc/hosts", "newPath": inner}})));
+        assert!(!permits(Reach::Edit, &folder, &json!({"kind": "move", "rawInput": {"oldPath": inner, "target": "/tmp/x.rs"}})));
+        assert!(permits(Reach::Edit, &folder, &json!({"kind": "move", "rawInput": {"old_path": inner, "newPath": dir.join("b.rs").to_string_lossy()}})));
+        // A change that names no file at all is declined. Commands aren't confined by path.
+        assert!(!permits(Reach::Edit, &folder, &json!({"kind": "edit"})));
+        assert!(!permits(Reach::Edit, &folder, &json!({"kind": "delete", "locations": [], "rawInput": {}})));
         assert!(permits(Reach::Edit, &folder, &json!({"kind": "execute", "locations": [{"path": "/"}]})));
         // Reading declines changes wherever they are; a session with no folder allows none that name a file.
         assert!(!permits(Reach::Read, &folder, &edit(json!([{"path": inner}]), json!({}))));

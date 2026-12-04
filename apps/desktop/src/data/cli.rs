@@ -181,11 +181,16 @@ impl Cli {
     }
 }
 
+/// How long to wait for a finished command's output to end: a helper it started (an ssh
+/// connection kept open for reuse, say) may hold its pipes open long after.
+const DRAIN: Duration = Duration::from_secs(2);
+
 /// Runs a command whose stdout and stderr are piped (and stdin, when there's `input`), reading
 /// both pipes while it runs so a large output can't stall it. The status is None when it ran
-/// past `timeout` and was stopped.
+/// past `timeout` and was stopped, along with anything it started.
 pub fn run_within(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) -> std::io::Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>)> {
-    let mut child = cmd.spawn()?;
+    use std::os::unix::process::CommandExt;
+    let mut child = cmd.process_group(0).spawn()?;
     if let Some(input) = input {
         let mut stdin = child.stdin.take().unwrap();
         let input = input.to_vec();
@@ -193,23 +198,14 @@ pub fn run_within(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) ->
             let _ = stdin.write_all(&input);
         });
     }
-    let mut out = child.stdout.take().unwrap();
-    let mut err = child.stderr.take().unwrap();
-    let out_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = out.read_to_end(&mut buf);
-        buf
-    });
-    let err_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = err.read_to_end(&mut buf);
-        buf
-    });
+    let out = drain(child.stdout.take().unwrap());
+    let err = drain(child.stderr.take().unwrap());
     let start = Instant::now();
     let status = loop {
         match child.try_wait()? {
             Some(status) => break Some(status),
             None if start.elapsed() > timeout => {
+                let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -217,7 +213,32 @@ pub fn run_within(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) ->
             None => std::thread::sleep(Duration::from_millis(5)),
         }
     };
-    Ok((status, out_thread.join().unwrap_or_default(), err_thread.join().unwrap_or_default()))
+    let until = Instant::now() + DRAIN;
+    Ok((status, out(until), err(until)))
+}
+
+/// Reads a pipe to its end on a thread of its own. The returned call gives what was read, waiting
+/// until the given time for the end.
+fn drain(mut pipe: impl Read + Send + 'static) -> impl FnOnce(Instant) -> Vec<u8> {
+    let read = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let (done, ended) = std::sync::mpsc::channel::<()>();
+    let buffer = read.clone();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buffer.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = done.send(());
+    });
+    move |until: Instant| {
+        let _ = ended.recv_timeout(until.saturating_duration_since(Instant::now()));
+        std::mem::take(&mut *read.lock().unwrap_or_else(|e| e.into_inner()))
+    }
 }
 
 fn is_executable(path: &str) -> bool {
@@ -245,4 +266,31 @@ pub fn paged_rest<T: DeserializeOwned>(cli: &Cli, path: &str, max_pages: usize) 
 pub fn parallel<T: Send + 'static>(jobs: Vec<Box<dyn FnOnce() -> T + Send>>) -> Vec<T> {
     let handles: Vec<_> = jobs.into_iter().map(std::thread::spawn).collect();
     handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+    }
+
+    #[test]
+    fn a_helper_holding_the_pipes_doesnt_hold_the_caller() {
+        // Stopped at the timeout, the helper it started along with it.
+        let start = Instant::now();
+        let (status, ..) = run_within(&mut sh("sleep 30 & sleep 30"), None, Duration::from_millis(200)).unwrap();
+        assert!(status.is_none());
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+
+        // Finished, with a helper still writing nowhere: its output is what it said.
+        let start = Instant::now();
+        let (status, out, _) = run_within(&mut sh("echo hi; sleep 5 &"), None, Duration::from_secs(10)).unwrap();
+        assert!(status.is_some_and(|s| s.success()));
+        assert_eq!(out, b"hi\n");
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    }
 }
