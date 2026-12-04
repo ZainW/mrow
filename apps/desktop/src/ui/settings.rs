@@ -1,4 +1,4 @@
-//! The settings sheet: accounts, the queue, notifications, Ask and the appearance. Changes apply as they're made;
+//! The settings sheet: tabs for accounts, the queue, notifications, Ask, the appearance and updates. Changes apply as they're made;
 //! the queue refreshes when the sheet closes if an account changed.
 
 use rune::{El, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
@@ -10,50 +10,159 @@ use crate::data::inbox::{self, Kind, Level};
 use crate::data::prefs::{self, Appearance, Prefs};
 use crate::data::update::{self, Phase};
 use crate::ui::actions;
-use crate::ui::components::{Chrome, ChromeButton, action_button, rule};
+use crate::ui::components::{Chrome, ChromeButton, action_button};
 use crate::ui::icons as I;
-use crate::ui::theme::{Pal, SEMIBOLD, mono, serif, ui};
+use crate::ui::theme::{self, Pal, SEMIBOLD, mono, serif, ui};
+
+/// The sheet's tabs, down its left edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Accounts,
+    Queue,
+    Notifications,
+    Ask,
+    Appearance,
+    Updates,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 6] = [Tab::Accounts, Tab::Queue, Tab::Notifications, Tab::Ask, Tab::Appearance, Tab::Updates];
+
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Accounts => "Accounts",
+            Tab::Queue => "Queue",
+            Tab::Notifications => "Notifications",
+            Tab::Ask => "Ask",
+            Tab::Appearance => "Appearance",
+            Tab::Updates => "Updates",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Tab::Accounts => "settings-tab-accounts",
+            Tab::Queue => "settings-tab-queue",
+            Tab::Notifications => "settings-tab-notifications",
+            Tab::Ask => "settings-tab-ask",
+            Tab::Appearance => "settings-tab-appearance",
+            Tab::Updates => "settings-tab-updates",
+        }
+    }
+
+    fn icon(self) -> &'static rune::Icon {
+        match self {
+            Tab::Accounts => &I::PERSON,
+            Tab::Queue => &I::TRAY,
+            Tab::Notifications => &I::BELL,
+            Tab::Ask => &I::BRAIN,
+            Tab::Appearance => &I::APPEARANCE,
+            Tab::Updates => &I::ARROW_UP,
+        }
+    }
+}
+
+const SIDEBAR_WIDTH: f32 = 168.0;
+const PANE_PADDING: f32 = 28.0;
+const ROW_GAP: f32 = 12.0;
+const GROUP_GAP: f32 = 24.0;
+const LABEL_WIDTH: f32 = 156.0;
 
 /// The scrim and the sheet, as layers over the window.
 pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     let prefs = prefs::get();
-    let body = col()
-        .key("settings")
-        .role("dialog")
-        .label("Settings")
-        .w(480.0)
-        // Shrinks to fit the window; the sections scroll inside.
+    let tab = s.settings_tab;
+    let mut nav = col().key("settings-nav").w_full().gap(2.0);
+    for t in Tab::ALL {
+        nav = nav.child(nav_item(p, t, t == tab));
+    }
+    let sidebar = col()
+        .w(SIDEBAR_WIDTH)
+        .h_full()
+        .fill(p.chrome)
+        .px(12.0)
+        .py(20.0)
+        .gap(16.0)
+        .child(text("Settings").font(serif(20.0, SEMIBOLD)).color(p.text).px(8.0))
+        .child(nav);
+    let (title, groups) = match tab {
+        Tab::Accounts => ("Accounts", Forge::ALL.iter().map(|f| account(s, p, k, &prefs, *f)).collect()),
+        Tab::Queue => ("Queue", queue(p, k, &prefs)),
+        Tab::Notifications => ("Notifications", notifications(p, k, &prefs)),
+        Tab::Ask => ("Ask", ask(p, k, &prefs)),
+        Tab::Appearance => ("Appearance", appearance(p, k, &prefs)),
+        Tab::Updates => ("Updates", updates(s, p, k, &prefs)),
+    };
+    let mut content = col()
+        .key(format!("settings-pane-{}", tab.name()))
+        .w_full()
         .shrink()
         .min_h(0.0)
-        .padding(24.0)
-        .radius(12.0)
-        .fill(p.elevated)
-        .border(1.0, p.line)
-        .shadow(12.0, 40.0, crate::ui::theme::shade(if p.dark { 0.5 } else { 0.18 }))
+        .gap(GROUP_GAP)
+        .px(PANE_PADDING)
+        .pb(PANE_PADDING)
+        .scroll(ScrollSpec { stick_bottom: false });
+    for g in groups {
+        content = content.child(g);
+    }
+    let pane = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
         .child(
             row()
                 .w_full()
-                .pb(18.0)
+                .px(PANE_PADDING)
+                .pt(18.0)
+                .pb(16.0)
                 .center_y()
-                .child(text("Settings").font(serif(22.0, SEMIBOLD)).color(p.text))
+                .child(text(title).font(ui(16.0, SEMIBOLD)).color(p.text))
                 .child(el().grow(1.0))
                 .child(ChromeButton::new("close-settings", "Close").icon(&I::CLOSE, 13.0).build(p).on_press_tx(close)),
-        );
-    let mut sections = col().key("settings-sections").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false });
-    for forge in Forge::ALL {
-        sections = sections.child(account(s, p, k, &prefs, forge));
-    }
-    sections = sections
-        .child(queue(p, k, &prefs))
-        .child(notifications(p, k, &prefs))
-        .child(ask(p, k, &prefs))
-        .child(appearance(p, k, &prefs))
-        .child(updates(s, p, k, &prefs));
-    let body = body.child(sections).modal_tx(true, |s: &mut App, tx: &mut Tx| close(s, tx));
+        )
+        .child(content);
+    let body = row()
+        .key("settings")
+        .role("dialog")
+        .label("Settings")
+        .w(720.0)
+        .h(560.0)
+        // Shrinks to fit the window; the pane scrolls inside.
+        .shrink()
+        .min_h(0.0)
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(p.elevated)
+        .border(1.0, p.line)
+        .shadow(12.0, 40.0, crate::ui::theme::shade(if p.dark { 0.5 } else { 0.18 }))
+        .child(sidebar)
+        .child(el().w(1.0).h_full().fill(p.line))
+        .child(pane)
+        .child(el().absolute(0.0, 0.0).w_full().h_full().radius(12.0).border(1.0, p.line).inert().a11y_hidden())
+        .modal_tx(true, |s: &mut App, tx: &mut Tx| close(s, tx));
     vec![
         el().key("settings-scrim").absolute(0.0, 0.0).w_full().h_full().fill(crate::ui::theme::shade(0.25)).a11y_hidden(),
         col().key("settings-layer").absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(body),
     ]
+}
+
+fn nav_item(p: &Pal, tab: Tab, active: bool) -> El {
+    let tint = if active { p.text } else { p.secondary };
+    let item = row()
+        .key(tab.key())
+        .role("button")
+        .label(tab.name())
+        .checked(active)
+        .w_full()
+        .h(28.0)
+        .px(8.0)
+        .gap(8.0)
+        .center_y()
+        .radius(6.0)
+        .child(icon(tab.icon(), 14.0).color(tint))
+        .child(text(tab.name()).font(ui(13.0, 500.0)).color(tint).single_line());
+    if active { item.fill(p.selected) } else { item.hover(p.hover).on_press(move |s: &mut App| s.settings_tab = tab) }
 }
 
 fn close(s: &mut App, _: &mut Tx) {
@@ -64,25 +173,30 @@ fn close(s: &mut App, _: &mut Tx) {
     }
 }
 
-fn section(p: &Pal, title: &str, rows: Vec<El>) -> El {
-    let mut c = col().w_full().gap(10.0).child(text(title.to_uppercase()).font(ui(11.0, SEMIBOLD).tracking(0.6)).color(p.tertiary));
+/// A group of rows under an optional subheading.
+fn group(p: &Pal, heading: Option<&str>, rows: Vec<El>) -> El {
+    let mut c = col().w_full().gap(ROW_GAP);
+    if let Some(h) = heading {
+        c = c.child(text(h.to_string()).font(ui(13.0, SEMIBOLD)).color(p.text).pb(2.0));
+    }
     for r in rows {
         c = c.child(r);
     }
-    col().w_full().child(rule(p)).child(c.py(14.0))
+    c
 }
 
-fn line(p: &Pal, label: &str, content: El) -> El {
-    row()
-        .w_full()
-        .gap(12.0)
-        .center_y()
-        .child(el().w(120.0).child(text(label.to_string()).font(ui(13.0, 400.0)).color(p.secondary).single_line().self_end()).items_end())
-        .child(content.shrink().min_w(0.0))
+/// A label on the left (with its one-line help under it) and the control on the right.
+fn line(p: &Pal, label: &str, help: Option<&str>, content: El) -> El {
+    let mut name = col().w(LABEL_WIDTH).gap(2.0).child(text(label.to_string()).font(ui(13.0, 400.0)).color(p.text).single_line());
+    if let Some(help) = help {
+        name = name.child(text(help.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
+    }
+    row().w_full().gap(ROW_GAP).center_y().child(name).child(content.shrink().min_w(0.0))
 }
 
-fn check(k: &Kit, label: &str, on: bool, f: impl Fn(&mut Prefs) + 'static, dirties: bool) -> El {
-    Checkbox::new(on)
+/// A checkbox that spans the row, its help under the label.
+fn check(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: impl Fn(&mut Prefs) + 'static, dirties: bool) -> El {
+    let c = Checkbox::new(on)
         .label(label.to_string())
         .on_toggle(move |s: &mut App| {
             prefs::update(&f);
@@ -90,24 +204,27 @@ fn check(k: &Kit, label: &str, on: bool, f: impl Fn(&mut Prefs) + 'static, dirti
                 s.settings_dirty = true;
             }
         })
-        .build(k)
+        .build(k);
+    let mut out = col().w_full().gap(2.0).child(c);
+    if let Some(help) = help {
+        out = out.child(text(help.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).wrap().pl(26.0));
+    }
+    out
 }
 
 fn account(s: &App, p: &Pal, k: &Kit, prefs: &Prefs, forge: Forge) -> El {
     let enabled = prefs.is_enabled(forge);
-    let mut rows = vec![line(
+    let mut rows = vec![check(
         p,
-        "",
-        check(
-            k,
-            &format!("Show {} reviews", forge.name()),
-            enabled,
-            move |p| match forge {
-                Forge::Gitlab => p.gitlab_enabled = !p.gitlab_enabled,
-                Forge::Github => p.github_enabled = !p.github_enabled,
-            },
-            true,
-        ),
+        k,
+        &format!("Show {} reviews", forge.name()),
+        None,
+        enabled,
+        move |p| match forge {
+            Forge::Gitlab => p.gitlab_enabled = !p.gitlab_enabled,
+            Forge::Github => p.github_enabled = !p.github_enabled,
+        },
+        true,
     )];
     if enabled {
         let account = s.store.accounts.get(&forge);
@@ -119,21 +236,21 @@ fn account(s: &App, p: &Pal, k: &Kit, prefs: &Prefs, forge: Forge) -> El {
             Some(a) if a.error.is_some() => (a.error.clone().unwrap(), true),
             _ => (format!("Not yet. Run “{}” in a terminal.", forge.cli().login_command), false),
         };
-        rows.push(line(p, "Signed in as", text(signed).font(ui(13.0, 400.0)).color(if failed { p.red } else { p.secondary }).wrap().max_lines(2)));
+        rows.push(line(p, "Signed in as", None, text(signed).font(ui(13.0, 400.0)).color(if failed { p.red } else { p.secondary }).wrap().max_lines(2)));
         let (host, path) = match forge {
             Forge::Gitlab => (&s.settings.hostname, &s.settings.glab_path),
             Forge::Github => (&s.settings.github_host, &s.settings.gh_path),
         };
-        rows.push(line(p, "Host", field(p, k, forge, true, host, forge.default_host().to_string())));
+        rows.push(line(p, "Host", None, field(p, k, forge, true, host, forge.default_host().to_string())));
         // Headless scenes show a made-up path, never the machine's own.
         let detected = if crate::HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
             format!("/usr/local/bin/{}", forge.cli().name)
         } else {
             forge.cli().executable().unwrap_or_else(|_| crate::data::paths::tool_dirs()[0].join(forge.cli().name).to_string_lossy().into_owned())
         };
-        rows.push(line(p, &format!("{} path", forge.cli().name), field(p, k, forge, false, path, detected)));
+        rows.push(line(p, &format!("{} path", forge.cli().name), None, field(p, k, forge, false, path, detected)));
     }
-    section(p, forge.name(), rows)
+    group(p, Some(forge.name()), rows)
 }
 
 fn field(p: &Pal, k: &Kit, forge: Forge, host: bool, edit: &rune::TextEdit, placeholder: String) -> El {
@@ -165,13 +282,14 @@ fn field(p: &Pal, k: &Kit, forge: Forge, host: bool, edit: &rune::TextEdit, plac
             s.settings_dirty = true;
         })
         .build(k);
-    row().w_full().h(28.0).px(9.0).radius(7.0).fill(p.hover).center_y().child(input.grow(1.0))
+    row().grow(1.0).h(28.0).px(9.0).radius(7.0).fill(p.hover).center_y().child(input.grow(1.0))
 }
 
 /// A pop-up button: the current choice and a chevron, opening a native menu.
-fn picker(p: &Pal, key: &'static str, options: &'static [(&'static str, &'static str)], current: &str, pick: fn(&mut Prefs, &str)) -> El {
+fn picker(p: &Pal, key: &'static str, options: &[(&'static str, &'static str)], current: &str, pick: fn(&mut Prefs, &str)) -> El {
     let title = options.iter().find(|(id, _)| *id == current).map_or(current, |(_, t)| t).to_string();
     let selected = current.to_string();
+    let options = options.to_vec();
     row()
         .key(key)
         .role("button")
@@ -200,7 +318,7 @@ fn picker(p: &Pal, key: &'static str, options: &'static [(&'static str, &'static
 const REFRESH: &[(&str, &str)] = &[("0", "Never"), ("1", "Minute"), ("5", "5 minutes"), ("15", "15 minutes"), ("30", "30 minutes")];
 const SORT: &[(&str, &str)] = &[("newest", "Newest request first"), ("oldest", "Waiting longest first")];
 
-fn queue(p: &Pal, k: &Kit, prefs: &Prefs) -> El {
+fn queue(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     let days = prefs.done_days;
     let stepper = row()
         .gap(8.0)
@@ -208,27 +326,41 @@ fn queue(p: &Pal, k: &Kit, prefs: &Prefs) -> El {
         .child(text(format!("{days} days")).font(ui(13.0, 400.0).features("'tnum' 1")).color(p.text))
         .child(step(p, "done-less", "−", days > 1, -1))
         .child(step(p, "done-more", "+", days < 90, 1));
-    section(
+    vec![group(
         p,
-        "Queue",
+        None,
         vec![
             line(
                 p,
                 "Refresh every",
+                Some("How often to check."),
                 picker(p, "refresh-every", REFRESH, &prefs.refresh_minutes.to_string(), |p, id| p.refresh_minutes = id.parse().unwrap_or(5)),
             ),
-            line(p, "Done looks back", stepper),
-            line(p, "Sort", picker(p, "sort-order", SORT, if prefs.oldest_first { "oldest" } else { "newest" }, |p, id| p.oldest_first = id == "oldest")),
-            line(p, "", check(k, "Show drafts in To review", prefs.show_drafts, |p| p.show_drafts = !p.show_drafts, false)),
+            line(p, "Done looks back", Some("How far back Done goes."), stepper),
+            line(p, "Sort", None, picker(p, "sort-order", SORT, if prefs.oldest_first { "oldest" } else { "newest" }, |p, id| p.oldest_first = id == "oldest")),
+            check(p, k, "Show drafts in To review", None, prefs.show_drafts, |p| p.show_drafts = !p.show_drafts, false),
         ],
-    )
+    )]
 }
 
 /// The master switch for banners, then each kind of event: a banner and the inbox, the inbox
 /// only, or nothing.
-fn notifications(p: &Pal, k: &Kit, prefs: &Prefs) -> El {
-    let mut rows = vec![line(p, "", check(k, "Show notifications", prefs.notify, |p| p.notify = !p.notify, false))];
+fn notifications(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
+    let master = group(
+        p,
+        None,
+        vec![check(
+            p,
+            k,
+            "Show notifications",
+            Some("Turn banners off entirely, whatever the events below say."),
+            prefs.notify,
+            |p| p.notify = !p.notify,
+            false,
+        )],
+    );
     let labels: Vec<&str> = Level::ALL.iter().map(|l| l.name()).collect();
+    let mut rows = Vec::new();
     for kind in Kind::ALL {
         let current = Level::ALL.iter().position(|l| *l == inbox::level(&prefs.inbox_levels, kind));
         let control = SegmentedControl::new(&labels, current)
@@ -240,19 +372,28 @@ fn notifications(p: &Pal, k: &Kit, prefs: &Prefs) -> El {
                 });
             })
             .build(k);
-        rows.push(line(p, kind.label(), el().key(format!("level-{kind:?}")).child(control)));
+        rows.push(line(p, kind.label(), None, el().key(format!("level-{kind:?}")).child(control)));
     }
-    section(p, "Notifications", rows)
+    vec![master, group(p, Some("Events"), rows)]
 }
 
 /// Whether the agent in Ask may change my own requests' branches.
-fn ask(p: &Pal, k: &Kit, prefs: &Prefs) -> El {
-    let toggle = check(k, "Let the agent edit and run commands", prefs.ask_can_edit, |p| p.ask_can_edit = !p.ask_can_edit, false);
-    let caption = text("It works in a checkout of the request's branch, signed out of gh and glab. It commits only when you ask, and leaves pushing to you. Claude, Cursor and pi can; opencode only reads. Turning this off starts those chats afresh.")
-        .font(ui(12.0, 400.0))
-        .color(p.secondary)
-        .wrap();
-    section(p, "Ask", vec![line(p, "My own requests", col().w_full().gap(4.0).child(toggle).child(caption))])
+fn ask(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
+    vec![group(
+        p,
+        Some("My own requests"),
+        vec![check(
+            p,
+            k,
+            "Let the agent edit and run commands",
+            Some(
+                "It works in a checkout of the request's branch, signed out of gh and glab. It commits only when you ask, and leaves pushing to you. Claude, Cursor and pi can; opencode only reads. Turning this off starts those chats afresh.",
+            ),
+            prefs.ask_can_edit,
+            |p| p.ask_can_edit = !p.ask_can_edit,
+            false,
+        )],
+    )]
 }
 
 fn step(p: &Pal, key: &'static str, label: &'static str, enabled: bool, by: i64) -> El {
@@ -275,22 +416,112 @@ fn step(p: &Pal, key: &'static str, label: &'static str, enabled: bool, by: i64)
     })
 }
 
-fn appearance(p: &Pal, k: &Kit, prefs: &Prefs) -> El {
+fn appearance(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     let choices = [Appearance::System, Appearance::Light, Appearance::Dark];
     let labels: Vec<&str> = choices.iter().map(|a| a.name()).collect();
     let current = choices.iter().position(|a| *a == prefs.appearance);
     let control = SegmentedControl::new(&labels, current)
-        .label("Theme")
+        .label("Mode")
         .fit()
         .on_pick(move |_: &mut App, index: usize, _: &mut Tx| {
             prefs::update(|p| p.appearance = choices[index]);
             crate::platform::apply_appearance();
         })
         .build(k);
-    section(p, "Appearance", vec![line(p, "Theme", control)])
+    let mut out = vec![group(p, None, vec![line(p, "Mode", None, control)])];
+    // The set in use comes first.
+    let order = if p.dark { [true, false] } else { [false, true] };
+    for dark in order {
+        out.push(theme_group(p, prefs, dark, dark == p.dark));
+    }
+    out
 }
 
-fn updates(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> El {
+const SWATCH_WIDTH: f32 = 108.0;
+
+fn theme_group(p: &Pal, prefs: &Prefs, dark: bool, in_use: bool) -> El {
+    let chosen = if dark { &prefs.dark_theme } else { &prefs.light_theme };
+    let options = theme::theme_options(dark);
+    let chosen = if options.iter().any(|(id, _)| id == chosen) { chosen.as_str() } else { theme::MROW_THEME };
+    let mut grid = col().w_full();
+    let mut cards = row().w_full().flex_wrap().gaps(8.0, 8.0);
+    for (id, name) in options {
+        cards = cards.child(swatch(p, dark, id, name, id == chosen));
+    }
+    grid = grid.child(cards);
+    let mut head = row().w_full().gap(8.0).center_y().child(text(if dark { "Dark themes" } else { "Light themes" }).font(ui(13.0, SEMIBOLD)).color(p.text));
+    if in_use {
+        head = head.child(text("In use").font(ui(12.0, 400.0)).color(p.tertiary));
+    }
+    col().key(if dark { "themes-dark" } else { "themes-light" }).w_full().gap(ROW_GAP).child(head).child(grid)
+}
+
+/// One theme, drawn in its own colours: the window, a card on it, text bars and the accent
+/// with the status colours. Selecting it rings it in the current accent.
+fn swatch(p: &Pal, dark: bool, id: &'static str, name: &'static str, selected: bool) -> El {
+    let t = theme::pal_for(dark, id);
+    let bar = |w: f32, color| el().w(w).h(4.0).radius(2.0).fill(color);
+    let dot = |color| el().size(6.0, 6.0).radius(3.0).fill(color);
+    let card = col()
+        .w_full()
+        .padding(8.0)
+        .gap(5.0)
+        .radius(5.0)
+        .fill(t.paper)
+        .border(1.0, t.line)
+        .child(bar(46.0, t.text))
+        .child(bar(66.0, t.secondary))
+        .child(row().gap(4.0).center_y().pt(3.0).child(el().w(18.0).h(6.0).radius(3.0).fill(t.accent)).child(dot(t.green)).child(dot(t.red)));
+    let preview = col().w_full().h(64.0).padding(8.0).radius(8.0).fill(t.chrome).border(1.0, p.line).child(card);
+    let mut label = row()
+        .w_full()
+        .gap(4.0)
+        .center_y()
+        .px(2.0)
+        .child(text(name).font(ui(12.0, 400.0)).color(if selected { p.text } else { p.secondary }).truncate().shrink().min_w(0.0).help(name));
+    if selected {
+        label = label.child(el().grow(1.0)).child(icon(&I::SMALL_CHECK, 12.0).color(p.accent));
+    }
+    let card = col()
+        .key(format!("theme-{}-{id}", if dark { "dark" } else { "light" }))
+        .role("button")
+        .label(name)
+        .checked(selected)
+        .w(SWATCH_WIDTH + 8.0)
+        .padding(4.0)
+        .gap(6.0)
+        .radius(12.0)
+        .child(preview)
+        .child(label);
+    let card = if selected { card.outline(2.0, 0.0, p.accent) } else { card.hover(p.hover) };
+    // A selected card still answers a click: with the other appearance forced, it switches to this one.
+    card.on_press(move |_: &mut App| pick_theme(dark, id))
+}
+
+/// Sets the theme for its appearance. If the other appearance is forced, switches to this one,
+/// so the click shows.
+fn pick_theme(dark: bool, id: &str) {
+    let forced_other = match prefs::read(|p| p.appearance) {
+        Appearance::Light => dark,
+        Appearance::Dark => !dark,
+        Appearance::System => false,
+    };
+    prefs::update(|p| {
+        if dark {
+            p.dark_theme = id.to_string();
+        } else {
+            p.light_theme = id.to_string();
+        }
+        if forced_other {
+            p.appearance = if dark { Appearance::Dark } else { Appearance::Light };
+        }
+    });
+    if forced_other {
+        crate::platform::apply_appearance();
+    }
+}
+
+fn updates(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     let u = &s.updater;
     let (status, failed) = match &u.phase {
         _ if !update::ENABLED => ("built from source".to_string(), false),
@@ -318,10 +549,10 @@ fn updates(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> El {
         action_button(p, "check-updates", None, "Check Now", false, update::ENABLED && !u.busy()).on_press_tx(actions::check_for_updates)
     };
     let notes = ChromeButton::new("release-notes", "Release Notes").style(Chrome::Text).build(p).on_press_tx(actions::release_notes);
-    let mut more = row().w_full().gap(8.0).center_y();
+    let mut more = row().w_full().gap(16.0).center_y();
     if update::ENABLED {
-        more = more.child(check(k, "Download updates automatically", prefs.auto_update, |p| p.auto_update = !p.auto_update, false));
+        more = more.child(check(p, k, "Download updates automatically", None, prefs.auto_update, |p| p.auto_update = !p.auto_update, false));
     }
-    let rows = vec![line(p, "Version", row().w_full().gap(8.0).center_y().child(version).child(button)), line(p, "", more.child(el().grow(1.0)).child(notes))];
-    section(p, "Updates", rows)
+    let rows = vec![line(p, "Version", None, row().grow(1.0).gap(8.0).center_y().child(version).child(button)), more.child(notes)];
+    vec![group(p, None, rows)]
 }

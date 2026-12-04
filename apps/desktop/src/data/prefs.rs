@@ -73,6 +73,9 @@ pub struct Prefs {
     pub ask_visible: bool,
     pub sidebar_visible: bool,
     pub appearance: Appearance,
+    /// The theme id used in light appearance and in dark; unknown ids fall back to Mrow's own.
+    pub light_theme: String,
+    pub dark_theme: String,
     /// The agent CLI for Ask; blank finds `cursor-agent`/`agent` on its own.
     pub agent_path: String,
     /// Ask: the command for each other agent ("claude", "opencode", "pi"), with its arguments,
@@ -142,6 +145,8 @@ impl Default for Prefs {
             ask_visible: false,
             sidebar_visible: true,
             appearance: Appearance::System,
+            light_theme: "mrow".into(),
+            dark_theme: "mrow".into(),
             agent_path: String::new(),
             agent_commands: BTreeMap::new(),
             ask_posted: BTreeSet::new(),

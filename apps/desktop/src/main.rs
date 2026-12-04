@@ -644,6 +644,40 @@ fn scene_settings(s: &mut App) {
     s.settings_open = true;
 }
 
+fn scene_settings_tab(s: &mut App, tab: ui::settings::Tab) {
+    fixture(s);
+    s.settings_open = true;
+    s.settings_tab = tab;
+}
+
+fn scene_settings_queue(s: &mut App) {
+    scene_settings_tab(s, ui::settings::Tab::Queue);
+}
+
+fn scene_settings_notifications(s: &mut App) {
+    scene_settings_tab(s, ui::settings::Tab::Notifications);
+}
+
+fn scene_settings_ask(s: &mut App) {
+    scene_settings_tab(s, ui::settings::Tab::Ask);
+}
+
+/// Shows a non-default dark theme in use. It sets ephemeral prefs, so even a live `--scene`
+/// window never writes the person's settings.
+fn scene_settings_appearance(s: &mut App) {
+    scene_settings_tab(s, ui::settings::Tab::Appearance);
+    let mut p = prefs::get();
+    if let Some((id, _)) = ui::theme::theme_options(true).get(2) {
+        p.dark_theme = id.to_string();
+    }
+    p.appearance = prefs::Appearance::Dark;
+    prefs::set_ephemeral(Some(p));
+}
+
+fn scene_settings_updates(s: &mut App) {
+    scene_settings_tab(s, ui::settings::Tab::Updates);
+}
+
 fn scene_update(s: &mut App) {
     fixture(s);
     s.updater.insert_fixture("0.2.0");
@@ -725,6 +759,11 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("empty", scene_empty),
     ("no-sidebar", scene_no_sidebar),
     ("settings", scene_settings),
+    ("settings-queue", scene_settings_queue),
+    ("settings-notifications", scene_settings_notifications),
+    ("settings-ask", scene_settings_ask),
+    ("settings-appearance", scene_settings_appearance),
+    ("settings-updates", scene_settings_updates),
     ("toast", scene_toast),
     ("update", scene_update),
     ("big-diff", scene_big_diff),
