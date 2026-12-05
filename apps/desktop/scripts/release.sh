@@ -38,3 +38,7 @@ sleep 3
 RUN="$(gh run list -R "$REPO" --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
 echo "https://github.com/$REPO/actions/runs/$RUN"
 gh run watch -R "$REPO" "$RUN" --exit-status
+
+# The What's New demo, recorded here and added to the release's notes.
+VERSION="$(gh release view -R "$REPO" --json tagName --jq .tagName)"
+apps/desktop/scripts/release-demo.sh "${VERSION#v}"

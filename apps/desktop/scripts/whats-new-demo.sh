@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Records the What's New sheet's demo (the `whats-new` scene, fictional data) as a looping GIF,
-# cropped to the demo and its chapter pills, for the top of a GitHub release.
+# cropped to the demo and its chapter pills, for the top of a GitHub release. Needs a debug build:
+# release builds have no recorder.
 #   scripts/whats-new-demo.sh <mrow binary> <out.gif>
 #
 # Needs jq and ffmpeg, and on Linux a Vulkan driver (mesa-vulkan-drivers; Mesa 24+ lavapipe works
