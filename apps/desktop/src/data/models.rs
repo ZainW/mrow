@@ -2,7 +2,7 @@
 //! `item.kind()` says which forge it came from.
 
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::diff::DiffLine;
 use super::forge::Forge;
@@ -124,6 +124,99 @@ impl PipelineStatus {
     }
 }
 
+/// Whether a request can merge, in one vocabulary for both forges.
+///
+/// GitLab's GraphQL `detailedMergeStatus` is the enum name (`MERGEABLE`, `CONFLICT`,
+/// `NEED_REBASE`). GitHub's `mergeStateStatus` is mapped onto the same variants, and the
+/// on-disk cache stores `as_str`. `parse` accepts either spelling, so nothing downstream
+/// matches a wire string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MergeStatus {
+    Mergeable,
+    Conflict,
+    NeedRebase,
+    NotApproved,
+    DiscussionsNotResolved,
+    Checking,
+    Unchecked,
+    ApprovalsSyncing,
+    CiMustPass,
+    CiStillRunning,
+    Draft,
+    Blocked,
+    /// A status this version doesn't name. Not ready, and not a conflict.
+    Other,
+}
+
+impl MergeStatus {
+    /// The GraphQL enum name or the lowercase word the cache and the REST API use.
+    pub fn parse(raw: &str) -> Self {
+        match raw.to_ascii_lowercase().as_str() {
+            "mergeable" | "can_be_merged" => Self::Mergeable,
+            "conflict" => Self::Conflict,
+            "need_rebase" => Self::NeedRebase,
+            "not_approved" => Self::NotApproved,
+            "discussions_not_resolved" => Self::DiscussionsNotResolved,
+            "checking" => Self::Checking,
+            "unchecked" => Self::Unchecked,
+            "approvals_syncing" => Self::ApprovalsSyncing,
+            "ci_must_pass" => Self::CiMustPass,
+            "ci_still_running" => Self::CiStillRunning,
+            "draft_status" | "draft" => Self::Draft,
+            "blocked_status" | "blocked" => Self::Blocked,
+            _ => Self::Other,
+        }
+    }
+
+    /// The lowercase word, which is what the cache writes.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Mergeable => "mergeable",
+            Self::Conflict => "conflict",
+            Self::NeedRebase => "need_rebase",
+            Self::NotApproved => "not_approved",
+            Self::DiscussionsNotResolved => "discussions_not_resolved",
+            Self::Checking => "checking",
+            Self::Unchecked => "unchecked",
+            Self::ApprovalsSyncing => "approvals_syncing",
+            Self::CiMustPass => "ci_must_pass",
+            Self::CiStillRunning => "ci_still_running",
+            Self::Draft => "draft_status",
+            Self::Blocked => "blocked_status",
+            Self::Other => "other",
+        }
+    }
+
+    /// An approval is enough while the forge is still deciding, or only naming threads.
+    pub fn settled_by_approval(self) -> bool {
+        matches!(self, Self::DiscussionsNotResolved | Self::Checking | Self::Unchecked | Self::ApprovalsSyncing)
+    }
+
+    pub fn label(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Mergeable => "Ready to merge",
+            Self::Conflict => "Has conflicts",
+            Self::NeedRebase => "Needs rebase",
+            Self::NotApproved => "Awaiting approval",
+            Self::DiscussionsNotResolved => "Unresolved threads",
+            Self::CiMustPass | Self::CiStillRunning => "Waiting on pipeline",
+            Self::Draft => "Draft",
+            Self::Blocked => "Blocked",
+            Self::Checking | Self::Unchecked | Self::ApprovalsSyncing | Self::Other => return None,
+        })
+    }
+}
+
+impl Serialize for MergeStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+fn de_merge_status<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<MergeStatus>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.as_deref().map(MergeStatus::parse))
+}
+
 /// One merge request (or GitHub pull request) I've been asked to review, with the moment I was asked.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MergeRequest {
@@ -142,7 +235,8 @@ pub struct MergeRequest {
     pub draft: bool,
     pub source_branch: String,
     pub target_branch: String,
-    pub merge_status: Option<String>,
+    #[serde(default, deserialize_with = "de_merge_status")]
+    pub merge_status: Option<MergeStatus>,
     pub comment_count: i64,
     pub description: String,
     pub reviewers: Vec<Reviewer>,
@@ -225,17 +319,7 @@ impl MergeRequest {
     }
 
     pub fn merge_status_label(&self) -> Option<&'static str> {
-        Some(match self.merge_status.as_deref()? {
-            "mergeable" => "Ready to merge",
-            "conflict" => "Has conflicts",
-            "need_rebase" => "Needs rebase",
-            "not_approved" => "Awaiting approval",
-            "discussions_not_resolved" => "Unresolved threads",
-            "ci_must_pass" | "ci_still_running" => "Waiting on pipeline",
-            "draft_status" => "Draft",
-            "blocked_status" => "Blocked",
-            _ => return None,
-        })
+        self.merge_status.and_then(MergeStatus::label)
     }
 
     pub fn finished_at(&self) -> Date {
@@ -628,6 +712,29 @@ pub fn strip_ansi(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod merge_status_cache {
+    use super::*;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Cached {
+        #[serde(default, deserialize_with = "de_merge_status")]
+        merge_status: Option<MergeStatus>,
+    }
+
+    #[test]
+    fn a_cached_status_reads_the_graphql_name_and_the_stored_word() {
+        let graphql: Cached = serde_json::from_str(r#"{"merge_status":"MERGEABLE"}"#).unwrap();
+        assert_eq!(graphql.merge_status, Some(MergeStatus::Mergeable));
+        let word: Cached = serde_json::from_str(r#"{"merge_status":"need_rebase"}"#).unwrap();
+        assert_eq!(word.merge_status, Some(MergeStatus::NeedRebase));
+        let missing: Cached = serde_json::from_str("{}").unwrap();
+        assert_eq!(missing.merge_status, None);
+        assert_eq!(serde_json::to_string(&MergeStatus::Conflict).unwrap(), "\"conflict\"");
+        assert_eq!(serde_json::to_string(&MergeStatus::Draft).unwrap(), "\"draft_status\"");
+    }
 }
 
 /// GitHub starts each line of an Actions log with when it was written.
