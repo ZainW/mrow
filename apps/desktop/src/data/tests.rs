@@ -2346,3 +2346,325 @@ fn prefs_round_trip_theme_ids() {
     let back: super::prefs::Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
     assert_eq!((back.light_theme.as_str(), back.dark_theme.as_str()), ("alpine-milk", "abyssal-trench"));
 }
+
+fn rows(diff: &str, mode: super::diff::DiffMode) -> Vec<super::diff::Item> {
+    let lines = DiffLine::parse(diff);
+    let styled = super::styler::styles(&lines, |_: &str| Vec::<(std::ops::Range<usize>, ())>::new());
+    super::styler::layout(&lines, mode, |l| !styled[l].marks.is_empty())
+}
+
+#[test]
+fn inline_merges_a_pair_that_shares_its_words() {
+    use super::diff::{DiffMode, Item};
+    let diff = "@@ -1,3 +1,3 @@\n keep\n-let total = price * count;\n+let total = price * quantity;\n tail\n";
+    assert_eq!(rows(diff, DiffMode::Inline), [Item::Line(0), Item::Line(1), Item::Merged { old: 2, new: 3 }, Item::Line(4)]);
+}
+
+#[test]
+fn inline_leaves_a_pair_that_shares_little_as_two_rows() {
+    use super::diff::{DiffMode, Item};
+    let diff = "@@ -1 +1 @@\n-abc\n+xyz completely different\n";
+    assert_eq!(rows(diff, DiffMode::Inline), [Item::Line(0), Item::Line(1), Item::Line(2)]);
+}
+
+#[test]
+fn a_pure_insertion_has_only_added_words() {
+    let a = "pub fn new(ledger: LedgerId) -> Self {";
+    let b = "pub fn new(ledger: LedgerId, batch: Batch) -> Self {";
+    let (old, new) = super::styler::changed_ranges(a, b).unwrap();
+    assert!(old.is_empty(), "nothing was removed");
+    assert_eq!(&b[new[0].clone()], ", batch: Batch");
+    use super::diff::{DiffMode, Item};
+    let diff = format!("@@ -1 +1 @@\n-{a}\n+{b}\n");
+    assert_eq!(rows(&diff, DiffMode::Inline), [Item::Line(0), Item::Merged { old: 1, new: 2 }]);
+}
+
+#[test]
+fn a_whitespace_only_edit_marks_only_whitespace() {
+    let (old, new) = super::styler::changed_ranges("    return x;", "  return x;").unwrap();
+    assert!(old.iter().all(|r| "    return x;"[r.clone()].trim().is_empty()));
+    assert!(new.iter().all(|r| "  return x;"[r.clone()].trim().is_empty()));
+}
+
+#[test]
+fn inline_pairs_by_position_and_keeps_the_extras() {
+    use super::diff::{DiffMode, Item};
+    let diff = "@@ -1,3 +1,2 @@\n-let a = 1;\n-let b = 2;\n-let c = 3;\n+let a = 10;\n+let b = 20;\n";
+    assert_eq!(rows(diff, DiffMode::Inline), [Item::Line(0), Item::Line(3), Item::Merged { old: 1, new: 4 }, Item::Merged { old: 2, new: 5 }]);
+}
+
+#[test]
+fn split_puts_each_removed_line_beside_the_added_one_in_its_place() {
+    use super::diff::{DiffMode, Item};
+    let diff = "@@ -1,3 +1,2 @@\n-a\n-b\n-c\n+x\n+y\n z\n+w\n";
+    assert_eq!(
+        rows(diff, DiffMode::Split),
+        [Item::Line(0), Item::Pair(Some(1), Some(4)), Item::Pair(Some(2), Some(5)), Item::Pair(Some(3), None), Item::Line(6), Item::Pair(None, Some(7))]
+    );
+    assert!(rows(diff, DiffMode::Unified).iter().enumerate().all(|(i, item)| *item == Item::Line(i)));
+}
+
+#[test]
+fn an_item_is_found_by_either_of_its_lines() {
+    use super::diff::Item;
+    let merged = Item::Merged { old: 4, new: 7 };
+    assert!(merged.has(4) && merged.has(7) && !merged.has(5));
+    assert_eq!(merged.anchor(), 7);
+    assert_eq!(Item::Pair(Some(3), None).anchor(), 3);
+}
+
+#[test]
+fn removed_words_go_back_just_before_their_replacement() {
+    let (old, new) = ("    cursor: Option<RowId>,", "    cursor: Cursor,");
+    let (a, b) = super::styler::changed_ranges(old, new).unwrap();
+    let merged = super::styler::merge_words(old, new, &a, &b);
+    assert_eq!(merged.text, "    cursor: Option<RowId>Cursor,");
+    assert_eq!(&merged.text[merged.removed[0].clone()], "Option<RowId>");
+    assert_eq!(merged.shift(b[0].start, true), merged.removed[0].end, "the new words start after the old");
+    assert_eq!(merged.shift(b[0].end, false), merged.text.len() - 1);
+}
+
+#[test]
+fn a_pure_insertion_puts_nothing_back_and_whitespace_is_not_struck() {
+    let (old, new) = ("new(a: A) -> Self {", "new(a: A, b: B) -> Self {");
+    let (a, b) = super::styler::changed_ranges(old, new).unwrap();
+    let merged = super::styler::merge_words(old, new, &a, &b);
+    assert_eq!((merged.text.as_str(), merged.removed.is_empty(), merged.whitespace), (new, true, false));
+    let (a, b) = super::styler::changed_ranges("    return x;", "  return x;").unwrap();
+    let merged = super::styler::merge_words("    return x;", "  return x;", &a, &b);
+    assert!(merged.whitespace && merged.text == "  return x;" && merged.removed.is_empty());
+}
+
+// MARK: Commits
+
+const GITLAB_COMMITS: &str = r#"[
+  {"id": "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1", "message": "fix: flush after each batch\n\nSlow readers no longer hold the writer.\n", "author_name": "Maya Lindqvist", "authored_date": "2024-11-14T10:30:00.000+00:00"},
+  {"id": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0", "message": "feat: batch the export", "author_name": "Maya Lindqvist", "authored_date": "2024-11-13T09:00:00.000+00:00"}
+]"#;
+
+#[test]
+fn gitlab_commits_read_oldest_first_with_title_and_body() {
+    let commits = super::gitlab::commit_list(GITLAB_COMMITS.as_bytes()).expect("commits decode");
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].title, "feat: batch the export");
+    assert_eq!(commits[0].body, "");
+    assert_eq!(commits[0].short(), "a1b2c3d");
+    assert_eq!(commits[1].title, "fix: flush after each batch");
+    assert_eq!(commits[1].body, "Slow readers no longer hold the writer.");
+    assert_eq!(commits[1].author.name, "Maya Lindqvist");
+    assert!(super::gitlab::commit_list(b"{}").is_err());
+}
+
+const GITHUB_COMMITS: &str = r#"[
+  {"sha": "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "commit": {"message": "feat: batch the export\n\nPulls rows from the replica.", "author": {"name": "Maya Lindqvist", "date": "2024-11-13T09:00:00Z"}}, "author": {"login": "maya.lind", "avatar_url": "https://example.com/a.png"}},
+  {"sha": "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "commit": {"message": "test: resume", "author": {"name": "Tomás Varga", "date": "2024-11-14T10:30:00Z"}}, "author": null}
+]"#;
+
+const GITHUB_COMMIT: &str = r#"{"sha": "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "files": [
+  {"filename": "src/export/job.rs", "status": "modified", "changes": 3, "patch": "@@ -1,2 +1,3 @@\n fn a() {}\n-fn b() {}\n+fn b() { 1 }\n+fn c() {}"},
+  {"filename": "Cargo.lock", "status": "modified", "changes": 900}
+]}"#;
+
+#[test]
+fn github_commits_and_their_files_decode() {
+    let mut commits = super::github::commit_list(GITHUB_COMMITS.as_bytes()).expect("commits decode");
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].title, "feat: batch the export");
+    assert_eq!(commits[0].body, "Pulls rows from the replica.");
+    assert_eq!(commits[0].author.username, "maya.lind");
+    assert_eq!(commits[0].author.avatar_url.as_deref(), Some("https://example.com/a.png"));
+    assert_eq!(commits[1].author.name, "Tomás Varga");
+    let files = super::github::commit_files(GITHUB_COMMIT.as_bytes()).expect("files decode");
+    assert_eq!(files.len(), 2);
+    assert_eq!((files[0].added, files[0].removed), (2, 1));
+    assert!(files[1].too_large, "a patch GitHub left out is too large to show");
+    commits[0].set_files(files);
+    assert_eq!((commits[0].added, commits[0].removed), (2, 1));
+}
+
+#[test]
+fn a_commit_set_lays_the_files_end_to_end() {
+    let file = |path: &str| {
+        FileDiff {
+            old_path: path.into(),
+            new_path: path.into(),
+            diff: "@@ -1 +1 @@\n-a\n+b\n".into(),
+            new_file: false,
+            renamed_file: false,
+            deleted_file: false,
+            too_large: false,
+            collapsed: false,
+            generated_file: false,
+            lines: vec![],
+            added: 0,
+            removed: 0,
+            digest: 0,
+        }
+        .prepared()
+    };
+    let mut commits = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
+    commits[0].set_files(vec![file("a.rs"), file("b.rs")]);
+    commits[1].set_files(vec![file("a.rs")]);
+    let set = CommitSet::new(commits);
+    assert_eq!(set.files.len(), 3);
+    assert_eq!(set.spans, vec![0..2, 2..3]);
+    assert_eq!(set.owner, vec![0, 0, 1]);
+    assert!(set.commits.iter().all(|c| c.files.is_empty()));
+    assert_eq!((set.commits[0].added, set.commits[0].removed), (2, 2));
+}
+
+#[test]
+fn commit_marks_persist_by_request_and_sha() {
+    let mut p = super::prefs::Prefs::default();
+    p.commits_mode = true;
+    p.commit_marks.entry("gitlab:a/b!1".into()).or_default().insert("abc".into(), CommitMark::Skipped);
+    let back: super::prefs::Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+    assert!(back.commits_mode);
+    assert_eq!(back.commit_marks["gitlab:a/b!1"]["abc"], CommitMark::Skipped);
+    assert!(!super::prefs::Prefs::default().commits_mode);
+}
+
+// MARK: Inline merge of changed words
+
+/// Merges `old` into `new` and checks the row reads as `new` without its struck words.
+fn merged_reads_as_new(old: &str, new: &str) -> super::styler::Merge {
+    let (a, b) = super::styler::changed_ranges(old, new).unwrap();
+    let merged = super::styler::merge_words(old, new, &a, &b);
+    assert!(!merged.apart, "{old:?} → {new:?} placed its removed words");
+    let mut rest = String::new();
+    let mut last = 0;
+    for r in &merged.removed {
+        rest.push_str(&merged.text[last..r.start]);
+        last = r.end;
+    }
+    rest.push_str(&merged.text[last..]);
+    assert_eq!(rest, new);
+    for r in &b {
+        assert_eq!(&merged.text[merged.shift(r.start, true)..merged.shift(r.end, false)], &new[r.clone()]);
+    }
+    merged
+}
+
+#[test]
+fn a_space_both_sides_keep_between_changed_words_does_not_shift_the_merge() {
+    // Each once joined two changed words across a space only one side marked, and cut "é" in half.
+    merged_reads_as_new("a =é=", " é");
+    merged_reads_as_new(" =é", "ab é é");
+    let merged = merged_reads_as_new("let count = old_total + 1;", "let count = new_total - 1;");
+    assert_eq!(merged.text, "let count = old_total +new_total - 1;", "the space between changed words goes with them");
+}
+
+#[test]
+fn removed_words_that_cannot_be_placed_leave_the_lines_apart() {
+    // Ranges that don't come from the same diff: the merge gives up instead of cutting "é".
+    let merged = super::styler::merge_words("ab", "é", &[1..2], &[]);
+    assert!(merged.apart && merged.text == "é" && merged.removed.is_empty());
+}
+
+// MARK: Reading commits
+
+fn commit_file(path: &str) -> FileDiff {
+    FileDiff {
+        old_path: path.into(),
+        new_path: path.into(),
+        diff: "@@ -1 +1 @@\n-a\n+b\n".into(),
+        new_file: false,
+        renamed_file: false,
+        deleted_file: false,
+        too_large: false,
+        collapsed: false,
+        generated_file: false,
+        lines: vec![],
+        added: 0,
+        removed: 0,
+        digest: 0,
+    }
+    .prepared()
+}
+
+#[test]
+fn a_commit_whose_files_fail_keeps_its_place() {
+    use super::forge::{CommitCache, with_files};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    let commits = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
+    let cache = Mutex::new(CommitCache::default());
+    let read = |sha: &str| if sha.starts_with('2') { Err("HTTP 502".to_string()) } else { Ok((vec![commit_file("a.rs")], false)) };
+    let commits = with_files(commits, &cache, &AtomicBool::new(false), read);
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].files_read, FilesRead::Whole);
+    assert_eq!(commits[0].files.len(), 1);
+    assert_eq!(commits[1].files_read, FilesRead::Failed("HTTP 502".into()));
+    assert!(commits[1].files.is_empty());
+    // Only what came is kept: the failed commit is read again next time.
+    assert!(cache.lock().unwrap().get(&commits[0].sha).is_some());
+    assert!(cache.lock().unwrap().get(&commits[1].sha).is_none());
+}
+
+#[test]
+fn a_push_reads_only_the_new_commits_files() {
+    use super::forge::{CommitCache, with_files};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let cache = Mutex::new(CommitCache::default());
+    let reads = AtomicUsize::new(0);
+    let read = |sha: &str| {
+        reads.fetch_add(1, Ordering::Relaxed);
+        Ok((vec![commit_file(&format!("{sha}.rs"))], sha.starts_with('1')))
+    };
+    let first = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
+    let once = with_files(first[..1].to_vec(), &cache, &AtomicBool::new(false), read);
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    assert_eq!(once[0].files_read, FilesRead::Capped, "a commit cut short says so");
+    let again = with_files(first.clone(), &cache, &AtomicBool::new(false), read);
+    assert_eq!(reads.load(Ordering::Relaxed), 2, "the first commit's files came from the cache");
+    assert_eq!(again[0], once[0], "and are what was read before, cap and all");
+    assert_eq!(again[1].files[0].new_path, format!("{}.rs", first[1].sha));
+    // A stopped read asks for nothing more.
+    let fresh = Mutex::new(CommitCache::default());
+    let stopped = with_files(first, &fresh, &AtomicBool::new(true), read);
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    assert!(stopped.iter().all(|c| matches!(c.files_read, FilesRead::Failed(_))));
+}
+
+#[test]
+fn the_cache_lets_the_oldest_commits_go() {
+    use super::forge::CommitCache;
+    let mut cache = CommitCache::default();
+    let files: Vec<FileDiff> = (0..3000).map(|i| commit_file(&format!("f{i}.rs"))).collect();
+    cache.put("aaa", &files, false);
+    cache.put("bbb", &files, false);
+    assert!(cache.get("aaa").is_none(), "6000 files is past what's kept");
+    assert_eq!(cache.get("bbb").map(|(f, _)| f.len()), Some(3000));
+}
+
+#[test]
+fn a_list_read_to_its_last_page_says_whether_it_goes_on() {
+    use super::cli::pages;
+    let list = |total: usize| move |per: usize, page: usize| -> Result<Vec<usize>, String> { Ok(((page - 1) * per..(page * per).min(total)).collect()) };
+    let (short, more) = pages(5, list(250)).unwrap();
+    assert_eq!((short.len(), more), (250, false));
+    let (exact, more) = pages(5, list(500)).unwrap();
+    assert_eq!((exact.len(), more), (500, false), "exactly five full pages isn't cut");
+    let (cut, more) = pages(5, list(501)).unwrap();
+    assert_eq!((cut.len(), more), (500, true));
+    assert_eq!(cut.last(), Some(&499));
+    assert!(pages(5, |_, _| -> Result<Vec<usize>, String> { Err("offline".into()) }).is_err());
+}
+
+#[test]
+fn parallel_map_keeps_order_and_its_bound() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let items: Vec<usize> = (0..40).collect();
+    let out = super::cli::parallel_map(&items, 6, |&i| {
+        let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+        most.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        running.fetch_sub(1, Ordering::SeqCst);
+        i * 2
+    });
+    assert_eq!(out, items.iter().map(|i| i * 2).collect::<Vec<_>>());
+    assert!(most.load(Ordering::SeqCst) <= 6);
+    assert!(super::cli::parallel_map(&[] as &[usize], 6, |&i| i).is_empty());
+}

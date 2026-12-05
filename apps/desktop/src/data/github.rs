@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::cli::{Cli, paged_rest, parallel};
+use super::cli::{Cli, paged_rest, pages, parallel};
 use super::diff::{DiffLine, LineKind};
 use super::forge::{Forge, QueueResult};
 use super::models::*;
@@ -508,27 +508,101 @@ pub fn diffs(item: &MergeRequest) -> Result<(Vec<FileDiff>, Option<DiffRefs>), S
 
 fn files(item: &MergeRequest) -> Result<Vec<FileDiff>, String> {
     let files: Vec<GhFile> = paged_rest(&cli(), &format!("{}/files", base(item)), 30)?;
-    Ok(files
-        .into_iter()
-        .map(|f| {
-            FileDiff {
-                old_path: f.previous_filename.unwrap_or(f.filename.clone()),
-                new_path: f.filename,
-                too_large: f.patch.is_none() && f.changes > 0,
-                diff: f.patch.unwrap_or_default(),
-                new_file: f.status == "added",
-                renamed_file: f.status == "renamed",
-                deleted_file: f.status == "removed",
-                collapsed: false,
-                generated_file: false,
-                lines: Vec::new(),
-                added: 0,
-                removed: 0,
-                digest: 0,
-            }
-            .prepared()
-        })
-        .collect())
+    Ok(files.into_iter().map(gh_file).collect())
+}
+
+fn gh_file(f: GhFile) -> FileDiff {
+    FileDiff {
+        old_path: f.previous_filename.unwrap_or(f.filename.clone()),
+        new_path: f.filename,
+        too_large: f.patch.is_none() && f.changes > 0,
+        diff: f.patch.unwrap_or_default(),
+        new_file: f.status == "added",
+        renamed_file: f.status == "renamed",
+        deleted_file: f.status == "removed",
+        collapsed: false,
+        generated_file: false,
+        lines: Vec::new(),
+        added: 0,
+        removed: 0,
+        digest: 0,
+    }
+    .prepared()
+}
+
+#[derive(Deserialize)]
+struct GhCommit {
+    sha: String,
+    commit: GhCommitBody,
+    author: Option<GhCommitAuthor>,
+}
+
+#[derive(Deserialize)]
+struct GhCommitBody {
+    message: String,
+    author: GhCommitWriter,
+}
+
+#[derive(Deserialize)]
+struct GhCommitWriter {
+    name: String,
+    date: Date,
+}
+
+#[derive(Deserialize)]
+struct GhCommitAuthor {
+    login: String,
+    avatar_url: Option<String>,
+}
+
+/// A request's commits, oldest first, with no files yet. GitHub lists a pull request's first
+/// 250 commits and no more; the pull request's own count says whether it has more.
+pub fn list_commits(item: &MergeRequest) -> Result<(Vec<Commit>, Option<Cut>), String> {
+    let cli = cli();
+    let (commits, _) = pages(3, |per, page| commit_list(&cli.api(&[format!("{}/commits?per_page={per}&page={page}", base(item))], None)?))?;
+    let cut = if commits.len() >= 250 {
+        #[derive(Deserialize)]
+        struct Pull {
+            commits: usize,
+        }
+        let pull: Pull = cli.api_json(&base(item))?;
+        (pull.commits > commits.len()).then_some(Cut::Newest)
+    } else {
+        None
+    };
+    Ok((commits, cut))
+}
+
+/// One commit's files, the first 500 at most, and whether it changed more.
+pub fn files_of_commit(item: &MergeRequest, sha: &str) -> Result<(Vec<FileDiff>, bool), String> {
+    let cli = cli();
+    pages(5, |per, page| commit_files(&cli.api(&[format!("repos/{}/commits/{sha}?per_page={per}&page={page}", item.project_path)], None)?))
+}
+
+fn commit(c: GhCommit) -> Commit {
+    let writer = c.commit.author;
+    let author = match c.author {
+        Some(a) => Person { username: a.login, name: writer.name, avatar_url: a.avatar_url },
+        None => Person::new(&writer.name, &writer.name),
+    };
+    Commit::new(c.sha, &c.commit.message, author, writer.date, Vec::new())
+}
+
+/// A page of `/pulls/:n/commits`, with no files yet.
+pub fn commit_list(raw: &[u8]) -> Result<Vec<Commit>, String> {
+    let list: Vec<GhCommit> = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    Ok(list.into_iter().map(commit).collect())
+}
+
+/// The files of one `/commits/:sha` response.
+pub fn commit_files(raw: &[u8]) -> Result<Vec<FileDiff>, String> {
+    #[derive(Deserialize)]
+    struct Payload {
+        #[serde(default)]
+        files: Vec<GhFile>,
+    }
+    let payload: Payload = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    Ok(payload.files.into_iter().map(gh_file).collect())
 }
 
 fn refs(item: &MergeRequest) -> Result<DiffRefs, String> {

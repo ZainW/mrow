@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::cli::{Cli, paged_rest, parallel};
+use super::cli::{Cli, paged_rest, pages, parallel};
 use super::diff::{DiffLine, LineKind};
 use super::forge::{Forge, QueueResult};
 use super::models::*;
@@ -511,6 +511,48 @@ fn file_diff(f: RestDiff) -> FileDiff {
         digest: 0,
     }
     .prepared()
+}
+
+#[derive(Deserialize)]
+struct RestCommit {
+    id: String,
+    message: String,
+    author_name: String,
+    authored_date: Date,
+}
+
+/// A request's commits, oldest first, with no files yet. GitLab lists them newest first, so past
+/// five pages it's the oldest that are left out. GitLab has no username or picture for a commit's
+/// author, only the name it was written under.
+pub fn list_commits(item: &MergeRequest) -> Result<(Vec<Commit>, Option<Cut>), String> {
+    let cli = cli();
+    let (newest_first, more) = pages(5, |per, page| {
+        let raw = cli.api(&[format!("{}/commits?per_page={per}&page={page}", base(item))], None)?;
+        serde_json::from_slice::<Vec<RestCommit>>(&raw).map_err(|e| e.to_string())
+    })?;
+    Ok((newest_first.into_iter().rev().map(rest_commit).collect(), more.then_some(Cut::Oldest)))
+}
+
+/// One commit's files, the first 1000 at most, and whether it changed more.
+pub fn files_of_commit(item: &MergeRequest, sha: &str) -> Result<(Vec<FileDiff>, bool), String> {
+    let cli = cli();
+    let path = format!("projects/{}/repository/commits/{sha}/diff", item.project_id());
+    let (files, more) = pages(10, |per, page| {
+        let raw = cli.api(&[format!("{path}?per_page={per}&page={page}")], None)?;
+        serde_json::from_slice::<Vec<RestDiff>>(&raw).map_err(|e| format!("{} sent something unexpected: {e}", cli.service))
+    })?;
+    Ok((files.into_iter().map(file_diff).collect(), more))
+}
+
+fn rest_commit(c: RestCommit) -> Commit {
+    Commit::new(c.id, &c.message, Person::new(&c.author_name, &c.author_name), c.authored_date, Vec::new())
+}
+
+/// A page of `/commits`, newest first, as commits oldest first with no files yet.
+#[cfg(test)]
+pub fn commit_list(raw: &[u8]) -> Result<Vec<Commit>, String> {
+    let list: Vec<RestCommit> = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    Ok(list.into_iter().rev().map(rest_commit).collect())
 }
 
 fn diff_refs(item: &MergeRequest) -> Result<Option<DiffRefs>, String> {

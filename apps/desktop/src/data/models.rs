@@ -286,6 +286,105 @@ impl FileDiff {
     }
 }
 
+/// One commit of a request, with the files it changed. Oldest commits come first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Commit {
+    pub sha: String,
+    /// The message's first line.
+    pub title: String,
+    /// The rest of the message, trimmed; blank when it was one line.
+    pub body: String,
+    pub author: Person,
+    pub authored_at: Date,
+    pub added: usize,
+    pub removed: usize,
+    pub files: Vec<FileDiff>,
+    /// Whether `files` are all it changed.
+    pub files_read: FilesRead,
+}
+
+/// How much of a commit's files the forge gave.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum FilesRead {
+    #[default]
+    Whole,
+    /// The first of them: the commit changed more than the forge lists.
+    Capped,
+    /// None: reading them failed, with this message.
+    Failed(String),
+}
+
+/// The end of a request's commits left unread when the forge lists more than are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cut {
+    /// The first commits are read (GitHub lists oldest first).
+    Newest,
+    /// The latest commits are read (GitLab lists newest first).
+    Oldest,
+}
+
+impl Commit {
+    /// A commit from its full message, with the lines its files add and remove counted.
+    pub fn new(sha: String, message: &str, author: Person, authored_at: Date, files: Vec<FileDiff>) -> Self {
+        let message = message.trim();
+        let (title, body) = message.split_once('\n').unwrap_or((message, ""));
+        let (added, removed) = files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
+        Commit { sha, title: title.trim().to_string(), body: body.trim().to_string(), author, authored_at, added, removed, files, files_read: FilesRead::Whole }
+    }
+
+    /// Gives the commit the files it changed, and counts the lines they add and remove.
+    pub fn set_files(&mut self, files: Vec<FileDiff>) {
+        self.added = files.iter().map(|f| f.added).sum();
+        self.removed = files.iter().map(|f| f.removed).sum();
+        self.files = files;
+    }
+
+    /// The first seven characters of the sha, as the forges show it.
+    pub fn short(&self) -> &str {
+        self.sha.get(..7).unwrap_or(&self.sha)
+    }
+}
+
+/// How I've dealt with a commit: reviewed it, or set it aside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommitMark {
+    Viewed,
+    Skipped,
+}
+
+/// A request's commits with their files laid end to end in one list, so the rows that draw a
+/// file's diff work the same here as on the whole request's files. A file changed by several
+/// commits appears once under each.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CommitSet {
+    /// The commits, their `files` moved out into `files` below.
+    pub commits: Vec<Commit>,
+    pub files: std::rc::Rc<Vec<FileDiff>>,
+    /// Where each commit's files sit in `files`.
+    pub spans: Vec<std::ops::Range<usize>>,
+    /// The commit each of `files` belongs to.
+    pub owner: Vec<usize>,
+    /// The commits left unread, when there were more than the forge lists.
+    pub cut: Option<Cut>,
+}
+
+impl CommitSet {
+    pub fn new(mut commits: Vec<Commit>) -> Self {
+        let mut set = CommitSet::default();
+        let mut all = Vec::new();
+        for (c, commit) in commits.iter_mut().enumerate() {
+            let files = std::mem::take(&mut commit.files);
+            set.spans.push(all.len()..all.len() + files.len());
+            set.owner.extend(std::iter::repeat_n(c, files.len()));
+            all.extend(files);
+        }
+        set.files = std::rc::Rc::new(all);
+        set.commits = commits;
+        set
+    }
+}
+
 /// FNV-1a over the UTF-8 bytes, as the Swift app stored it (so viewed marks carry over).
 pub fn fnv1a(text: &str) -> i64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;

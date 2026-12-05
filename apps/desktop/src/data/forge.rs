@@ -1,9 +1,13 @@
 //! Where review requests come from. Each forge is one "account" in the sidebar's switcher.
 
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::{Deserialize, Serialize};
 
-use super::cli::Cli;
-use super::models::{DiffRefs, Discussion, FileDiff, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, Reviewer, Verdict};
+use super::cli::{Cli, parallel_map};
+use super::models::{Commit, Cut, DiffRefs, Discussion, FileDiff, FilesRead, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, Reviewer, Verdict};
 use super::{github, gitlab};
 use crate::data::diff::DiffLine;
 
@@ -105,6 +109,22 @@ impl Forge {
             Forge::Gitlab => gitlab::diffs(item),
             Forge::Github => github::diffs(item),
         }
+    }
+
+    /// The request's commits, oldest first, each with the files it changed, and the end left
+    /// unread when there are more than the forge lists. Files already in `cache` aren't read
+    /// again; a commit whose files can't be read says so instead of failing the rest. Once `stop`
+    /// is set, the files not yet asked for aren't.
+    pub fn commits(self, item: &MergeRequest, cache: &Mutex<CommitCache>, stop: &AtomicBool) -> Result<(Vec<Commit>, Option<Cut>), String> {
+        let (commits, cut) = match self {
+            Forge::Gitlab => gitlab::list_commits(item)?,
+            Forge::Github => github::list_commits(item)?,
+        };
+        let read = |sha: &str| match self {
+            Forge::Gitlab => gitlab::files_of_commit(item, sha),
+            Forge::Github => github::files_of_commit(item, sha),
+        };
+        Ok((with_files(commits, cache, stop, read), cut))
     }
 
     /// Comment threads, oldest first.
@@ -426,4 +446,86 @@ pub struct QueueResult {
     pub mine: Vec<MergeRequest>,
     /// Why `mine` is empty, when asking for it failed. The reviews still load.
     pub mine_error: Option<String>,
+}
+
+// MARK: Commits
+
+/// How many commits' files are read at once.
+const COMMITS_AT_ONCE: usize = 6;
+
+/// How many files the cache holds before the commits put in first go.
+const CACHED_FILES: usize = 5000;
+
+/// Commits' files by sha. A commit's diff never changes, so after a push only the new commits'
+/// files are read.
+#[derive(Default)]
+pub struct CommitCache {
+    files: HashMap<String, (Vec<FileDiff>, bool)>,
+    /// The shas in the order they came, the oldest first out.
+    order: VecDeque<String>,
+    held: usize,
+}
+
+impl CommitCache {
+    /// A commit's files, and whether they were cut short.
+    pub fn get(&self, sha: &str) -> Option<(Vec<FileDiff>, bool)> {
+        self.files.get(sha).cloned()
+    }
+
+    pub fn put(&mut self, sha: &str, files: &[FileDiff], capped: bool) {
+        if self.files.contains_key(sha) {
+            return;
+        }
+        self.held += files.len();
+        self.files.insert(sha.to_string(), (files.to_vec(), capped));
+        self.order.push_back(sha.to_string());
+        while self.held > CACHED_FILES && self.order.len() > 1 {
+            let Some(old) = self.order.pop_front() else { break };
+            if let Some((gone, _)) = self.files.remove(&old) {
+                self.held -= gone.len();
+            }
+        }
+    }
+}
+
+/// Gives each commit its files: from `cache` when they're there, from `read` otherwise, a few
+/// at a time. What `read` brings goes into the cache; a commit it fails on keeps the message.
+pub fn with_files(
+    mut commits: Vec<Commit>,
+    cache: &Mutex<CommitCache>,
+    stop: &AtomicBool,
+    read: impl Fn(&str) -> Result<(Vec<FileDiff>, bool), String> + Sync,
+) -> Vec<Commit> {
+    let mut missing = Vec::new();
+    for (i, commit) in commits.iter_mut().enumerate() {
+        match cache.lock().unwrap().get(&commit.sha) {
+            Some((files, capped)) => give(commit, Ok((files, capped))),
+            None => missing.push(i),
+        }
+    }
+    let shas: Vec<String> = missing.iter().map(|&i| commits[i].sha.clone()).collect();
+    let read = parallel_map(&shas, COMMITS_AT_ONCE, |sha| {
+        if stop.load(Ordering::Relaxed) {
+            return Err("Stopped.".to_string());
+        }
+        let got = read(sha);
+        if let Ok((files, capped)) = &got {
+            cache.lock().unwrap().put(sha, files, *capped);
+        }
+        got
+    });
+    for (i, got) in missing.into_iter().zip(read) {
+        give(&mut commits[i], got);
+    }
+    commits
+}
+
+fn give(commit: &mut Commit, got: Result<(Vec<FileDiff>, bool), String>) {
+    match got {
+        Ok((files, capped)) => {
+            commit.set_files(files);
+            commit.files_read = if capped { FilesRead::Capped } else { FilesRead::Whole };
+        }
+        Err(e) => commit.files_read = FilesRead::Failed(e),
+    }
 }

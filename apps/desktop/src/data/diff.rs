@@ -1,5 +1,84 @@
 //! Unified diff lines, parsed once per file.
 
+/// How a file's changes are laid out: removed lines over added ones, a changed line once with
+/// its edits marked in it, or the old side beside the new.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffMode {
+    #[default]
+    Unified,
+    Inline,
+    Split,
+}
+
+impl DiffMode {
+    pub const ALL: [DiffMode; 3] = [DiffMode::Unified, DiffMode::Inline, DiffMode::Split];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DiffMode::Unified => "Unified",
+            DiffMode::Inline => "Inline",
+            DiffMode::Split => "Split",
+        }
+    }
+
+    pub fn next(self) -> DiffMode {
+        match self {
+            DiffMode::Unified => DiffMode::Inline,
+            DiffMode::Inline => DiffMode::Split,
+            DiffMode::Split => DiffMode::Unified,
+        }
+    }
+}
+
+/// One row of a file's diff in a mode: the indices of the `DiffLine`s it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    /// A line on its own row, as in the unified view; in Split, a context line shows on both halves.
+    Line(usize),
+    /// Inline: a removed line and the added line that replaced it, as the added line with the edits in it.
+    Merged { old: usize, new: usize },
+    /// Split: the old side and the new side of one row, either missing.
+    Pair(Option<usize>, Option<usize>),
+}
+
+impl Item {
+    /// The line the row is keyed and jumped to by: the new side, else the old.
+    pub fn anchor(self) -> usize {
+        match self {
+            Item::Line(l) => l,
+            Item::Merged { new, .. } => new,
+            Item::Pair(old, new) => new.or(old).unwrap_or(0),
+        }
+    }
+
+    pub fn first(self) -> usize {
+        match self {
+            Item::Line(l) => l,
+            Item::Merged { old, new } => old.min(new),
+            Item::Pair(old, new) => old.into_iter().chain(new).min().unwrap_or(0),
+        }
+    }
+
+    /// A line that grows with the row's place among a file's rows in any mode, which `first` and
+    /// `anchor` don't: Inline shows a removed line it didn't merge before merged rows holding
+    /// earlier removed lines, and Split shows a removed line with no partner after the pairs.
+    pub fn place(self) -> usize {
+        match self {
+            Item::Line(l) | Item::Merged { new: l, .. } => l,
+            Item::Pair(old, new) => old.or(new).unwrap_or(0),
+        }
+    }
+
+    pub fn has(self, line: usize) -> bool {
+        match self {
+            Item::Line(l) => l == line,
+            Item::Merged { old, new } => old == line || new == line,
+            Item::Pair(old, new) => old == Some(line) || new == Some(line),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LineKind {
     Context,

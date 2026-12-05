@@ -75,6 +75,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.settle_posts();
     changed |= s.images.poll();
     changed |= fold_viewed(s);
+    changed |= load_commits(s);
     if let Some(jump) = s.pending_jump.take() {
         ui::detail::go(s, tx, jump);
         changed = true;
@@ -164,6 +165,16 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Starts reading the selected request's commits the first time its Changes tab lists them.
+fn load_commits(s: &mut App) -> bool {
+    let Some(item) = s.store.selected().cloned() else { return false };
+    if !ui::detail::lists_commits() || s.tab(&item.id) != Tab::Changes || s.store.commits.contains_key(&item.id) {
+        return false;
+    }
+    s.store.load_commits_if_needed(&item);
+    s.store.commits.contains_key(&item.id)
+}
+
 /// Folds the files already marked viewed, the first time a merge request's changes arrive.
 fn fold_viewed(s: &mut App) -> bool {
     let Some(item) = s.store.selected().cloned() else { return false };
@@ -193,6 +204,15 @@ fn fixture(s: &mut App) {
     s.store.select(first);
     // After the selection, which would deal with what's new on it.
     s.store.inbox = fixtures::events();
+    // For looking at a scene in another theme: `MROW_SCENE_THEME=<a Rex theme id>`. Scenes run on
+    // ephemeral settings, so this never reaches the person's.
+    if let Some(id) = std::env::var_os("MROW_SCENE_THEME") {
+        let id = id.to_string_lossy().to_string();
+        let mut p = prefs::get();
+        p.light_theme = id.clone();
+        p.dark_theme = id;
+        prefs::set_ephemeral(Some(p));
+    }
 }
 
 fn scene_to_review(s: &mut App) {
@@ -202,6 +222,24 @@ fn scene_to_review(s: &mut App) {
 fn scene_changes(s: &mut App) {
     fixture(s);
     s.pending_jump = Some(Jump::Tab(Tab::Changes));
+}
+
+/// The changes with the diffs in `mode`. It sets ephemeral prefs, so a live `--scene` window
+/// never writes the person's settings.
+fn scene_diff_mode(s: &mut App, mode: data::diff::DiffMode) {
+    fixture(s);
+    let mut p = prefs::get();
+    p.diff_mode = mode;
+    prefs::set_ephemeral(Some(p));
+    s.pending_jump = Some(Jump::Tab(Tab::Changes));
+}
+
+fn scene_diff_inline(s: &mut App) {
+    scene_diff_mode(s, data::diff::DiffMode::Inline);
+}
+
+fn scene_diff_split(s: &mut App) {
+    scene_diff_mode(s, data::diff::DiffMode::Split);
 }
 
 fn scene_discussion(s: &mut App) {
@@ -312,6 +350,42 @@ fn scene_big_diff_viewed(s: &mut App) {
     for file in files.iter().filter(|f| f.new_path.starts_with("src/db/") || f.new_path.starts_with("src/export/csv/") || f.new_path == "src/export/job.rs") {
         s.store.set_viewed(true, file, &item);
     }
+}
+
+/// The first request's Changes tab by commit: five commits, the first viewed and the second
+/// (the generated query metadata) skipped, so both fold to their headers.
+fn scene_commits(s: &mut App) {
+    scene_commits_fresh(s);
+    let Some(item) = s.store.selected().cloned() else { return };
+    let set = s.store.commits.get(&item.id).and_then(|l| l.value()).cloned().unwrap_or_default();
+    s.store.set_commit_mark(&item, &set.commits[0].sha, Some(data::models::CommitMark::Viewed));
+    s.store.set_commit_mark(&item, &set.commits[1].sha, Some(data::models::CommitMark::Skipped));
+}
+
+/// The same commits with nothing reviewed yet: every commit's files show, the lockfile's diff
+/// waits for a click.
+fn scene_commits_fresh(s: &mut App) {
+    scene_changes(s);
+    let mut p = prefs::get();
+    p.commits_mode = true;
+    prefs::set_ephemeral(Some(p));
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    let set = data::models::CommitSet::new(fixtures::commits());
+    s.store.commits.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(set)));
+}
+
+/// The same commits as the forge gives them when it stops short: the latest only, the second
+/// commit's files unread and the third's cut off.
+fn scene_commits_partial(s: &mut App) {
+    use data::models::{Cut, FilesRead};
+    scene_commits_fresh(s);
+    let mut commits = fixtures::commits();
+    commits[1].set_files(Vec::new());
+    commits[1].files_read = FilesRead::Failed("HTTP 502".into());
+    commits[2].files_read = FilesRead::Capped;
+    let set = data::models::CommitSet { cut: Some(Cut::Oldest), ..data::models::CommitSet::new(commits) };
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    s.store.commits.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(set)));
 }
 
 /// A request touching a thousand files with every folder of its list open, for timing a scroll
@@ -720,6 +794,8 @@ fn scene_pipeline_mine(s: &mut App) {
 const SCENES: &[(&str, fn(&mut App))] = &[
     ("to-review", scene_to_review),
     ("changes", scene_changes),
+    ("diff-inline", scene_diff_inline),
+    ("diff-split", scene_diff_split),
     ("discussion", scene_discussion),
     ("start-file", scene_start_file),
     ("thread-line", scene_thread_line),
@@ -769,6 +845,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("big-diff", scene_big_diff),
     ("big-diff-viewed", scene_big_diff_viewed),
     ("huge-diff", scene_huge_diff),
+    ("commits", scene_commits),
+    ("commits-fresh", scene_commits_fresh),
+    ("commits-partial", scene_commits_partial),
     ("diff-context", scene_diff_context),
     ("ask", scene_ask),
     ("ask-chat", scene_ask_chat),
@@ -983,7 +1062,13 @@ fn main() {
     HEADLESS.store(headless, Ordering::Relaxed);
     if headless {
         // Snapshots draw from default settings and never write the person's.
-        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut p = prefs::Prefs::default();
+        // `MROW_SCENE_THEME=<id>` draws scenes in that theme (the one for the appearance `--theme` picks).
+        if let Ok(id) = std::env::var("MROW_SCENE_THEME") {
+            p.light_theme = id.clone();
+            p.dark_theme = id;
+        }
+        prefs::set_ephemeral(Some(p));
     } else if data::update::ENABLED && !rune::is_headless() && !rune::single_instance("com.zain.mrow") {
         // Linux starts a process per launch: a second launch of the installed Mrow hands over to
         // the one already running, window closed or not, which shows its window (`on_reopen`).

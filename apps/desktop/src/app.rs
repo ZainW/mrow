@@ -111,6 +111,8 @@ pub struct App {
     pub details: HashMap<String, bool>,
     /// Long or generated files whose lines were asked for: "merge request id|file id".
     pub expanded_large: HashSet<String>,
+    /// Viewed or skipped commits whose files were asked for: "merge request id|sha".
+    pub commits_open: HashSet<String>,
     /// Merge requests whose viewed files were folded when their changes first arrived.
     pub folded_viewed: HashSet<String>,
     /// Whether the first poll ran (and started the first refresh).
@@ -230,6 +232,7 @@ impl Default for App {
             images: Default::default(),
             details: HashMap::new(),
             expanded_large: HashSet::new(),
+            commits_open: HashSet::new(),
             folded_viewed: HashSet::new(),
             started: false,
             ask: Default::default(),
