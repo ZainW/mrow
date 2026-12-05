@@ -136,7 +136,7 @@ Ran the export against a copy of the staging ledger (about 1.4M rows) with the d
 > Follow-up: the import side has the same single-writer problem.
 "#;
 
-const DIFF_RS: &str = "@@ -12,14 +12,22 @@ use crate::ledger::Ledger;
+const DIFF_RS: &str = "@@ -12,21 +12,29 @@ use crate::ledger::Ledger;
  /// Writes a ledger out as CSV.
  pub struct ExportJob {
      ledger: LedgerId,
@@ -166,6 +166,16 @@ const DIFF_RS: &str = "@@ -12,14 +12,22 @@ use crate::ledger::Ledger;
          }
 -        Ok(())
 +        Ok(written)
+     }
+ }
+
+ impl ExportJob {
+-    async fn total(&self) -> Result<u64> {
+-        let total = self.ledger.count().await;
+-            Ok(total)
++    async fn total(&self) -> Result<u64> {
++        let total = self.ledger.count().await?;
++        Ok(total)
      }
  }
 ";

@@ -300,6 +300,10 @@ pub fn unmute(s: &mut App, tx: &mut Tx) {
     hold_selected(s, tx, "unmute");
 }
 
+pub fn cycle_diff_view(_: &mut App, _: &mut Tx) {
+    prefs::update(|p| p.diff_mode = p.diff_mode.next());
+}
+
 pub fn toggle_drafts(_: &mut App, _: &mut Tx) {
     prefs::update(|p| p.show_drafts = !p.show_drafts);
 }
@@ -372,6 +376,7 @@ const COMMANDS: &[Command] = &[
     cmd(V, "choose-model", "Choose Model…", Some("cmd+alt+l"), choose_model),
     cmd(V, "inbox", "Inbox", Some("cmd+shift+i"), crate::ui::inbox::toggle),
     cmd(V, "drafts", "Show Drafts", None, toggle_drafts),
+    cmd(V, "diff-view", "Cycle Diff View", None, cycle_diff_view),
     cmd(V, "refresh", "Refresh", Some("cmd+r"), refresh),
     cmd(R, "next", "Next Review", Some("cmd+alt+bracketright"), next_item),
     cmd(R, "previous", "Previous Review", Some("cmd+alt+bracketleft"), previous_item),

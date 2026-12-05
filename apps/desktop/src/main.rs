@@ -204,6 +204,24 @@ fn scene_changes(s: &mut App) {
     s.pending_jump = Some(Jump::Tab(Tab::Changes));
 }
 
+/// The changes with the diffs in `mode`. It sets ephemeral prefs, so a live `--scene` window
+/// never writes the person's settings.
+fn scene_diff_mode(s: &mut App, mode: data::diff::DiffMode) {
+    fixture(s);
+    let mut p = prefs::get();
+    p.diff_mode = mode;
+    prefs::set_ephemeral(Some(p));
+    s.pending_jump = Some(Jump::Tab(Tab::Changes));
+}
+
+fn scene_diff_inline(s: &mut App) {
+    scene_diff_mode(s, data::diff::DiffMode::Inline);
+}
+
+fn scene_diff_split(s: &mut App) {
+    scene_diff_mode(s, data::diff::DiffMode::Split);
+}
+
 fn scene_discussion(s: &mut App) {
     fixture(s);
     s.pending_jump = Some(Jump::Tab(Tab::Conversation));
@@ -720,6 +738,8 @@ fn scene_pipeline_mine(s: &mut App) {
 const SCENES: &[(&str, fn(&mut App))] = &[
     ("to-review", scene_to_review),
     ("changes", scene_changes),
+    ("diff-inline", scene_diff_inline),
+    ("diff-split", scene_diff_split),
     ("discussion", scene_discussion),
     ("start-file", scene_start_file),
     ("thread-line", scene_thread_line),
@@ -983,7 +1003,13 @@ fn main() {
     HEADLESS.store(headless, Ordering::Relaxed);
     if headless {
         // Snapshots draw from default settings and never write the person's.
-        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut p = prefs::Prefs::default();
+        // `MROW_SCENE_THEME=<id>` draws scenes in that theme (the one for the appearance `--theme` picks).
+        if let Ok(id) = std::env::var("MROW_SCENE_THEME") {
+            p.light_theme = id.clone();
+            p.dark_theme = id;
+        }
+        prefs::set_ephemeral(Some(p));
     } else if data::update::ENABLED && !rune::is_headless() && !rune::single_instance("com.zain.mrow") {
         // Linux starts a process per launch: a second launch of the installed Mrow hands over to
         // the one already running, window closed or not, which shows its window (`on_reopen`).

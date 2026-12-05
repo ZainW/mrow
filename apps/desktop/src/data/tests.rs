@@ -2346,3 +2346,91 @@ fn prefs_round_trip_theme_ids() {
     let back: super::prefs::Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
     assert_eq!((back.light_theme.as_str(), back.dark_theme.as_str()), ("alpine-milk", "abyssal-trench"));
 }
+
+fn rows(diff: &str, mode: super::diff::DiffMode) -> Vec<super::diff::Item> {
+    let lines = DiffLine::parse(diff);
+    let styled = super::styler::styles(&lines, |_: &str| Vec::<(std::ops::Range<usize>, ())>::new());
+    super::styler::layout(&lines, mode, |l| !styled[l].marks.is_empty())
+}
+
+#[test]
+fn inline_merges_a_pair_that_shares_its_words() {
+    use super::diff::{DiffMode, Item};
+    let diff = "@@ -1,3 +1,3 @@\n keep\n-let total = price * count;\n+let total = price * quantity;\n tail\n";
+    assert_eq!(rows(diff, DiffMode::Inline), [Item::Line(0), Item::Line(1), Item::Merged { old: 2, new: 3 }, Item::Line(4)]);
+}
+
+#[test]
+fn inline_leaves_a_pair_that_shares_little_as_two_rows() {
+    use super::diff::{DiffMode, Item};
+    let diff = "@@ -1 +1 @@\n-abc\n+xyz completely different\n";
+    assert_eq!(rows(diff, DiffMode::Inline), [Item::Line(0), Item::Line(1), Item::Line(2)]);
+}
+
+#[test]
+fn a_pure_insertion_has_only_added_words() {
+    let a = "pub fn new(ledger: LedgerId) -> Self {";
+    let b = "pub fn new(ledger: LedgerId, batch: Batch) -> Self {";
+    let (old, new) = super::styler::changed_ranges(a, b).unwrap();
+    assert!(old.is_empty(), "nothing was removed");
+    assert_eq!(&b[new[0].clone()], ", batch: Batch");
+    use super::diff::{DiffMode, Item};
+    let diff = format!("@@ -1 +1 @@\n-{a}\n+{b}\n");
+    assert_eq!(rows(&diff, DiffMode::Inline), [Item::Line(0), Item::Merged { old: 1, new: 2 }]);
+}
+
+#[test]
+fn a_whitespace_only_edit_marks_only_whitespace() {
+    let (old, new) = super::styler::changed_ranges("    return x;", "  return x;").unwrap();
+    assert!(old.iter().all(|r| "    return x;"[r.clone()].trim().is_empty()));
+    assert!(new.iter().all(|r| "  return x;"[r.clone()].trim().is_empty()));
+}
+
+#[test]
+fn inline_pairs_by_position_and_keeps_the_extras() {
+    use super::diff::{DiffMode, Item};
+    let diff = "@@ -1,3 +1,2 @@\n-let a = 1;\n-let b = 2;\n-let c = 3;\n+let a = 10;\n+let b = 20;\n";
+    assert_eq!(rows(diff, DiffMode::Inline), [Item::Line(0), Item::Line(3), Item::Merged { old: 1, new: 4 }, Item::Merged { old: 2, new: 5 }]);
+}
+
+#[test]
+fn split_puts_each_removed_line_beside_the_added_one_in_its_place() {
+    use super::diff::{DiffMode, Item};
+    let diff = "@@ -1,3 +1,2 @@\n-a\n-b\n-c\n+x\n+y\n z\n+w\n";
+    assert_eq!(
+        rows(diff, DiffMode::Split),
+        [Item::Line(0), Item::Pair(Some(1), Some(4)), Item::Pair(Some(2), Some(5)), Item::Pair(Some(3), None), Item::Line(6), Item::Pair(None, Some(7))]
+    );
+    assert!(rows(diff, DiffMode::Unified).iter().enumerate().all(|(i, item)| *item == Item::Line(i)));
+}
+
+#[test]
+fn an_item_is_found_by_either_of_its_lines() {
+    use super::diff::Item;
+    let merged = Item::Merged { old: 4, new: 7 };
+    assert!(merged.has(4) && merged.has(7) && !merged.has(5));
+    assert_eq!(merged.anchor(), 7);
+    assert_eq!(Item::Pair(Some(3), None).anchor(), 3);
+}
+
+#[test]
+fn removed_words_go_back_just_before_their_replacement() {
+    let (old, new) = ("    cursor: Option<RowId>,", "    cursor: Cursor,");
+    let (a, b) = super::styler::changed_ranges(old, new).unwrap();
+    let merged = super::styler::merge_words(old, new, &a, &b);
+    assert_eq!(merged.text, "    cursor: Option<RowId>Cursor,");
+    assert_eq!(&merged.text[merged.removed[0].clone()], "Option<RowId>");
+    assert_eq!(merged.shift(b[0].start, true), merged.removed[0].end, "the new words start after the old");
+    assert_eq!(merged.shift(b[0].end, false), merged.text.len() - 1);
+}
+
+#[test]
+fn a_pure_insertion_puts_nothing_back_and_whitespace_is_not_struck() {
+    let (old, new) = ("new(a: A) -> Self {", "new(a: A, b: B) -> Self {");
+    let (a, b) = super::styler::changed_ranges(old, new).unwrap();
+    let merged = super::styler::merge_words(old, new, &a, &b);
+    assert_eq!((merged.text.as_str(), merged.removed.is_empty(), merged.whitespace), (new, true, false));
+    let (a, b) = super::styler::changed_ranges("    return x;", "  return x;").unwrap();
+    let merged = super::styler::merge_words("    return x;", "  return x;", &a, &b);
+    assert!(merged.whitespace && merged.text == "  return x;" && merged.removed.is_empty());
+}

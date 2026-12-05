@@ -21,9 +21,10 @@ use rune::{Align, El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMen
 use rune_kit::{Kit, Spinner, TextArea};
 
 use crate::app::{App, DraftKey};
-use crate::data::diff::{DiffLine, Gap, LineKind, REVEAL_STEP, Reveal};
+use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
 use crate::data::file_tree::{FileTree, Node};
 use crate::data::models::{Discussion, FileDiff, MergeRequest, Note, Verdict};
+use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed, relative};
 use crate::ui::components::{
     Chrome, ChromeButton, action_button, action_icon_button, avatar, chip, comment_count, filled_mark, keys, long_date, month_day, pipeline_dot, progress_bar,
@@ -192,6 +193,8 @@ fn diff_place(rows: &[Row], i: usize) -> (usize, usize) {
     for row in rows.iter().skip(i) {
         match row {
             Row::Line(f, l) => return (*f, *l),
+            Row::Merged(f, old, _) => return (*f, *old),
+            Row::Split(f, old, new) => return (*f, old.or(*new).unwrap_or(0)),
             Row::Gap(f, gap) => return (*f, gap.at),
             Row::FileHeader(f) | Row::Notice(f, ..) | Row::Top(f) => return (*f, 0),
             Row::Footer(f) => return (*f, usize::MAX),
@@ -242,6 +245,11 @@ enum Row {
     Notice(usize, String, bool),
     Top(usize),
     Line(usize, usize),
+    /// Inline: a removed line and the added line that replaced it, as one row.
+    Merged(usize, usize, usize),
+    /// Split: the old line and the new one side by side, either missing; a line both sides share
+    /// has the same index on both.
+    Split(usize, Option<usize>, Option<usize>),
     Footer(usize),
     Thread(usize),
     Composer,
@@ -257,7 +265,15 @@ impl Row {
     /// The file a row of the changes belongs to.
     fn file(&self) -> Option<usize> {
         match self {
-            Row::FileHeader(f) | Row::Notice(f, ..) | Row::Top(f) | Row::Line(f, _) | Row::Footer(f) | Row::Gap(f, _) | Row::Shown(f, ..) => Some(*f),
+            Row::FileHeader(f)
+            | Row::Notice(f, ..)
+            | Row::Top(f)
+            | Row::Line(f, _)
+            | Row::Merged(f, ..)
+            | Row::Split(f, ..)
+            | Row::Footer(f)
+            | Row::Gap(f, _)
+            | Row::Shown(f, ..) => Some(*f),
             _ => None,
         }
     }
@@ -278,6 +294,9 @@ impl Row {
             Row::Notice(f, ..) => format!("notice:{}", files[*f].id()),
             Row::Top(f) => format!("top:{}", files[*f].id()),
             Row::Line(f, l) => format!("line:{f}:{l}"),
+            // Keyed by the added line, so a jump to a thread on either lands on the row.
+            Row::Merged(f, _, new) => format!("line:{f}:{new}"),
+            Row::Split(f, old, new) => format!("line:{f}:{}", new.or(*old).unwrap_or(0)),
             Row::Footer(f) => format!("footer:{}", files[*f].id()),
             Row::Thread(t) => format!("thread:{}", threads[*t].id),
             Row::Composer => "composer".into(),
@@ -687,6 +706,7 @@ struct Inputs {
     folders: Vec<(String, bool)>,
     /// The store's `context_version`: how much of the files' gaps shows, and their texts.
     context: u64,
+    mode: DiffMode,
 }
 
 impl Inputs {
@@ -707,6 +727,7 @@ impl Inputs {
             && self.folds == other.folds
             && self.folders == other.folders
             && self.context == other.context
+            && self.mode == other.mode
     }
 }
 
@@ -756,6 +777,7 @@ fn page_rows(
         folds,
         folders,
         context: s.store.context_version,
+        mode: prefs::read(|p| p.diff_mode),
     };
     let cached = PAGE_ROWS.with(|c| c.borrow().as_ref().and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
     if let Some(rows) = cached {
@@ -788,7 +810,7 @@ fn page_rows(
                     rows.push(Row::Notice(f, format!("{} lines. Show the diff", file.lines.len()), true));
                 } else {
                     rows.push(Row::Top(f));
-                    context_rows(s, item, f, file, &mut rows);
+                    context_rows(s, item, f, file, inputs.mode, &mut rows);
                 }
                 rows.push(Row::Footer(f));
             }
@@ -820,7 +842,7 @@ fn page_rows(
 
 /// A file's lines with the gaps around its hunks: the lines shown from each gap's ends, the
 /// gap's row while some of it is hidden, and a hunk's header until the gap above it is all shown.
-fn context_rows(s: &App, item: &MergeRequest, f: usize, file: &FileDiff, rows: &mut Vec<Row>) {
+fn context_rows(s: &App, item: &MergeRequest, f: usize, file: &FileDiff, mode: DiffMode, rows: &mut Vec<Row>) {
     let gaps = s.store.gaps(item, file);
     let has_text = s.store.file_text(item, file).is_some_and(|t| t.value().is_some());
     let push_gap = |gap: &Gap, rows: &mut Vec<Row>| -> bool {
@@ -837,18 +859,37 @@ fn context_rows(s: &App, item: &MergeRequest, f: usize, file: &FileDiff, rows: &
         hidden == Some(0)
     };
     let mut gaps = gaps.iter().peekable();
-    for l in 0..file.lines.len() {
+    for item in diff::items(file, mode).iter() {
+        let l = item.first();
         let mut whole = false;
         while let Some(gap) = gaps.next_if(|g| g.at == l) {
             whole = push_gap(gap, rows);
         }
         if !(whole && file.lines[l].kind == LineKind::Hunk) {
-            rows.push(Row::Line(f, l));
+            rows.push(row_of(f, *item, file, mode));
         }
     }
     for gap in gaps {
         push_gap(gap, rows);
     }
+}
+
+/// The row that shows `item` of a file in `mode`.
+fn row_of(f: usize, item: Item, file: &FileDiff, mode: DiffMode) -> Row {
+    match item {
+        Item::Line(l) if mode == DiffMode::Split && file.lines[l].kind == LineKind::Context => Row::Split(f, Some(l), Some(l)),
+        Item::Line(l) => Row::Line(f, l),
+        Item::Merged { old, new } => Row::Merged(f, old, new),
+        Item::Pair(old, new) => Row::Split(f, old, new),
+    }
+}
+
+/// The row that shows line `l` of file `f` in the mode now, and the line it is keyed by.
+fn row_for(files: &[FileDiff], f: usize, l: usize) -> (Row, usize) {
+    let mode = prefs::read(|p| p.diff_mode);
+    let Some(file) = files.get(f).filter(|file| l < file.lines.len()) else { return (Row::Line(f, l), l) };
+    let item = if mode == DiffMode::Unified { Item::Line(l) } else { diff::items(file, mode).iter().copied().find(|i| i.has(l)).unwrap_or(Item::Line(l)) };
+    (row_of(f, item, file, mode), item.anchor())
 }
 
 /// A long or generated file, whose lines wait for a click.
@@ -899,13 +940,14 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
             let head = s.store.diff_refs.get(&id).map(|r| r.head_sha.as_str());
             let Some((f, l)) = threads.iter().find(|t| t.id == thread).and_then(|t| line_of(t, head, &files)) else { return };
             // The reader is in the thread's file now: V marks that one.
-            s.spies.entry(id.clone()).or_default().file = Some(Picked::new(f, Row::Line(f, l)));
+            let (row, anchor) = row_for(&files, f, l);
+            s.spies.entry(id.clone()).or_default().file = Some(Picked::new(f, row));
             let key = format!("{id}|{}", files[f].id());
             s.collapsed.remove(&key);
             if waits_for_click(&files[f]) {
                 s.expanded_large.insert(key);
             }
-            land(tx, Tab::Changes, format!("line:{f}:{l}"), LINE_ROOM);
+            land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
         }
         Jump::Thread(thread) => land(tx, Tab::Conversation, format!("thread:{thread}"), 0.0),
         Jump::Composer => {
@@ -986,7 +1028,7 @@ fn thread_places(s: &App, id: &str, tab: Tab) -> (Rc<Vec<Discussion>>, Vec<((usi
 /// Picks thread `t` (`thread` by id) on `tab` for the keys, and gives the jump that shows it.
 fn pick(s: &mut App, id: &str, tab: Tab, thread: &str, places: &[((usize, usize), usize)], t: usize) -> Jump {
     let row = match places.iter().find(|(_, i)| *i == t) {
-        Some(((f, l), _)) if tab == Tab::Changes => Row::Line(*f, *l),
+        Some(((f, l), _)) if tab == Tab::Changes => row_for(&s.store.diffs.get(id).and_then(Loadable::value).cloned().unwrap_or_default(), *f, *l).0,
         _ => Row::Thread(t),
     };
     s.spies.entry(id.to_string()).or_default().thread[slot(tab)] = Some(Picked::new(thread.to_string(), row));
@@ -1146,6 +1188,8 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
         Row::Notice(f, message, expands) => notice(p, page, *f, message, *expands),
         Row::Top(_) => el().w_full().h(4.0).fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line),
         Row::Line(f, l) => line_row(s, p, k, page, *f, *l),
+        Row::Merged(f, old, new) => merged_row(s, p, k, page, *f, *old, *new),
+        Row::Split(f, old, new) => split_row(s, p, k, page, *f, *old, *new),
         Row::Gap(f, gap) => gap_row(s, p, k, page, *f, gap),
         Row::Shown(f, new, old) => shown_row(s, p, k, page, *f, *new, *old),
         Row::Footer(_) => {
@@ -1479,8 +1523,31 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
                 p.secondary
             }))
             .child(el().grow(1.0))
-            .child(progress_bar(p, if files.is_empty() { 0.0 } else { viewed as f32 / files.len() as f32 }, 90.0)),
+            .child(progress_bar(p, if files.is_empty() { 0.0 } else { viewed as f32 / files.len() as f32 }, 90.0))
+            .child(diff_switch(p)),
     )
+}
+
+/// Unified, Inline and Split as one small control; a pick lays the diffs out at once.
+pub fn diff_switch(p: &Pal) -> El {
+    let now = prefs::read(|p| p.diff_mode);
+    let mut r = row().key("diff-mode").role("radiogroup").label("Diff view").h(20.0).padding(1.0).gap(1.0).radius(6.0).fill(p.hover);
+    for mode in DiffMode::ALL {
+        let on = mode == now;
+        let mut b = row()
+            .key(format!("diff-mode-{}", mode.name()))
+            .role("radio")
+            .checked(on)
+            .label(mode.name())
+            .px(7.0)
+            .center()
+            .radius(5.0)
+            .child(text(mode.name()).font(ui(11.0, MEDIUM)).color(if on { p.text } else { p.secondary }).single_line())
+            .on_press(move |_: &mut App| prefs::update(|p| p.diff_mode = mode));
+        b = if on { b.fill(p.elevated) } else { b.hover(p.hover) };
+        r = r.child(b);
+    }
+    r
 }
 
 /// A slice of the file list's card: its sides, and with `top` its rounded top too. The list is
@@ -1755,24 +1822,64 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     let commentable = item.is_open() && matches!(line.kind, LineKind::Context | LineKind::Added | LineKind::Removed);
     let styled = diff::line_spans(p, k, file, l);
     let comment = commentable.then(|| DraftKey::Line(item.id.clone(), file.id(), l));
-    let mut c = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::line_view(p, line, styled, comment));
-    for &thread in page.placed.on(f, l) {
-        let thread = &page.threads[thread];
-        let here = is_here(s, item, Tab::Changes, thread);
-        c = c.child(el().w_full().px(14.0).py(8.0).fill(p.well).child(thread_card(s, p, k, item, thread, Head::Bare, here).max_w(760.0)));
+    under_lines(
+        s,
+        p,
+        k,
+        page,
+        f,
+        &[l],
+        col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::line_view(p, line, styled, comment)),
+    )
+}
+
+/// A diff row's card with what hangs under it: the threads on its lines (`lines` are their indices
+/// in the file, the old side's first), and the comment box if one of them is being written.
+fn under_lines(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[usize], mut c: El) -> El {
+    let item = &page.item;
+    let file = &page.files[f];
+    for &l in lines {
+        for &thread in page.placed.on(f, l) {
+            let thread = &page.threads[thread];
+            let here = is_here(s, item, Tab::Changes, thread);
+            c = c.child(el().w_full().px(14.0).py(8.0).fill(p.well).child(thread_card(s, p, k, item, thread, Head::Bare, here).max_w(760.0)));
+        }
     }
-    let key = DraftKey::Line(item.id.clone(), file.id(), l);
-    if s.line_comment.as_ref() == Some(&key) {
-        let number = line.new_number.or(line.old_number).unwrap_or(0);
-        c = c.child(
-            el().w_full()
-                .px(14.0)
-                .py(10.0)
-                .fill(p.well)
-                .child(composer(s, p, k, key, &format!("Comment on line {number}. Markdown works."), "Comment", true).max_w(760.0)),
-        );
+    for &l in lines {
+        let key = DraftKey::Line(item.id.clone(), file.id(), l);
+        if s.line_comment.as_ref() == Some(&key) {
+            let line = &file.lines[l];
+            let number = line.new_number.or(line.old_number).unwrap_or(0);
+            c = c.child(
+                el().w_full()
+                    .px(14.0)
+                    .py(10.0)
+                    .fill(p.well)
+                    .child(composer(s, p, k, key, &format!("Comment on line {number}. Markdown works."), "Comment", true).max_w(760.0)),
+            );
+        }
     }
     c
+}
+
+/// Inline: a changed line once. Its comments go on the new line; threads on the old one sit here too.
+fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new: usize) -> El {
+    let item = &page.item;
+    let file = &page.files[f];
+    let comment = item.is_open().then(|| DraftKey::Line(item.id.clone(), file.id(), new));
+    let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::merged_view(p, k, file, old, new, comment));
+    under_lines(s, p, k, page, f, &[old, new], card)
+}
+
+/// Split: the old line beside the new. Each half's comment button writes on its own line.
+fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize>, new: Option<usize>) -> El {
+    let item = &page.item;
+    let file = &page.files[f];
+    let side = |l: Option<usize>| l.map(|l| (l, item.is_open().then(|| DraftKey::Line(item.id.clone(), file.id(), l))));
+    let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::split_view(p, k, file, side(old), side(new)));
+    let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
+    lines.dedup();
+    under_lines(s, p, k, page, f, &lines, card)
 }
 
 // MARK: Context
@@ -1862,7 +1969,9 @@ fn shown_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, new: i64, old: i6
     let spans = diff::text_spans(p, k, &format!("{head}|{}", file.new_path), &file.new_path, &lines, i);
     let key = DraftKey::Context(item.id.clone(), file.id(), new);
     let comment = (item.is_open() && item.kind().comments_outside_diff()).then(|| key.clone());
-    let mut c = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::line_view(p, &line, spans, comment));
+    let view =
+        if prefs::read(|p| p.diff_mode) == DiffMode::Split { diff::split_context(p, &line, spans, comment) } else { diff::line_view(p, &line, spans, comment) };
+    let mut c = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view);
     if s.line_comment.as_ref() == Some(&key) {
         c = c.child(
             el().w_full()

@@ -5,6 +5,7 @@ use rune::{El, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Checkbox, Kit, SegmentedControl, TextInput};
 
 use crate::app::App;
+use crate::data::diff::DiffMode;
 use crate::data::forge::Forge;
 use crate::data::inbox::{self, Kind, Level};
 use crate::data::prefs::{self, Appearance, Prefs};
@@ -428,7 +429,13 @@ fn appearance(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
             crate::platform::apply_appearance();
         })
         .build(k);
-    let mut out = vec![group(p, None, vec![line(p, "Mode", None, control)])];
+    let modes: Vec<&str> = DiffMode::ALL.iter().map(|m| m.name()).collect();
+    let diff = SegmentedControl::new(&modes, DiffMode::ALL.iter().position(|m| *m == prefs.diff_mode))
+        .label("Diff view")
+        .fit()
+        .on_pick(|_: &mut App, index: usize, _: &mut Tx| prefs::update(|p| p.diff_mode = DiffMode::ALL[index]))
+        .build(k);
+    let mut out = vec![group(p, None, vec![line(p, "Mode", None, control), line(p, "Diff view", Some("Unified, inline words, or old beside new."), diff)])];
     // The set in use comes first.
     let order = if p.dark { [true, false] } else { [false, true] };
     for dark in order {
