@@ -1095,6 +1095,14 @@ fn main() {
     if args.iter().any(|a| a == "--ask-models") {
         std::process::exit(dump_models());
     }
+    // For the release workflow: `--release-notes <version> [demo url]` prints that version's
+    // What's New entry as Markdown, or nothing when it has none.
+    if let Some(i) = args.iter().position(|a| a == "--release-notes") {
+        if let Some(r) = args.get(i + 1).and_then(|v| data::releases::entry(v)) {
+            print!("{}", data::releases::markdown(r, args.get(i + 2).map(String::as_str)));
+        }
+        return;
+    }
     let headless = args.iter().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--strip"));
     HEADLESS.store(headless, Ordering::Relaxed);
     if headless {
