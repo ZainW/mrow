@@ -134,9 +134,11 @@ pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
         .build(k)
 }
 
-/// The switch alone, over a list that isn't there yet (or has nothing in it).
+/// The switch alone, over a list that isn't there yet (or has nothing in it), where the list's
+/// head puts it.
 pub(super) fn mode_bar(page: &Page) -> El {
-    row().w_full().h(28.0).child(mode_switch(&page.look.k, true)).child(el().grow(1.0)).child(diff_switch(&page.look.k))
+    let k = &page.look.k;
+    col().w_full().px(1.0).pt(6.0).pb(14.0).child(row().h(34.0).px(12.0).center_y().child(mode_switch(k, true)).child(el().grow(1.0)).child(diff_switch(k)))
 }
 
 // MARK: List
@@ -162,8 +164,8 @@ pub(super) fn head(s: &App, p: &Pal, page: &Page) -> El {
             .px(12.0)
             .gap(12.0)
             .center_y()
-            .child(text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
             .child(mode_switch(&page.look.k, true))
+            .child(text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
             .child(el().grow(1.0))
             .child(progress_bar(p, if total == 0 { 0.0 } else { reviewed as f32 / total as f32 }, 90.0))
             .child(diff_switch(&page.look.k)),
@@ -297,9 +299,6 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
     let n = set.spans[c].len();
     let mut top = row().w_full().gap(10.0).center_y().child(chip(p, None, commit.short(), p.secondary, None, true));
     top = top.child(title_of(p, commit, mark, 14.0, SEMIBOLD).wrap().selectable(true).grow(1.0).shrink().min_w(0.0));
-    if mark == Some(CommitMark::Skipped) {
-        top = top.child(chip(p, None, "skipped", p.tertiary, None, false));
-    }
     top = top.child(viewed_box(p, &item.clone(), &commit.sha, mark)).child(skip_button(p, item, &commit.sha, mark));
     let mut card = col().w_full().gap(10.0).px(14.0).py(12.0).fill(p.paper).radius(10.0).border(1.0, p.strong_line).child(top);
     if !commit.body.is_empty() {
@@ -327,14 +326,19 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
         card = card.child(line);
     }
     if let Some(mark) = mark {
-        let state = if mark == CommitMark::Skipped { "Skipped" } else { "Viewed" };
         let open_key = open_key(item, commit);
-        let said = match (fold, n) {
-            (true, 0) => state.to_string(),
-            (true, n) => format!("{state} · {} folded", files_said(n)),
-            (false, _) => state.to_string(),
-        };
-        let mut line = row().gap(10.0).center_y().child(text(said).font(ui(12.0, 400.0)).color(p.secondary).single_line());
+        // The checkbox says a commit is viewed; only a skipped one says so here.
+        let mut said = Vec::new();
+        if mark == CommitMark::Skipped {
+            said.push("Skipped".to_string());
+        }
+        if fold && n > 0 {
+            said.push(format!("{} folded", files_said(n)));
+        }
+        let mut line = row().gap(10.0).center_y();
+        if !said.is_empty() {
+            line = line.child(text(said.join(" · ")).font(ui(12.0, 400.0)).color(p.secondary).single_line());
+        }
         if n > 0 {
             line = line.child(
                 row()
@@ -355,7 +359,9 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
                     }),
             );
         }
-        card = card.child(line);
+        if !said.is_empty() || n > 0 {
+            card = card.child(line);
+        }
     }
     el().w_full().pb(if fold { 14.0 } else { 10.0 }).child(card.key(format!("commit-{c}")))
 }
@@ -369,14 +375,14 @@ fn viewed_box(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>)
         .key("viewed")
         .role("checkbox")
         .checked(on)
-        .label("Mark commit viewed")
+        .label("Viewed")
         .h(24.0)
         .px(7.0)
         .gap(5.0)
         .center_y()
         .radius(6.0)
         .child(box_)
-        .child(text("Mark commit viewed").font(ui(12.0, MEDIUM)).color(p.secondary).single_line())
+        .child(text("Viewed").font(ui(12.0, MEDIUM)).color(p.secondary).single_line())
         .help(keys(if on { "Mark as not viewed  V" } else { "Mark as viewed and fold the commit  V" }))
         .on_press(move |s: &mut App| toggle_mark(s, &item, &sha, CommitMark::Viewed));
     if on { b.fill(p.accent_soft) } else { b.hover(p.hover) }
