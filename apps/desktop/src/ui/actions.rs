@@ -43,6 +43,7 @@ pub fn new_chat(s: &mut App, tx: &mut Tx) {
 /// ⌥⌘L: the model menu, from the composer's model button.
 pub fn choose_model(s: &mut App, tx: &mut Tx) {
     let Some(id) = s.store.selected_id.clone() else { return };
+    tx.instant();
     s.set_ask_visible(true);
     crate::ui::ask::open_model_menu(s, tx, &id);
 }
@@ -56,6 +57,7 @@ pub fn toggle_sidebar(s: &mut App, tx: &mut Tx) {
 
 /// Shows the sidebar and puts the caret in its filter.
 pub fn focus_filter(s: &mut App, tx: &mut Tx) {
+    tx.instant();
     if !s.sidebar_visible {
         s.set_sidebar_visible(true);
     }

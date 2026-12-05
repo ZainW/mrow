@@ -43,14 +43,21 @@ const EDIT_SUGGESTIONS: [(&str, &rune::Icon, &str); 3] = [
 /// Claude Code's working glyph: an asterisk that blooms and folds while the agent works.
 const SPARK: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
 
+thread_local! {
+    /// Whether the system asks for reduced motion, as the view last saw it.
+    static REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn spark(p: &Pal, s: &App, animating: bool, size: f32) -> El {
+    let animating = animating && !REDUCED.with(std::cell::Cell::get);
     let glyph = if animating { SPARK[((s.now / 0.12) as usize) % SPARK.len()] } else { "✻" };
     // Every frame in the same box, so the text beside it doesn't jiggle.
     el().size(size + 2.0, size + 2.0).center().a11y_hidden().child(text(glyph).font(ui(size, SEMIBOLD)).color(p.accent))
 }
 
 /// The panel, with its resize handle on the left edge.
-pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
+pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, reduced: bool) -> El {
+    REDUCED.with(|r| r.set(reduced));
     let chat = s.ask.chat(&item.id);
     let empty = chat.is_none_or(Chat::is_empty);
     let mut c = col()

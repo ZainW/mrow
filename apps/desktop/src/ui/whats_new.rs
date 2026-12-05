@@ -202,9 +202,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         rune::Key::Right => 1,
         _ => return false,
     };
-    if tour.reduced.get() {
-        tx.instant();
-    }
+    tx.instant();
     tour.step(by, tx.clock());
     true
 }
