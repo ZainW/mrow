@@ -567,6 +567,9 @@ impl App {
 
     /// Opens the title and description of `id` for editing, as they stand.
     pub fn edit_request(&mut self, id: &str) {
+        if self.request_edit.as_ref().is_some_and(|e| e.saving.is_some()) {
+            return;
+        }
         let Some(item) = self.store.item(id) else { return };
         let title = crate::data::mine::title_parts(item).1.to_string();
         self.request_edit =
