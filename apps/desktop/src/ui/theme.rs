@@ -85,7 +85,7 @@ impl Pal {
             well: pick("#F5F3ED", "#161616"),
             text: pick("#1E1C19", "#ECECEC"),
             secondary: pick("#5E5951", "#A3A3A3"),
-            tertiary: pick("#716B62", "#858585"),
+            tertiary: pick("#716B62", "#8E8E8E"),
             line: if dark { glow(0.08) } else { ink(0.1) },
             strong_line: if dark { glow(0.14) } else { ink(0.16) },
             hover: if dark { glow(0.05) } else { ink(0.05) },

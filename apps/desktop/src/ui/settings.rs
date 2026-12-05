@@ -190,7 +190,7 @@ fn group(p: &Pal, heading: Option<&str>, rows: Vec<El>) -> El {
 fn line(p: &Pal, label: &str, help: Option<&str>, content: El) -> El {
     let mut name = col().w(LABEL_WIDTH).gap(2.0).child(text(label.to_string()).font(ui(13.0, 400.0)).color(p.text).single_line());
     if let Some(help) = help {
-        name = name.child(text(help.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
+        name = name.child(text(help.to_string()).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap());
     }
     row().w_full().gap(ROW_GAP).center_y().child(name).child(content.shrink().min_w(0.0))
 }
@@ -208,7 +208,7 @@ fn check(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: impl Fn
         .build(k);
     let mut out = col().w_full().gap(2.0).child(c);
     if let Some(help) = help {
-        out = out.child(text(help.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).wrap().pl(26.0));
+        out = out.child(text(help.to_string()).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap().pl(26.0));
     }
     out
 }
@@ -261,6 +261,7 @@ fn field(p: &Pal, k: &Kit, forge: Forge, host: bool, edit: &rune::TextEdit, plac
         .height(28.0)
         .text_style(mono(12.0, 400.0))
         .placeholder(placeholder)
+        .label(if host { format!("{} host", forge.name()) } else { format!("{} path", forge.cli().name) })
         .on_edit(move |s: &mut App| match (forge, host) {
             (Forge::Gitlab, true) => &mut s.settings.hostname,
             (Forge::Gitlab, false) => &mut s.settings.glab_path,
@@ -287,14 +288,14 @@ fn field(p: &Pal, k: &Kit, forge: Forge, host: bool, edit: &rune::TextEdit, plac
 }
 
 /// A pop-up button: the current choice and a chevron, opening a native menu.
-fn picker(p: &Pal, key: &'static str, options: &[(&'static str, &'static str)], current: &str, pick: fn(&mut Prefs, &str)) -> El {
+fn picker(p: &Pal, key: &'static str, name: &str, options: &[(&'static str, &'static str)], current: &str, pick: fn(&mut Prefs, &str)) -> El {
     let title = options.iter().find(|(id, _)| *id == current).map_or(current, |(_, t)| t).to_string();
     let selected = current.to_string();
     let options = options.to_vec();
     row()
         .key(key)
         .role("button")
-        .label(title.clone())
+        .label(format!("{name}: {title}"))
         .h(26.0)
         .pl(10.0)
         .pr(8.0)
@@ -335,10 +336,15 @@ fn queue(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 p,
                 "Refresh every",
                 Some("How often to check."),
-                picker(p, "refresh-every", REFRESH, &prefs.refresh_minutes.to_string(), |p, id| p.refresh_minutes = id.parse().unwrap_or(5)),
+                picker(p, "refresh-every", "Refresh every", REFRESH, &prefs.refresh_minutes.to_string(), |p, id| p.refresh_minutes = id.parse().unwrap_or(5)),
             ),
             line(p, "Done looks back", Some("How far back Done goes."), stepper),
-            line(p, "Sort", None, picker(p, "sort-order", SORT, if prefs.oldest_first { "oldest" } else { "newest" }, |p, id| p.oldest_first = id == "oldest")),
+            line(
+                p,
+                "Sort",
+                None,
+                picker(p, "sort-order", "Sort", SORT, if prefs.oldest_first { "oldest" } else { "newest" }, |p, id| p.oldest_first = id == "oldest"),
+            ),
             check(p, k, "Show drafts in To review", None, prefs.show_drafts, |p| p.show_drafts = !p.show_drafts, false),
         ],
     )]
