@@ -989,7 +989,7 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
         .radius(8.0)
         .center()
         .fill(p.accent.alpha(if active { 1.0 } else { 0.35 }))
-        .child(icon(if stops { &I::STOP } else { &I::ARROW_UP }, if stops { 11.0 } else { 13.0 }).color(rune::Color::WHITE));
+        .child(icon(if stops { &I::STOP } else { &I::ARROW_UP }, if stops { 11.0 } else { 13.0 }).color(p.paper));
     let send_button = if !active {
         send_button.disabled(true)
     } else if stops {
