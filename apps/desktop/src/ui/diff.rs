@@ -248,7 +248,7 @@ fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, old_side: bool, com
     let number = if old_side { line.old_number } else { line.new_number };
     let (sign, sign_color, fill) = match line.kind {
         LineKind::Added => ("+", p.green, Some(p.added_line)),
-        LineKind::Removed => ("−", p.red, tinted.then_some(p.removed_line)),
+        LineKind::Removed if tinted => ("−", p.red, Some(p.removed_line)),
         _ => ("", p.tertiary, None),
     };
     let code = if line.text.is_empty() { text(" ").color(p.text) } else { rich(line.text.clone(), spans).color(p.text) };
