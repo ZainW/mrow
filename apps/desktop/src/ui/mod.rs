@@ -19,6 +19,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod smooth_scroll;
 pub mod theme;
+pub mod whats_new;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -94,7 +95,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             body = body.child(row().key("ask-column").h_full().pr(GUTTER).pb(GUTTER).child(ask::panel(s, p, k, item)));
         }
     }
-    let mut root = col().key("root").w_full().h_full().fill(p.chrome).child(header(s, p)).child(body);
+    let mut root = col()
+        .key("root")
+        .w_full()
+        .h_full()
+        .fill(p.chrome)
+        .child(header(s, p))
+        .child(body)
+        .on_window_focus(|s: &mut App, focused, tx: &mut Tx| whats_new::window_focus(s, focused, tx));
     if let Some(message) = &s.store.toast {
         root = root.child(toast(p, message));
     }
@@ -112,6 +120,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     if s.settings_open {
         for layer in settings::sheet(s, p, k) {
+            root = root.child(layer);
+        }
+    }
+    if let Some(tour) = &s.whats_new {
+        for layer in whats_new::sheet(s, p, k, tour, cx.is_reduced_motion()) {
             root = root.child(layer);
         }
     }

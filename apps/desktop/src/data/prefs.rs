@@ -123,6 +123,8 @@ pub struct Prefs {
     pub ask_models_fetched: f64,
     /// Ask: each model's effort setting as Cursor offers it, learned from sessions on it.
     pub ask_effort_options: BTreeMap<String, Value>,
+    /// The version whose "What's new" notes were last seen, blank before any (see `releases`).
+    pub whats_new_seen: String,
 }
 
 /// The queue's width until someone drags it: about a quarter of the default window.
@@ -178,6 +180,7 @@ impl Default for Prefs {
             ask_models: Vec::new(),
             ask_models_fetched: 0.0,
             ask_effort_options: BTreeMap::new(),
+            whats_new_seen: String::new(),
         }
     }
 }
@@ -199,6 +202,15 @@ struct Shared {
     prefs: Prefs,
     /// Snapshots and benchmarks never write.
     persist: bool,
+}
+
+/// Set when this launch found no settings to load or import: a fresh install.
+static FRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this launch started with no settings of its own: a fresh install, not an update.
+pub fn fresh_install() -> bool {
+    LazyLock::force(&SHARED);
+    FRESH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Set before the first read for runs that must not read or write the person's settings.
@@ -248,7 +260,10 @@ fn file() -> PathBuf {
 }
 
 fn load() -> Prefs {
-    if let Ok(bytes) = std::fs::read(file()) {
+    let read = std::fs::read(file());
+    // A file that's there but unreadable is still someone's: only a missing one is a fresh install.
+    let missing = matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    if let Ok(bytes) = read {
         if let Ok(mut prefs) = serde_json::from_slice::<Prefs>(&bytes) {
             // 340 was the width before; a file still holding exactly that was never dragged.
             if prefs.sidebar_width == 340.0 {
@@ -257,7 +272,10 @@ fn load() -> Prefs {
             return prefs;
         }
     }
-    let prefs = import_swift_defaults().unwrap_or_default();
+    let prefs = import_swift_defaults().unwrap_or_else(|| {
+        FRESH.store(missing, std::sync::atomic::Ordering::Relaxed);
+        Prefs::default()
+    });
     save(&prefs);
     prefs
 }
