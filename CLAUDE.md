@@ -39,9 +39,10 @@ Start site, pnpm).
   conventional commits (`feat:`, `fix:`, `perf:` appear; `(web)`-scoped and chores don't).
 - The in-app "What's new" sheet reads `RELEASES` in `apps/desktop/src/data/releases.rs` (newest
   first); add the release's entry before running `release.sh`. A release with no entry shows no sheet.
-  The same entry leads the GitHub release's notes (`mrow --release-notes <version>`), over a GIF of
-  its demo that the Linux x86_64 build records with `scripts/whats-new-demo.sh`; the sheet's Full
-  Changelog button opens the site's `/changelog` at that version.
+  The same entry leads the GitHub release's notes (`mrow --release-notes <version>`). Release builds
+  have no recorder, so `release.sh` then records the demo locally and adds the GIF to the notes
+  (`scripts/release-demo.sh <version>` does it by hand). The sheet's Full Changelog button opens
+  the site's `/changelog` at that version.
 - The site deploys itself (`.github/workflows/deploy-web.yml`): on pushes to main that touch
   `apps/web`, and as the release's last job, since its download links name the version in
   `Cargo.toml`. It needs the `CLOUDFLARE_API_TOKEN` secret. Don't deploy by hand before a release

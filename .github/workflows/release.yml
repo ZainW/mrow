@@ -192,28 +192,13 @@ jobs:
           scripts/package-linux.sh
           test "$(target/release/mrow --version)" = "mrow $VERSION"
           test -f "dist/mrow-${{ matrix.key }}.tar.gz"
-      - name: Record the What's New demo (Linux x86_64)
-        if: matrix.key == 'linux-x86_64'
-        # The notes read fine without the recording, so a failed one doesn't stop the release.
-        continue-on-error: true
-        run: |
-          mkdir -p dist/notes
-          if [[ -z "$(target/release/mrow --release-notes "$VERSION")" ]]; then
-            exit 0
-          fi
-          packages=(mesa-vulkan-drivers ffmpeg jq)
-          install() { sudo env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}"; }
-          install || { sudo apt-get update -qq && install; }
-          scripts/whats-new-demo.sh target/release/mrow "dist/notes/whats-new-$VERSION.gif"
       - name: What's New notes (Linux x86_64)
         if: matrix.key == 'linux-x86_64'
+        # The GIF of its demo comes after the release, from scripts/release-demo.sh on the machine
+        # that ran release.sh: release builds have no recorder.
         run: |
           mkdir -p dist/notes
-          demo=()
-          if [[ -f "dist/notes/whats-new-$VERSION.gif" ]]; then
-            demo=("https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/whats-new-$VERSION.gif")
-          fi
-          target/release/mrow --release-notes "$VERSION" "${demo[@]}" >dist/notes/highlights.md
+          target/release/mrow --release-notes "$VERSION" >dist/notes/highlights.md
       - uses: actions/upload-artifact@v7
         if: matrix.key == 'linux-x86_64'
         with:
