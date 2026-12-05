@@ -143,8 +143,9 @@ pub struct App {
     pub people_pick: usize,
     /// The title and description of one of my requests, open for editing.
     pub request_edit: Option<RequestEdit>,
-    /// The command palette, while it's open (⇧⌘P).
-    pub palette: Option<crate::ui::palette::Palette>,
+    discarded_request_edit: RequestEdit,
+    /// The command palette (⇧⌘P).
+    pub palette: crate::ui::palette::Palette,
     /// The "What's new" sheet, while it's open.
     pub whats_new: Option<crate::ui::whats_new::Tour>,
 }
@@ -158,6 +159,12 @@ pub struct RequestEdit {
     pub description: TextEdit,
     /// The store's ticket while it saves.
     pub saving: Option<u64>,
+}
+
+impl RequestEdit {
+    fn blank() -> Self {
+        Self { id: String::new(), title: TextEdit::new(""), description: TextEdit::new(""), saving: None }
+    }
 }
 
 /// Where a comment the agent drafted stands. Nothing posts until the user clicks Post.
@@ -253,7 +260,8 @@ impl Default for App {
             people_filter: TextEdit::new(""),
             people_pick: 0,
             request_edit: None,
-            palette: None,
+            discarded_request_edit: RequestEdit::blank(),
+            palette: crate::ui::palette::Palette { query: TextEdit::new(""), pick: 0, open: false },
             whats_new: None,
         }
     }
@@ -563,6 +571,10 @@ impl App {
         let title = crate::data::mine::title_parts(item).1.to_string();
         self.request_edit =
             Some(RequestEdit { id: id.to_string(), title: TextEdit::new(title), description: TextEdit::new(item.description.clone()), saving: None });
+    }
+
+    pub(crate) fn request_edit_slot(&mut self) -> &mut RequestEdit {
+        if let Some(edit) = &mut self.request_edit { edit } else { &mut self.discarded_request_edit }
     }
 
     /// The edit open on `id`, unless it's saving.

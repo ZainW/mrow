@@ -695,13 +695,13 @@ fn scene_inbox_empty(s: &mut App) {
 /// The command palette, nothing typed: every command that would run on the selected review.
 fn scene_palette(s: &mut App) {
     fixture(s);
-    s.palette = Some(ui::palette::Palette { query: rune::TextEdit::new(""), pick: 0 });
+    s.palette = ui::palette::Palette { query: rune::TextEdit::new(""), pick: 0, open: true };
 }
 
 /// The palette with a query that finds commands and a request in the list by its title.
 fn scene_palette_query(s: &mut App) {
     fixture(s);
-    s.palette = Some(ui::palette::Palette { query: rune::TextEdit::new("ex"), pick: 1 });
+    s.palette = ui::palette::Palette { query: rune::TextEdit::new("ex"), pick: 1, open: true };
 }
 
 fn scene_github(s: &mut App) {
