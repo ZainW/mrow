@@ -194,14 +194,14 @@ fn next_unviewed(viewed: &[bool], from: usize) -> Option<usize> {
     (from + 1..viewed.len()).chain(0..from.min(viewed.len())).find(|&f| !viewed[f])
 }
 
-/// Where row `i` of the changes sits in the order of their lines, (file, line): a row between
-/// lines counts as the line after it.
+/// Where row `i` of the changes sits in the order of their rows, (file, `Item::place`): a row
+/// between lines counts as the line after it.
 fn diff_place(rows: &[Row], i: usize) -> (usize, usize) {
     for row in rows.iter().skip(i) {
         match row {
             Row::Line(f, l) => return (*f, *l),
-            Row::Merged(f, old, _) => return (*f, *old),
-            Row::Split(f, old, new) => return (*f, old.or(*new).unwrap_or(0)),
+            Row::Merged(f, old, new) => return (*f, Item::Merged { old: *old, new: *new }.place()),
+            Row::Split(f, old, new) => return (*f, Item::Pair(*old, *new).place()),
             Row::Gap(f, gap) => return (*f, gap.at),
             Row::FileHeader(f) | Row::Notice(f, ..) | Row::Top(f) => return (*f, 0),
             Row::Footer(f) => return (*f, usize::MAX),
@@ -487,8 +487,8 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
             if let Some(set) = &commits {
                 spy.commit = rows.get(range.start).and_then(|r| r.commit(set));
                 if let Some(aim) = spy.commit_aimed {
-                    let header = rows.iter().position(|r| *r == Row::CommitSection(aim));
-                    if !(spy.bottom && header.is_some_and(|h| range.contains(&h))) {
+                    let header = rows.partition_point(|r| r.commit(set) < Some(aim));
+                    if !(spy.bottom && range.contains(&header) && rows.get(header) == Some(&Row::CommitSection(aim))) {
                         spy.commit_aimed = None;
                     }
                 }
@@ -797,6 +797,8 @@ impl Inputs {
             && self.folders == other.folders
             && self.context == other.context
             && self.mode == other.mode
+            // In file mode there are no commits; in commit mode they may be loading still.
+            && self.commits.is_some() == other.commits.is_some()
             && same(&self.commits, &other.commits)
             && self.commit_view == other.commit_view
     }
@@ -1010,6 +1012,10 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
     tx.instant();
     s.detail_tabs.insert(id.clone(), jump.tab());
     let files = s.store.diffs.get(&id).and_then(Loadable::value).cloned().unwrap_or_default();
+    if matches!(jump, Jump::File(Some(_)) | Jump::Line(_)) && commits::on() {
+        // Files and threads are the whole request's: the list goes back to its files to show them.
+        prefs::update(|p| p.commits_mode = false);
+    }
     match jump {
         Jump::Tab(_) => {}
         Jump::File(f) => {
@@ -1099,7 +1105,11 @@ pub fn step_thread(s: &mut App, tx: &mut Tx, forward: bool, open: bool) -> bool 
     let Some(id) = s.store.selected_id.clone() else { return false };
     let tab = if s.tab(&id) == Tab::Changes { Tab::Changes } else { Tab::Conversation };
     let (threads, places) = thread_places(s, &id, tab);
-    let spy = s.spies.get(&id).cloned().unwrap_or_default();
+    let mut spy = s.spies.get(&id).cloned().unwrap_or_default();
+    if tab == Tab::Changes && commits::on() {
+        // The rows on screen are a commit's, not the request's: N starts from the first thread, P from the last.
+        spy.first[0] = if forward { (0, 0) } else { (usize::MAX, 0) };
+    }
     let on = spy.thread[slot(tab)].as_ref().and_then(|p| places.iter().find(|(_, t)| threads[*t].id == p.what)).copied();
     let order: Vec<_> = places.iter().filter(|(_, t)| !open || is_open(&threads[*t])).copied().collect();
     let kind = if open { "open threads" } else { "threads" };
@@ -1126,7 +1136,13 @@ fn thread_places(s: &App, id: &str, tab: Tab) -> (Rc<Vec<Discussion>>, Vec<((usi
         let files = s.store.diffs.get(id).and_then(Loadable::value).cloned().unwrap_or_default();
         let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
         let placed = Placed::new(&threads, head, &files);
-        let mut places: Vec<_> = placed.at.iter().enumerate().filter_map(|(t, at)| at.map(|at| (at, t))).collect();
+        let mode = prefs::read(|p| p.diff_mode);
+        // In Inline and Split a row can hold two lines, out of their order: a thread goes by its row's place.
+        let place = |(f, l): (usize, usize)| match files.get(f) {
+            Some(file) if mode != DiffMode::Unified => (f, diff::items(file, mode).iter().find(|i| i.has(l)).map_or(l, |i| i.place())),
+            _ => (f, l),
+        };
+        let mut places: Vec<_> = placed.at.iter().enumerate().filter_map(|(t, at)| at.map(|at| (place(at), t))).collect();
         places.sort();
         places
     } else {
@@ -2629,6 +2645,43 @@ mod tests {
         let talk = [Row::Thread(0), Row::Thread(1), Row::Composer];
         assert_eq!(talk_place(&talk, 1), (1, 0));
         assert_eq!(talk_place(&talk, 2), (usize::MAX, 0), "under the last thread, P goes back to it");
+    }
+
+    #[test]
+    fn inline_and_split_rows_place_in_the_order_they_show() {
+        // Three removed lines, two added: Inline keeps the third apart, Split leaves it alone.
+        let diff = "@@ -1,3 +1,2 @@\n-let a = 1;\n-let b = 2;\n-let c = 3;\n+let a = 10;\n+let b = 20;\n tail\n";
+        let lines = DiffLine::parse(diff);
+        let marked: Vec<usize> = crate::data::styler::word_marks(&lines).into_iter().map(|(l, _)| l).collect();
+        let file = FileDiff {
+            old_path: "a.rs".into(),
+            new_path: "a.rs".into(),
+            diff: diff.into(),
+            new_file: false,
+            renamed_file: false,
+            deleted_file: false,
+            too_large: false,
+            collapsed: false,
+            generated_file: false,
+            lines: vec![],
+            added: 0,
+            removed: 0,
+            digest: 0,
+        }
+        .prepared();
+        for mode in [DiffMode::Inline, DiffMode::Split] {
+            let items = crate::data::styler::layout(&lines, mode, |l| marked.contains(&l));
+            let rows: Vec<Row> = items.iter().map(|&it| row_of(0, it, &file, mode)).collect();
+            let places: Vec<_> = (0..rows.len()).map(|i| diff_place(&rows, i)).collect();
+            assert!(places.windows(2).all(|w| w[0] < w[1]), "{mode:?}: {rows:?} placed {places:?}");
+            for (i, item) in items.iter().enumerate() {
+                for l in 0..lines.len() {
+                    if item.has(l) {
+                        assert_eq!(places[i], (0, item.place()), "a thread on line {l} sorts with its row");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use rune::text::Span;
-use rune::{El, Tx, el, icon, rich, row, text};
+use rune::{El, Tx, col, el, icon, rich, row, text};
 use rune_kit::Kit;
 use rune_kit::syntax::{self, Paint, SyntaxTheme};
 
@@ -20,15 +20,29 @@ use crate::ui::theme::{Pal, mono};
 
 type Styles = Rc<Vec<LineStyle<Paint>>>;
 
+/// Values by key, and the keys from the oldest used.
+type Lru<T> = (HashMap<String, T>, Vec<String>);
+
+/// Keeps `value` under `key`, letting the oldest go past `LIMIT`.
+fn keep<T>(cache: &RefCell<Lru<T>>, key: String, value: T) {
+    let mut c = cache.borrow_mut();
+    c.0.insert(key.clone(), value);
+    c.1.push(key);
+    while c.1.len() > LIMIT {
+        let old = c.1.remove(0);
+        c.0.remove(&old);
+    }
+}
+
 thread_local! {
     /// Styled files by "id|digest", most recent last; the oldest go past `LIMIT`.
-    static STYLED: RefCell<(HashMap<String, Styles>, Vec<String>)> = RefCell::new((HashMap::new(), Vec::new()));
+    static STYLED: RefCell<Lru<Styles>> = RefCell::new((HashMap::new(), Vec::new()));
     /// Per appearance, the syntax theme and the colours it was derived from, so a theme switch rebuilds it.
     static THEMES: RefCell<[Option<(ThemeKey, Rc<SyntaxTheme>)>; 2]> = const { RefCell::new([None, None]) };
     /// Files' texts styled whole, by "commit|path": the lines a diff's gaps show.
     static TEXTS: RefCell<HashMap<String, Styles>> = RefCell::new(HashMap::new());
-    /// Files' rows in Inline and Split, by "id|digest|mode", laid out once.
-    static LAYOUTS: RefCell<HashMap<String, Rc<Vec<Item>>>> = RefCell::new(HashMap::new());
+    /// Files' rows in Inline and Split, by "id|digest|mode", laid out once; most recent last.
+    static LAYOUTS: RefCell<Lru<Rc<Vec<Item>>>> = RefCell::new((HashMap::new(), Vec::new()));
 }
 
 /// How many styled texts are kept before they're all let go.
@@ -43,36 +57,32 @@ pub fn styles(file: &FileDiff) -> Styles {
         return found;
     }
     let styled: Styles = Rc::new(style_file(file));
-    STYLED.with(|s| {
-        let mut s = s.borrow_mut();
-        s.0.insert(key.clone(), styled.clone());
-        s.1.push(key);
-        while s.1.len() > LIMIT {
-            let old = s.1.remove(0);
-            s.0.remove(&old);
-        }
-    });
+    STYLED.with(|s| keep(s, key, styled.clone()));
     styled
 }
 
-/// The rows of `file` in `mode`, laid out the first time (which marks its words) and kept.
+/// The rows of `file` in `mode`, laid out the first time and kept. Laying out needs only which
+/// lines have changed words, so it doesn't lex the file: that waits for its lines to show.
 pub fn items(file: &FileDiff, mode: DiffMode) -> Rc<Vec<Item>> {
     if mode == DiffMode::Unified {
         return Rc::new((0..file.lines.len()).map(Item::Line).collect());
     }
     let key = format!("{}|{}|{mode:?}", file.id(), file.digest);
-    if let Some(found) = LAYOUTS.with(|l| l.borrow().get(&key).cloned()) {
+    if let Some(found) = LAYOUTS.with(|l| l.borrow().0.get(&key).cloned()) {
         return found;
     }
-    let styled = styles(file);
-    let items = Rc::new(styler::layout(&file.lines, mode, |l| styled.get(l).is_some_and(|s| !s.marks.is_empty())));
-    LAYOUTS.with(|l| {
-        let mut l = l.borrow_mut();
-        if l.len() >= LIMIT {
-            l.clear();
+    let styled = STYLED.with(|s| s.borrow().0.get(&format!("{}|{}", file.id(), file.digest)).cloned());
+    let items = Rc::new(match styled {
+        Some(styled) => styler::layout(&file.lines, mode, |l| styled.get(l).is_some_and(|s| !s.marks.is_empty())),
+        None => {
+            let mut marked = vec![false; file.lines.len()];
+            for (l, _) in styler::word_marks(&file.lines) {
+                marked[l] = true;
+            }
+            styler::layout(&file.lines, mode, |l| marked[l])
         }
-        l.insert(key, items.clone());
     });
+    LAYOUTS.with(|l| keep(l, key, items.clone()));
     items
 }
 
@@ -91,7 +101,7 @@ pub fn style_file(file: &FileDiff) -> Vec<LineStyle<Paint>> {
 /// Drops every styled file, so the benchmark can time a cold open.
 pub fn forget_styles() {
     STYLED.with(|s| *s.borrow_mut() = (HashMap::new(), Vec::new()));
-    LAYOUTS.with(|l| l.borrow_mut().clear());
+    LAYOUTS.with(|l| *l.borrow_mut() = (HashMap::new(), Vec::new()));
 }
 
 type ThemeKey = (rune::Color, rune::Color, rune::Color);
@@ -206,6 +216,10 @@ pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, co
     let (before, after) = (&file.lines[old], &file.lines[new]);
     let (removed, inserted) = (&styled[old].marks, &styled[new].marks);
     let merge = styler::merge_words(&before.text, &after.text, removed, inserted);
+    if merge.apart {
+        let spans = |l: usize| line_spans(p, k, file, l);
+        return col().w_full().child(line_view(p, before, spans(old), None)).child(line_view(p, after, spans(new), comment));
+    }
     // The new line's colours, split where words went back in and moved past them.
     let mut tokens = Vec::new();
     for (range, paint) in &styled[new].tokens {

@@ -60,6 +60,16 @@ impl Item {
         }
     }
 
+    /// A line that grows with the row's place among a file's rows in any mode, which `first` and
+    /// `anchor` don't: Inline shows a removed line it didn't merge before merged rows holding
+    /// earlier removed lines, and Split shows a removed line with no partner after the pairs.
+    pub fn place(self) -> usize {
+        match self {
+            Item::Line(l) | Item::Merged { new: l, .. } => l,
+            Item::Pair(old, new) => old.or(new).unwrap_or(0),
+        }
+    }
+
     pub fn has(self, line: usize) -> bool {
         match self {
             Item::Line(l) => l == line,
