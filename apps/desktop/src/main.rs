@@ -75,6 +75,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.settle_posts();
     changed |= s.images.poll();
     changed |= fold_viewed(s);
+    changed |= load_commits(s);
     if let Some(jump) = s.pending_jump.take() {
         ui::detail::go(s, tx, jump);
         changed = true;
@@ -164,6 +165,16 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Starts reading the selected request's commits the first time its Changes tab lists them.
+fn load_commits(s: &mut App) -> bool {
+    let Some(item) = s.store.selected().cloned() else { return false };
+    if !ui::detail::lists_commits() || s.tab(&item.id) != Tab::Changes || s.store.commits.contains_key(&item.id) {
+        return false;
+    }
+    s.store.load_commits_if_needed(&item);
+    s.store.commits.contains_key(&item.id)
+}
+
 /// Folds the files already marked viewed, the first time a merge request's changes arrive.
 fn fold_viewed(s: &mut App) -> bool {
     let Some(item) = s.store.selected().cloned() else { return false };
@@ -193,6 +204,15 @@ fn fixture(s: &mut App) {
     s.store.select(first);
     // After the selection, which would deal with what's new on it.
     s.store.inbox = fixtures::events();
+    // For looking at a scene in another theme: `MROW_SCENE_THEME=<a Rex theme id>`. Scenes run on
+    // ephemeral settings, so this never reaches the person's.
+    if let Some(id) = std::env::var_os("MROW_SCENE_THEME") {
+        let id = id.to_string_lossy().to_string();
+        let mut p = prefs::get();
+        p.light_theme = id.clone();
+        p.dark_theme = id;
+        prefs::set_ephemeral(Some(p));
+    }
 }
 
 fn scene_to_review(s: &mut App) {
@@ -330,6 +350,28 @@ fn scene_big_diff_viewed(s: &mut App) {
     for file in files.iter().filter(|f| f.new_path.starts_with("src/db/") || f.new_path.starts_with("src/export/csv/") || f.new_path == "src/export/job.rs") {
         s.store.set_viewed(true, file, &item);
     }
+}
+
+/// The first request's Changes tab by commit: five commits, the first viewed and the second
+/// (the generated query metadata) skipped, so both fold to their headers.
+fn scene_commits(s: &mut App) {
+    scene_commits_fresh(s);
+    let Some(item) = s.store.selected().cloned() else { return };
+    let set = s.store.commits.get(&item.id).and_then(|l| l.value()).cloned().unwrap_or_default();
+    s.store.set_commit_mark(&item, &set.commits[0].sha, Some(data::models::CommitMark::Viewed));
+    s.store.set_commit_mark(&item, &set.commits[1].sha, Some(data::models::CommitMark::Skipped));
+}
+
+/// The same commits with nothing reviewed yet: every commit's files show, the lockfile's diff
+/// waits for a click.
+fn scene_commits_fresh(s: &mut App) {
+    scene_changes(s);
+    let mut p = prefs::get();
+    p.commits_mode = true;
+    prefs::set_ephemeral(Some(p));
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    let set = data::models::CommitSet::new(fixtures::commits());
+    s.store.commits.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(set)));
 }
 
 /// A request touching a thousand files with every folder of its list open, for timing a scroll
@@ -789,6 +831,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("big-diff", scene_big_diff),
     ("big-diff-viewed", scene_big_diff_viewed),
     ("huge-diff", scene_huge_diff),
+    ("commits", scene_commits),
+    ("commits-fresh", scene_commits_fresh),
     ("diff-context", scene_diff_context),
     ("ask", scene_ask),
     ("ask-chat", scene_ask_chat),

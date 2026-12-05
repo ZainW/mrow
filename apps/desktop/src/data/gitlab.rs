@@ -513,6 +513,43 @@ fn file_diff(f: RestDiff) -> FileDiff {
     .prepared()
 }
 
+#[derive(Deserialize)]
+struct RestCommit {
+    id: String,
+    message: String,
+    author_name: String,
+    authored_date: Date,
+}
+
+/// A request's commits, oldest first, each with its diff. The list comes newest first, and GitLab
+/// has no username or picture for a commit's author, only the name it was written under.
+pub fn commits(item: &MergeRequest) -> Result<Vec<Commit>, String> {
+    let cli = cli();
+    let mut commits = commit_list(&cli.api(&[format!("{}/commits?per_page=100", base(item))], None)?)?;
+    let mut listed = commits.len();
+    // Hundreds of commits are not a review: the first five pages are what's shown.
+    for page in 2..=5 {
+        if listed < 100 * (page - 1) {
+            break;
+        }
+        let more = commit_list(&cli.api(&[format!("{}/commits?per_page=100&page={page}", base(item))], None)?)?;
+        listed += more.len();
+        commits.splice(0..0, more);
+    }
+    for commit in &mut commits {
+        let path = format!("projects/{}/repository/commits/{}/diff", item.project_id(), commit.sha);
+        let files: Vec<RestDiff> = paged_rest(&cli, &path, 10)?;
+        commit.set_files(files.into_iter().map(file_diff).collect());
+    }
+    Ok(commits)
+}
+
+/// A page of `/commits`, newest first, as commits oldest first with no files yet.
+pub fn commit_list(raw: &[u8]) -> Result<Vec<Commit>, String> {
+    let list: Vec<RestCommit> = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    Ok(list.into_iter().rev().map(|c| Commit::new(c.id, &c.message, Person::new(&c.author_name, &c.author_name), c.authored_date, Vec::new())).collect())
+}
+
 fn diff_refs(item: &MergeRequest) -> Result<Option<DiffRefs>, String> {
     #[derive(Deserialize)]
     struct Payload {

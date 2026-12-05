@@ -23,7 +23,7 @@ use rune_kit::{Kit, Spinner, TextArea};
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
 use crate::data::file_tree::{FileTree, Node};
-use crate::data::models::{Discussion, FileDiff, MergeRequest, Note, Verdict};
+use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, Note, Verdict};
 use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed, relative};
 use crate::ui::components::{
@@ -36,6 +36,8 @@ use crate::ui::markdown::{self, Doc};
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, serif, shade, ui};
 use crate::ui::{Look, actions, look};
+
+mod commits;
 
 /// Files longer than this wait for a click before their lines are drawn.
 pub const LARGE_FILE: usize = 400;
@@ -106,6 +108,8 @@ pub enum Jump {
     Tab(Tab),
     /// A file's header at the top of the Changes tab; none is the tab's own top.
     File(Option<usize>),
+    /// A commit's header at the top of the Changes tab in commit mode; none is the tab's own top.
+    Commit(Option<usize>),
     /// The diff line a thread (by its id) is on, in the Changes tab.
     Line(String),
     /// A thread, by its id, in the Conversation tab.
@@ -118,7 +122,7 @@ impl Jump {
     fn tab(&self) -> Tab {
         match self {
             Jump::Tab(tab) => *tab,
-            Jump::File(_) | Jump::Line(_) => Tab::Changes,
+            Jump::File(_) | Jump::Commit(_) | Jump::Line(_) => Tab::Changes,
             Jump::Thread(_) | Jump::Composer => Tab::Conversation,
         }
     }
@@ -136,6 +140,9 @@ pub struct Spy {
     aimed: Option<usize>,
     /// The file a jump put the reader on, marked on its header until they scroll off it.
     file: Option<Picked<usize>>,
+    /// In commit mode, the commit the first row on screen belongs to, and the one the last jump went to.
+    commit: Option<usize>,
+    commit_aimed: Option<usize>,
     /// Where the first row on screen sits, in the order N and P go: on Changes and on Conversation.
     first: [(usize, usize); 2],
     /// The thread N or P went to on Changes and on Conversation, marked while it's on screen.
@@ -236,6 +243,13 @@ enum Row {
     Empty(&'static str),
     /// The file list's first row: how many files I've viewed.
     ListHead,
+    /// In commit mode: the switch alone, over a list that isn't there yet.
+    ModeBar,
+    /// The commit list's first row, its commit rows, and a commit's header and files in the diff under it.
+    CommitHead,
+    CommitEntry(usize),
+    CommitSection(usize),
+    CommitFile(usize),
     /// A folder of the file list, by its index in the page's `FileTree`.
     Folder(usize),
     /// A file's row in the file list.
@@ -266,6 +280,7 @@ impl Row {
     fn file(&self) -> Option<usize> {
         match self {
             Row::FileHeader(f)
+            | Row::CommitFile(f)
             | Row::Notice(f, ..)
             | Row::Top(f)
             | Row::Line(f, _)
@@ -287,6 +302,11 @@ impl Row {
             Row::Failed(_) => "failed".into(),
             Row::Empty(_) => "empty".into(),
             Row::ListHead => "files".into(),
+            Row::ModeBar => "mode".into(),
+            Row::CommitHead => "commits".into(),
+            Row::CommitEntry(c) => format!("commit-entry:{c}"),
+            Row::CommitSection(c) => format!("commit:{c}"),
+            Row::CommitFile(f) => format!("commit-file:{}", files[*f].id()),
             Row::Folder(d) => format!("folder:{d}"),
             Row::Entry(f) => format!("entry:{}", files[*f].id()),
             Row::ListEnd => "files-end".into(),
@@ -323,6 +343,35 @@ struct Page {
     look: Rc<Look>,
     /// I opened it: its overview ends with what's left before it merges, and nobody approves it.
     mine: bool,
+    /// In commit mode, the commits whose files `files` is; the threads aren't placed on them.
+    commits: Option<Rc<CommitSet>>,
+}
+
+impl Page {
+    /// The Changes tab's page in commit mode: the commits' files in place of the request's.
+    fn with_commits(&self, set: Rc<CommitSet>) -> Page {
+        Page {
+            item: self.item.clone(),
+            files: set.files.clone(),
+            tree: self.tree.clone(),
+            changes: true,
+            talk: self.talk,
+            threads: Rc::default(),
+            placed: Rc::default(),
+            fresh: self.fresh,
+            look: self.look.clone(),
+            mine: self.mine,
+            commits: Some(set),
+        }
+    }
+
+    /// What remembers a large file's lines were asked for.
+    fn expand_key(&self, f: usize) -> String {
+        match &self.commits {
+            Some(set) => commits::expand_key(&self.item, set, f),
+            None => format!("{}|{}", self.item.id, self.files[f].id()),
+        }
+    }
 }
 
 /// How much room a card's bar has for its buttons.
@@ -357,7 +406,8 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     let files: Rc<Vec<FileDiff>> = diffs.and_then(Loadable::value).cloned().unwrap_or_default();
     let threads: Rc<Vec<Discussion>> = talk.and_then(Loadable::value).cloned().unwrap_or_default();
     let head = store.diff_refs.get(&item.id).map(|r| r.head_sha.clone());
-    let lists = page_rows(s, item, diffs, talk, head);
+    let commits = commits::on().then(|| store.commits.get(&item.id).cloned().unwrap_or(Loadable::Loading));
+    let lists = page_rows(s, item, diffs, talk, head, commits.as_ref());
     let mine = store.is_mine(item);
     let page = Rc::new(Page {
         item: item.clone(),
@@ -370,7 +420,13 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         fresh: lists.fresh,
         look,
         mine,
+        commits: None,
     });
+    // In commit mode the Changes tab draws the commits' files, and the other tabs the request's.
+    let changes_page = match commits {
+        Some(Loadable::Loaded(set)) => Rc::new(page.with_commits(set)),
+        _ => page.clone(),
+    };
     let open = s.tab(&item.id);
     let mut overview = vec![Row::Header, Row::Description, Row::Standing];
     if crate::ui::pipeline::shows(s, item) {
@@ -384,7 +440,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         .grow(1.0)
         .min_h(0.0)
         .child(tab_page(s, &page, Tab::Overview, (overview_keys, overview, None), open))
-        .child(tab_page(s, &page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open))
+        .child(tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open))
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open));
     col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room)).child(pages)
 }
@@ -410,6 +466,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     }
     if tab != Tab::Overview {
         let seen = id.clone();
+        let commits = page.commits.clone();
         list = list.on_visible_rows(move |s: &mut App, range: Range<usize>| {
             let spy = s.spies.entry(seen.clone()).or_default();
             let on_screen = rows.get(range.clone()).unwrap_or_default();
@@ -427,6 +484,15 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
             }
             spy.first[0] = diff_place(&rows, range.start);
             spy.top = rows.get(range.start).and_then(Row::file);
+            if let Some(set) = &commits {
+                spy.commit = rows.get(range.start).and_then(|r| r.commit(set));
+                if let Some(aim) = spy.commit_aimed {
+                    let header = rows.iter().position(|r| *r == Row::CommitSection(aim));
+                    if !(spy.bottom && header.is_some_and(|h| range.contains(&h))) {
+                        spy.commit_aimed = None;
+                    }
+                }
+            }
             if let Some(aim) = spy.aimed {
                 let header = rows.partition_point(|r| r.file() < Some(aim));
                 if !(spy.bottom && range.contains(&header)) {
@@ -707,6 +773,9 @@ struct Inputs {
     /// The store's `context_version`: how much of the files' gaps shows, and their texts.
     context: u64,
     mode: DiffMode,
+    /// In commit mode, the commits, and which are folded and which large files are expanded.
+    commits: Option<Loadable<Rc<CommitSet>>>,
+    commit_view: Vec<u8>,
 }
 
 impl Inputs {
@@ -728,6 +797,8 @@ impl Inputs {
             && self.folders == other.folders
             && self.context == other.context
             && self.mode == other.mode
+            && same(&self.commits, &other.commits)
+            && self.commit_view == other.commit_view
     }
 }
 
@@ -744,6 +815,7 @@ fn page_rows(
     diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>,
     talk: Option<&Loadable<Rc<Vec<Discussion>>>>,
     head: Option<String>,
+    commits: Option<&Loadable<Rc<CommitSet>>>,
 ) -> PageRows {
     let files: &[FileDiff] = diffs.and_then(Loadable::value).map_or(&[], |f| f.as_slice());
     // This runs for every file each time the view does: nothing folded costs nothing, and
@@ -778,6 +850,8 @@ fn page_rows(
         folders,
         context: s.store.context_version,
         mode: prefs::read(|p| p.diff_mode),
+        commits: commits.cloned(),
+        commit_view: commits.and_then(Loadable::value).map_or_else(Vec::new, |set| commits::view_state(s, item, set)),
     };
     let cached = PAGE_ROWS.with(|c| c.borrow().as_ref().and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
     if let Some(rows) = cached {
@@ -788,6 +862,7 @@ fn page_rows(
     let tree = FileTree::new(files);
     let mut rows = Vec::new();
     match diffs {
+        _ if commits.is_some() => {}
         Some(Loadable::Loaded(_)) if files.is_empty() => rows.push(Row::Empty("No changes.")),
         Some(Loadable::Loaded(_)) => {
             rows.push(Row::ListHead);
@@ -818,7 +893,21 @@ fn page_rows(
         Some(Loadable::Failed(e)) => rows.push(Row::Failed(e.clone())),
         _ => rows.push(Row::Loading),
     }
-    let keys = rows.iter().map(|r| r.key(files, threads)).collect();
+    let keys = match commits {
+        Some(Loadable::Loaded(set)) => {
+            rows = commits::rows(s, item, set);
+            commits::row_keys(&rows, set)
+        }
+        Some(commits) => {
+            rows.push(Row::ModeBar);
+            rows.push(match commits {
+                Loadable::Failed(e) => Row::Failed(e.clone()),
+                _ => Row::Loading,
+            });
+            rows.iter().map(|r| r.key(files, threads)).collect()
+        }
+        None => rows.iter().map(|r| r.key(files, threads)).collect(),
+    };
     let talk_rows = conversation_rows(talk, threads.len());
     let talk_keys = talk_rows.iter().map(|r| r.key(files, threads)).collect();
     let fresh = inputs.seen.is_some() && threads.iter().any(|t| s.store.has_fresh(item, t));
@@ -935,6 +1024,13 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
                 None => tx.scroll_to_instant(scroll_key(&id, Tab::Changes), 0.0, 0.0),
             }
         }
+        Jump::Commit(c) => {
+            s.spies.entry(id.clone()).or_default().commit_aimed = c;
+            match c {
+                Some(c) => land(tx, Tab::Changes, format!("commit:{c}"), 0.0),
+                None => tx.scroll_to_instant(scroll_key(&id, Tab::Changes), 0.0, 0.0),
+            }
+        }
         Jump::Line(thread) => {
             let threads = s.store.discussions.get(&id).and_then(Loadable::value).cloned().unwrap_or_default();
             let head = s.store.diff_refs.get(&id).map(|r| r.head_sha.as_str());
@@ -964,9 +1060,23 @@ fn land(tx: &mut Tx, tab: Tab, key: String, at: f32) {
     tx.scroll_key_to(format!("{}/{key}", tab.list_key()), at);
 }
 
+/// Whether the Changes tab lists commits rather than files.
+pub fn lists_commits() -> bool {
+    commits::on()
+}
+
+/// `[` and `]`: the previous or next commit's header at the top, in commit mode. False in file
+/// mode, where the keys are for typing.
+pub fn step_commit(s: &mut App, tx: &mut Tx, by: i64) -> bool {
+    commits::step(s, tx, by)
+}
+
 /// J and K: on the Changes tab, the next or previous file's header at the top; on another tab J
 /// opens the Changes tab. False with nothing open.
 pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
+    if commits::on() {
+        return commits::step(s, tx, by);
+    }
     let Some(id) = s.store.selected_id.clone() else { return false };
     if s.tab(&id) != Tab::Changes {
         if by > 0 {
@@ -1061,6 +1171,10 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     let Some(item) = s.store.selected().cloned() else { return false };
     if s.tab(&item.id) != Tab::Changes {
         return false;
+    }
+    if commits::on() {
+        commits::toggle_viewed(s, &item.id);
+        return true;
     }
     let files = s.store.diffs.get(&item.id).and_then(Loadable::value).cloned().unwrap_or_default();
     if files.is_empty() {
@@ -1179,6 +1293,11 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
             .child(text(format!("Couldn’t load the {what}: {message}")).font(ui(13.0, 400.0)).color(p.red).wrap().grow(1.0).shrink().min_w(0.0)),
         Row::Empty(message) => el().child(text(*message).font(ui(13.0, 400.0)).color(p.tertiary)),
         Row::ListHead => list_head(s, p, page),
+        Row::ModeBar => commits::mode_bar(page),
+        Row::CommitHead => commits::head(s, p, page),
+        Row::CommitEntry(c) => commits::entry(s, p, page, *c),
+        Row::CommitSection(c) => commits::section(s, p, page, *c),
+        Row::CommitFile(f) => commits::file_header(p, page, *f),
         Row::Folder(d) => folder_row(s, p, page, *d),
         Row::Entry(f) => entry_row(s, p, page, *f),
         Row::ListEnd => {
@@ -1513,15 +1632,16 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     let done = viewed == files.len() && viewed > 0;
     list_edge(p, true).child(
         row()
-            .h(26.0)
+            .h(34.0)
             .px(12.0)
-            .gap(8.0)
+            .gap(12.0)
             .center_y()
             .child(text(format!("{viewed} of {} viewed", files.len())).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done {
                 p.green
             } else {
                 p.secondary
             }))
+            .child(commits::mode_switch(&page.look.k, false))
             .child(el().grow(1.0))
             .child(progress_bar(p, if files.is_empty() { 0.0 } else { viewed as f32 / files.len() as f32 }, 90.0))
             .child(diff_switch(p)),
@@ -1807,7 +1927,7 @@ fn notice(p: &Pal, page: &Page, f: usize, message: &str, expands: bool) -> El {
         .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
         .child(text(message.to_string()).font(ui(12.0, 400.0)).color(if expands { p.accent } else { p.secondary }));
     if expands {
-        let key = format!("{}|{}", page.item.id, page.files[f].id());
+        let key = page.expand_key(f);
         t = t.role("button").hover(p.hover).on_press(move |s: &mut App| {
             s.expanded_large.insert(key.clone());
         });
@@ -1819,7 +1939,7 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     let item = &page.item;
     let file = &page.files[f];
     let line = &file.lines[l];
-    let commentable = item.is_open() && matches!(line.kind, LineKind::Context | LineKind::Added | LineKind::Removed);
+    let commentable = item.is_open() && page.commits.is_none() && matches!(line.kind, LineKind::Context | LineKind::Added | LineKind::Removed);
     let styled = diff::line_spans(p, k, file, l);
     let comment = commentable.then(|| DraftKey::Line(item.id.clone(), file.id(), l));
     under_lines(
@@ -1866,7 +1986,7 @@ fn under_lines(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[usize]
 fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new: usize) -> El {
     let item = &page.item;
     let file = &page.files[f];
-    let comment = item.is_open().then(|| DraftKey::Line(item.id.clone(), file.id(), new));
+    let comment = (item.is_open() && page.commits.is_none()).then(|| DraftKey::Line(item.id.clone(), file.id(), new));
     let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::merged_view(p, k, file, old, new, comment));
     under_lines(s, p, k, page, f, &[old, new], card)
 }
@@ -1875,7 +1995,7 @@ fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new:
 fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize>, new: Option<usize>) -> El {
     let item = &page.item;
     let file = &page.files[f];
-    let side = |l: Option<usize>| l.map(|l| (l, item.is_open().then(|| DraftKey::Line(item.id.clone(), file.id(), l))));
+    let side = |l: Option<usize>| l.map(|l| (l, (item.is_open() && page.commits.is_none()).then(|| DraftKey::Line(item.id.clone(), file.id(), l))));
     let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::split_view(p, k, file, side(old), side(new)));
     let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
     lines.dedup();
