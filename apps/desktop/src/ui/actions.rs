@@ -189,6 +189,14 @@ fn previous_file(s: &mut App, tx: &mut Tx) {
     crate::ui::detail::step(s, tx, -1);
 }
 
+fn next_commit(s: &mut App, tx: &mut Tx) {
+    crate::ui::detail::step_commit(s, tx, 1);
+}
+
+fn previous_commit(s: &mut App, tx: &mut Tx) {
+    crate::ui::detail::step_commit(s, tx, -1);
+}
+
 fn next_open_thread(s: &mut App, tx: &mut Tx) {
     crate::ui::detail::step_thread(s, tx, true, true);
 }
@@ -358,6 +366,8 @@ const COMMANDS: &[Command] = &[
     // `LETTERS`): a menu key equivalent would take the letter from text fields.
     cmd(V, "next-file", "Next File", None, next_file),
     cmd(V, "previous-file", "Previous File", None, previous_file),
+    cmd(V, "next-commit", "Next Commit", None, next_commit),
+    cmd(V, "previous-commit", "Previous Commit", None, previous_commit),
     cmd(V, "next-open-thread", "Next Open Thread", None, next_open_thread),
     cmd(V, "previous-open-thread", "Previous Open Thread", None, previous_open_thread),
     cmd(V, "next-thread", "Next Thread", None, next_thread),
@@ -442,6 +452,8 @@ fn hint(c: &Command) -> Option<&'static str> {
     match c.id {
         "next-file" => Some("j"),
         "previous-file" => Some("k"),
+        "next-commit" => Some("bracketright"),
+        "previous-commit" => Some("bracketleft"),
         "next-open-thread" => Some("n"),
         "previous-open-thread" => Some("p"),
         "next-thread" => Some("shift+n"),
@@ -509,6 +521,8 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         | "go-conversation"
         | "next-file"
         | "previous-file"
+        | "next-commit"
+        | "previous-commit"
         | "approve"
         | "review"
         | "edit-title"
@@ -551,6 +565,8 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         "reopen" if item.state != "closed" => Some(format!("This {noun} isn’t closed.")),
         "update-branch" | "close-request" | "ask-again" | "reopen" if !idle => Some(wait()),
         "toggle-viewed" | "previous-file" if s.tab(&item.id) != Tab::Changes => Some("Open the Changes tab first.".into()),
+        "next-commit" | "previous-commit" if !crate::ui::detail::lists_commits() => Some("Switch the Changes tab to Commits first.".into()),
+        "next-commit" | "previous-commit" if s.tab(&item.id) != Tab::Changes => Some("Open the Changes tab first.".into()),
         "review-again" if !store.waits(item) => Some("It isn’t waiting on its author.".into()),
         "unsnooze" if !held.is_some_and(|h| !h.muted()) => Some("It isn’t snoozed.".into()),
         "unmute" if !held.is_some_and(|h| h.muted()) => Some("It isn’t muted.".into()),
@@ -601,7 +617,7 @@ fn chords() -> &'static [(rune::Chord, fn(&mut App, &mut Tx))] {
     })
 }
 
-/// The keys through a review: J and K file by file, N and P from open thread to open thread (as
+/// The keys through a review: J and K file by file (commit by commit in commit mode, where ] and [ go too), N and P from open thread to open thread (as
 /// GitLab's own N and P go through unresolved ones), ⇧N and ⇧P through every thread, V to mark
 /// the file viewed and go on, R to reply to the thread, C to comment. Plain letters: Rune offers
 /// them to a focused text field first and to `on_key` only when no field takes them, so they never
@@ -616,12 +632,16 @@ const fn shifted(c: char) -> rune::Chord {
 
 const NEXT_FILE: rune::Chord = letter('j');
 const PREVIOUS_FILE: rune::Chord = letter('k');
+const NEXT_COMMIT: rune::Chord = letter(']');
+const PREVIOUS_COMMIT: rune::Chord = letter('[');
 
 type Letter = (rune::Chord, fn(&mut App, &mut Tx) -> bool);
 
 const LETTERS: &[Letter] = &[
     (NEXT_FILE, |s, tx| crate::ui::detail::step(s, tx, 1)),
     (PREVIOUS_FILE, |s, tx| crate::ui::detail::step(s, tx, -1)),
+    (NEXT_COMMIT, |s, tx| crate::ui::detail::step_commit(s, tx, 1)),
+    (PREVIOUS_COMMIT, |s, tx| crate::ui::detail::step_commit(s, tx, -1)),
     (letter('n'), |s, tx| crate::ui::detail::step_thread(s, tx, true, true)),
     (letter('p'), |s, tx| crate::ui::detail::step_thread(s, tx, false, true)),
     (shifted('n'), |s, tx| crate::ui::detail::step_thread(s, tx, true, false)),
@@ -733,7 +753,7 @@ mod tests {
         let ctrl = rune::Mods { ctrl: true, ..Default::default() };
         let taking = |ev: &rune::KeyEvent, platform| LETTERS.iter().filter(|(chord, _)| chord.matches_on(ev, platform)).count();
         for platform in [rune::KeyPlatform::Mac, rune::KeyPlatform::Linux] {
-            for c in ["j", "k", "n", "p", "v", "r", "c"] {
+            for c in ["j", "k", "[", "]", "n", "p", "v", "r", "c"] {
                 assert_eq!(taking(&key(c, rune::Mods::default()), platform), 1, "{c} is one command's key");
                 assert_eq!(taking(&key(c, cmd), platform), 0, "⌘{c} belongs to the menu, not the review");
                 assert_eq!(taking(&key(c, ctrl), platform), 0, "Ctrl+{c} belongs to the menu, not the review");
@@ -751,9 +771,19 @@ mod tests {
     fn every_review_letter_has_its_menu_command() {
         // The plain letters' commands sit in the View menu with no key equivalent, so the menu
         // bar never takes the letter from a text field.
-        for id in
-            ["next-file", "previous-file", "next-open-thread", "previous-open-thread", "next-thread", "previous-thread", "toggle-viewed", "reply", "comment"]
-        {
+        for id in [
+            "next-file",
+            "previous-file",
+            "next-commit",
+            "previous-commit",
+            "next-open-thread",
+            "previous-open-thread",
+            "next-thread",
+            "previous-thread",
+            "toggle-viewed",
+            "reply",
+            "comment",
+        ] {
             let command = COMMANDS.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("a command {id}"));
             assert_eq!(command.keys, None, "{id}");
             assert_eq!(command.menu, V, "{id}");

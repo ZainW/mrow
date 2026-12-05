@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::cli::Cli;
-use super::models::{DiffRefs, Discussion, FileDiff, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, Reviewer, Verdict};
+use super::models::{Commit, DiffRefs, Discussion, FileDiff, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, Reviewer, Verdict};
 use super::{github, gitlab};
 use crate::data::diff::DiffLine;
 
@@ -104,6 +104,14 @@ impl Forge {
         match self {
             Forge::Gitlab => gitlab::diffs(item),
             Forge::Github => github::diffs(item),
+        }
+    }
+
+    /// The request's commits, oldest first, each with the files it changed.
+    pub fn commits(self, item: &MergeRequest) -> Result<Vec<Commit>, String> {
+        match self {
+            Forge::Gitlab => gitlab::commits(item),
+            Forge::Github => github::commits(item),
         }
     }
 

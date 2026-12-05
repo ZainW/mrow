@@ -2346,3 +2346,92 @@ fn prefs_round_trip_theme_ids() {
     let back: super::prefs::Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
     assert_eq!((back.light_theme.as_str(), back.dark_theme.as_str()), ("alpine-milk", "abyssal-trench"));
 }
+
+// MARK: Commits
+
+const GITLAB_COMMITS: &str = r#"[
+  {"id": "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1", "message": "fix: flush after each batch\n\nSlow readers no longer hold the writer.\n", "author_name": "Maya Lindqvist", "authored_date": "2024-11-14T10:30:00.000+00:00"},
+  {"id": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0", "message": "feat: batch the export", "author_name": "Maya Lindqvist", "authored_date": "2024-11-13T09:00:00.000+00:00"}
+]"#;
+
+#[test]
+fn gitlab_commits_read_oldest_first_with_title_and_body() {
+    let commits = super::gitlab::commit_list(GITLAB_COMMITS.as_bytes()).expect("commits decode");
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].title, "feat: batch the export");
+    assert_eq!(commits[0].body, "");
+    assert_eq!(commits[0].short(), "a1b2c3d");
+    assert_eq!(commits[1].title, "fix: flush after each batch");
+    assert_eq!(commits[1].body, "Slow readers no longer hold the writer.");
+    assert_eq!(commits[1].author.name, "Maya Lindqvist");
+    assert!(super::gitlab::commit_list(b"{}").is_err());
+}
+
+const GITHUB_COMMITS: &str = r#"[
+  {"sha": "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "commit": {"message": "feat: batch the export\n\nPulls rows from the replica.", "author": {"name": "Maya Lindqvist", "date": "2024-11-13T09:00:00Z"}}, "author": {"login": "maya.lind", "avatar_url": "https://example.com/a.png"}},
+  {"sha": "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "commit": {"message": "test: resume", "author": {"name": "Tomás Varga", "date": "2024-11-14T10:30:00Z"}}, "author": null}
+]"#;
+
+const GITHUB_COMMIT: &str = r#"{"sha": "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "files": [
+  {"filename": "src/export/job.rs", "status": "modified", "changes": 3, "patch": "@@ -1,2 +1,3 @@\n fn a() {}\n-fn b() {}\n+fn b() { 1 }\n+fn c() {}"},
+  {"filename": "Cargo.lock", "status": "modified", "changes": 900}
+]}"#;
+
+#[test]
+fn github_commits_and_their_files_decode() {
+    let mut commits = super::github::commit_list(GITHUB_COMMITS.as_bytes()).expect("commits decode");
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].title, "feat: batch the export");
+    assert_eq!(commits[0].body, "Pulls rows from the replica.");
+    assert_eq!(commits[0].author.username, "maya.lind");
+    assert_eq!(commits[0].author.avatar_url.as_deref(), Some("https://example.com/a.png"));
+    assert_eq!(commits[1].author.name, "Tomás Varga");
+    let files = super::github::commit_files(GITHUB_COMMIT.as_bytes()).expect("files decode");
+    assert_eq!(files.len(), 2);
+    assert_eq!((files[0].added, files[0].removed), (2, 1));
+    assert!(files[1].too_large, "a patch GitHub left out is too large to show");
+    commits[0].set_files(files);
+    assert_eq!((commits[0].added, commits[0].removed), (2, 1));
+}
+
+#[test]
+fn a_commit_set_lays_the_files_end_to_end() {
+    let file = |path: &str| {
+        FileDiff {
+            old_path: path.into(),
+            new_path: path.into(),
+            diff: "@@ -1 +1 @@\n-a\n+b\n".into(),
+            new_file: false,
+            renamed_file: false,
+            deleted_file: false,
+            too_large: false,
+            collapsed: false,
+            generated_file: false,
+            lines: vec![],
+            added: 0,
+            removed: 0,
+            digest: 0,
+        }
+        .prepared()
+    };
+    let mut commits = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
+    commits[0].set_files(vec![file("a.rs"), file("b.rs")]);
+    commits[1].set_files(vec![file("a.rs")]);
+    let set = CommitSet::new(commits);
+    assert_eq!(set.files.len(), 3);
+    assert_eq!(set.spans, vec![0..2, 2..3]);
+    assert_eq!(set.owner, vec![0, 0, 1]);
+    assert!(set.commits.iter().all(|c| c.files.is_empty()));
+    assert_eq!((set.commits[0].added, set.commits[0].removed), (2, 2));
+}
+
+#[test]
+fn commit_marks_persist_by_request_and_sha() {
+    let mut p = super::prefs::Prefs::default();
+    p.commits_mode = true;
+    p.commit_marks.entry("gitlab:a/b!1".into()).or_default().insert("abc".into(), CommitMark::Skipped);
+    let back: super::prefs::Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+    assert!(back.commits_mode);
+    assert_eq!(back.commit_marks["gitlab:a/b!1"]["abc"], CommitMark::Skipped);
+    assert!(!super::prefs::Prefs::default().commits_mode);
+}

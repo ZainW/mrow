@@ -216,6 +216,12 @@ pub enum Msg {
         reload: Option<MergeRequest>,
         ticket: Option<u64>,
     },
+    /// The request's commits with their files, read when the Changes tab first lists them.
+    Commits {
+        id: String,
+        request: u64,
+        result: Result<Vec<Commit>, String>,
+    },
     /// The jobs of a merge request's pipeline (or its checks).
     Jobs {
         id: String,
@@ -311,6 +317,10 @@ pub struct Store {
     /// since. This session only; none for one never seen before.
     pub seen_before: HashMap<String, f64>,
     pub viewed_files: BTreeMap<String, BTreeMap<String, i64>>,
+    /// Commits I've viewed or skipped: request, then commit sha.
+    pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
+    /// Each request's commits, loaded the first time the Changes tab lists them.
+    pub commits: HashMap<String, Loadable<Rc<CommitSet>>>,
     /// Shared, so drawing a page takes a reference rather than copying every line.
     pub diffs: HashMap<String, Loadable<Rc<Vec<FileDiff>>>>,
     pub discussions: HashMap<String, Loadable<Rc<Vec<Discussion>>>>,
@@ -393,6 +403,8 @@ impl Default for Store {
             merged_here: HashSet::new(),
             seen_before: HashMap::new(),
             viewed_files: p.viewed_files,
+            commit_marks: p.commit_marks,
+            commits: HashMap::new(),
             diffs: HashMap::new(),
             discussions: HashMap::new(),
             diff_refs: HashMap::new(),
@@ -995,6 +1007,58 @@ impl Store {
             let viewed = self.viewed_files.clone();
             prefs::update(|p| p.viewed_files = viewed);
         }
+    }
+
+    // MARK: Commits
+
+    /// Whether I've viewed or skipped a commit of `item`.
+    pub fn commit_mark(&self, item: &MergeRequest, sha: &str) -> Option<CommitMark> {
+        self.commit_marks.get(&item.id)?.get(sha).copied()
+    }
+
+    /// How many of `item`'s commits are viewed, and how many skipped.
+    pub fn commit_counts(&self, item: &MergeRequest, set: &CommitSet) -> (usize, usize) {
+        let marks = self.commit_marks.get(&item.id);
+        let count = |mark| set.commits.iter().filter(|c| marks.and_then(|m| m.get(&c.sha)) == Some(&mark)).count();
+        (count(CommitMark::Viewed), count(CommitMark::Skipped))
+    }
+
+    /// Marks a commit viewed or skipped, or clears it with none.
+    pub fn set_commit_mark(&mut self, item: &MergeRequest, sha: &str, mark: Option<CommitMark>) {
+        let marks = self.commit_marks.entry(item.id.clone()).or_default();
+        match mark {
+            Some(mark) => marks.insert(sha.to_string(), mark),
+            None => marks.remove(sha),
+        };
+        if marks.is_empty() {
+            self.commit_marks.remove(&item.id);
+        }
+        let live: HashSet<String> = self.every_item().map(|m| m.id.clone()).collect();
+        if !live.is_empty() {
+            self.commit_marks.retain(|k, _| live.contains(k));
+        }
+        if !self.offline {
+            let marks = self.commit_marks.clone();
+            prefs::update(|p| p.commit_marks = marks);
+        }
+    }
+
+    /// Starts reading `item`'s commits, once: they're asked for when the Changes tab first lists
+    /// them, not with the rest of the request.
+    pub fn load_commits_if_needed(&mut self, item: &MergeRequest) {
+        if self.offline || self.commits.contains_key(&item.id) {
+            return;
+        }
+        self.commits.insert(item.id.clone(), Loadable::Loading);
+        let request = self.start_request(format!("commits {}", item.id));
+        let item = item.clone();
+        self.bg.spawn(move || Msg::Commits { id: item.id.clone(), request, result: item.kind().commits(&item) });
+    }
+
+    /// Reads the commits again after a failure.
+    pub fn reload_commits(&mut self, item: &MergeRequest) {
+        self.commits.remove(&item.id);
+        self.load_commits_if_needed(item);
     }
 
     // MARK: Loading
@@ -1637,6 +1701,10 @@ impl Store {
                     }
                     match result {
                         Ok((files, refs)) => {
+                            // A push since the commits were read: they're read again when next listed.
+                            if refs.is_some() && self.diff_refs.get(&id).is_some_and(|was| Some(was) != refs.as_ref()) {
+                                self.commits.remove(&id);
+                            }
                             match refs {
                                 Some(r) => self.diff_refs.insert(id.clone(), r),
                                 None => self.diff_refs.remove(&id),
@@ -1714,6 +1782,19 @@ impl Store {
                     }
                     if let Some(t) = ticket {
                         self.finished.insert(t, ok);
+                    }
+                }
+                Msg::Commits { id, request, result } => {
+                    if self.requests.get(&format!("commits {id}")) != Some(&request) {
+                        continue;
+                    }
+                    match result {
+                        Ok(commits) => {
+                            self.commits.insert(id, Loadable::Loaded(Rc::new(CommitSet::new(commits))));
+                        }
+                        Err(e) => {
+                            self.commits.insert(id, Loadable::Failed(e));
+                        }
                     }
                 }
                 Msg::Jobs { id, request, result } => self.landed_jobs(id, request, result),

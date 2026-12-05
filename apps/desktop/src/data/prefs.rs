@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::forge::Forge;
 use super::inbox;
+use super::models::CommitMark;
 use super::snooze;
 use super::turn;
 
@@ -98,6 +99,11 @@ pub struct Prefs {
     pub tabs: Vec<String>,
     /// Files marked viewed: merge request → file → the diff's digest when marked.
     pub viewed_files: BTreeMap<String, BTreeMap<String, i64>>,
+    /// The Changes tab lists the request's commits instead of its files.
+    pub commits_mode: bool,
+    /// Commits viewed or skipped: merge request, then commit sha, then which. A sha never
+    /// changes, so there is nothing to notice changing.
+    pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
     /// "id@seconds" for each review request already notified about, from before the inbox: read
     /// once to seed `inbox_snapshot`.
     pub known_requests: BTreeSet<String>,
@@ -156,6 +162,8 @@ impl Default for Prefs {
             last_seen: BTreeMap::new(),
             tabs: Vec::new(),
             viewed_files: BTreeMap::new(),
+            commits_mode: false,
+            commit_marks: BTreeMap::new(),
             known_requests: BTreeSet::new(),
             known_requests_initialized: false,
             checkouts: BTreeMap::new(),
