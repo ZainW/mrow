@@ -18,7 +18,7 @@ use std::rc::Rc;
 use crate::ui::smooth_scroll::{smooth_wheel, smooth_wheel_watching};
 use rune::text::Span;
 use rune::{Align, El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Side, Tx, col, el, icon, rich, row, text};
-use rune_kit::{Kit, Spinner, TextArea};
+use rune_kit::{Kit, SegmentedControl, Spinner, TextArea};
 
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
@@ -1644,30 +1644,23 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
             .child(commits::mode_switch(&page.look.k, false))
             .child(el().grow(1.0))
             .child(progress_bar(p, if files.is_empty() { 0.0 } else { viewed as f32 / files.len() as f32 }, 90.0))
-            .child(diff_switch(p)),
+            .child(diff_switch(&page.look.k)),
     )
 }
 
-/// Unified, Inline and Split as one small control; a pick lays the diffs out at once.
-pub fn diff_switch(p: &Pal) -> El {
+/// Unified, Inline and Split as one control, the same as the Files and Commits switch beside it;
+/// a pick lays the diffs out at once.
+pub fn diff_switch(k: &Kit) -> El {
     let now = prefs::read(|p| p.diff_mode);
-    let mut r = row().key("diff-mode").role("radiogroup").label("Diff view").h(20.0).padding(1.0).gap(1.0).radius(6.0).fill(p.hover);
-    for mode in DiffMode::ALL {
-        let on = mode == now;
-        let mut b = row()
-            .key(format!("diff-mode-{}", mode.name()))
-            .role("radio")
-            .checked(on)
-            .label(mode.name())
-            .px(7.0)
-            .center()
-            .radius(5.0)
-            .child(text(mode.name()).font(ui(11.0, MEDIUM)).color(if on { p.text } else { p.secondary }).single_line())
-            .on_press(move |_: &mut App| prefs::update(|p| p.diff_mode = mode));
-        b = if on { b.fill(p.elevated) } else { b.hover(p.hover) };
-        r = r.child(b);
-    }
-    r
+    let names: Vec<&str> = DiffMode::ALL.iter().map(|m| m.name()).collect();
+    SegmentedControl::new(&names, DiffMode::ALL.iter().position(|&m| m == now))
+        .label("Diff view")
+        .fit()
+        .on_pick(|_: &mut App, index: usize, tx: &mut Tx| {
+            tx.instant();
+            prefs::update(|p| p.diff_mode = DiffMode::ALL[index]);
+        })
+        .build(k)
 }
 
 /// A slice of the file list's card: its sides, and with `top` its rounded top too. The list is

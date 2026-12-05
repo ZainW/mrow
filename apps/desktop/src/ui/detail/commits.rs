@@ -10,7 +10,6 @@
 use super::*;
 use crate::data::models::{Commit, CommitMark, CommitSet};
 use crate::data::prefs;
-use rune_kit::SegmentedControl;
 
 /// Whether the Changes tab lists commits.
 pub fn on() -> bool {
@@ -125,7 +124,7 @@ pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
 
 /// The switch alone, over a list that isn't there yet (or has nothing in it).
 pub(super) fn mode_bar(page: &Page) -> El {
-    row().w_full().h(28.0).child(mode_switch(&page.look.k, true))
+    row().w_full().h(28.0).child(mode_switch(&page.look.k, true)).child(el().grow(1.0)).child(diff_switch(&page.look.k))
 }
 
 // MARK: List
@@ -154,7 +153,8 @@ pub(super) fn head(s: &App, p: &Pal, page: &Page) -> El {
             .child(text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
             .child(mode_switch(&page.look.k, true))
             .child(el().grow(1.0))
-            .child(progress_bar(p, if total == 0 { 0.0 } else { reviewed as f32 / total as f32 }, 90.0)),
+            .child(progress_bar(p, if total == 0 { 0.0 } else { reviewed as f32 / total as f32 }, 90.0))
+            .child(diff_switch(&page.look.k)),
     )
 }
 
