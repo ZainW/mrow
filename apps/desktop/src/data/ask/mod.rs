@@ -697,7 +697,9 @@ impl AskStore {
     pub fn retry(&mut self, id: &str) {
         let last = self.chats.get(id).and_then(|c| c.entries.iter().rev().find(|e| e.kind == EntryKind::Question)).map(|e| e.text.clone());
         if let Some(q) = last {
+            let draft = std::mem::take(&mut self.chat_mut(id).draft);
             self.ask(id, &q);
+            self.chat_mut(id).draft = draft;
         }
     }
 
