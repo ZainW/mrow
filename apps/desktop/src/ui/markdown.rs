@@ -69,6 +69,7 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, source: &str) -> El {
     Markdown::new(source)
         .style(style(p, k, doc.size, doc.serif))
         .selectable(true)
+        .scroll_wide(true)
         .images(move |src| loaded(src, base_for_images.as_deref()))
         .on_link_tx(move |_: &mut App, url: &str, tx: &mut Tx| {
             let _ = tx.open_url(&resolve_link(url, base.as_deref()));

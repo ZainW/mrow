@@ -41,8 +41,9 @@ function Privacy() {
         <p>
           Nothing goes to an agent until you open a chat and ask. Then your question goes to the agent you chose, with
           the request’s description, diff and threads, and from the agent to whichever model it uses. The agent can read
-          and search your clone; it can’t change it or post anything. <Link to="/ask" className="text-link inline">How
-          each agent is held to that</Link>.
+          and search your clone, and it can’t post anything. It can’t change your code either, unless you turn on editing
+          for your own requests in Settings → Ask; then it works in a checkout of that request’s branch. <Link to="/ask"
+          className="text-link inline">How each agent is held to that</Link>.
         </p>
       </Chapter>
 

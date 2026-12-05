@@ -14,8 +14,8 @@ use crate::app::App;
 /// The glide a notch starts: quick, so the wheel still feels direct.
 const NOTCH: Spring = Spring::new(0.2, 0.0);
 
-/// A notch this soon after the last one carries on from where that one was headed, rather
-/// than from where the glide has got to, so a fast spin covers its full distance.
+/// A notch in the same direction this soon after the last one carries on from its target,
+/// so a fast spin covers its full distance.
 const RUN: Duration = Duration::from_millis(250);
 
 /// Where a scroll view is, and where its notches are taking it.
@@ -23,7 +23,7 @@ const RUN: Duration = Duration::from_millis(250);
 struct Track {
     offset: f32,
     max: f32,
-    heading: Option<(f32, Instant)>,
+    heading: Option<(f32, Instant, f32)>,
 }
 
 thread_local! {
@@ -56,13 +56,14 @@ pub fn smooth_wheel_watching(view: El, key: &str, watch: impl Fn(ScrollPos) + 's
         let to = TRACKS.with(|t| {
             let mut t = t.borrow_mut();
             let track = t.entry(key.clone()).or_default();
+            let dir = ev.dy.signum();
             let from = match track.heading {
-                Some((to, at)) if at.elapsed() < RUN => to,
+                Some((to, at, was)) if at.elapsed() < RUN && was == dir => to,
                 _ => track.offset,
             };
             // A positive delta moves the content down, toward the top.
             let to = (from - ev.dy).clamp(0.0, track.max);
-            track.heading = Some((to, Instant::now()));
+            track.heading = Some((to, Instant::now(), dir));
             to
         });
         tx.scroll_to_with(key.clone(), 0.0, to, NOTCH);

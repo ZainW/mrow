@@ -43,6 +43,12 @@ Start site, pnpm).
   have no recorder, so `release.sh` then records the demo locally and adds the GIF to the notes
   (`scripts/release-demo.sh <version>` does it by hand). The sheet's Full Changelog button opens
   the site's `/changelog` at that version.
+- Before `release.sh`, ship-check what's going out with `/emil-prep-for-prod` over the app and the
+  site, translating its web checks to Rune (labels/roles, focus, Reduce Motion, placeholder and
+  error views, debug output). It's an agent step, so it lives here and not in the script. Commit
+  its fixes as their own `fix:` commits (`fix(web):` for the site) so they reach the changelog,
+  then add the user-facing ones to the release's `RELEASES` entry. Skip it for a release with no
+  UI changes.
 - The site deploys itself (`.github/workflows/deploy-web.yml`): on pushes to main that touch
   `apps/web`, and as the release's last job, since its download links name the version in
   `Cargo.toml`. It needs the `CLOUDFLARE_API_TOKEN` secret. Don't deploy by hand before a release

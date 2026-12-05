@@ -247,7 +247,11 @@ pub fn candidates(s: &App, item: &MergeRequest) -> Result<Option<Vec<Person>>, S
         let hay = format!("{} {}", p.name.to_lowercase(), p.username.to_lowercase());
         words.iter().all(|w| hay.contains(w))
     };
-    Ok(Some(pool.iter().filter(|p| !taken(p) && fits(p)).take(50).cloned().collect()))
+    let found: Vec<Person> = pool.iter().filter(|p| !taken(p) && fits(p)).take(50).cloned().collect();
+    if found.is_empty() && !query.is_empty() && matches!(s.store.people(item, &query), Some(Loadable::Loading)) {
+        return Ok(None);
+    }
+    Ok(Some(found))
 }
 
 /// Whether the person the keyboard is on is in the list; the first one otherwise.
@@ -389,14 +393,16 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
             }
         })
         .on_key(|s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| match ev.key {
-            rune::Key::Down => {
+            rune::Key::Down | rune::Key::Up => {
                 tx.instant();
-                s.people_pick = s.people_pick.saturating_add(1);
-                true
-            }
-            rune::Key::Up => {
-                tx.instant();
-                s.people_pick = s.people_pick.saturating_sub(1);
+                let Some(item) = s.reviewer_picker.as_ref().and_then(|id| s.store.item(id)).cloned() else { return true };
+                let Ok(Some(list)) = candidates(s, &item) else { return true };
+                if list.is_empty() {
+                    return true;
+                }
+                let now = picked(s, &list);
+                s.people_pick = if matches!(ev.key, rune::Key::Down) { (now + 1).min(list.len() - 1) } else { now.saturating_sub(1) };
+                tx.scroll_into_view_in("picker-scroll", format!("person-{}", list[s.people_pick].username));
                 true
             }
             _ => false,
@@ -481,7 +487,7 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
             body = body.child(options);
         }
     }
-    let scroller = col().key("picker-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(body);
+    let scroller = col().key("picker-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_margin(8.0).child(body);
     let hint = text(keys("↑↓ to choose   ↩ to ask   esc to close")).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate();
     let panel = col()
         .key("reviewer-picker")

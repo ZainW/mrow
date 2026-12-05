@@ -309,7 +309,15 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         }
         rows = rows.child(entry_row(p, entry, i, i == on));
     }
-    let scroller = col().key("palette-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).child(rows);
+    let scroller = col()
+        .key("palette-scroll")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(12.0)
+        .scroll_margin(12.0)
+        .child(rows);
     let hint =
         text(keys(if cfg!(target_os = "macos") { "↑↓ to choose   ↩ to run   esc to close" } else { "↑↓ to choose   ↩ to run   Esc to close" }))
             .font(ui(12.0, 400.0))

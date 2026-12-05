@@ -39,15 +39,15 @@
   --elevated: #ffffff;
   --well: #f5f3ed;
   --text: #1e1c19;
-  --text-2: #6b665e;
-  --text-3: #8f8a80;
+  --text-2: #5e5951;
+  --text-3: #716b62;
   --line: rgb(60 45 30 / 0.1);
   --line-strong: rgb(60 45 30 / 0.16);
   --hover: rgb(60 45 30 / 0.05);
   --selected: rgb(60 45 30 / 0.085);
   --accent: #b95a33;
   --accent-soft: rgb(185 90 51 / 0.12);
-  --on-accent: #fdfcf9;
+  --on-accent: #ffffff;
   --green: #3f7d4e;
   --red: #b34157;
   --amber: #9a6b12;
@@ -73,7 +73,7 @@
     --well: #161616;
     --text: #ececec;
     --text-2: #a3a3a3;
-    --text-3: #7c7c7c;
+    --text-3: #8e8e8e;
     --line: rgb(255 255 255 / 0.08);
     --line-strong: rgb(255 255 255 / 0.14);
     --hover: rgb(255 255 255 / 0.05);
@@ -1245,7 +1245,8 @@ button.inbox-row {
   flex: 1;
   gap: 2px;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 .review-tab {
   display: inline-flex;
@@ -1901,6 +1902,10 @@ button.thread-where {
 .comment-body {
   font-size: 13.5px;
 }
+.comment-body,
+.draft-body {
+  overflow-wrap: anywhere;
+}
 .thread-foot {
   display: flex;
   align-items: center;
@@ -2059,6 +2064,9 @@ button.thread-where {
   gap: 12px;
   overflow: auto;
   padding: 14px;
+}
+.chat-log > * {
+  flex: none;
 }
 .chat-q {
   overflow: hidden;
@@ -3856,8 +3864,13 @@ button.thread-where {
   .window-body.with-chat {
     grid-template-columns: 240px minmax(0, 1fr);
   }
+  .window-body.with-chat {
+    grid-template-rows: 600px 460px;
+    height: auto;
+  }
   .window-body.with-chat .window-chat {
-    display: none;
+    grid-column: 1 / -1;
+    padding: 0 10px 10px;
   }
   .tabstrip {
     margin-left: 0;
@@ -3973,6 +3986,12 @@ button.thread-where {
   }
 }
 
+.bar-btn.on,
+.bell.on {
+  background: var(--hover);
+  color: var(--text);
+}
+
 /* Hover only where there is a pointer that hovers, so a tap leaves nothing lit. */
 @media (hover: hover) {
   .btn:hover {
@@ -3993,13 +4012,11 @@ button.thread-where {
     color: var(--text);
   }
   .bar-btn:hover,
-  .bar-btn.on,
   .icon-btn:hover {
     background: var(--hover);
     color: var(--text);
   }
-  .bell:hover,
-  .bell.on {
+  .bell:hover {
     background: var(--hover);
     color: var(--text);
   }
@@ -4062,6 +4079,11 @@ button.thread-where {
 
 /* Fingers: every control in the window at least 40px tall. */
 @media (pointer: coarse) {
+  .composer textarea,
+  .review-panel textarea,
+  .chat-agent select {
+    font-size: 16px;
+  }
   .btn-small,
   .list-bar-item,
   .act,

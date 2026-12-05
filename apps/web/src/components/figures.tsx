@@ -183,7 +183,7 @@ export function FinishFigure() {
 export function AccountsFigure() {
   return (
     <div className="accounts-figure">
-      <div className="accounts-picker">
+      <div className="accounts-picker" inert>
         <AccountPicker account={accounts.github} forceOpen />
       </div>
       <ul className="accounts-pair">
@@ -443,7 +443,7 @@ const COMPARE: { row: string; mrow: string; github: string; hosted: string }[] =
     hosted: 'Held on their servers, through an app you authorize',
   },
   { row: 'Your code', mrow: 'Your clone, on your disk', github: 'Stays on GitHub', hosted: 'Passes through their servers' },
-  { row: 'AI', mrow: 'The agent you already use, kept to reading', github: 'Copilot, on GitHub’s plans', hosted: 'Theirs, on their bill' },
+  { row: 'AI', mrow: 'The agent you already use, kept to reading on reviews', github: 'Copilot, on GitHub’s plans', hosted: 'Theirs, on their bill' },
   { row: 'Price', mrow: 'Free, MIT-licensed', github: 'Comes with GitHub', hosted: 'Usually a monthly seat' },
 ]
 

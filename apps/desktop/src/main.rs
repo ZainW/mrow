@@ -120,6 +120,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if let Some(at) = effects.wake_at {
         tx.wake_at(at);
     }
+    if let Some(message) = &effects.announce {
+        tx.announce(message.clone(), rune::LiveRegion::Polite);
+    }
     let (updated, say, check_at) = s.updater.poll(clock, prefs::read(|p| p.auto_update));
     changed |= updated;
     if let Some(line) = say {
@@ -799,7 +802,7 @@ fn scene_pipeline_mine(s: &mut App) {
 /// The "What's new" sheet over the review, its demo playing from the first chapter.
 fn scene_whats_new(s: &mut App) {
     fixture(s);
-    if let Some(release) = data::releases::RELEASES.first() {
+    if let Some(release) = data::releases::RELEASES.iter().find(|r| r.hero.is_some()) {
         s.whats_new = Some(ui::whats_new::Tour::new(release, 0.0));
     }
 }

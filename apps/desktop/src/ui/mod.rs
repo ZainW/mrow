@@ -78,6 +78,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let dark = is_dark(cx);
     let look = look(dark);
     let (p, k) = (&look.p, &*look.k);
+    let reduced = cx.is_reduced_motion();
     let mut body = row().key("body").w_full().grow(1.0).min_h(0.0);
     if s.sidebar_visible {
         body = body.child(sidebar::sidebar(s, p, k, dark));
@@ -92,7 +93,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     body = body.child(card_wrap);
     if s.ask_visible {
         if let Some(item) = s.store.selected() {
-            body = body.child(row().key("ask-column").h_full().pr(GUTTER).pb(GUTTER).child(ask::panel(s, p, k, item)));
+            body = body.child(row().key("ask-column").h_full().pr(GUTTER).pb(GUTTER).child(ask::panel(s, p, k, item, reduced)));
         }
     }
     let mut root = col()
@@ -254,6 +255,7 @@ fn tab_chip(p: &Pal, item: &MergeRequest, active: bool, preview: bool, unread: b
         .center_y()
         .radius(8.0)
         .hover_group()
+        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .child(glyph)
         .child(rich(label, spans).font(ui(13.0, 400.0)).single_line().truncate().max_w(200.0));
     if unread && !active {
@@ -312,7 +314,18 @@ fn card(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {
 
 fn placeholder(s: &App, p: &Pal) -> El {
     let store = &s.store;
-    let line = if store.is_loading { "Gathering your reviews…".to_string() } else { format!("Pick a {} to review.", store.forge.noun()) };
+    let caught_up = store.mode == crate::data::store::QueueMode::ToReview
+        && store.count(crate::data::store::QueueMode::ToReview) == 0
+        && store.filter.is_empty()
+        && store.author_filter.is_none()
+        && store.error().is_none();
+    let line = if store.is_loading {
+        "Gathering your reviews…".to_string()
+    } else if caught_up {
+        "You’re caught up. New review requests will show up here.".to_string()
+    } else {
+        format!("Pick a {} to review.", store.forge.noun())
+    };
     let mut c = col()
         .key("placeholder")
         .w_full()
@@ -340,17 +353,18 @@ fn resize_handle(_: &App) -> El {
 }
 
 fn toast(p: &Pal, message: &str) -> El {
-    row().key("toast-layer").absolute(0.0, HEADER_HEIGHT + 10.0).w_full().justify_center().inert().child(
+    row().key("toast-layer").pin(Some(0.0), None, Some(0.0), Some(GUTTER + 20.0)).px(16.0).justify_center().inert().child(
         row()
             .key("toast")
             .role("status")
             .h(30.0)
+            .max_w(480.0)
             .px(14.0)
             .radius(15.0)
             .center_y()
             .fill(p.elevated)
             .border(1.0, p.line)
             .shadow(4.0, 14.0, crate::ui::theme::shade(if p.dark { 0.4 } else { 0.1 }))
-            .child(text(message.to_string()).font(ui(13.0, MEDIUM)).color(p.text).single_line()),
+            .child(text(message.to_string()).font(ui(13.0, MEDIUM)).color(p.text).single_line().truncate()),
     )
 }

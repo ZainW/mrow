@@ -143,9 +143,9 @@ fn column(n: Option<i64>) -> String {
 }
 
 /// A gutter: its numbers and sign, and the comment button over it on a line that takes one.
-fn gutter(p: &Pal, numbers: String, sign: &str, sign_color: rune::Color, width: f32, comment: Option<DraftKey>) -> El {
+fn gutter(p: &Pal, numbers: String, sign: &str, sign_color: rune::Color, number_color: rune::Color, width: f32, comment: Option<DraftKey>) -> El {
     let gutter_text = format!("{numbers}{sign}");
-    let gutter_spans = vec![Span::new(0, numbers.len()).size(11.0).color(p.tertiary), Span::new(numbers.len(), gutter_text.len()).color(sign_color)];
+    let gutter_spans = vec![Span::new(0, numbers.len()).size(11.0).color(number_color), Span::new(numbers.len(), gutter_text.len()).color(sign_color)];
     let mut gutter = el().w(width).child(rich(gutter_text, gutter_spans).font(mono(12.0, 400.0)).single_line());
     if let Some(key) = comment {
         gutter = gutter.child(
@@ -196,12 +196,13 @@ pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<Dra
         LineKind::Hunk => Some(p.well),
         _ => None,
     };
+    let number_color = if matches!(line.kind, LineKind::Added | LineKind::Removed) { p.secondary } else { p.tertiary };
     let mut r = row()
         .w_full()
         .items_start()
         .py(if line.kind == LineKind::Hunk { 5.0 } else { 1.0 })
         .pr(12.0)
-        .child(gutter(p, numbers, sign, sign_color, 96.0, comment))
+        .child(gutter(p, numbers, sign, sign_color, number_color, 96.0, comment))
         .child(code_cell(code));
     if let Some(f) = fill {
         r = r.fill(f);
@@ -247,7 +248,7 @@ pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, co
         .py(1.0)
         .pr(12.0)
         .fill(p.merged_line())
-        .child(gutter(p, numbers, "~", p.amber, 96.0, comment.clone()))
+        .child(gutter(p, numbers, "~", p.amber, p.secondary, 96.0, comment.clone()))
         .child(code_cell(code));
     hovering(r, comment.is_some())
 }
@@ -266,13 +267,14 @@ fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, old_side: bool, com
         _ => ("", p.tertiary, None),
     };
     let code = if line.text.is_empty() { text(" ").color(p.text) } else { rich(line.text.clone(), spans).color(p.text) };
+    let number_color = if fill.is_some() { p.secondary } else { p.tertiary };
     let mut r = row()
         .grow(1.0)
         .min_w(0.0)
         .items_start()
         .py(1.0)
         .pr(12.0)
-        .child(gutter(p, format!("{} ", column(number)), sign, sign_color, 62.0, comment))
+        .child(gutter(p, format!("{} ", column(number)), sign, sign_color, number_color, 56.0, comment))
         .child(code_cell(code));
     if let Some(f) = fill {
         r = r.fill(f);

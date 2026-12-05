@@ -202,9 +202,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         rune::Key::Right => 1,
         _ => return false,
     };
-    if tour.reduced.get() {
-        tx.instant();
-    }
+    tx.instant();
     tour.step(by, tx.clock());
     true
 }
@@ -462,7 +460,7 @@ mod tests {
     use super::*;
 
     fn tour() -> Tour {
-        Tour::new(&RELEASES[0], 10.0)
+        Tour::new(RELEASES.iter().find(|r| r.hero.is_some()).unwrap(), 10.0)
     }
 
     #[test]

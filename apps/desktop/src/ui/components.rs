@@ -251,7 +251,13 @@ fn action_box(p: &Pal, key: String, title: &str, prominent: bool, enabled: bool)
         b = b.border(1.0, p.line);
     }
     if enabled {
-        let over = if prominent { p.paper.alpha(0.12) } else { p.hover };
+        let over = if !prominent {
+            p.hover
+        } else if p.dark {
+            crate::ui::theme::glow(0.10)
+        } else {
+            crate::ui::theme::shade(0.08)
+        };
         (b.hover(over).press(over).press_scale(0.98), ink)
     } else {
         (b.disabled(true), ink)
