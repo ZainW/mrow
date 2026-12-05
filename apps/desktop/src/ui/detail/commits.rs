@@ -279,7 +279,7 @@ pub(super) fn entry(s: &App, p: &Pal, page: &Page, c: usize) -> El {
         .child(avatar(s, p, &commit.author, 16.0).opacity(dim))
         .child(text(relative(commit.authored_at)).font(ui(12.0, 400.0)).color(p.tertiary).single_line().w(88.0))
         .child(cell(54.0, text(files).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line()))
-        .child(cell(104.0, counts(p, commit.added, commit.removed).opacity(dim)))
+        .child(cell(104.0, count_columns(p, commit.added, commit.removed).opacity(dim)))
         .child(cell(46.0, skip_button(p, item, &commit.sha, mark)))
         .on_press_tx(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::Commit(Some(c))));
     list_edge(p, false).child(row)

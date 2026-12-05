@@ -1510,7 +1510,9 @@ fn header(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
     }
     let title = match crate::ui::manage::title_field(s, p, k, item) {
         Some(field) => field,
-        None => text(item.title.clone()).font(serif(27.0, SEMIBOLD).lines(1.3)).color(p.text).wrap().selectable(true).w_full().max_w(READING_WIDTH),
+        None => {
+            text(item.title.clone()).font(serif(27.0, SEMIBOLD).lines(1.15).tracking(-0.2)).color(p.text).wrap().selectable(true).w_full().max_w(READING_WIDTH)
+        }
     };
     let mut c = col()
         .w_full()
@@ -1760,7 +1762,7 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize) -> El {
                 .min_w(0.0),
         )
         .child(text(tally).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())
-        .child(counts(p, folder.added, folder.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
+        .child(count_columns(p, folder.added, folder.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
         .child(viewed_mark(p, state, p.well).help(tip))
         .on_press_tx(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
@@ -1802,7 +1804,7 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize) -> El {
         .hover(p.hover)
         .child(el().w(14.0).center().child(icon(glyph, 12.0).color(tint)))
         .child(label)
-        .child(counts(p, file.added, file.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
+        .child(count_columns(p, file.added, file.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
         .child(viewed_mark(p, state, p.well))
         .on_press_tx(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::File(Some(f))));
     list_edge(p, false).child(row)
@@ -1818,6 +1820,18 @@ fn counts(p: &Pal, added: usize, removed: usize) -> El {
         r = r.child(text(format!("−{removed}")).font(mono(12.0, MEDIUM)).color(p.removed).single_line());
     }
     r
+}
+
+/// Lines added and removed in two right-aligned columns, for lists whose rows line up.
+fn count_columns(p: &Pal, added: usize, removed: usize) -> El {
+    let cell = |said: Option<String>, tint: rune::Color| {
+        let c = row().min_w(40.0).justify_end();
+        match said {
+            Some(t) => c.child(text(t).font(mono(12.0, MEDIUM)).color(tint).single_line()),
+            None => c,
+        }
+    };
+    row().gap(6.0).child(cell((added > 0).then(|| format!("+{added}")), p.green)).child(cell((removed > 0).then(|| format!("−{removed}")), p.removed))
 }
 
 fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
@@ -2372,7 +2386,6 @@ fn note_buttons(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, note
                 // Deleting can't be taken back, so it asks first, as merging does.
                 tx.instant();
                 s.confirm_delete = Some((id.clone(), th.clone(), n));
-                tx.focus(format!("{}/delete", confirm_delete_key(n)), false);
             });
         buttons = buttons.child(delete);
     }
