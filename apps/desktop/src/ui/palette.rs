@@ -23,6 +23,7 @@ const MOST_REQUESTS: usize = 20;
 pub struct Palette {
     pub query: TextEdit,
     pub pick: usize,
+    pub open: bool,
 }
 
 /// One row: a command, or a request in the current list to go to.
@@ -42,15 +43,23 @@ impl Entry {
 
 pub fn toggle(s: &mut App, tx: &mut Tx) {
     tx.instant();
-    if s.palette.take().is_none() {
-        s.palette = Some(Palette { query: TextEdit::new(""), pick: 0 });
-        tx.focus(FIELD, false);
+    if s.palette.open {
+        s.palette.open = false;
+        return;
     }
+    s.palette.query = TextEdit::new("");
+    s.palette.pick = 0;
+    s.palette.open = true;
+    tx.focus(FIELD, false);
 }
 
 fn close(s: &mut App, tx: &mut Tx) {
     tx.instant();
-    s.palette = None;
+    s.palette.open = false;
+}
+
+pub(crate) fn field_query(s: &mut App) -> &mut TextEdit {
+    &mut s.palette.query
 }
 
 /// How well `query` fits `hay`, higher is better; None when it doesn't. In order: `hay` starts
@@ -116,7 +125,7 @@ fn ranked<T>(items: Vec<T>, score: impl Fn(&T) -> Option<i32>) -> Vec<T> {
 /// The rows for what's typed: the commands that fit (all of them, in the table's order, before
 /// anything is typed), then the requests in the current list that do.
 pub fn entries(s: &App) -> Vec<Entry> {
-    let query = s.palette.as_ref().map_or("", |p| p.query.text.as_str()).trim();
+    let query = if s.palette.open { s.palette.query.text.trim() } else { "" };
     let fits = |m: &MergeRequest| request_fit(query, m.kind().reference_mark(), &m.iid, &m.title);
     let requests = if query.is_empty() { vec![] } else { ranked(s.store.visible_items(), fits) };
     // A request whose title starts with what's typed beats a command its letters only scatter through.
@@ -128,7 +137,7 @@ pub fn entries(s: &App) -> Vec<Entry> {
 }
 
 fn picked(s: &App, count: usize) -> usize {
-    s.palette.as_ref().map_or(0, |p| p.pick).min(count.saturating_sub(1))
+    if s.palette.open { s.palette.pick } else { 0 }.min(count.saturating_sub(1))
 }
 
 /// Moves the keyboard's row by `by`, round the ends as a menu does, and brings it into view.
@@ -139,8 +148,8 @@ fn step(s: &mut App, tx: &mut Tx, by: i64) {
         return;
     }
     let next = (picked(s, list.len()) as i64 + by).rem_euclid(list.len() as i64) as usize;
-    if let Some(p) = &mut s.palette {
-        p.pick = next;
+    if s.palette.open {
+        s.palette.pick = next;
     }
     tx.scroll_into_view(format!("{LIST}/{}", list[next].key()));
 }
@@ -243,7 +252,10 @@ fn entry_row(p: &Pal, entry: &Entry, index: usize, on: bool) -> El {
 
 /// The palette, near the top of the window, over everything else.
 pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
-    let palette = s.palette.as_ref()?;
+    if !s.palette.open {
+        return None;
+    }
+    let palette = &s.palette;
     let list = entries(s);
     let on = picked(s, list.len());
     let noun = s.store.forge.noun();
@@ -256,10 +268,10 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .placeholder(format!("Run a command, or find a {noun} by title or number"))
         .label(format!("Search commands and {noun}s"))
         .active_descendant(list.get(on).map(Entry::key))
-        .on_edit(|s: &mut App| &mut s.palette.get_or_insert_with(|| Palette { query: TextEdit::new(""), pick: 0 }).query)
+        .on_edit(field_query)
         .on_change(|s: &mut App, _: &mut Tx| {
-            if let Some(p) = &mut s.palette {
-                p.pick = 0;
+            if s.palette.open {
+                s.palette.pick = 0;
             }
         })
         .on_key(palette_keys)
@@ -392,7 +404,7 @@ mod tests {
         let (accounts, diffs, threads) = crate::fixtures::load();
         s.store.load_fixture(accounts, diffs, threads);
         s.store.forge = crate::data::forge::Forge::Gitlab;
-        s.palette = Some(Palette { query: TextEdit::new(query), pick: 0 });
+        s.palette = Palette { query: TextEdit::new(query), pick: 0, open: true };
         s
     }
 
@@ -417,6 +429,16 @@ mod tests {
         let first = s.store.visible_items().first().map(|m| m.id.clone());
         s.store.select(first);
         assert_eq!(titles(&s).first().map(String::as_str), Some("Approve"));
+    }
+
+    #[test]
+    fn a_field_edit_leaves_a_closed_palette_closed() {
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut s = App::default();
+        assert!(!s.palette.open);
+        field_query(&mut s).text = "Settings".into();
+        assert!(!s.palette.open);
+        assert_eq!(s.palette.query.text, "Settings");
     }
 
     #[test]

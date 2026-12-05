@@ -163,8 +163,6 @@ pub fn show(s: &mut App, tx: &mut Tx) {
     let Some(release) = RELEASES.first() else { return };
     s.settings_open = false;
     s.whats_new = Some(Tour::new(release, tx.clock()));
-    // Into the sheet, so Return is Continue. Not `blur`: from the palette, blurring its closing
-    // field would open it again through the field's `on_edit`.
     tx.focus_when_shown("whats-new-continue", false);
 }
 

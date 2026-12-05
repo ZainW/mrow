@@ -2,7 +2,7 @@
 //! reviewers, and asking a quiet one again), bringing its branch up to date, closing it, and its
 //! title and description, edited in place on the overview.
 
-use rune::{Align, El, PopupItem, PopupMenu, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row, text};
+use rune::{Align, El, PopupItem, PopupMenu, ScrollSpec, Side, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, Spinner, TextArea, TextInput};
 
 use crate::app::{App, Confirm, RequestEdit};
@@ -529,7 +529,7 @@ pub fn edit_button(p: &Pal, item: &MergeRequest) -> El {
 }
 
 fn edit_mut(s: &mut App) -> &mut RequestEdit {
-    s.request_edit.get_or_insert_with(|| RequestEdit { id: String::new(), title: TextEdit::new(""), description: TextEdit::new(""), saving: None })
+    s.request_edit_slot()
 }
 
 fn cancel(s: &mut App, tx: &mut Tx) {
@@ -678,4 +678,23 @@ pub fn reopen_button(s: &App, p: &Pal, item: &MergeRequest) -> Option<El> {
         return None;
     }
     Some(action_button(p, "reopen", Some(&I::UNDO), "Reopen", false, s.store.busy.is_none()).on_press_tx(reopen))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_after_the_editor_closes_leaves_it_closed() {
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut s = App::default();
+        let open = RequestEdit { id: "1".into(), title: rune::TextEdit::new("Cache"), description: rune::TextEdit::new("how"), saving: None };
+        s.request_edit = Some(open);
+        edit_mut(&mut s).title.text = "Cache tenant".into();
+        assert_eq!(s.request_edit.as_ref().map(|e| e.title.text.as_str()), Some("Cache tenant"));
+
+        s.request_edit = None;
+        edit_mut(&mut s).title.text = "reopened".into();
+        assert!(s.request_edit.is_none());
+    }
 }
