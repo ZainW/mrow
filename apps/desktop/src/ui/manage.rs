@@ -247,7 +247,11 @@ pub fn candidates(s: &App, item: &MergeRequest) -> Result<Option<Vec<Person>>, S
         let hay = format!("{} {}", p.name.to_lowercase(), p.username.to_lowercase());
         words.iter().all(|w| hay.contains(w))
     };
-    Ok(Some(pool.iter().filter(|p| !taken(p) && fits(p)).take(50).cloned().collect()))
+    let found: Vec<Person> = pool.iter().filter(|p| !taken(p) && fits(p)).take(50).cloned().collect();
+    if found.is_empty() && !query.is_empty() && matches!(s.store.people(item, &query), Some(Loadable::Loading)) {
+        return Ok(None);
+    }
+    Ok(Some(found))
 }
 
 /// Whether the person the keyboard is on is in the list; the first one otherwise.
