@@ -60,10 +60,10 @@ impl Kind {
     /// Its name in Settings.
     pub fn label(self) -> &'static str {
         match self {
-            Kind::ReviewAsked => "Review asked",
-            Kind::AskedAgain => "Asked again",
-            Kind::Pushed => "Changes came in",
-            Kind::ChangesRequested => "Changes asked",
+            Kind::ReviewAsked => "Review requested",
+            Kind::AskedAgain => "Review requested again",
+            Kind::Pushed => "New commits pushed",
+            Kind::ChangesRequested => "Changes requested",
             Kind::PipelineFailed => "Pipeline failed",
             Kind::Ready => "Ready to merge",
             Kind::Approved => "Approved",

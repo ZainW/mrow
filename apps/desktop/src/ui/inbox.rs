@@ -54,7 +54,7 @@ fn caption(p: &Pal, title: &str) -> El {
 /// The popover under the bell, as a layer over the window.
 pub fn panel(s: &App, p: &Pal) -> El {
     let store = &s.store;
-    let width = (s.sidebar_width - 16.0).max(300.0);
+    let width = (s.sidebar_width - 16.0).max(360.0);
     let new: Vec<&Event> = store.inbox.iter().filter(|e| !e.done).collect();
     let earlier: Vec<&Event> = store.inbox.iter().filter(|e| e.done).collect();
     let mut head = row()
@@ -169,6 +169,7 @@ fn event_row(p: &Pal, e: &Event) -> El {
         .py(8.0)
         .radius(7.0)
         .hover_group()
+        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .hover(p.hover)
         .press(p.hover)
         .focus_fill(p.hover)

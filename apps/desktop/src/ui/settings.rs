@@ -353,8 +353,8 @@ fn notifications(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
         vec![check(
             p,
             k,
-            "Show notifications",
-            Some("Turn banners off entirely, whatever the events below say."),
+            "Show banners",
+            Some("When off, nothing pops up. Events still reach the inbox as set below."),
             prefs.notify,
             |p| p.notify = !p.notify,
             false,
@@ -424,7 +424,8 @@ fn appearance(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     let control = SegmentedControl::new(&labels, current)
         .label("Mode")
         .fit()
-        .on_pick(move |_: &mut App, index: usize, _: &mut Tx| {
+        .on_pick(move |_: &mut App, index: usize, tx: &mut Tx| {
+            tx.instant();
             prefs::update(|p| p.appearance = choices[index]);
             crate::platform::apply_appearance();
         })
@@ -433,7 +434,10 @@ fn appearance(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     let diff = SegmentedControl::new(&modes, DiffMode::ALL.iter().position(|m| *m == prefs.diff_mode))
         .label("Diff view")
         .fit()
-        .on_pick(|_: &mut App, index: usize, _: &mut Tx| prefs::update(|p| p.diff_mode = DiffMode::ALL[index]))
+        .on_pick(|_: &mut App, index: usize, tx: &mut Tx| {
+            tx.instant();
+            prefs::update(|p| p.diff_mode = DiffMode::ALL[index]);
+        })
         .build(k);
     let mut out = vec![group(p, None, vec![line(p, "Mode", None, control), line(p, "Diff view", Some("Inline marks changed words in place."), diff)])];
     // The set in use comes first.
@@ -502,7 +506,10 @@ fn swatch(p: &Pal, dark: bool, id: &'static str, name: &'static str, selected: b
         .child(label);
     let card = if selected { card.outline(2.0, 0.0, p.accent) } else { card.hover(p.hover) };
     // A selected card still answers a click: with the other appearance forced, it switches to this one.
-    card.on_press(move |_: &mut App| pick_theme(dark, id))
+    card.on_press_tx(move |_: &mut App, tx: &mut Tx| {
+        tx.instant();
+        pick_theme(dark, id)
+    })
 }
 
 /// Sets the theme for its appearance. If the other appearance is forced, switches to this one,
