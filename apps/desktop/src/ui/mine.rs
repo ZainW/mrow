@@ -7,7 +7,7 @@ use std::rc::Rc;
 use rune::{El, GrowthSpec, PointerPress, Tx, col, el, icon, row, text};
 
 use crate::app::{App, Confirm};
-use crate::data::mine::{self, Standing, Status};
+use crate::data::mine::{self, Conflicts, Standing, Status};
 use crate::data::models::{MergeRequest, PipelineStatus, ReviewState};
 use crate::data::store::{MineLine, Rail, Store};
 use crate::ui::components::{action_button, filled_mark, short_time, state_icon};
@@ -598,10 +598,10 @@ pub fn checklist(s: &App, p: &Pal, item: &MergeRequest) -> El {
             (Check::Ok, "Threads", "none open".into(), None)
         });
     }
-    match item.merge_status.as_deref() {
-        Some("conflict") => lines.push((Check::Bad, "Conflicts", format!("with {}", item.target_branch), None)),
-        Some("need_rebase") => lines.push((Check::Bad, "Conflicts", "needs a rebase".into(), None)),
-        Some(_) => lines.push((Check::Ok, "Conflicts", "none".into(), None)),
+    match mine::conflicts(item.merge_status) {
+        Some(Conflicts::Conflict) => lines.push((Check::Bad, "Conflicts", format!("with {}", item.target_branch), None)),
+        Some(Conflicts::Rebase) => lines.push((Check::Bad, "Conflicts", "needs a rebase".into(), None)),
+        Some(Conflicts::Clear) => lines.push((Check::Ok, "Conflicts", "none".into(), None)),
         None => {}
     }
     let all = store.stack_of(item);

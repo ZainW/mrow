@@ -5,7 +5,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::forge::Forge;
-use super::models::{Date, MergeRequest, PipelineStatus, ReviewState, Reviewer};
+use super::models::{Date, MergeRequest, MergeStatus, PipelineStatus, ReviewState, Reviewer};
 
 /// Asked this long ago with no review yet: the wait has gone quiet.
 const QUIET_DAYS: i64 = 3;
@@ -129,9 +129,9 @@ pub fn status(item: &MergeRequest, below: Option<&MergeRequest>) -> Status {
         let step = if item.reviewers.is_empty() { "Draft · nobody asked yet" } else { "Draft · not ready for review" };
         return is(Standing::Draft, step.into());
     }
-    match item.merge_status.as_deref() {
-        Some("conflict") => return is(Standing::NeedsYou, "Has conflicts".into()),
-        Some("need_rebase") => return is(Standing::NeedsYou, "Needs a rebase".into()),
+    match item.merge_status {
+        Some(MergeStatus::Conflict) => return is(Standing::NeedsYou, "Has conflicts".into()),
+        Some(MergeStatus::NeedRebase) => return is(Standing::NeedsYou, "Needs a rebase".into()),
         _ => {}
     }
     if item.pipeline == Some(PipelineStatus::Failed) {
@@ -151,10 +151,11 @@ pub fn status(item: &MergeRequest, below: Option<&MergeRequest>) -> Status {
     let approvals = item.approved_by.len();
     // Open threads never hold the merge: reviews leave threads of thumbs-ups nobody resolves. An
     // approval is enough while the forge is still working its status out, or only names threads.
-    let mergeable = match item.merge_status.as_deref() {
-        Some("mergeable") => true,
-        None | Some("discussions_not_resolved" | "checking" | "unchecked" | "approvals_syncing") => approvals > 0 && !running,
-        _ => false,
+    let mergeable = match item.merge_status {
+        Some(MergeStatus::Mergeable) => true,
+        None => approvals > 0 && !running,
+        Some(status) if status.settled_by_approval() => approvals > 0 && !running,
+        Some(_) => false,
     };
     if mergeable && pending.is_empty() {
         // With threads open they take the approval count's place, so the line still fits the list.
@@ -340,10 +341,12 @@ pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest
             Some(b) => format!("It sits on {}, which hasn't merged. It becomes ready the moment that does.", b.reference()),
             None => "It sits on a request that hasn't merged.".into(),
         },
-        Standing::NeedsYou => match item.merge_status.as_deref() {
-            Some("conflict") => format!("It conflicts with {}. Rebase it, or merge {} in.", item.target_branch, item.target_branch),
-            Some("need_rebase") if item.kind() == Forge::Github => format!("{} has moved on. Update the branch before it can merge.", item.target_branch),
-            Some("need_rebase") => format!("{} has moved on. Rebase it before it can merge.", item.target_branch),
+        Standing::NeedsYou => match item.merge_status {
+            Some(MergeStatus::Conflict) => format!("It conflicts with {}. Rebase it, or merge {} in.", item.target_branch, item.target_branch),
+            Some(MergeStatus::NeedRebase) if item.kind() == Forge::Github => {
+                format!("{} has moved on. Update the branch before it can merge.", item.target_branch)
+            }
+            Some(MergeStatus::NeedRebase) => format!("{} has moved on. Rebase it before it can merge.", item.target_branch),
             _ if item.pipeline == Some(PipelineStatus::Failed) => "The pipeline failed on the latest push.".into(),
             _ => match item.reviewers.iter().find(|r| r.state == ReviewState::RequestedChanges) {
                 Some(asker) => format!("{} asked for changes. Push a fix or reply, then ask again.", asker.person.name),
@@ -372,7 +375,24 @@ pub fn ask_again(item: &MergeRequest, status: &Status) -> Vec<Reviewer> {
 /// Whether its branch has to catch up with the target before it can merge: the forge offers a
 /// rebase (GitLab) or an update (GitHub). A conflict needs a person, so it isn't offered then.
 pub fn needs_update(item: &MergeRequest) -> bool {
-    item.is_open() && item.merge_status.as_deref() == Some("need_rebase")
+    item.is_open() && item.merge_status == Some(MergeStatus::NeedRebase)
+}
+
+/// What the checklist says about conflicts. `None` when the forge hasn't reported a status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conflicts {
+    Conflict,
+    Rebase,
+    Clear,
+}
+
+pub fn conflicts(status: Option<MergeStatus>) -> Option<Conflicts> {
+    match status {
+        Some(MergeStatus::Conflict) => Some(Conflicts::Conflict),
+        Some(MergeStatus::NeedRebase) => Some(Conflicts::Rebase),
+        Some(_) => Some(Conflicts::Clear),
+        None => None,
+    }
 }
 
 /// Whether a reviewer can be taken off the request.

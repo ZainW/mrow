@@ -69,7 +69,7 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         draft: s.draft,
         source_branch: s.branch.into(),
         target_branch: "main".into(),
-        merge_status: Some(if s.state == "opened" { "can_be_merged".into() } else { "unchecked".into() }),
+        merge_status: Some(MergeStatus::Unchecked),
         comment_count: 3,
         description: description.into(),
         reviewers: vec![
@@ -440,7 +440,7 @@ fn mine() -> Vec<MergeRequest> {
             let mut m = mr(spec, "Cursor paging for the ledger, in parts small enough to review in one sitting.");
             m.target_branch = o.branches.1.into();
             m.updated_at = Utc::now() - Duration::minutes(o.minutes);
-            m.merge_status = Some(o.merge.into());
+            m.merge_status = Some(MergeStatus::parse(o.merge));
             m.reviewers =
                 o.reviewers.iter().map(|(u, n, state)| Reviewer { person: person(u, n), state: *state, approved: *state == ReviewState::Approved }).collect();
             m.approved_by = m.reviewers.iter().filter(|r| r.approved).map(|r| r.person.username.clone()).collect();
