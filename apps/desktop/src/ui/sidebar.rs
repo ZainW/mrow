@@ -321,7 +321,6 @@ fn queue(rows: El) -> El {
                 // Right shows what's folded away (in Mine, every part of the stacks too), Left
                 // folds it again: the snoozed fold is in reach of the keys.
                 rune::Key::Right | rune::Key::Left => {
-                    tx.instant();
                     let open = matches!(ev.key, rune::Key::Right);
                     if s.store.mode == QueueMode::Mine {
                         s.store.unfold_stacks(open);
@@ -338,6 +337,7 @@ fn queue(rows: El) -> El {
                 }
                 _ => return false,
             }
+            tx.instant();
             if let Some(id) = &s.store.selected_id {
                 tx.scroll_into_view(format!("rows/{id}"));
             }
@@ -613,7 +613,7 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
     let title_row = row()
         .gap(8.0)
         .items_start()
-        .child(text(item.title.clone()).font(ui(13.0, MEDIUM).lines(1.3)).color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+        .child(text(item.title.clone()).font(ui(13.0, MEDIUM).lines(1.3)).color(p.secondary).wrap().max_lines(2).grow(1.0).shrink().min_w(0.0))
         .child(el().size(16.0, 16.0).child(undo));
     let quiet = if selected { p.secondary } else { p.tertiary };
     // The reference keeps its number whole, as in the list's rows; the note after it gives way.
@@ -628,7 +628,17 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
         .child(text(back.to_string()).font(ui(12.0, 400.0)).color(quiet).single_line().truncate().shrink().min_w(0.0));
     let body = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(title_row).child(meta);
     // Its text lines up with the list's titles, past the unread dot's column.
-    let card = row().key("card").w_full().gap(8.0).pl(24.0).pr(12.0).py(8.0).radius(7.0).hover_group().child(body);
+    let card = row()
+        .key("card")
+        .w_full()
+        .gap(8.0)
+        .pl(24.0)
+        .pr(12.0)
+        .py(8.0)
+        .radius(7.0)
+        .hover_group()
+        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .child(body);
     let card = if selected { card.fill(p.selected) } else { card.hover(p.hover) };
     let (id, id2) = (item.id.clone(), item.id.clone());
     el().key(item.id.clone())
@@ -663,7 +673,12 @@ fn badges(p: &Pal, item: &MergeRequest) -> El {
         r = r.child(state_icon(p, item.my_state, 11.0).help(item.my_state.label()));
     }
     if let (Some(pipe), true) = (item.pipeline, item.is_open()) {
-        r = r.child(pipeline_dot(p, pipe));
+        r = r.child(match pipe {
+            crate::data::models::PipelineStatus::Failed => {
+                crate::ui::components::filled_mark(&I::DISC, &I::SMALL_X, p.red, p.chrome, 11.0).help(format!("Pipeline: {}", pipe.label()))
+            }
+            _ => pipeline_dot(p, pipe),
+        });
     }
     r
 }
