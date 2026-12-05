@@ -19,6 +19,10 @@ if [[ -z "$(target/debug/mrow --release-notes "$VERSION")" ]]; then
   echo "$VERSION has no What's New entry; its release keeps the notes it has."
   exit 0
 fi
+if ! target/debug/mrow --release-notes "$VERSION" "$URL" | grep -qF "$URL"; then
+  echo "$VERSION's What's New entry has no demo; its release keeps the notes it has."
+  exit 0
+fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

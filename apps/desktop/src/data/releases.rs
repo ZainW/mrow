@@ -63,28 +63,47 @@ pub enum Visual {
     Themes,
 }
 
-pub const RELEASES: &[Release] = &[Release {
-    version: "0.4.0",
-    headline: "Read a request the way it was written",
-    hero: Some(Hero {
-        title: "Review commit by commit",
-        body: "The Changes tab can list a request’s commits, oldest first. Step through them with [ and ], and the ones you’ve read fold away. Diffs now come three ways: Unified, Inline with changed words marked in place, or Split, old beside new.",
-        demo: Demo::CommitByCommit,
-    }),
-    features: &[
-        Feature {
-            title: "Ask can work on your own branch",
-            body: "On your own requests, the agent can edit files and run tests in a checkout of the branch, then tell you what changed. Turn it on in Settings → Ask. Reviews of other people’s work stay read-only.",
-            visual: Visual::AgentEdits,
-        },
-        Feature {
-            title: "41 themes",
-            body: "Settings has a new layout, and Appearance shows every Rex theme as a live preview. Pick one for light mode and one for dark.",
+pub const RELEASES: &[Release] = &[
+    Release {
+        version: "0.4.1",
+        headline: "Easier to read",
+        hero: None,
+        features: &[Feature {
+            title: "Readable in every theme",
+            body: "Small and muted text in both Mrow themes, line numbers on changed lines, hovered buttons and Ask’s send button all meet contrast now, so the small print stays legible.",
             visual: Visual::Themes,
-        },
-    ],
-    also: &["Cycle Diff View in the command palette goes through the three views.", "After a push, only a request’s new commits are read again."],
-}];
+        }],
+        also: &[
+            "Added and removed counts line up in columns, and code blocks scroll instead of wrapping.",
+            "Toasts sit at the bottom, clear of the tabs, and screen readers announce them.",
+            "The reviewer picker stops at the last person and keeps your pick in view.",
+            "A failed pipeline shows a cross in the queue, not only a red dot.",
+            "Moving through the queue, picking a theme and the Filter and Model shortcuts happen at once.",
+        ],
+    },
+    Release {
+        version: "0.4.0",
+        headline: "Read a request the way it was written",
+        hero: Some(Hero {
+            title: "Review commit by commit",
+            body: "The Changes tab can list a request’s commits, oldest first. Step through them with [ and ], and the ones you’ve read fold away. Diffs now come three ways: Unified, Inline with changed words marked in place, or Split, old beside new.",
+            demo: Demo::CommitByCommit,
+        }),
+        features: &[
+            Feature {
+                title: "Ask can work on your own branch",
+                body: "On your own requests, the agent can edit files and run tests in a checkout of the branch, then tell you what changed. Turn it on in Settings → Ask. Reviews of other people’s work stay read-only.",
+                visual: Visual::AgentEdits,
+            },
+            Feature {
+                title: "41 themes",
+                body: "Settings has a new layout, and Appearance shows every Rex theme as a live preview. Pick one for light mode and one for dark.",
+                visual: Visual::Themes,
+            },
+        ],
+        also: &["Cycle Diff View in the command palette goes through the three views.", "After a push, only a request’s new commits are read again."],
+    },
+];
 
 /// Where a version's entry sits in the site's changelog (git-cliff's list of every change).
 pub fn changelog_url(version: &str) -> String {

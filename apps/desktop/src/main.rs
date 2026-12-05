@@ -802,7 +802,7 @@ fn scene_pipeline_mine(s: &mut App) {
 /// The "What's new" sheet over the review, its demo playing from the first chapter.
 fn scene_whats_new(s: &mut App) {
     fixture(s);
-    if let Some(release) = data::releases::RELEASES.first() {
+    if let Some(release) = data::releases::RELEASES.iter().find(|r| r.hero.is_some()) {
         s.whats_new = Some(ui::whats_new::Tour::new(release, 0.0));
     }
 }

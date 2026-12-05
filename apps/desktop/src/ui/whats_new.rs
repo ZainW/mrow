@@ -460,7 +460,7 @@ mod tests {
     use super::*;
 
     fn tour() -> Tour {
-        Tour::new(&RELEASES[0], 10.0)
+        Tour::new(RELEASES.iter().find(|r| r.hero.is_some()).unwrap(), 10.0)
     }
 
     #[test]
