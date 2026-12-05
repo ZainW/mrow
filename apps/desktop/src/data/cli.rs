@@ -262,6 +262,42 @@ pub fn paged_rest<T: DeserializeOwned>(cli: &Cli, path: &str, max_pages: usize) 
     Ok(all)
 }
 
+/// Reads a list 100 at a time, up to `max_pages` pages, and says whether it goes on past them:
+/// when the last page comes full, the one item after it is asked for. `page` gets the page size
+/// and the page number.
+pub fn pages<T>(max_pages: usize, mut page: impl FnMut(usize, usize) -> Result<Vec<T>, String>) -> Result<(Vec<T>, bool), String> {
+    let mut all = Vec::new();
+    for n in 1..=max_pages {
+        let batch = page(100, n)?;
+        let full = batch.len() >= 100;
+        all.extend(batch);
+        if !full {
+            return Ok((all, false));
+        }
+    }
+    let past = page(1, all.len() + 1)?;
+    Ok((all, !past.is_empty()))
+}
+
+/// `f` over each of `items`, at most `at_once` at a time, the results in order.
+pub fn parallel_map<I: Sync, T: Send>(items: &[I], at_once: usize, f: impl Fn(&I) -> T + Sync) -> Vec<T> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: std::sync::Mutex<Vec<Option<T>>> = std::sync::Mutex::new(items.iter().map(|_| None).collect());
+    std::thread::scope(|scope| {
+        for _ in 0..at_once.clamp(1, items.len().max(1)) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    let out = f(item);
+                    results.lock().unwrap()[i] = Some(out);
+                }
+            });
+        }
+    });
+    results.into_inner().unwrap().into_iter().map(|r| r.expect("every item ran")).collect()
+}
+
 /// Runs jobs on their own threads and collects the results in order.
 pub fn parallel<T: Send + 'static>(jobs: Vec<Box<dyn FnOnce() -> T + Send>>) -> Vec<T> {
     let handles: Vec<_> = jobs.into_iter().map(std::thread::spawn).collect();

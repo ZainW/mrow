@@ -4,13 +4,15 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use chrono::{Local, Utc};
 
 use super::bg::Bg;
 use super::cache::{self, Detail, Disk, SavedAccount, SavedQueue};
 use super::diff::{self, DiffLine, Gap, Reveal, Shown};
-use super::forge::{Forge, QueueResult};
+use super::forge::{CommitCache, Forge, QueueResult};
 use super::inbox::{self, Event, Notice};
 use super::mine::{self, Stack, Standing, Status, WalkStep};
 use super::models::*;
@@ -220,7 +222,7 @@ pub enum Msg {
     Commits {
         id: String,
         request: u64,
-        result: Result<Vec<Commit>, String>,
+        result: Result<(Vec<Commit>, Option<Cut>), String>,
     },
     /// The jobs of a merge request's pipeline (or its checks).
     Jobs {
@@ -321,6 +323,10 @@ pub struct Store {
     pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
     /// Each request's commits, loaded the first time the Changes tab lists them.
     pub commits: HashMap<String, Loadable<Rc<CommitSet>>>,
+    /// Commits' files by sha, shared with the reads, so a push reads only the new commits.
+    commit_cache: Arc<Mutex<CommitCache>>,
+    /// The request whose commits are being read, and what stops that read.
+    commit_crawl: Option<(String, Arc<AtomicBool>)>,
     /// Shared, so drawing a page takes a reference rather than copying every line.
     pub diffs: HashMap<String, Loadable<Rc<Vec<FileDiff>>>>,
     pub discussions: HashMap<String, Loadable<Rc<Vec<Discussion>>>>,
@@ -405,6 +411,8 @@ impl Default for Store {
             viewed_files: p.viewed_files,
             commit_marks: p.commit_marks,
             commits: HashMap::new(),
+            commit_cache: Arc::default(),
+            commit_crawl: None,
             diffs: HashMap::new(),
             discussions: HashMap::new(),
             diff_refs: HashMap::new(),
@@ -1044,21 +1052,37 @@ impl Store {
     }
 
     /// Starts reading `item`'s commits, once: they're asked for when the Changes tab first lists
-    /// them, not with the rest of the request.
+    /// them, not with the rest of the request. One request's commits are read at a time: another
+    /// request's read, still going, stops, and starts over when that request is next listed.
     pub fn load_commits_if_needed(&mut self, item: &MergeRequest) {
         if self.offline || self.commits.contains_key(&item.id) {
             return;
         }
+        if let Some(other) = self.commit_crawl.as_ref().map(|(id, _)| id.clone()) {
+            self.drop_commits(&other);
+        }
         self.commits.insert(item.id.clone(), Loadable::Loading);
         let request = self.start_request(format!("commits {}", item.id));
+        let stop = Arc::new(AtomicBool::new(false));
+        self.commit_crawl = Some((item.id.clone(), stop.clone()));
+        let cache = self.commit_cache.clone();
         let item = item.clone();
-        self.bg.spawn(move || Msg::Commits { id: item.id.clone(), request, result: item.kind().commits(&item) });
+        self.bg.spawn(move || Msg::Commits { id: item.id.clone(), request, result: item.kind().commits(&item, &cache, &stop) });
     }
 
     /// Reads the commits again after a failure.
     pub fn reload_commits(&mut self, item: &MergeRequest) {
-        self.commits.remove(&item.id);
+        self.drop_commits(&item.id);
         self.load_commits_if_needed(item);
+    }
+
+    /// Forgets `id`'s commits, and stops a read of them: what it brings is out of date.
+    fn drop_commits(&mut self, id: &str) {
+        self.commits.remove(id);
+        self.start_request(format!("commits {id}"));
+        if let Some((_, stop)) = self.commit_crawl.take_if(|(crawl, _)| crawl == id) {
+            stop.store(true, Ordering::Relaxed);
+        }
     }
 
     // MARK: Loading
@@ -1701,9 +1725,10 @@ impl Store {
                     }
                     match result {
                         Ok((files, refs)) => {
-                            // A push since the commits were read: they're read again when next listed.
-                            if refs.is_some() && self.diff_refs.get(&id).is_some_and(|was| Some(was) != refs.as_ref()) {
-                                self.commits.remove(&id);
+                            // A push since the commits were read (or one landing mid-load): they're
+                            // read again when next listed, the new ones' files only.
+                            if self.diff_refs.get(&id).is_some_and(|was| Some(was) != refs.as_ref()) {
+                                self.drop_commits(&id);
                             }
                             match refs {
                                 Some(r) => self.diff_refs.insert(id.clone(), r),
@@ -1788,9 +1813,11 @@ impl Store {
                     if self.requests.get(&format!("commits {id}")) != Some(&request) {
                         continue;
                     }
+                    self.commit_crawl.take_if(|(crawl, _)| *crawl == id);
                     match result {
-                        Ok(commits) => {
-                            self.commits.insert(id, Loadable::Loaded(Rc::new(CommitSet::new(commits))));
+                        Ok((commits, cut)) => {
+                            let set = CommitSet { cut, ..CommitSet::new(commits) };
+                            self.commits.insert(id, Loadable::Loaded(Rc::new(set)));
                         }
                         Err(e) => {
                             self.commits.insert(id, Loadable::Failed(e));

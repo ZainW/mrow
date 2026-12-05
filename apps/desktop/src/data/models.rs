@@ -299,6 +299,28 @@ pub struct Commit {
     pub added: usize,
     pub removed: usize,
     pub files: Vec<FileDiff>,
+    /// Whether `files` are all it changed.
+    pub files_read: FilesRead,
+}
+
+/// How much of a commit's files the forge gave.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum FilesRead {
+    #[default]
+    Whole,
+    /// The first of them: the commit changed more than the forge lists.
+    Capped,
+    /// None: reading them failed, with this message.
+    Failed(String),
+}
+
+/// The end of a request's commits left unread when the forge lists more than are read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cut {
+    /// The first commits are read (GitHub lists oldest first).
+    Newest,
+    /// The latest commits are read (GitLab lists newest first).
+    Oldest,
 }
 
 impl Commit {
@@ -307,7 +329,7 @@ impl Commit {
         let message = message.trim();
         let (title, body) = message.split_once('\n').unwrap_or((message, ""));
         let (added, removed) = files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
-        Commit { sha, title: title.trim().to_string(), body: body.trim().to_string(), author, authored_at, added, removed, files }
+        Commit { sha, title: title.trim().to_string(), body: body.trim().to_string(), author, authored_at, added, removed, files, files_read: FilesRead::Whole }
     }
 
     /// Gives the commit the files it changed, and counts the lines they add and remove.
@@ -343,6 +365,8 @@ pub struct CommitSet {
     pub spans: Vec<std::ops::Range<usize>>,
     /// The commit each of `files` belongs to.
     pub owner: Vec<usize>,
+    /// The commits left unread, when there were more than the forge lists.
+    pub cut: Option<Cut>,
 }
 
 impl CommitSet {

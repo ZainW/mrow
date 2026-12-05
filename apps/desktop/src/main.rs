@@ -374,6 +374,20 @@ fn scene_commits_fresh(s: &mut App) {
     s.store.commits.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(set)));
 }
 
+/// The same commits as the forge gives them when it stops short: the latest only, the second
+/// commit's files unread and the third's cut off.
+fn scene_commits_partial(s: &mut App) {
+    use data::models::{Cut, FilesRead};
+    scene_commits_fresh(s);
+    let mut commits = fixtures::commits();
+    commits[1].set_files(Vec::new());
+    commits[1].files_read = FilesRead::Failed("HTTP 502".into());
+    commits[2].files_read = FilesRead::Capped;
+    let set = data::models::CommitSet { cut: Some(Cut::Oldest), ..data::models::CommitSet::new(commits) };
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    s.store.commits.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(set)));
+}
+
 /// A request touching a thousand files with every folder of its list open, for timing a scroll
 /// through a long file list.
 fn scene_huge_diff(s: &mut App) {
@@ -833,6 +847,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("huge-diff", scene_huge_diff),
     ("commits", scene_commits),
     ("commits-fresh", scene_commits_fresh),
+    ("commits-partial", scene_commits_partial),
     ("diff-context", scene_diff_context),
     ("ask", scene_ask),
     ("ask-chat", scene_ask_chat),

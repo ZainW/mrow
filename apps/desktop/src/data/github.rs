@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::cli::{Cli, paged_rest, parallel};
+use super::cli::{Cli, paged_rest, pages, parallel};
 use super::diff::{DiffLine, LineKind};
 use super::forge::{Forge, QueueResult};
 use super::models::*;
@@ -555,33 +555,28 @@ struct GhCommitAuthor {
     avatar_url: Option<String>,
 }
 
-/// A request's commits, oldest first, each with its files.
-pub fn commits(item: &MergeRequest) -> Result<Vec<Commit>, String> {
+/// A request's commits, oldest first, with no files yet. GitHub lists a pull request's first
+/// 250 commits and no more; the pull request's own count says whether it has more.
+pub fn list_commits(item: &MergeRequest) -> Result<(Vec<Commit>, Option<Cut>), String> {
     let cli = cli();
-    let mut commits = Vec::new();
-    for page in 1..=5 {
-        let batch = commit_list(&cli.api(&[format!("{}/commits?per_page=100&page={page}", base(item))], None)?)?;
-        let n = batch.len();
-        commits.extend(batch);
-        if n < 100 {
-            break;
+    let (commits, _) = pages(3, |per, page| commit_list(&cli.api(&[format!("{}/commits?per_page={per}&page={page}", base(item))], None)?))?;
+    let cut = if commits.len() >= 250 {
+        #[derive(Deserialize)]
+        struct Pull {
+            commits: usize,
         }
-    }
-    for commit in &mut commits {
-        let mut files = Vec::new();
-        // A commit's files come in pages of their own.
-        for page in 1..=5 {
-            let data = cli.api(&[format!("repos/{}/commits/{}?per_page=100&page={page}", item.project_path, commit.sha)], None)?;
-            let mut batch = commit_files(&data)?;
-            let n = batch.len();
-            files.append(&mut batch);
-            if n < 100 {
-                break;
-            }
-        }
-        commit.set_files(files);
-    }
-    Ok(commits)
+        let pull: Pull = cli.api_json(&base(item))?;
+        (pull.commits > commits.len()).then_some(Cut::Newest)
+    } else {
+        None
+    };
+    Ok((commits, cut))
+}
+
+/// One commit's files, the first 500 at most, and whether it changed more.
+pub fn files_of_commit(item: &MergeRequest, sha: &str) -> Result<(Vec<FileDiff>, bool), String> {
+    let cli = cli();
+    pages(5, |per, page| commit_files(&cli.api(&[format!("repos/{}/commits/{sha}?per_page={per}&page={page}", item.project_path)], None)?))
 }
 
 fn commit(c: GhCommit) -> Commit {

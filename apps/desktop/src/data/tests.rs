@@ -2523,3 +2523,148 @@ fn commit_marks_persist_by_request_and_sha() {
     assert_eq!(back.commit_marks["gitlab:a/b!1"]["abc"], CommitMark::Skipped);
     assert!(!super::prefs::Prefs::default().commits_mode);
 }
+
+// MARK: Inline merge of changed words
+
+/// Merges `old` into `new` and checks the row reads as `new` without its struck words.
+fn merged_reads_as_new(old: &str, new: &str) -> super::styler::Merge {
+    let (a, b) = super::styler::changed_ranges(old, new).unwrap();
+    let merged = super::styler::merge_words(old, new, &a, &b);
+    assert!(!merged.apart, "{old:?} → {new:?} placed its removed words");
+    let mut rest = String::new();
+    let mut last = 0;
+    for r in &merged.removed {
+        rest.push_str(&merged.text[last..r.start]);
+        last = r.end;
+    }
+    rest.push_str(&merged.text[last..]);
+    assert_eq!(rest, new);
+    for r in &b {
+        assert_eq!(&merged.text[merged.shift(r.start, true)..merged.shift(r.end, false)], &new[r.clone()]);
+    }
+    merged
+}
+
+#[test]
+fn a_space_both_sides_keep_between_changed_words_does_not_shift_the_merge() {
+    // Each once joined two changed words across a space only one side marked, and cut "é" in half.
+    merged_reads_as_new("a =é=", " é");
+    merged_reads_as_new(" =é", "ab é é");
+    let merged = merged_reads_as_new("let count = old_total + 1;", "let count = new_total - 1;");
+    assert_eq!(merged.text, "let count = old_total +new_total - 1;", "the space between changed words goes with them");
+}
+
+#[test]
+fn removed_words_that_cannot_be_placed_leave_the_lines_apart() {
+    // Ranges that don't come from the same diff: the merge gives up instead of cutting "é".
+    let merged = super::styler::merge_words("ab", "é", &[1..2], &[]);
+    assert!(merged.apart && merged.text == "é" && merged.removed.is_empty());
+}
+
+// MARK: Reading commits
+
+fn commit_file(path: &str) -> FileDiff {
+    FileDiff {
+        old_path: path.into(),
+        new_path: path.into(),
+        diff: "@@ -1 +1 @@\n-a\n+b\n".into(),
+        new_file: false,
+        renamed_file: false,
+        deleted_file: false,
+        too_large: false,
+        collapsed: false,
+        generated_file: false,
+        lines: vec![],
+        added: 0,
+        removed: 0,
+        digest: 0,
+    }
+    .prepared()
+}
+
+#[test]
+fn a_commit_whose_files_fail_keeps_its_place() {
+    use super::forge::{CommitCache, with_files};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    let commits = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
+    let cache = Mutex::new(CommitCache::default());
+    let read = |sha: &str| if sha.starts_with('2') { Err("HTTP 502".to_string()) } else { Ok((vec![commit_file("a.rs")], false)) };
+    let commits = with_files(commits, &cache, &AtomicBool::new(false), read);
+    assert_eq!(commits.len(), 2);
+    assert_eq!(commits[0].files_read, FilesRead::Whole);
+    assert_eq!(commits[0].files.len(), 1);
+    assert_eq!(commits[1].files_read, FilesRead::Failed("HTTP 502".into()));
+    assert!(commits[1].files.is_empty());
+    // Only what came is kept: the failed commit is read again next time.
+    assert!(cache.lock().unwrap().get(&commits[0].sha).is_some());
+    assert!(cache.lock().unwrap().get(&commits[1].sha).is_none());
+}
+
+#[test]
+fn a_push_reads_only_the_new_commits_files() {
+    use super::forge::{CommitCache, with_files};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let cache = Mutex::new(CommitCache::default());
+    let reads = AtomicUsize::new(0);
+    let read = |sha: &str| {
+        reads.fetch_add(1, Ordering::Relaxed);
+        Ok((vec![commit_file(&format!("{sha}.rs"))], sha.starts_with('1')))
+    };
+    let first = super::github::commit_list(GITHUB_COMMITS.as_bytes()).unwrap();
+    let once = with_files(first[..1].to_vec(), &cache, &AtomicBool::new(false), read);
+    assert_eq!(reads.load(Ordering::Relaxed), 1);
+    assert_eq!(once[0].files_read, FilesRead::Capped, "a commit cut short says so");
+    let again = with_files(first.clone(), &cache, &AtomicBool::new(false), read);
+    assert_eq!(reads.load(Ordering::Relaxed), 2, "the first commit's files came from the cache");
+    assert_eq!(again[0], once[0], "and are what was read before, cap and all");
+    assert_eq!(again[1].files[0].new_path, format!("{}.rs", first[1].sha));
+    // A stopped read asks for nothing more.
+    let fresh = Mutex::new(CommitCache::default());
+    let stopped = with_files(first, &fresh, &AtomicBool::new(true), read);
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    assert!(stopped.iter().all(|c| matches!(c.files_read, FilesRead::Failed(_))));
+}
+
+#[test]
+fn the_cache_lets_the_oldest_commits_go() {
+    use super::forge::CommitCache;
+    let mut cache = CommitCache::default();
+    let files: Vec<FileDiff> = (0..3000).map(|i| commit_file(&format!("f{i}.rs"))).collect();
+    cache.put("aaa", &files, false);
+    cache.put("bbb", &files, false);
+    assert!(cache.get("aaa").is_none(), "6000 files is past what's kept");
+    assert_eq!(cache.get("bbb").map(|(f, _)| f.len()), Some(3000));
+}
+
+#[test]
+fn a_list_read_to_its_last_page_says_whether_it_goes_on() {
+    use super::cli::pages;
+    let list = |total: usize| move |per: usize, page: usize| -> Result<Vec<usize>, String> { Ok(((page - 1) * per..(page * per).min(total)).collect()) };
+    let (short, more) = pages(5, list(250)).unwrap();
+    assert_eq!((short.len(), more), (250, false));
+    let (exact, more) = pages(5, list(500)).unwrap();
+    assert_eq!((exact.len(), more), (500, false), "exactly five full pages isn't cut");
+    let (cut, more) = pages(5, list(501)).unwrap();
+    assert_eq!((cut.len(), more), (500, true));
+    assert_eq!(cut.last(), Some(&499));
+    assert!(pages(5, |_, _| -> Result<Vec<usize>, String> { Err("offline".into()) }).is_err());
+}
+
+#[test]
+fn parallel_map_keeps_order_and_its_bound() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let items: Vec<usize> = (0..40).collect();
+    let out = super::cli::parallel_map(&items, 6, |&i| {
+        let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+        most.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        running.fetch_sub(1, Ordering::SeqCst);
+        i * 2
+    });
+    assert_eq!(out, items.iter().map(|i| i * 2).collect::<Vec<_>>());
+    assert!(most.load(Ordering::SeqCst) <= 6);
+    assert!(super::cli::parallel_map(&[] as &[usize], 6, |&i| i).is_empty());
+}

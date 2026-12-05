@@ -8,7 +8,7 @@
 //! request's diff, not on a commit's.
 
 use super::*;
-use crate::data::models::{Commit, CommitMark, CommitSet};
+use crate::data::models::{Commit, CommitMark, CommitSet, Cut, FilesRead};
 use crate::data::prefs;
 
 /// Whether the Changes tab lists commits.
@@ -33,10 +33,18 @@ fn folded(s: &App, item: &MergeRequest, set: &CommitSet, c: usize) -> bool {
 
 /// What the rows depend on besides the commits: which are folded, and which large files are
 /// expanded.
+/// Nothing marked or expanded for this request, the usual case, is no state at all.
 pub(super) fn view_state(s: &App, item: &MergeRequest, set: &CommitSet) -> Vec<u8> {
-    let folds = (0..set.commits.len()).map(|c| folded(s, item, set, c) as u8);
-    let expanded = (0..set.files.len()).map(|f| s.expanded_large.contains(&expand_key(item, set, f)) as u8);
-    folds.chain(expanded).collect()
+    let mut state = Vec::new();
+    if s.store.commit_marks.contains_key(&item.id) {
+        state.extend((0..set.commits.len()).map(|c| folded(s, item, set, c) as u8));
+    }
+    let prefix = format!("{}|", item.id);
+    if s.expanded_large.iter().any(|k| k.starts_with(&prefix)) {
+        state.push(2);
+        state.extend((0..set.files.len()).map(|f| s.expanded_large.contains(&expand_key(item, set, f)) as u8));
+    }
+    state
 }
 
 /// The rows of the Changes tab in commit mode.
@@ -76,10 +84,14 @@ pub(super) fn rows(s: &App, item: &MergeRequest, set: &CommitSet) -> Vec<Row> {
 
 /// A row's key. A file under two commits has the same id under each, so the file's index goes in.
 pub(super) fn row_keys(rows: &[Row], set: &CommitSet) -> Vec<String> {
+    use std::fmt::Write;
     rows.iter()
-        .map(|row| match row.file() {
-            Some(f) => format!("{}@{f}", row.key(&set.files, &[])),
-            None => row.key(&set.files, &[]),
+        .map(|row| {
+            let mut key = row.key(&set.files, &[]);
+            if let Some(f) = row.file() {
+                let _ = write!(key, "@{f}");
+            }
+            key
         })
         .collect()
 }
@@ -144,7 +156,7 @@ pub(super) fn head(s: &App, p: &Pal, page: &Page) -> El {
     if skipped > 0 {
         said.push_str(&format!(" · {skipped} skipped"));
     }
-    list_edge(p, true).child(
+    let edge = list_edge(p, true).child(
         row()
             .h(34.0)
             .px(12.0)
@@ -155,7 +167,32 @@ pub(super) fn head(s: &App, p: &Pal, page: &Page) -> El {
             .child(el().grow(1.0))
             .child(progress_bar(p, if total == 0 { 0.0 } else { reviewed as f32 / total as f32 }, 90.0))
             .child(diff_switch(&page.look.k)),
-    )
+    );
+    match set.cut {
+        Some(cut) => edge.child(row().h(26.0).px(12.0).center_y().child(quiet(p, cut_said(cut, total)))),
+        None => edge,
+    }
+}
+
+/// What the list says when the forge listed only some of the commits.
+fn cut_said(cut: Cut, shown: usize) -> String {
+    match cut {
+        Cut::Newest => format!("Showing the first {shown} commits"),
+        Cut::Oldest => format!("Showing the latest {shown} commits"),
+    }
+}
+
+/// What a commit's header says when its files didn't all come.
+fn files_note(commit: &Commit, n: usize) -> Option<String> {
+    match commit.files_read {
+        FilesRead::Whole => None,
+        FilesRead::Capped => Some(format!("Showing the first {n} files of this commit")),
+        FilesRead::Failed(_) => Some("Couldn't load this commit's files".into()),
+    }
+}
+
+fn quiet(p: &Pal, said: String) -> El {
+    text(said).font(ui(12.0, 400.0)).color(p.tertiary).single_line()
 }
 
 fn files_said(n: usize) -> String {
@@ -219,7 +256,11 @@ pub(super) fn entry(s: &App, p: &Pal, page: &Page, c: usize) -> El {
     let commit = &set.commits[c];
     let mark = s.store.commit_mark(item, &commit.sha);
     let dim = if mark.is_some() { 0.6 } else { 1.0 };
-    let files = files_said(set.spans[c].len());
+    let files = match commit.files_read {
+        FilesRead::Whole => files_said(set.spans[c].len()),
+        FilesRead::Capped => format!("{}+ files", set.spans[c].len()),
+        FilesRead::Failed(_) => String::new(),
+    };
     let row = row()
         .key(format!("commit-entry-{c}"))
         .role("button")
@@ -270,13 +311,21 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
         .child(avatar(s, p, &commit.author, 16.0))
         .child(text(commit.author.name.clone()).font(ui(12.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
         .child(text("·").font(ui(12.0, 400.0)).color(p.tertiary))
-        .child(text(relative(commit.authored_at)).font(ui(12.0, 400.0)).color(p.secondary).single_line())
-        .child(text("·").font(ui(12.0, 400.0)).color(p.tertiary))
-        .child(text(files_said(n)).font(ui(12.0, 400.0)).color(p.secondary).single_line());
+        .child(text(relative(commit.authored_at)).font(ui(12.0, 400.0)).color(p.secondary).single_line());
+    if !matches!(commit.files_read, FilesRead::Failed(_)) {
+        by = by.child(text("·").font(ui(12.0, 400.0)).color(p.tertiary)).child(text(files_said(n)).font(ui(12.0, 400.0)).color(p.secondary).single_line());
+    }
     if commit.added + commit.removed > 0 {
         by = by.child(counts(p, commit.added, commit.removed));
     }
     card = card.child(by);
+    if let Some(note) = files_note(commit, n) {
+        let mut line = quiet(p, note);
+        if let FilesRead::Failed(e) = &commit.files_read {
+            line = line.help(e.clone());
+        }
+        card = card.child(line);
+    }
     if let Some(mark) = mark {
         let state = if mark == CommitMark::Skipped { "Skipped" } else { "Viewed" };
         let open_key = open_key(item, commit);
