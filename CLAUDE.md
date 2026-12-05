@@ -37,6 +37,8 @@ Start site, pnpm).
   the version, writes `CHANGELOG.md` (git-cliff, `cliff.toml`), tags `vX.Y.Z` and publishes the
   GitHub release with a signed `latest.json`. Commit messages are the changelog: use
   conventional commits (`feat:`, `fix:`, `perf:` appear; `(web)`-scoped and chores don't).
+- The in-app "What's new" sheet reads `RELEASES` in `apps/desktop/src/data/releases.rs` (newest
+  first); add the release's entry before running `release.sh`. A release with no entry shows no sheet.
 - The site deploys itself (`.github/workflows/deploy-web.yml`): on pushes to main that touch
   `apps/web`, and as the release's last job, since its download links name the version in
   `Cargo.toml`. It needs the `CLOUDFLARE_API_TOKEN` secret. Don't deploy by hand before a release

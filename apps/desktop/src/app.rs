@@ -145,6 +145,8 @@ pub struct App {
     pub request_edit: Option<RequestEdit>,
     /// The command palette, while it's open (⇧⌘P).
     pub palette: Option<crate::ui::palette::Palette>,
+    /// The "What's new" sheet, while it's open.
+    pub whats_new: Option<crate::ui::whats_new::Tour>,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -252,6 +254,7 @@ impl Default for App {
             people_pick: 0,
             request_edit: None,
             palette: None,
+            whats_new: None,
         }
     }
 }

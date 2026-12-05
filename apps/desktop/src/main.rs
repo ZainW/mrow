@@ -58,6 +58,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             s.store.restore(data::cache::Disk::standard());
             s.store.refresh();
             changed = true;
+            // After an update, once: what's new in it.
+            if ui::whats_new::open_at_launch(s, clock) {
+                tx.animated();
+            }
         }
     }
     if let Some(id) = platform::take_clicked() {
@@ -70,6 +74,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    changed |= ui::whats_new::tick(s, clock, tx);
     let (landed, effects) = s.store.poll(clock);
     changed |= landed;
     changed |= s.settle_posts();
@@ -791,6 +796,34 @@ fn scene_pipeline_mine(s: &mut App) {
     with_jobs(s, "92", false);
 }
 
+/// The "What's new" sheet over the review, its demo playing from the first chapter.
+fn scene_whats_new(s: &mut App) {
+    fixture(s);
+    if let Some(release) = data::releases::RELEASES.first() {
+        s.whats_new = Some(ui::whats_new::Tour::new(release, 0.0));
+    }
+}
+
+/// The sheet with its demo held on one chapter, as a pick of its pill leaves it.
+fn scene_whats_new_at(s: &mut App, chapter: usize) {
+    scene_whats_new(s);
+    if let Some(tour) = &mut s.whats_new {
+        tour.hold_at(chapter);
+    }
+}
+
+fn scene_whats_new_inline(s: &mut App) {
+    scene_whats_new_at(s, 1);
+}
+
+fn scene_whats_new_split(s: &mut App) {
+    scene_whats_new_at(s, 2);
+}
+
+fn scene_whats_new_commits(s: &mut App) {
+    scene_whats_new_at(s, 3);
+}
+
 const SCENES: &[(&str, fn(&mut App))] = &[
     ("to-review", scene_to_review),
     ("changes", scene_changes),
@@ -858,6 +891,10 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("bench", bench::scene),
     ("pipeline", scene_pipeline),
     ("pipeline-mine", scene_pipeline_mine),
+    ("whats-new", scene_whats_new),
+    ("whats-new-inline", scene_whats_new_inline),
+    ("whats-new-split", scene_whats_new_split),
+    ("whats-new-commits", scene_whats_new_commits),
 ];
 
 /// `--queue gitlab|github`: a live, read-only look at what a forge's mapping makes of your queue.

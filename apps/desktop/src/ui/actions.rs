@@ -348,6 +348,7 @@ const W: Option<&str> = Some("Window");
 const COMMANDS: &[Command] = &[
     cmd(None, "settings", "Settings…", Some("cmd+comma"), show_settings),
     cmd(None, "check-updates", "Check for Updates…", None, check_for_updates),
+    cmd(None, "whats-new", "What’s New…", None, crate::ui::whats_new::show),
     cmd(F, "filter", "Filter", Some("cmd+k"), focus_filter),
     cmd(F, "find", "Find", Some("cmd+f"), focus_filter),
     sep("File"),
@@ -661,6 +662,9 @@ const LETTERS: &[Letter] = &[
 /// Keys the menu bar doesn't carry: ⌃Tab between tabs, Escape out of the settings sheet, the
 /// letters through a review, and off macOS every command's keys.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if s.whats_new.is_some() {
+        return crate::ui::whats_new::on_key(s, ev, tx);
+    }
     let letter = if s.settings_open || s.inbox_open { None } else { LETTERS.iter().find(|(chord, _)| chord.matches_tx(ev, tx)).map(|(_, run)| *run) };
     match &ev.key {
         rune::Key::Tab if ev.mods.ctrl => {
