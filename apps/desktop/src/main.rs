@@ -120,6 +120,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if let Some(at) = effects.wake_at {
         tx.wake_at(at);
     }
+    if let Some(message) = &effects.announce {
+        tx.announce(message.clone(), rune::LiveRegion::Polite);
+    }
     let (updated, say, check_at) = s.updater.poll(clock, prefs::read(|p| p.auto_update));
     changed |= updated;
     if let Some(line) = say {
