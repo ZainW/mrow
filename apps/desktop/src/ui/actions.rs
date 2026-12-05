@@ -310,7 +310,8 @@ pub fn unmute(s: &mut App, tx: &mut Tx) {
     hold_selected(s, tx, "unmute");
 }
 
-pub fn cycle_diff_view(_: &mut App, _: &mut Tx) {
+pub fn cycle_diff_view(_: &mut App, tx: &mut Tx) {
+    tx.instant();
     prefs::update(|p| p.diff_mode = p.diff_mode.next());
 }
 

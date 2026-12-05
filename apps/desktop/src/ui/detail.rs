@@ -903,7 +903,7 @@ fn page_rows(
         Some(commits) => {
             rows.push(Row::ModeBar);
             rows.push(match commits {
-                Loadable::Failed(e) => Row::Failed(e.clone()),
+                Loadable::Failed(e) => Row::Failed(format!("{}. Switch to Files and back to try again.", e.trim_end_matches('.'))),
                 _ => Row::Loading,
             });
             rows.iter().map(|r| r.key(files, threads)).collect()
@@ -1281,7 +1281,11 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
     let p = &page.look.p;
     let k = &*page.look.k;
     let item = &page.item;
-    let what = if tab == Tab::Changes { "changes" } else { "conversation" };
+    let what = match tab {
+        Tab::Changes if commits::on() => "commits",
+        Tab::Changes => "changes",
+        _ => "conversation",
+    };
     let content = match &rows[i] {
         Row::Header => header(s, p, k, item),
         Row::Description if s.editing_request(&item.id).is_some() => crate::ui::manage::description_editor(s, p, k, item).unwrap_or_else(el),
@@ -1652,12 +1656,12 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
             .px(12.0)
             .gap(12.0)
             .center_y()
+            .child(commits::mode_switch(&page.look.k, false))
             .child(text(format!("{viewed} of {} viewed", files.len())).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done {
                 p.green
             } else {
                 p.secondary
             }))
-            .child(commits::mode_switch(&page.look.k, false))
             .child(el().grow(1.0))
             .child(progress_bar(p, if files.is_empty() { 0.0 } else { viewed as f32 / files.len() as f32 }, 90.0))
             .child(diff_switch(&page.look.k)),
