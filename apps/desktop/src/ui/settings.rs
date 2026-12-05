@@ -41,7 +41,7 @@ impl Tab {
         }
     }
 
-    fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Tab::Accounts => "settings-tab-accounts",
             Tab::Queue => "settings-tab-queue",

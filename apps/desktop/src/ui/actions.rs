@@ -15,7 +15,9 @@ pub fn refresh(s: &mut App, _: &mut Tx) {
 pub fn show_settings(s: &mut App, tx: &mut Tx) {
     s.settings = crate::app::SettingsDraft::load();
     s.settings_open = true;
-    tx.blur();
+    // Into the sheet. Not `blur`: from the palette, blurring its closing field would open it
+    // again through the field's `on_edit`.
+    tx.focus_when_shown(s.settings_tab.key(), false);
 }
 
 /// ⌘L: shows the chat beside the card with the caret in its composer, or hides it.
