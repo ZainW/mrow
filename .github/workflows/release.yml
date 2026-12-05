@@ -192,6 +192,35 @@ jobs:
           scripts/package-linux.sh
           test "$(target/release/mrow --version)" = "mrow $VERSION"
           test -f "dist/mrow-${{ matrix.key }}.tar.gz"
+      - name: Record the What's New demo (Linux x86_64)
+        if: matrix.key == 'linux-x86_64'
+        # The notes read fine without the recording, so a failed one doesn't stop the release.
+        continue-on-error: true
+        run: |
+          mkdir -p dist/notes
+          if [[ -z "$(target/release/mrow --release-notes "$VERSION")" ]]; then
+            exit 0
+          fi
+          packages=(mesa-vulkan-drivers ffmpeg jq)
+          install() { sudo env NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}"; }
+          install || { sudo apt-get update -qq && install; }
+          scripts/whats-new-demo.sh target/release/mrow "dist/notes/whats-new-$VERSION.gif"
+      - name: What's New notes (Linux x86_64)
+        if: matrix.key == 'linux-x86_64'
+        run: |
+          mkdir -p dist/notes
+          demo=()
+          if [[ -f "dist/notes/whats-new-$VERSION.gif" ]]; then
+            demo=("https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/whats-new-$VERSION.gif")
+          fi
+          target/release/mrow --release-notes "$VERSION" "${demo[@]}" >dist/notes/highlights.md
+      - uses: actions/upload-artifact@v7
+        if: matrix.key == 'linux-x86_64'
+        with:
+          name: notes
+          path: apps/desktop/dist/notes/
+          if-no-files-found: error
+          retention-days: 3
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.key }}
@@ -245,10 +274,18 @@ jobs:
           fi
       - name: Notes, changelog, version commit and tag
         run: |
-          git-cliff --config cliff.toml --unreleased --tag "v$VERSION" --strip all >"$RUNNER_TEMP/notes.md"
-          if ! grep -q '^- ' "$RUNNER_TEMP/notes.md"; then
-            echo "Maintenance release: no new features or fixes." >>"$RUNNER_TEMP/notes.md"
+          git-cliff --config cliff.toml --unreleased --tag "v$VERSION" --strip all >"$RUNNER_TEMP/changes.md"
+          if ! grep -q '^- ' "$RUNNER_TEMP/changes.md"; then
+            echo "Maintenance release: no new features or fixes." >>"$RUNNER_TEMP/changes.md"
           fi
+          # The What's New sheet's words and demo lead (src/data/releases.rs); every change
+          # follows, under its own heading in place of the version line.
+          if [[ -s dist/highlights.md ]]; then
+            { cat dist/highlights.md; printf '## Every change\n\n'; sed '1{/^## /d}' "$RUNNER_TEMP/changes.md"; } >"$RUNNER_TEMP/notes.md"
+          else
+            cp "$RUNNER_TEMP/changes.md" "$RUNNER_TEMP/notes.md"
+          fi
+          rm -f dist/highlights.md
           git-cliff --config cliff.toml --tag "v$VERSION" -o CHANGELOG.md
           apps/desktop/scripts/set-version.sh "$VERSION"
           git config user.name "github-actions[bot]"

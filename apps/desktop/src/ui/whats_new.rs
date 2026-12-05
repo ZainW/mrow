@@ -174,6 +174,13 @@ fn close(s: &mut App, _: &mut Tx) {
     }
 }
 
+/// Every change in this release, on the site. The sheet stays open behind the browser.
+fn open_changelog(s: &mut App, tx: &mut Tx) {
+    if let Some(tour) = &s.whats_new {
+        let _ = tx.open_url(&releases::changelog_url(tour.release.version));
+    }
+}
+
 /// The demo's next pose, from the poll hook. Returns whether it changed.
 pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let Some(tour) = &mut s.whats_new else { return false };
@@ -444,15 +451,12 @@ fn footer(p: &Pal, release: &Release) -> El {
     for line in release.also {
         also = also.child(text(*line).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
     }
-    row()
-        .w_full()
-        .px(PAD)
-        .pt(14.0)
-        .pb(20.0)
-        .gap(24.0)
-        .center_y()
-        .child(also)
-        .child(action_button(p, "whats-new-continue", None, "Continue", true, true).default_button().on_press_tx(close))
+    row().w_full().px(PAD).pt(14.0).pb(20.0).gap(24.0).center_y().child(also).child(
+        row()
+            .gap(8.0)
+            .child(action_button(p, "whats-new-changelog", Some(&I::ARROW_UP_RIGHT), "Full Changelog", false, true).on_press_tx(open_changelog))
+            .child(action_button(p, "whats-new-continue", None, "Continue", true, true).default_button().on_press_tx(close)),
+    )
 }
 
 #[cfg(test)]

@@ -86,6 +86,40 @@ pub const RELEASES: &[Release] = &[Release {
     also: &["Cycle Diff View in the command palette goes through the three views.", "After a push, only a request’s new commits are read again."],
 }];
 
+/// Where a version's entry sits in the site's changelog (git-cliff's list of every change).
+pub fn changelog_url(version: &str) -> String {
+    format!("https://mrow.wania.app/changelog#v{}", version.replace('.', "-"))
+}
+
+/// The entry for exactly `version`, if it has one.
+pub fn entry(version: &str) -> Option<&'static Release> {
+    RELEASES.iter().find(|r| r.version == version)
+}
+
+/// An entry as Markdown, for the top of its GitHub release: the sheet's words, with `demo` (a
+/// recording of the hero's demo) under the hero's title when there is one.
+pub fn markdown(r: &Release, demo: Option<&str>) -> String {
+    let mut md = format!("## {}\n\n", r.headline);
+    if let Some(hero) = &r.hero {
+        md += &format!("### {}\n\n", hero.title);
+        if let Some(url) = demo {
+            md += &format!("![{}]({url})\n\n", hero.title);
+        }
+        md += &format!("{}\n\n", hero.body);
+    }
+    for f in r.features {
+        md += &format!("### {}\n\n{}\n\n", f.title, f.body);
+    }
+    if !r.also.is_empty() {
+        md += "### Also\n\n";
+        for line in r.also {
+            md += &format!("- {line}\n");
+        }
+        md += "\n";
+    }
+    md
+}
+
 /// The notes to show at launch: the newest entry for `running` or earlier, if it's newer than
 /// the version whose notes were last seen (`seen`, blank for none). A fresh install has seen
 /// nothing worth showing.
@@ -154,6 +188,26 @@ mod tests {
         // An older build never shows a newer release's notes.
         assert_eq!(shown("0.3.1", "", false), Some("0.2.0"));
         assert_eq!(shown("0.1.0", "", false), None);
+    }
+
+    #[test]
+    fn the_changelog_link_matches_the_sites_anchors() {
+        assert_eq!(changelog_url("0.4.0"), "https://mrow.wania.app/changelog#v0-4-0");
+    }
+
+    #[test]
+    fn the_release_page_gets_the_sheets_words_with_the_demo_under_its_title() {
+        let r = entry("0.4.0").unwrap();
+        let md = markdown(r, Some("https://example.com/demo.gif"));
+        let hero = r.hero.as_ref().unwrap();
+        assert!(md.starts_with(&format!("## {}\n\n### {}\n\n![", r.headline, hero.title)), "{md}");
+        assert!(md.contains("(https://example.com/demo.gif)\n\n"));
+        for f in r.features {
+            assert!(md.contains(&format!("### {}\n\n{}\n", f.title, f.body)));
+        }
+        assert!(md.contains(&format!("- {}\n", r.also[0])));
+        assert!(!markdown(r, None).contains("!["));
+        assert!(entry("0.0.1").is_none());
     }
 
     #[test]
