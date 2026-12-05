@@ -63,7 +63,8 @@ fn ink(a: f32) -> Color {
     c("#3C2D1E").alpha(a)
 }
 
-fn glow(a: f32) -> Color {
+/// White at an opacity, for lifting a dark surface.
+pub fn glow(a: f32) -> Color {
     c("#FFFFFF").alpha(a)
 }
 
@@ -83,8 +84,8 @@ impl Pal {
             elevated: pick("#FFFFFF", "#242424"),
             well: pick("#F5F3ED", "#161616"),
             text: pick("#1E1C19", "#ECECEC"),
-            secondary: pick("#6B665E", "#A3A3A3"),
-            tertiary: pick("#807A70", "#858585"),
+            secondary: pick("#5E5951", "#A3A3A3"),
+            tertiary: pick("#716B62", "#858585"),
             line: if dark { glow(0.08) } else { ink(0.1) },
             strong_line: if dark { glow(0.14) } else { ink(0.16) },
             hover: if dark { glow(0.05) } else { ink(0.05) },
