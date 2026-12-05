@@ -1,6 +1,21 @@
 # Changelog
 
 What changed in each release of the Mrow app.
+## 0.4.0 (2026-12-05)
+
+### New
+
+- Swap between 41 Rex themes from a redesigned settings sheet (#33)
+- The agent can edit and run commands on my own requests (#32)
+- Review a request commit by commit, and unified/inline/split diffs (#34)
+- A What's New sheet after each update, with a live demo of review by commit
+- GitHub releases lead with What's New and a GIF of its demo, and the sheet links the changelog
+
+### Fixed
+
+- Settings run from the command palette no longer reopens the palette
+- The Files/Commits switch stays put, and commit review labels say less
+
 ## 0.3.1 (2026-11-23)
 
 ### Fixed
