@@ -254,7 +254,7 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
           className={chatOpen ? 'bar-btn on' : 'bar-btn'}
           aria-pressed={chatOpen}
           onClick={() => setChatOpen((v) => !v)}
-          title="Ask an agent (⌘L)"
+          title={`Ask an agent (${keyLabel('⌘L')})`}
         >
           <ChatIcon />
           <span>Ask</span>
@@ -270,7 +270,7 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
               className={inboxOpen ? 'bell on' : 'bell'}
               aria-expanded={inboxOpen}
               aria-label={fresh ? `Inbox, ${fresh} new` : 'Inbox'}
-              title="Inbox (⇧⌘I)"
+              title={`Inbox (${keyLabel('⇧⌘I')})`}
               onClick={() => setInboxOpen((v) => !v)}
             >
               <BellIcon />
@@ -1155,7 +1155,6 @@ export function ReviewBar({
             role="tab"
             aria-selected={tab === t}
             aria-controls={`${id}-${t}`}
-            tabIndex={tab === t ? 0 : -1}
             className="review-tab"
             title={`${label} (${keyLabel(`⌥⌘${i + 1}`)})`}
             onClick={() => onTab?.(t)}
@@ -1227,7 +1226,7 @@ export function ReviewPanel({
   })
   useEffect(() => {
     if (!onClose) return
-    ref.current?.querySelector('textarea')?.focus()
+    if (!window.matchMedia('(pointer: coarse)').matches) ref.current?.querySelector('textarea')?.focus()
     const away = (e: PointerEvent) => {
       const t = e.target as Node
       if (!ref.current?.contains(t) && !anchor?.current?.contains(t)) close.current?.(false)
@@ -1830,6 +1829,7 @@ export function AskChat({ review, account, compact, onClose }: { review: Review;
               </button>
               <button
                 className="act primary"
+                disabled={draft.trim() === ''}
                 onClick={() => {
                   setEditing(false)
                   setPosted(true)

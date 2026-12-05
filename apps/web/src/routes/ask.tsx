@@ -47,7 +47,8 @@ function Ask() {
         <p>
           Press <Keys keys={['⌘L']} /> and a chat opens beside the review, with the agent you already use. Ask where
           else a function is called, what a change might break, or for a comment worth leaving. The agent reads your own
-          clone; it can’t change anything, and it posts nothing.
+          clone and posts nothing. On a review it can’t change anything; on a request of your own, you can let it work on
+          the branch.
         </p>
       </PageHead>
 
@@ -95,7 +96,7 @@ function Ask() {
 
       <Chapter
         id="limits"
-        title="Read and search, nothing else"
+        title="Read and search, on every review"
         figureWidth="text"
         figure={
           <dl className="limits">
@@ -109,8 +110,14 @@ function Ask() {
         }
       >
         <p>
-          Whichever agent you use, it can read and search files in your clone. It can’t edit them or run commands. Each
-          agent is held to that its own way.
+          On a review, whichever agent you use, it can read and search files in your clone. It can’t edit them or run
+          commands. Each agent is held to that its own way.
+        </p>
+        <p>
+          Your own requests are the one exception, and only if you turn it on. With “Let the agent edit and run commands”
+          on in Settings → Ask, a chat on a request you opened works in a checkout of its branch, signed out of gh and
+          glab. There the agent can edit files and run commands. It commits only when you ask, and leaves pushing to you.
+          Claude, Cursor and pi can do this; opencode only reads.
         </p>
       </Chapter>
 
