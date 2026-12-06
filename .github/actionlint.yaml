@@ -1,0 +1,7 @@
+# Boat's GitHub Actions runner labels (boat.dev), so actionlint accepts them in runs-on.
+self-hosted-runner:
+  labels:
+    - boat-small
+    - boat
+    - boat-large
+    - boat-xlarge
