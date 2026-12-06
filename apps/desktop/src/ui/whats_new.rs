@@ -175,7 +175,7 @@ fn close(s: &mut App, _: &mut Tx) {
 /// Every change in this release, on the site. The sheet stays open behind the browser.
 fn open_changelog(s: &mut App, tx: &mut Tx) {
     if let Some(tour) = &s.whats_new {
-        let _ = tx.open_url(&releases::changelog_url(tour.release.version));
+        let _ = tx.open_url(&releases::changelog_url(&tour.release.version));
     }
 }
 
@@ -241,11 +241,11 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, tour: &Tour, reduced: bool) -> Vec<El> {
     let release = tour.release;
     let mut content = col().w_full().gap(20.0).px(PAD).pt(PAD).pb(8.0).child(head(p, release));
     if let Some(hero) = &release.hero {
-        content = content.child(stage_block(s, p, k, tour, hero.demo, hero.title, reduced));
+        content = content.child(stage_block(s, p, k, tour, hero.demo, &hero.title, reduced));
     }
     if !release.features.is_empty() {
         let mut cards = row().w_full().gap(12.0).items_stretch();
-        for f in release.features {
+        for f in &release.features {
             cards = cards.child(card(p, f));
         }
         content = content.child(cards);
@@ -287,7 +287,7 @@ fn head(p: &Pal, release: &Release) -> El {
         .w(300.0)
         .gap(8.0)
         .child(text(format!("Mrow {}", release.version)).font(mono(12.0, MEDIUM)).color(p.tertiary).single_line())
-        .child(text(release.headline).font(serif(27.0, SEMIBOLD).lines(1.15).tracking(-0.2)).color(p.text).wrap());
+        .child(text(release.headline.as_str()).font(serif(27.0, SEMIBOLD).lines(1.15).tracking(-0.2)).color(p.text).wrap());
     let mut r = row().w_full().gap(32.0).items_start().child(title);
     if let Some(hero) = &release.hero {
         r = r.child(
@@ -296,8 +296,8 @@ fn head(p: &Pal, release: &Release) -> El {
                 .min_w(0.0)
                 .gap(6.0)
                 .pt(1.0)
-                .child(text(hero.title).font(ui(14.0, SEMIBOLD)).color(p.text).wrap())
-                .child(text(hero.body).font(ui(13.0, 400.0).lines(1.5)).color(p.secondary).wrap().selectable(true)),
+                .child(text(hero.title.as_str()).font(ui(14.0, SEMIBOLD)).color(p.text).wrap())
+                .child(text(hero.body.as_str()).font(ui(13.0, 400.0).lines(1.5)).color(p.secondary).wrap().selectable(true)),
         );
     }
     r
@@ -378,8 +378,8 @@ fn card(p: &Pal, feature: &Feature) -> El {
                 .px(10.0)
                 .pb(10.0)
                 .gap(4.0)
-                .child(text(feature.title).font(ui(13.0, SEMIBOLD)).color(p.text).wrap())
-                .child(text(feature.body).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap().selectable(true)),
+                .child(text(feature.title.as_str()).font(ui(13.0, SEMIBOLD)).color(p.text).wrap())
+                .child(text(feature.body.as_str()).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap().selectable(true)),
         )
 }
 
@@ -444,8 +444,8 @@ fn theme_row(p: &Pal) -> El {
 
 fn footer(p: &Pal, release: &Release) -> El {
     let mut also = col().grow(1.0).min_w(0.0).gap(3.0);
-    for line in release.also {
-        also = also.child(text(*line).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
+    for line in &release.also {
+        also = also.child(text(line.as_str()).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
     }
     row().w_full().px(PAD).pt(14.0).pb(20.0).gap(24.0).center_y().child(also).child(
         row()

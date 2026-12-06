@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Puts a GIF of the What's New demo into a published GitHub release: records it here with a debug
 # build (release builds have no recorder), uploads it, and writes the release's notes again with
-# the GIF under the hero's title. release.sh runs it once a release is out; run it by hand for an
-# older one:
+# the GIF under the hero's title. It also records the demo as web video into
+# apps/web/public/whats-new/<version>/ for the site's /changelog. The release workflow deploys the
+# site before this exists, so on main with nothing else staged it commits those files as
+# `chore(web): What's New demo for <version>` and pushes, which redeploys the site; anywhere else
+# it leaves them and prints the git commands. release.sh runs it once a release is out; run it by
+# hand for an older one:
 #   scripts/release-demo.sh 0.4.0
 #
 # Needs gh, jq and ffmpeg. The demo is drawn from this checkout's code.
@@ -37,3 +41,23 @@ gh release upload -R "$REPO" "v$VERSION" "$work/$GIF" --clobber
 { target/debug/mrow --release-notes "$VERSION" "$URL"; cat "$work/changes.md"; } >"$work/notes.md"
 gh release edit -R "$REPO" "v$VERSION" --notes-file "$work/notes.md" >/dev/null
 echo "v$VERSION now shows its demo: https://github.com/$REPO/releases/tag/v$VERSION"
+
+# The same demo as web video, for the site.
+web="../web/public/whats-new/$VERSION"
+scripts/whats-new-demo.sh target/debug/mrow --web "$web" 2>/dev/null
+cd ../..
+rel="apps/web/public/whats-new/$VERSION"
+msg="chore(web): What's New demo for $VERSION"
+if [[ "$(git branch --show-current)" == "main" && -z "$(git diff --cached --name-only)" ]]; then
+  git add "$rel"
+  if git diff --cached --quiet -- "$rel"; then
+    echo "The site already has this demo."
+  else
+    git commit -m "$msg" -- "$rel"
+    git push
+    echo "Pushed the demo; deploy-web.yml redeploys the site."
+  fi
+else
+  echo "Not on main with a clean index, so the site's demo files are left uncommitted. To publish them:"
+  echo "  git add $rel && git commit -m \"$msg\" -- $rel && git push"
+fi
