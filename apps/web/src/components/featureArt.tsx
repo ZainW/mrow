@@ -209,13 +209,14 @@ const STEPS = [
   ['Run', 'cargo test'],
 ] as const
 
-// porcelain-morning, abyssal-trench, terracotta-noon, velvet-dusk, glacier-mint from rex_themes.rs.
+// porcelain-morning, abyssal-trench, terracotta-noon, velvet-dusk, glacier-mint from rex_themes.rs
+// (bg, sidebar, text, accent).
 const THEMES = [
-  { name: 'Porcelain Morning', bg: '#F7F9FA', card: '#FAFCFC', text: '#2E3A42', accent: '#176DBF' },
-  { name: 'Abyssal Trench', bg: '#06101A', card: '#16202A', text: '#B8CDD9', accent: '#4FE3C1' },
-  { name: 'Terracotta Noon', bg: '#F9EFE6', card: '#FBF5F0', text: '#4A382C', accent: '#AA4A26' },
-  { name: 'Velvet Dusk', bg: '#171122', card: '#272232', text: '#D6CBE6', accent: '#C9A1F0' },
-  { name: 'Glacier Mint', bg: '#F0F9F6', card: '#F6FBFA', text: '#2F4640', accent: '#007961' },
+  { name: 'Porcelain Morning', bg: '#F7F9FA', bar: '#EDEFF0', text: '#2E3A42', accent: '#176DBF' },
+  { name: 'Abyssal Trench', bg: '#06101A', bar: '#0D1720', text: '#B8CDD9', accent: '#4FE3C1' },
+  { name: 'Terracotta Noon', bg: '#F9EFE6', bar: '#EEE5DE', text: '#4A382C', accent: '#AA4A26' },
+  { name: 'Velvet Dusk', bg: '#171122', bar: '#1E1828', text: '#D6CBE6', accent: '#C9A1F0' },
+  { name: 'Glacier Mint', bg: '#F0F9F6', bar: '#E7EFEC', text: '#2F4640', accent: '#007961' },
 ]
 
 export function ReleaseArt({ visual }: { visual: Visual }) {
@@ -241,14 +242,25 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
       </Art>
     )
   }
+  // One window cut into a strip per theme: the same app, five ways.
   return (
-    <Art label={`Five of the themes side by side: ${THEMES.map((t) => t.name).join(', ')}.`}>
-      <div className="rel-themes">
-        {THEMES.map((t) => (
-          <span key={t.name} className="rel-theme" style={{ background: t.bg }}>
-            <span className="rel-theme-card" style={{ background: t.card, color: t.text }}>
-              <span className="rel-bar" style={{ width: '70%', background: t.text }} />
-              <span className="rel-bar" style={{ width: '90%', background: t.text, opacity: 0.5 }} />
+    <Art label={`One window drawn in five of the themes, side by side: ${THEMES.map((t) => t.name).join(', ')}.`}>
+      <div className="rel-window">
+        {THEMES.map((t, i) => (
+          <span key={t.name} className="rel-slice" style={{ background: t.bg }}>
+            <span className="rel-titlebar" style={{ background: t.bar }}>
+              {i === 0 && (
+                <>
+                  <span className="rel-dot" />
+                  <span className="rel-dot" />
+                  <span className="rel-dot" />
+                </>
+              )}
+            </span>
+            <span className="rel-lines">
+              <span className="rel-bar" style={{ width: '80%', background: t.text }} />
+              <span className="rel-bar" style={{ width: '60%', background: t.text, opacity: 0.45 }} />
+              <span className="rel-bar" style={{ width: '90%', background: t.text, opacity: 0.45 }} />
               <span className="rel-pill" style={{ background: t.accent }} />
             </span>
           </span>

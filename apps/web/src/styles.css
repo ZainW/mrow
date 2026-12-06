@@ -3863,27 +3863,40 @@ button.thread-where {
   color: var(--paper);
   font-size: 9px;
 }
-.rel-themes {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
+.rel-window {
+  display: flex;
   width: 100%;
-  max-width: 300px;
+  max-width: 260px;
+  aspect-ratio: 2.1;
+  overflow: hidden;
+  border-radius: 7px;
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 4px 10px -4px rgb(var(--shadow-ink) / 0.18);
 }
-.rel-theme {
-  display: block;
-  padding: 5px;
-  border-radius: 6px;
-  box-shadow: 0 0 0 1px var(--line);
-}
-.rel-theme-card {
+.rel-slice {
   display: grid;
-  gap: 4px;
-  height: 52px;
+  flex: 1;
+  grid-template-rows: 12px 1fr;
+  min-width: 0;
+}
+.rel-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 6px;
+}
+.rel-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.14);
+}
+.rel-lines {
+  display: grid;
   align-content: start;
-  padding: 6px;
-  border-radius: 4px;
-  box-shadow: 0 0 0 1px rgb(128 128 128 / 0.18);
+  gap: 5px;
+  padding: 7px 6px;
 }
 .rel-bar {
   display: block;
@@ -3892,9 +3905,9 @@ button.thread-where {
 }
 .rel-pill {
   display: block;
-  width: 12px;
+  width: 16px;
   height: 5px;
-  margin-top: 2px;
+  margin-top: 1px;
   border-radius: 3px;
 }
 /* The reading column narrows to 720px here: too tight for the demo or the lists side by side. */
