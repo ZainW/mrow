@@ -2,7 +2,7 @@
 // Deploy: .github/workflows/deploy-web.yml on changes to main and after each release, or by hand:
 // pnpm --filter @mrow/web run deploy (builds, then wrangler deploy).
 {
-  "$schema": "https://unpkg.com/wrangler@4.162.0/config-schema.json",
+  "$schema": "https://unpkg.com/wrangler@4.171.0/config-schema.json",
   "name": "mrow",
   // The deploy workflow authenticates with the CLOUDFLARE_API_TOKEN secret.
   "account_id": "808d60812de3e8dff90020f6a37634c5",
