@@ -26,8 +26,11 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         # A run by hand has no pull request, so it scans every file.
         run: .github/scripts/hygiene.sh "$BASE"
+      # Boat's image doesn't ship shellcheck, unlike GitHub's hosted runners.
       - name: Shell scripts
-        run: shellcheck --severity=warning apps/desktop/scripts/*.sh .github/scripts/*.sh
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          shellcheck --severity=warning apps/desktop/scripts/*.sh .github/scripts/*.sh
       - name: Workflows
         run: |
           bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12 "$RUNNER_TEMP"
