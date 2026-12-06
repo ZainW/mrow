@@ -1,6 +1,28 @@
 # Changelog
 
 What changed in each release of the Mrow app.
+## 0.4.1 (2026-12-06)
+
+### New
+
+- What's New entries live in releases.json, and release-demo.sh records the demo for the site
+
+### Fixed
+
+- A closed palette or title editor stays closed when its field blurs
+- Small text in the light theme, hovered buttons and changed-line numbers are easier to read
+- The reviewer picker stops at the last person and keeps the pick in view
+- Added and removed counts line up in columns, and code blocks scroll instead of wrapping
+- Waiting and snoozed requests show two lines of title, and a failed pipeline shows an X
+- Toasts no longer cover the tabs, and an empty To review says you're caught up
+- The inbox fits its events, and notification settings say what they do
+- Settings help and muted text in the dark theme are easier to read, and settings controls are named for screen readers
+- Ask's send and stop buttons are readable in every theme
+- The reviewer picker shows it's searching instead of "Nobody matches"
+- Screen readers announce toasts
+- Pressing Edit while a title or description is saving keeps the edit
+- Try Again in Ask keeps the message you hadn't sent
+
 ## 0.4.0 (2026-12-05)
 
 ### New
