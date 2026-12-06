@@ -1,6 +1,16 @@
 export type ChangeItem = { text: string; pr?: number; breaking?: boolean }
 export type Release = { version: string; date: string; anchor: string; sections: { title: string; items: ChangeItem[] }[] }
 
+/** One release's "What's New" entry, as apps/desktop/src/data/releases.json writes it. */
+export type Visual = 'agent-edits' | 'themes'
+export type WhatsNew = {
+  version: string
+  headline: string
+  hero: { title: string; body: string; demo: string } | null
+  features: { title: string; body: string; visual: Visual }[]
+  also: string[]
+}
+
 const HEADING = /^##\s+v?(\d+\.\d+\.\d+\S*)\s+\((\d{4}-\d{2}-\d{2})\)\s*$/
 const PR_SUFFIX = /\s*\(#(\d+)\)\s*$/
 const BREAKING = /\s*\(\*\*breaking\*\*\)\s*$/
@@ -45,9 +55,15 @@ export function formatDate(iso: string) {
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 /** An RSS 2.0 feed with one entry per release. */
-export function changelogRss(releases: Release[], { site, repo }: { site: string; repo: string }): string {
+export function changelogRss(releases: Release[], entries: WhatsNew[], { site, repo }: { site: string; repo: string }): string {
   const items = releases.map((r) => {
-    const body = r.sections
+    const entry = entries.find((e) => e.version === r.version)
+    const intro = entry
+      ? `<p><strong>${xml(entry.headline)}</strong></p>` +
+        [...(entry.hero ? [entry.hero] : []), ...entry.features].map((f) => `<h3>${xml(f.title)}</h3><p>${xml(f.body)}</p>`).join('') +
+        (entry.also.length ? `<ul>${entry.also.map((a) => `<li>${xml(a)}</li>`).join('')}</ul>` : '')
+      : ''
+    const body = intro + r.sections
       .map(
         (s) =>
           `<h3>${xml(s.title)}</h3><ul>${s.items

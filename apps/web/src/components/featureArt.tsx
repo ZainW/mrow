@@ -3,6 +3,7 @@ import { Keys } from './Chapter'
 import { StandingMark } from './AppMock'
 import { reviews } from './mockData'
 import type { Review } from './mockData'
+import type { Visual } from '../lib/changelog'
 
 // Small illustrations for the home page's feature cards, drawn from the same fictional queue as the window.
 const github = reviews.github
@@ -195,6 +196,62 @@ export function StackArt() {
             <span className="art-stack-title">{p.title}</span>
             {i === 0 ? <span className="act primary">Merge the Stack</span> : <span className="quiet">{word[p.standing as keyof typeof word]}</span>}
           </p>
+        ))}
+      </div>
+    </Art>
+  )
+}
+
+// The What's New sheet's card pictures (apps/desktop/src/ui/whats_new.rs), for /changelog's releases.
+const STEPS = [
+  ['Edit', 'src/feeder.rs'],
+  ['Edit', 'tests/feeder.rs'],
+  ['Run', 'cargo test'],
+] as const
+
+// porcelain-morning, abyssal-trench, terracotta-noon, velvet-dusk, glacier-mint from rex_themes.rs.
+const THEMES = [
+  { name: 'Porcelain Morning', bg: '#F7F9FA', card: '#FAFCFC', text: '#2E3A42', accent: '#176DBF' },
+  { name: 'Abyssal Trench', bg: '#06101A', card: '#16202A', text: '#B8CDD9', accent: '#4FE3C1' },
+  { name: 'Terracotta Noon', bg: '#F9EFE6', card: '#FBF5F0', text: '#4A382C', accent: '#AA4A26' },
+  { name: 'Velvet Dusk', bg: '#171122', card: '#272232', text: '#D6CBE6', accent: '#C9A1F0' },
+  { name: 'Glacier Mint', bg: '#F0F9F6', card: '#F6FBFA', text: '#2F4640', accent: '#007961' },
+]
+
+export function ReleaseArt({ visual }: { visual: Visual }) {
+  if (visual === 'agent-edits') {
+    return (
+      <Art label="The agent's steps: it edited src/feeder.rs and tests/feeder.rs, then ran cargo test, which passed.">
+        <ol className="rel-steps">
+          {STEPS.map(([verb, what], i) => (
+            <li key={what}>
+              <span className="rel-step-glyph" aria-hidden="true">
+                {verb === 'Run' ? '›_' : '✎'}
+              </span>
+              <span className="rel-step-verb">{verb}</span>
+              <span className="rel-step-what">{what}</span>
+              {i === STEPS.length - 1 && (
+                <span className="rel-step-ok" aria-hidden="true">
+                  ✓
+                </span>
+              )}
+            </li>
+          ))}
+        </ol>
+      </Art>
+    )
+  }
+  return (
+    <Art label={`Five of the themes side by side: ${THEMES.map((t) => t.name).join(', ')}.`}>
+      <div className="rel-themes">
+        {THEMES.map((t) => (
+          <span key={t.name} className="rel-theme" style={{ background: t.bg }}>
+            <span className="rel-theme-card" style={{ background: t.card, color: t.text }}>
+              <span className="rel-bar" style={{ width: '70%', background: t.text }} />
+              <span className="rel-bar" style={{ width: '90%', background: t.text, opacity: 0.5 }} />
+              <span className="rel-pill" style={{ background: t.accent }} />
+            </span>
+          </span>
         ))}
       </div>
     </Art>
