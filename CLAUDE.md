@@ -37,17 +37,20 @@ Start site, pnpm).
   the version, writes `CHANGELOG.md` (git-cliff, `cliff.toml`), tags `vX.Y.Z` and publishes the
   GitHub release with a signed `latest.json`. Commit messages are the changelog: use
   conventional commits (`feat:`, `fix:`, `perf:` appear; `(web)`-scoped and chores don't).
-- The in-app "What's new" sheet reads `RELEASES` in `apps/desktop/src/data/releases.rs` (newest
-  first); add the release's entry before running `release.sh`. A release with no entry shows no sheet.
+- The in-app "What's new" sheet reads `apps/desktop/src/data/releases.json` (newest
+  first; `releases.rs` types it, and the site's `/changelog` shows the same entries); add the release's entry before running `release.sh`. A release with no entry shows no sheet.
   The same entry leads the GitHub release's notes (`mrow --release-notes <version>`). Release builds
   have no recorder, so `release.sh` then records the demo locally and adds the GIF to the notes
-  (`scripts/release-demo.sh <version>` does it by hand). The sheet's Full Changelog button opens
-  the site's `/changelog` at that version.
+  (`scripts/release-demo.sh <version>` does it by hand). It also records the demo as web video
+  into `apps/web/public/whats-new/<version>/` for `/changelog`; on `main` with nothing else staged
+  it commits and pushes those files (`chore(web): What's New demo for <version>`), which redeploys
+  the site, since the release workflow deploys it before the demo exists. Elsewhere it prints the
+  git commands. The sheet's Full Changelog button opens the site's `/changelog` at that version.
 - Before `release.sh`, ship-check what's going out with `/emil-prep-for-prod` over the app and the
   site, translating its web checks to Rune (labels/roles, focus, Reduce Motion, placeholder and
   error views, debug output). It's an agent step, so it lives here and not in the script. Commit
   its fixes as their own `fix:` commits (`fix(web):` for the site) so they reach the changelog,
-  then add the user-facing ones to the release's `RELEASES` entry. Skip it for a release with no
+  then add the user-facing ones to the release's `releases.json` entry. Skip it for a release with no
   UI changes.
 - The site deploys itself (`.github/workflows/deploy-web.yml`): on pushes to main that touch
   `apps/web`, and as the release's last job, since its download links name the version in
