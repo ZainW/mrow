@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   hygiene:
-    runs-on: ubuntu-24.04
+    runs-on: boat-small
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7

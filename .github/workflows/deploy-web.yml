@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: ubuntu-24.04
+    runs-on: boat
     timeout-minutes: 10
     steps:
       # main rather than the commit that triggered this: after a release that's the version bump.
