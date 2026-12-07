@@ -20,6 +20,7 @@ use rune::{AppSpec, Chrome, Tx, Waker};
 use app::App;
 use data::ask;
 use data::forge::Forge;
+use data::models::MergeStatus;
 use data::prefs;
 use data::snooze::Hold;
 use data::store::{QueueMode, Viewed};
@@ -662,7 +663,7 @@ fn scene_mine_rebase(s: &mut App) {
     let id = s.store.mine().iter().find(|m| m.iid == "231").map(|m| m.id.clone());
     if let Some(account) = s.store.accounts.get_mut(&Forge::Gitlab) {
         for m in account.mine.iter_mut().filter(|m| Some(&m.id) == id.as_ref()) {
-            m.merge_status = Some("need_rebase".into());
+            m.merge_status = Some(MergeStatus::NeedRebase);
         }
     }
     s.store.select(id);
@@ -948,7 +949,7 @@ fn dump_queue(name: &str) -> i32 {
             item.deletions,
             item.file_count,
             item.pipeline.map_or("-", |p| p.label()),
-            item.merge_status.as_deref().unwrap_or("-"),
+            item.merge_status.map(MergeStatus::as_str).unwrap_or("-"),
             reviewers.join(",")
         );
     }

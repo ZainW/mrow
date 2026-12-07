@@ -411,11 +411,11 @@ fn build(node: &PullNode, me: &str, pending: bool) -> MergeRequest {
         _ => None,
     };
     let merge_status = match node.merge_state_status.as_deref() {
-        Some("CLEAN" | "HAS_HOOKS") => Some("mergeable"),
-        Some("DIRTY") => Some("conflict"),
-        Some("BEHIND") => Some("need_rebase"),
-        Some("BLOCKED") => Some("blocked_status"),
-        Some("DRAFT") => Some("draft_status"),
+        Some("CLEAN" | "HAS_HOOKS") => Some(MergeStatus::Mergeable),
+        Some("DIRTY") => Some(MergeStatus::Conflict),
+        Some("BEHIND") => Some(MergeStatus::NeedRebase),
+        Some("BLOCKED") => Some(MergeStatus::Blocked),
+        Some("DRAFT") => Some(MergeStatus::Draft),
         _ => None,
     };
     let labels = node
@@ -440,7 +440,7 @@ fn build(node: &PullNode, me: &str, pending: bool) -> MergeRequest {
         draft: node.is_draft,
         source_branch: node.head_ref_name.clone(),
         target_branch: node.base_ref_name.clone(),
-        merge_status: merge_status.map(String::from),
+        merge_status,
         comment_count: node.total_comments_count.unwrap_or(0),
         description: node.body.clone().unwrap_or_default(),
         reviewers,

@@ -419,7 +419,7 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote]) -> MergeRequest {
         draft: node.draft,
         source_branch: node.source_branch.clone(),
         target_branch: node.target_branch.clone(),
-        merge_status: node.detailed_merge_status.clone(),
+        merge_status: node.detailed_merge_status.as_deref().map(MergeStatus::parse),
         comment_count: node.user_notes_count.unwrap_or(0),
         description: node.description.clone().unwrap_or_default(),
         approved_by: node.approved_by.as_ref().map(|c| c.nodes.iter().map(|u| u.username.clone()).collect()).unwrap_or_default(),
@@ -1009,4 +1009,34 @@ pub fn retry_job(item: &MergeRequest, job: &Job) -> Result<(), String> {
 /// The job's whole log, as plain text.
 pub fn job_log(item: &MergeRequest, job: &Job) -> Result<Vec<u8>, String> {
     cli().api(&[format!("{}/trace", job_path(item, job))], None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detailed_merge_status_is_parsed_from_the_graphql_enum_name() {
+        let raw = r#"{
+            "id":"gid://gitlab/MergeRequest/1","iid":"1","title":"t",
+            "webUrl":"https://gitlab.example/g/p/-/merge_requests/1",
+            "createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z",
+            "mergedAt":null,"closedAt":null,"state":"opened","draft":false,
+            "sourceBranch":"a","targetBranch":"main","detailedMergeStatus":"MERGEABLE",
+            "userNotesCount":0,"description":null,
+            "project":{"fullPath":"g/p","name":"p"},"sourceProject":null,"author":null,
+            "reviewers":{"nodes":[]},"approvedBy":null,"diffStatsSummary":null,
+            "headPipeline":null,"labels":null,"notes":{"nodes":[]},
+            "resolvableDiscussionsCount":null,"resolvedDiscussionsCount":null,"autoMergeEnabled":null
+        }"#;
+        let decode = |status: &str| {
+            let node: MrNode = serde_json::from_str(&raw.replace("MERGEABLE", status)).unwrap();
+            build(&node, "me", &[]).merge_status
+        };
+        assert_eq!(decode("MERGEABLE"), Some(MergeStatus::Mergeable));
+        assert_eq!(decode("CONFLICT"), Some(MergeStatus::Conflict));
+        assert_eq!(decode("NEED_REBASE"), Some(MergeStatus::NeedRebase));
+        assert_eq!(decode("DISCUSSIONS_NOT_RESOLVED"), Some(MergeStatus::DiscussionsNotResolved));
+        assert_eq!(decode("mergeable"), Some(MergeStatus::Mergeable));
+    }
 }

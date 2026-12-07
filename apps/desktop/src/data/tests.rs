@@ -62,7 +62,7 @@ fn github_pull_maps_onto_the_shared_model() {
     assert!(pull.was_re_requested(), "asked at the latest request naming me");
     assert_eq!(pull.reviewers.iter().map(|r| r.person.username.as_str()).collect::<Vec<_>>(), ["me", "core", "bob"]);
     assert_eq!(pull.pipeline, Some(PipelineStatus::Failed));
-    assert_eq!(pull.merge_status.as_deref(), Some("need_rebase"));
+    assert_eq!(pull.merge_status, Some(MergeStatus::NeedRebase));
     assert_eq!(pull.labels[0].color, "#d73a4a");
     assert_eq!(pull.labels[0].text_color, "#ffffff");
     assert_eq!(super::github::text_color("fbca04"), "#1f2328", "dark text on a light label");
@@ -215,7 +215,7 @@ mod mine {
             draft: false,
             source_branch: source.into(),
             target_branch: target.into(),
-            merge_status: Some("not_approved".into()),
+            merge_status: Some(MergeStatus::NotApproved),
             comment_count: 0,
             description: String::new(),
             reviewers: vec![],
@@ -248,7 +248,7 @@ mod mine {
     fn approved(mut m: MergeRequest) -> MergeRequest {
         m.reviewers = vec![reviewer("Maya Lind", ReviewState::Approved)];
         m.approved_by = vec!["maya".into()];
-        m.merge_status = Some("mergeable".into());
+        m.merge_status = Some(MergeStatus::Mergeable);
         m
     }
 
@@ -276,16 +276,16 @@ mod mine {
         use crate::data::mine::{explain, needs_update};
         let mut behind = approved(request("1", "One", "a", "main"));
         assert!(!needs_update(&behind));
-        behind.merge_status = Some("need_rebase".into());
+        behind.merge_status = Some(MergeStatus::NeedRebase);
         let st = status(&behind, None);
         assert_eq!((st.standing, st.step.as_str()), (Standing::NeedsYou, "Needs a rebase"));
         assert!(needs_update(&behind));
         assert!(explain(&behind, &st, None, None).contains("Rebase it"));
         behind.forge = Forge::Github;
         assert!(explain(&behind, &st, None, None).contains("Update the branch"), "GitHub's word for it");
-        behind.merge_status = Some("conflict".into());
+        behind.merge_status = Some(MergeStatus::Conflict);
         assert!(!needs_update(&behind), "a conflict needs a person, not a button");
-        behind.merge_status = Some("need_rebase".into());
+        behind.merge_status = Some(MergeStatus::NeedRebase);
         behind.state = "closed".into();
         assert!(!needs_update(&behind));
     }
@@ -350,11 +350,14 @@ mod mine {
         assert_eq!((st.standing, st.step.as_str()), (Standing::Ready, "1 thread open · ready to merge"));
         assert_eq!(crate::data::mine::walk_step(Some(&chatty), "main", &[&chatty]), crate::data::mine::WalkStep::Merge);
         // Not even when the forge names them, or hasn't worked its status out yet: an approval is enough.
-        for forge_says in [Some("discussions_not_resolved"), Some("checking"), None] {
-            chatty.merge_status = forge_says.map(String::from);
+        for forge_says in ["DISCUSSIONS_NOT_RESOLVED", "CHECKING", "UNCHECKED", "APPROVALS_SYNCING"] {
+            chatty.merge_status = Some(MergeStatus::parse(forge_says));
             let st = status(&chatty, None);
-            assert_eq!((st.standing, st.step.as_str()), (Standing::Ready, "1 thread open · ready to merge"), "{forge_says:?}");
+            assert_eq!((st.standing, st.step.as_str()), (Standing::Ready, "1 thread open · ready to merge"), "{forge_says}");
         }
+        chatty.merge_status = None;
+        let st = status(&chatty, None);
+        assert_eq!((st.standing, st.step.as_str()), (Standing::Ready, "1 thread open · ready to merge"));
         chatty.approved_by.clear();
         chatty.reviewers.clear();
         assert_eq!(status(&chatty, None).standing, Standing::Waiting, "without an approval it waits");
@@ -371,8 +374,21 @@ mod mine {
         assert_eq!(status(&failed, None).step, "Pipeline failed · lint");
 
         let mut conflict = ready.clone();
-        conflict.merge_status = Some("conflict".into());
+        conflict.merge_status = Some(MergeStatus::Conflict);
         assert_eq!(status(&conflict, None).standing, Standing::NeedsYou);
+
+        // GitLab's GraphQL field is the enum name. Matching the REST word misses it.
+        let mut graphql = ready.clone();
+        graphql.merge_status = Some(MergeStatus::parse("MERGEABLE"));
+        assert_eq!(status(&graphql, None).standing, Standing::Ready, "MERGEABLE is ready");
+        graphql.merge_status = Some(MergeStatus::parse("CONFLICT"));
+        assert_eq!(status(&graphql, None).standing, Standing::NeedsYou, "CONFLICT needs you");
+        assert_eq!(crate::data::mine::conflicts(graphql.merge_status), Some(crate::data::mine::Conflicts::Conflict));
+        graphql.merge_status = Some(MergeStatus::parse("NEED_REBASE"));
+        assert_eq!(status(&graphql, None).standing, Standing::NeedsYou, "NEED_REBASE needs you");
+        assert!(crate::data::mine::needs_update(&graphql), "NEED_REBASE offers the update");
+        assert_eq!(crate::data::mine::conflicts(graphql.merge_status), Some(crate::data::mine::Conflicts::Rebase));
+        assert_eq!(crate::data::mine::conflicts(Some(MergeStatus::parse("MERGEABLE"))), Some(crate::data::mine::Conflicts::Clear));
 
         let mut draft = failed.clone();
         draft.draft = true;
@@ -403,7 +419,7 @@ mod mine {
         next.target_branch = "main".into();
         assert_eq!(walk_step(Some(&next), "main", &[&next]), WalkStep::Merge);
         // The pipeline runs again after the move; nobody is asked anything.
-        next.merge_status = Some("ci_still_running".into());
+        next.merge_status = Some(MergeStatus::CiStillRunning);
         next.pipeline = Some(PipelineStatus::Running);
         assert_eq!(walk_step(Some(&next), "main", &[&next]), WalkStep::Wait);
         // Anything that needs a person ends it.
@@ -647,7 +663,7 @@ mod inbox {
             draft: false,
             source_branch: format!("branch-{iid}"),
             target_branch: "main".into(),
-            merge_status: Some("not_approved".into()),
+            merge_status: Some(MergeStatus::NotApproved),
             comment_count: 0,
             description: String::new(),
             reviewers: vec![],
@@ -754,7 +770,7 @@ mod inbox {
         // Both approve and nothing blocks it: ready, which says the approval too.
         approve(&mut q.mine[4], "maya");
         approve(&mut q.mine[4], "sam");
-        q.mine[4].merge_status = Some("mergeable".into());
+        q.mine[4].merge_status = Some(MergeStatus::Mergeable);
         let (snapshot, events) = run(&snapshot, &q, &none);
         assert_eq!(
             kinds(&events),
@@ -885,7 +901,7 @@ mod inbox {
         for m in [&mut bottom, &mut top] {
             approve(m, "maya");
             approve(m, "sam");
-            m.merge_status = Some("mergeable".into());
+            m.merge_status = Some(MergeStatus::Mergeable);
         }
         let (snapshot, _) = run(&Snapshot::default(), &Queue::new(vec![], vec![bottom.clone(), top.clone()]), &none);
         assert_eq!(snapshot.mine["id-2"].standing, crate::data::mine::Standing::Held);
@@ -1928,7 +1944,7 @@ mod snooze {
             draft: false,
             source_branch: format!("branch-{iid}"),
             target_branch: "main".into(),
-            merge_status: Some("not_approved".into()),
+            merge_status: Some(MergeStatus::NotApproved),
             comment_count: 2,
             description: String::new(),
             reviewers: vec![Reviewer { person: Person::new("sam", "Sam"), state: ReviewState::Unreviewed, approved: false }],

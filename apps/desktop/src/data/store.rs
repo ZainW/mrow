@@ -2616,7 +2616,7 @@ impl Store {
         let done = format!("{} {}", item.kind().updated_branch(), item.short_reference());
         // The forge works out again whether it can merge; until it says, nothing's known.
         let shown = Outcome::item(item, |m| {
-            if m.merge_status.as_deref() == Some("need_rebase") {
+            if m.merge_status == Some(MergeStatus::NeedRebase) {
                 m.merge_status = None;
             }
         });

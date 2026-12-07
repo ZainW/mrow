@@ -23,7 +23,7 @@ use rune_kit::{Kit, SegmentedControl, Spinner, TextArea};
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
 use crate::data::file_tree::{FileTree, Node};
-use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, Note, Verdict};
+use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, MergeStatus, Note, Verdict};
 use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed, relative};
 use crate::ui::components::{
@@ -1608,7 +1608,7 @@ fn chips(p: &Pal, item: &MergeRequest, mine: bool) -> El {
     // On my own, the next step says where the merge stands, stack and all.
     if item.is_open() && !mine {
         if let Some(status) = item.merge_status_label() {
-            let tint = if item.merge_status.as_deref() == Some("conflict") { p.red } else { p.secondary };
+            let tint = if item.merge_status == Some(MergeStatus::Conflict) { p.red } else { p.secondary };
             r = r.child(chip(p, None, status, tint, None, false));
         }
     }
