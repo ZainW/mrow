@@ -612,6 +612,13 @@ pub fn menu_items() -> Vec<MenuItem<App>> {
         .collect()
 }
 
+/// The command's keys on this platform, for a menu to show beside it.
+pub fn shortcut(id: &str) -> Option<rune::Shortcut> {
+    let command = COMMANDS.iter().find(|c| c.id == id)?;
+    let keys = if cfg!(target_os = "macos") { command.keys } else { command.other.or(command.keys) };
+    keys?.parse().ok()
+}
+
 /// The keys each command answers to where there's no native menu bar to carry them.
 fn chords() -> &'static [(rune::Chord, fn(&mut App, &mut Tx))] {
     static CHORDS: std::sync::OnceLock<Vec<(rune::Chord, fn(&mut App, &mut Tx))>> = std::sync::OnceLock::new();

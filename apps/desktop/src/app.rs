@@ -154,7 +154,7 @@ pub struct App {
     /// The command palette (⇧⌘P).
     pub palette: crate::ui::palette::Palette,
     /// The pop-up menu the window is drawing, where the platform has none of its own.
-    pub popup: Option<rune::PopupMenuRequest>,
+    pub popup: Option<crate::ui::popup::Open>,
     /// The "What's new" sheet, while it's open.
     pub whats_new: Option<crate::ui::whats_new::Tour>,
 }

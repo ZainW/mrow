@@ -198,18 +198,25 @@ fn selected_author(store: &Store) -> Option<String> {
     Some(name.unwrap_or_else(|| username.clone()))
 }
 
+/// The author menu's ids. Rune takes no empty one, and no username starts with a dash.
+const EVERYONE: &str = "-everyone";
+const AUTHOR: &str = "author:";
+
 fn author_menu(store: &Store, p: &Pal) -> El {
     let on = store.author_filter.is_some();
     ChromeButton::new("author", "Filter by Author").icon(if on { &I::PERSON_FILL } else { &I::PERSON }, 13.0).on(on).build(p).on_press_tx(
         |s: &mut App, tx: &mut Tx| {
-            let mut menu = PopupMenu::new().item(PopupItem::new("", "Everyone").checked(s.store.author_filter.is_none())).separator();
+            let mut menu = PopupMenu::new().item(PopupItem::new(EVERYONE, "Everyone").checked(s.store.author_filter.is_none())).separator();
             for (person, count) in s.store.authors() {
                 let on = s.store.author_filter.as_deref() == Some(person.username.as_str());
-                menu = menu.item(PopupItem::new(person.username.clone(), format!("{}  {count}", person.name)).checked(on));
+                menu = menu.item(PopupItem::new(format!("{AUTHOR}{}", person.username), format!("{}  {count}", person.name)).checked(on));
             }
-            tx.popup_menu(menu, "author", |s: &mut App, picked, _| {
-                if let Some(id) = picked {
-                    s.store.author_filter = if id.is_empty() { None } else { Some(id.to_string()) };
+            crate::ui::popup::menu(tx, menu, "author", |s: &mut App, picked, _| {
+                let Some(id) = picked else { return };
+                if id == EVERYONE {
+                    s.store.author_filter = None;
+                } else if let Some(username) = id.strip_prefix(AUTHOR) {
+                    s.store.author_filter = Some(username.to_string());
                 }
             });
         },

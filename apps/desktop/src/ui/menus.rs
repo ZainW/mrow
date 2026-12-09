@@ -7,7 +7,7 @@ use crate::data::forge::Forge;
 use crate::data::models::MergeRequest;
 use crate::data::prefs;
 use crate::data::snooze::{self, Hold};
-use crate::ui::actions;
+use crate::ui::{actions, popup};
 
 pub fn accounts(s: &mut App, tx: &mut Tx) {
     let mut menu = PopupMenu::new();
@@ -27,12 +27,15 @@ pub fn accounts(s: &mut App, tx: &mut Tx) {
         if waiting > 0 {
             title.push_str(&format!("  ({waiting} waiting)"));
         }
-        let key: rune::Shortcut = format!("ctrl+{}", index + 1).parse().expect("shortcut");
-        menu = menu.item(PopupItem::new(forge.raw(), title).checked(forge == s.store.forge).key_equivalent(key));
+        let mut item = PopupItem::new(forge.raw(), title).checked(forge == s.store.forge);
+        if let Some(key) = actions::shortcut(&format!("account-{index}")) {
+            item = item.key_equivalent(key);
+        }
+        menu = menu.item(item);
     }
     let all = Forge::ALL.iter().all(|f| s.store.forges().contains(f));
     menu = menu.separator().item(PopupItem::new("settings", if all { "Account Settings…" } else { "Add an Account…" }));
-    tx.popup_menu(menu, "account", |s: &mut App, picked, tx| match picked {
+    popup::menu(tx, menu, "account", |s: &mut App, picked, tx| match picked {
         Some("settings") => actions::show_settings(s, tx),
         Some(raw) => {
             if let Some(f) = Forge::from_raw(raw) {
@@ -140,7 +143,7 @@ pub fn row(s: &mut App, id: &str, at: PointerPress, tx: &mut Tx) {
     }
     menu = crate::ui::manage::row_menu(s, menu, item);
     let id = id.to_string();
-    tx.popup_menu(menu, PopupAnchor::Point(at.x, at.y), move |s: &mut App, picked, tx| {
+    popup::menu(tx, menu, PopupAnchor::Point(at.x, at.y), move |s: &mut App, picked, tx| {
         let Some(picked) = picked else { return };
         if run_copy(s, tx, &id, picked) || run_snooze(s, tx, &id, picked) || crate::ui::manage::run_pick(s, tx, &id, picked) {
             return;
@@ -183,7 +186,7 @@ pub fn tab(s: &mut App, id: &str, preview: bool, at: PointerPress, tx: &mut Tx) 
     }
     menu = menu.separator().item(PopupItem::new("open", format!("Open in {}", item.kind().name())));
     let id = id.to_string();
-    tx.popup_menu(menu, PopupAnchor::Point(at.x, at.y), move |s: &mut App, picked, tx| match picked {
+    popup::menu(tx, menu, PopupAnchor::Point(at.x, at.y), move |s: &mut App, picked, tx| match picked {
         Some("keep") => {
             tx.instant();
             s.store.open_tab(&id, true);
@@ -223,7 +226,7 @@ pub fn more(s: &mut App, tx: &mut Tx) {
         .separator()
         .item(PopupItem::new("read", "Mark All as Read"))
         .item(PopupItem::new("settings", "Settings…"));
-    tx.popup_menu(menu, "more", move |s: &mut App, picked, tx| {
+    popup::menu(tx, menu, "more", move |s: &mut App, picked, tx| {
         let Some(picked) = picked else { return };
         if let Some(id) = &selected {
             if run_copy(s, tx, &id.clone(), picked) {

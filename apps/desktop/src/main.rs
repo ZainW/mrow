@@ -171,6 +171,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
         tx.wake_at(s.next_refresh);
     }
+    // Last, after everything that can move the selection.
+    changed |= ui::popup::follow(s, tx);
     changed
 }
 
@@ -1139,20 +1141,35 @@ fn window_app() -> rune::App<App> {
         on_key: Some(ui::actions::on_key),
         ..AppSpec::new("Mrow", size, App::default, ui::view)
     };
-    rune::App::new(spec)
+    let mut app = rune::App::new(spec)
         .chrome(Chrome { full_size_content: true, traffic_lights: Some((13.0, 13.0)), drag_regions: true })
         .standard_menus()
         .on_popup_menu(ui::popup::open)
         // Closing the window keeps the app (and its badge) around, like Mail.
         .keep_running()
-        .on_reopen(|_: &mut App, _visible: bool, _: &mut Tx| true)
+        .on_reopen(reopen)
+        .on_visibility(|s: &mut App, visible, tx: &mut Tx| {
+            if !visible {
+                ui::popup::dismiss(s, tx);
+            }
+        })
         .on_quit(|s: &mut App, _: &mut Tx| {
             s.ask.shutdown();
             // With the request on screen, so the next launch opens on it.
             s.store.save_now();
             // A launch that came while quitting starts the next Mrow, which can claim the name now.
             rune::release_instance();
-        })
+        });
+    for item in ui::actions::menu_items() {
+        app = app.menu_item(item);
+    }
+    app
+}
+
+fn reopen(s: &mut App, _visible: bool, tx: &mut Tx) -> bool {
+    // A menu left over from before the window went away.
+    ui::popup::dismiss(s, tx);
+    true
 }
 
 fn main() {
@@ -1212,10 +1229,7 @@ fn main() {
     // matches it to packaging/linux/com.zain.mrow.desktop and its icon. Same id as the macOS bundle.
     rune::set_app_id("com.zain.mrow");
     data::update::remember_exe();
-    let mut app = window_app();
-    for item in ui::actions::menu_items() {
-        app = app.menu_item(item);
-    }
+    let app = window_app();
     #[cfg(target_os = "linux")]
     if !headless && !rune::is_headless() {
         let handle = app.handle();

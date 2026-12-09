@@ -15,7 +15,7 @@ use crate::data::ask::agents::{AgentKind, Reach};
 use crate::data::ask::citations;
 use crate::data::ask::model::{AgentModel, MAKERS, aliases, featured};
 use crate::data::ask::proposals::{self, Proposal, Segment};
-use crate::data::ask::{Chat, Entry, EntryKind, Phase, wall};
+use crate::data::ask::{Chat, Entry, EntryKind, Phase, Roster, wall};
 use crate::data::models::MergeRequest;
 use crate::data::prefs;
 use crate::ui::components::{ChromeButton, action_button, copy_button, rule};
@@ -158,7 +158,7 @@ pub fn open_agent_menu(s: &mut App, tx: &mut Tx, chat: &str) {
         menu = menu.item(PopupItem::new(kind.raw(), format!("{} — {}", kind.name(), kind.blurb())).checked(kind == current));
     }
     let chat = chat.to_string();
-    tx.popup_menu(menu, "ask-agent", move |s: &mut App, picked, tx: &mut Tx| {
+    crate::ui::popup::menu(tx, menu, "ask-agent", move |s: &mut App, picked, tx: &mut Tx| {
         let Some(kind) = picked.as_deref().and_then(AgentKind::from_raw) else { return };
         s.ask.choose_agent(kind, Some(&chat));
         focus_composer(tx);
@@ -1126,14 +1126,39 @@ fn model_chip(s: &App, p: &Pal, item: &MergeRequest) -> El {
         .on_press_tx(move |s: &mut App, tx: &mut Tx| open_model_menu(s, tx, &id))
 }
 
-/// The agent's models as a menu: all of them when there are a few; else the newest of a few
-/// families with a line on when each suits and "More Models" by maker for the rest. Then the
-/// chosen model's effort levels.
+/// Opens the model menu for the chat's agent, asking the agent for what it is still missing.
 pub fn open_model_menu(s: &mut App, tx: &mut Tx, chat: &str) {
     let agent = s.ask.agent_for(chat);
     s.ask.load_models(agent, false);
     s.ask.describe(agent);
-    let ask = s.ask.roster(agent);
+    let menu = model_menu(agent, s.ask.roster(agent));
+    let chat = chat.to_string();
+    crate::ui::popup::menu(tx, menu, "ask-model", move |s: &mut App, picked, _: &mut Tx| {
+        let Some(picked) = picked else { return };
+        if let Some(model) = picked_model(picked) {
+            s.ask.choose_model(model, Some(&chat));
+        } else if let Some(value) = picked.strip_prefix("e:") {
+            s.ask.choose_effort(value, Some(&chat));
+        } else if picked == "refresh" {
+            let agent = s.ask.agent_for(&chat);
+            s.ask.load_models(agent, true);
+        }
+    });
+}
+
+/// A model's id in the menu: under `LED` at the top, under `LISTED` in "More Models", where the
+/// same model shows again and Rune takes no id twice.
+const LED: &str = "m:";
+const LISTED: &str = "all:";
+
+fn picked_model(id: &str) -> Option<&str> {
+    id.strip_prefix(LED).or_else(|| id.strip_prefix(LISTED))
+}
+
+/// The agent's models as a menu: all of them when there are a few; else the newest of a few
+/// families with a line on when each suits and "More Models" by maker for the rest. Then the
+/// chosen model's effort levels.
+fn model_menu(agent: AgentKind, ask: &Roster) -> PopupMenu {
     let mut menu = PopupMenu::new();
     if ask.models.is_empty() {
         let line = match (&ask.error, ask.loading) {
@@ -1167,7 +1192,7 @@ pub fn open_model_menu(s: &mut App, tx: &mut Tx, chat: &str) {
                 .map(str::to_string)
                 .or_else(|| (!m.detail.is_empty()).then(|| m.detail.clone()))
                 .unwrap_or_else(|| if ask.recent.contains(&m.id) { format!("{} · used recently", m.maker()) } else { m.maker().to_string() });
-            menu = menu.item(PopupItem::new(format!("m:{}", m.id), format!("{} — {detail}", m.title())).checked(m.id == ask.model));
+            menu = menu.item(PopupItem::new(format!("{LED}{}", m.id), format!("{} — {detail}", m.title())).checked(m.id == ask.model));
         }
         if !few {
             let mut more = PopupMenu::new();
@@ -1178,7 +1203,7 @@ pub fn open_model_menu(s: &mut App, tx: &mut Tx, chat: &str) {
                 }
                 let mut sub = PopupMenu::new();
                 for m in models {
-                    sub = sub.item(PopupItem::new(format!("m:{}", m.id), m.title()).checked(m.id == ask.model));
+                    sub = sub.item(PopupItem::new(format!("{LISTED}{}", m.id), m.title()).checked(m.id == ask.model));
                 }
                 more = more.submenu(maker, sub);
             }
@@ -1200,18 +1225,7 @@ pub fn open_model_menu(s: &mut App, tx: &mut Tx, chat: &str) {
         }
         menu = menu.separator().item(PopupItem::new("refresh", "Refresh the List"));
     }
-    let chat = chat.to_string();
-    tx.popup_menu(menu, "ask-model", move |s: &mut App, picked, _: &mut Tx| {
-        let Some(picked) = picked else { return };
-        if let Some(model) = picked.strip_prefix("m:") {
-            s.ask.choose_model(model, Some(&chat));
-        } else if let Some(value) = picked.strip_prefix("e:") {
-            s.ask.choose_effort(value, Some(&chat));
-        } else if picked == "refresh" {
-            let agent = s.ask.agent_for(&chat);
-            s.ask.load_models(agent, true);
-        }
-    });
+    menu
 }
 
 /// The working glyph and timers move while any chat works: a few redraws a second.
@@ -1222,6 +1236,21 @@ pub fn animating(s: &App) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_model_list_makes_a_menu_rune_takes() {
+        let mut roster = Roster::default();
+        roster.models = (1..=14).map(|n| AgentModel { id: format!("claude-sonnet-{n}"), name: format!("Sonnet {n}"), detail: String::new() }).collect();
+        roster.model = "claude-sonnet-3".into();
+        roster.recent = vec!["claude-sonnet-7".into()];
+        let menu = model_menu(AgentKind::Cursor, &roster);
+        assert_eq!(crate::ui::popup::problem(&menu), None);
+        // The chosen model leads the menu and shows again under More Models; both pick it.
+        for id in ["m:claude-sonnet-3", "all:claude-sonnet-3"] {
+            assert!(menu.find(id).is_some_and(|item| item.is_checked()), "{id}");
+            assert_eq!(picked_model(id), Some("claude-sonnet-3"));
+        }
+    }
 
     fn step(kind: &str, text: &str) -> Entry {
         Entry { id: 1, kind: EntryKind::Tool { kind: kind.into(), done: None }, text: text.into(), tool_id: None, started: 0.0, finished: 0.0 }

@@ -100,7 +100,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mut root = col().key("root").w_full().h_full().fill(p.chrome).child(header(s, p)).child(body).on_window_focus(|s: &mut App, focused, tx: &mut Tx| {
         // Rune has already answered an in-window menu with nothing; take it off the screen.
         if !focused {
-            s.popup = None;
+            popup::dismiss(s, tx);
         }
         whats_new::window_focus(s, focused, tx)
     });

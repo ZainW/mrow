@@ -295,7 +295,7 @@ fn picker(p: &Pal, key: &'static str, name: &str, options: &[(&'static str, &'st
     let options = options.to_vec();
     popup_button(p, key, format!("{name}: {title}"), title).on_press_tx(move |_: &mut App, tx: &mut Tx| {
         let menu = PopupMenu::picker(options.iter().copied(), &selected);
-        tx.popup_menu(menu, key, move |_: &mut App, picked, _| {
+        crate::ui::popup::menu(tx, menu, key, move |_: &mut App, picked, _| {
             if let Some(id) = picked {
                 prefs::update(|p| pick(p, id));
             }
@@ -318,6 +318,12 @@ fn popup_button(p: &Pal, key: impl Into<String>, label: String, title: String) -
         .fill(p.paper)
         .border(1.0, p.strong_line)
         .hover(p.hover)
+        // In the Tab order on every system, without taking focus from a click.
+        .focusable(true)
+        .keyboard_focus_only()
+        .tab_always(true)
+        .press_on_return()
+        .focus_ring(2.0, 1.0, p.accent.alpha(0.6))
         .child(text(title).font(ui(13.0, 400.0)).color(p.text).single_line())
         .child(icon(&I::CHEVRON_UP_DOWN, 10.0).color(p.secondary))
 }
@@ -408,7 +414,7 @@ fn default_reviewer(p: &Pal, scope: &str, favourites: &Favourites) -> El {
     let anchor = key.clone();
     let button = popup_button(p, key, format!("Default reviewer on {label}: {title}"), title).on_press_tx(move |_: &mut App, tx: &mut Tx| {
         let scope = scope.clone();
-        tx.popup_menu(menu.clone(), anchor.clone(), move |_: &mut App, picked, _| {
+        crate::ui::popup::menu(tx, menu.clone(), anchor.clone(), move |_: &mut App, picked, _| {
             if let Some(id) = picked {
                 reviewers::set_default(&scope, picked_default(id));
             }
