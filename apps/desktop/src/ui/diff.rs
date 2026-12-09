@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use rune::text::Span;
-use rune::{El, Tx, col, el, icon, rich, row, text};
+use rune::{El, PointerButton, TextSelection, Tx, col, el, icon, rich, row, text};
 use rune_kit::Kit;
 use rune_kit::syntax::{self, Paint, SyntaxTheme};
 
@@ -166,8 +166,53 @@ fn gutter(p: &Pal, numbers: String, sign: &str, sign_color: rune::Color, number_
     gutter
 }
 
+/// The key of a line's code, by which `copy_code` knows a selection of the diff's lines.
+const CODE: &str = "code";
+
 fn code_cell(code: El) -> El {
-    code.font(mono(12.0, 400.0).lines(1.5)).wrap_anywhere().selectable(true).grow(1.0).shrink().min_w(0.0)
+    code.font(mono(12.0, 400.0).lines(1.5)).wrap_anywhere().grow(1.0).shrink().min_w(0.0)
+}
+
+/// A line of the file, which selects and copies with the lines around it.
+fn selectable_code(code: El) -> El {
+    code_cell(code).key(CODE).selectable(true)
+}
+
+/// An empty line's code: a space to give the row its height, which copying leaves out.
+fn blank(p: &Pal) -> El {
+    text(" ").color(p.text).uncopied(0..1)
+}
+
+/// Makes the code of the diff lines in `list` one selection, as a page's paragraphs are: a
+/// drag takes the lines it crosses, and copies their code. `split` keeps it to one side.
+pub fn selects(list: El, split: bool) -> El {
+    let list = list.selection_group(true).selection_copy(copy_code).selection_copy_html(|_| None);
+    if !split {
+        return list;
+    }
+    // Runs ahead of the press that starts a selection, so the drag that follows stays on the
+    // side it began.
+    list.on_any_press(|s: &mut App, button, at, tx: &mut Tx| {
+        let inside = at.x >= 0.0 && at.y >= 0.0 && at.x <= at.w && at.y <= at.h;
+        let old = at.x < at.w / 2.0;
+        if button == PointerButton::Primary && inside && s.selecting_old_side != old {
+            s.selecting_old_side = old;
+        } else {
+            tx.live_only();
+        }
+    })
+}
+
+/// What copying a selection of code takes: its lines, one under another. Rune's own joining
+/// runs the newlines of blank lines together. `None` leaves anything else (a comment's text)
+/// to copy as it does.
+fn copy_code(selection: &TextSelection) -> Option<String> {
+    let picked: Vec<_> = selection.texts().iter().filter(|t| t.is_selected()).collect();
+    if picked.iter().any(|t| t.key() != Some(CODE)) {
+        return None;
+    }
+    let code = picked.iter().map(|t| t.text()).collect::<Vec<_>>().join("\n");
+    (!code.is_empty()).then_some(code)
 }
 
 /// The comment button follows the pointer down the gutter line by line: it shows and hides at
@@ -185,10 +230,11 @@ pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<Dra
         LineKind::Removed => ("−", p.red),
         _ => ("", p.tertiary),
     };
+    // A hunk's header and git's notes aren't the file's, so copying a block steps over them.
     let code = match line.kind {
-        LineKind::Hunk | LineKind::Note => text(line.text.clone()).color(p.tertiary),
-        _ if line.text.is_empty() => text(" ").color(p.text),
-        _ => rich(line.text.clone(), spans).color(p.text),
+        LineKind::Hunk | LineKind::Note => code_cell(text(line.text.clone()).color(p.tertiary)),
+        _ if line.text.is_empty() => selectable_code(blank(p)),
+        _ => selectable_code(rich(line.text.clone(), spans).color(p.text)),
     };
     let fill = match line.kind {
         LineKind::Added => Some(p.added_line),
@@ -203,7 +249,7 @@ pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<Dra
         .py(if line.kind == LineKind::Hunk { 5.0 } else { 1.0 })
         .pr(12.0)
         .child(gutter(p, numbers, sign, sign_color, number_color, 96.0, comment))
-        .child(code_cell(code));
+        .child(code);
     if let Some(f) = fill {
         r = r.fill(f);
     }
@@ -238,9 +284,11 @@ pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, co
     }
     let numbers = format!("{} {} ", column(before.old_number), column(after.new_number));
     let code = if merge.text.is_empty() {
-        text(" ").color(p.text)
+        blank(p)
     } else {
-        rich(merge.text.clone(), spans).color(p.text).strikes(merge.removed.iter().map(|r| (r.start, r.end, Some(p.red))))
+        let code = rich(merge.text.clone(), spans).color(p.text).strikes(merge.removed.iter().map(|r| (r.start, r.end, Some(p.red))));
+        // The struck words are drawn but not copied: what copies is the new line.
+        merge.removed.iter().fold(code, |code, r| code.uncopied(r.clone()))
     };
     let r = row()
         .w_full()
@@ -249,13 +297,14 @@ pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, co
         .pr(12.0)
         .fill(p.merged_line())
         .child(gutter(p, numbers, "~", p.amber, p.secondary, 96.0, comment.clone()))
-        .child(code_cell(code));
+        .child(selectable_code(code));
     hovering(r, comment.is_some())
 }
 
 /// One side of a split row: its number and sign, and its code. `None` is the recessed cell where
-/// the other side has a line this one doesn't.
-fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, old_side: bool, comment: Option<DraftKey>) -> El {
+/// the other side has a line this one doesn't. A drag selects down one side, so the side that
+/// isn't `selecting` keeps its code in a selection of its own, out of the other's.
+fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, old_side: bool, selecting: bool, comment: Option<DraftKey>) -> El {
     let Some((line, spans, tinted)) = line else {
         return row().grow(1.0).min_w(0.0).pr(12.0).fill(p.well);
     };
@@ -266,7 +315,7 @@ fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, old_side: bool, com
         LineKind::Removed if tinted => ("−", p.red, Some(p.removed_line)),
         _ => ("", p.tertiary, None),
     };
-    let code = if line.text.is_empty() { text(" ").color(p.text) } else { rich(line.text.clone(), spans).color(p.text) };
+    let code = if line.text.is_empty() { blank(p) } else { rich(line.text.clone(), spans).color(p.text) };
     let number_color = if fill.is_some() { p.secondary } else { p.tertiary };
     let mut r = row()
         .grow(1.0)
@@ -274,8 +323,9 @@ fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, old_side: bool, com
         .items_start()
         .py(1.0)
         .pr(12.0)
+        .selection_group(!selecting)
         .child(gutter(p, format!("{} ", column(number)), sign, sign_color, number_color, 56.0, comment))
-        .child(code_cell(code));
+        .child(selectable_code(code));
     if let Some(f) = fill {
         r = r.fill(f);
     }
@@ -284,25 +334,31 @@ fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, old_side: bool, com
 
 /// Split: the old line on the left, the new on the right, on one row as tall as the taller
 /// side. `left` and `right` are line indices, each with the box its comment button writes in.
-pub fn split_view(p: &Pal, k: &Kit, file: &FileDiff, left: Option<(usize, Option<DraftKey>)>, right: Option<(usize, Option<DraftKey>)>) -> El {
+/// `old_selecting` says which side a drag selects down.
+pub fn split_view(
+    p: &Pal,
+    k: &Kit,
+    file: &FileDiff,
+    left: Option<(usize, Option<DraftKey>)>,
+    right: Option<(usize, Option<DraftKey>)>,
+    old_selecting: bool,
+) -> El {
     let styled = styles(file);
     let marked = |l: usize| styled.get(l).is_some_and(|s| !s.marks.is_empty());
     // An insertion has only new words: its old line is shown as it was, not as removed.
     let pure = matches!((&left, &right), (Some((o, _)), Some((n, _))) if o != n && !marked(*o) && marked(*n));
     let side = |at: Option<(usize, Option<DraftKey>)>, old_side: bool| {
-        half(p, at.as_ref().map(|(l, _)| (&file.lines[*l], line_spans(p, k, file, *l), !(old_side && pure))), old_side, at.and_then(|(_, key)| key))
+        let line = at.as_ref().map(|(l, _)| (&file.lines[*l], line_spans(p, k, file, *l), !(old_side && pure)));
+        half(p, line, old_side, old_side == old_selecting, at.and_then(|(_, key)| key))
     };
     row().w_full().items_stretch().child(side(left, true)).child(el().w(1.0).fill(p.line)).child(side(right, false))
 }
 
 /// Split, for a line both sides share (context, or a line shown from a gap).
-pub fn split_context(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<DraftKey>) -> El {
-    row().w_full().items_stretch().child(half(p, Some((line, spans.clone(), true)), true, comment.clone())).child(el().w(1.0).fill(p.line)).child(half(
-        p,
-        Some((line, spans, true)),
-        false,
-        comment,
-    ))
+pub fn split_context(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<DraftKey>, old_selecting: bool) -> El {
+    let left = half(p, Some((line, spans.clone(), true)), true, old_selecting, comment.clone());
+    let right = half(p, Some((line, spans, true)), false, !old_selecting, comment);
+    row().w_full().items_stretch().child(left).child(el().w(1.0).fill(p.line)).child(right)
 }
 
 /// The spans for line `i` of a file's text (`lines`, by "commit|path" in `key`), lexed whole
@@ -332,4 +388,137 @@ pub fn text_spans(p: &Pal, k: &Kit, key: &str, path: &str, lines: &[String], i: 
         styled
     });
     styled.get(i).map_or_else(Vec::new, |style| theme(p, k).spans(&style.tokens, 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use rune::{Cx, Env, GrowthSpec, Key, KeyEvent, Mods, Runtime, ScrollSpec};
+
+    use super::*;
+
+    /// The fictional export job's rows, in a list as the Changes tab has them: virtualized, in a
+    /// window too short for most of them.
+    fn view(s: &App, split: bool, mode: DiffMode) -> El {
+        let (_, diffs, _) = crate::fixtures::load();
+        let file = Rc::new(diffs.into_values().flatten().find(|f| f.new_path == "src/export/job.rs").expect("the fixture has the job"));
+        let rows = items(&file, mode);
+        let (count, old_selecting) = (rows.len(), s.selecting_old_side);
+        let list = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
+            count,
+            20.0,
+            |_: &App, i| Cow::Owned(format!("row-{i}")),
+            move |_: &App, i| {
+                let look = crate::ui::look(true);
+                let (p, k) = (&look.p, &*look.k);
+                let side = |l: Option<usize>| l.map(|l| (l, None));
+                match rows[i] {
+                    Item::Line(l) if split && file.lines[l].kind != LineKind::Hunk => {
+                        split_context(p, &file.lines[l], line_spans(p, k, &file, l), None, old_selecting)
+                    }
+                    Item::Line(l) => line_view(p, &file.lines[l], line_spans(p, k, &file, l), None),
+                    Item::Merged { old, new } => merged_view(p, k, &file, old, new, None),
+                    Item::Pair(old, new) => split_view(p, k, &file, side(old), side(new), old_selecting),
+                }
+            },
+        );
+        col().w_full().h_full().child(selects(list, split)).scroll(ScrollSpec { stick_bottom: false })
+    }
+
+    fn inline(s: &App, _: &mut Cx<App>) -> El {
+        view(s, false, DiffMode::Inline)
+    }
+
+    fn split(s: &App, _: &mut Cx<App>) -> El {
+        view(s, true, DiffMode::Split)
+    }
+
+    fn open(view: fn(&App, &mut Cx<App>) -> El) -> Runtime<App> {
+        crate::data::prefs::set_ephemeral(None);
+        let mut rt = Runtime::new(App::default(), view, (1000.0, 260.0), Env::new(true, 1.0));
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut Runtime<App>) {
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// The highest code cell reading `line` in each column, left to right.
+    fn cells(rt: &Runtime<App>, line: &str) -> Vec<[f32; 4]> {
+        let mut found: Vec<_> =
+            rt.elements().into_iter().filter(|e| e.key.as_deref() == Some(CODE) && e.text.as_deref() == Some(line)).map(|e| e.rect).collect();
+        found.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+        found.dedup_by(|later, first| later[0] == first[0]);
+        assert!(!found.is_empty(), "no line {line:?} on screen");
+        found
+    }
+
+    fn command(rt: &mut Runtime<App>, c: char) {
+        rt.key(KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, ..Mods::default() } });
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn copied(rt: &mut Runtime<App>) -> String {
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        command(rt, 'c');
+        clipboard.text().expect("copying wrote the clipboard").to_string()
+    }
+
+    /// Drags from one point to another, a frame between moves as a hand's drag has, and copies.
+    fn drag(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) -> String {
+        rt.pointer_move(from.0, from.1);
+        rt.pointer_down(from.0, from.1);
+        rt.frame(1.0 / 60.0);
+        for step in 1..=4 {
+            let t = step as f32 / 4.0;
+            rt.pointer_move(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_up(to.0, to.1);
+        settle(rt);
+        copied(rt)
+    }
+
+    fn start(cell: [f32; 4]) -> (f32, f32) {
+        (cell[0] + 0.5, cell[1] + 9.0)
+    }
+
+    fn end(cell: [f32; 4]) -> (f32, f32) {
+        (cell[0] + cell[2] - 1.0, cell[1] + 9.0)
+    }
+
+    const FIRST: &str = "/// Writes a ledger out as CSV.";
+    const LAST: &str = "impl ExportJob {";
+    const BEFORE: &str = "/// Writes a ledger out as CSV.\npub struct ExportJob {\n    ledger: LedgerId,\n    cursor: Option<RowId>,\n}\n\nimpl ExportJob {";
+    const AFTER: &str =
+        "/// Writes a ledger out as CSV.\npub struct ExportJob {\n    ledger: LedgerId,\n    cursor: Cursor,\n    batch: Batch,\n}\n\nimpl ExportJob {";
+
+    #[test]
+    fn a_drag_copies_the_lines_it_crossed() {
+        let mut rt = open(inline);
+        let (first, last) = (cells(&rt, FIRST)[0], cells(&rt, LAST)[0]);
+        // The struck words stay behind, and the blank line stays.
+        assert_eq!(drag(&mut rt, start(first), end(last)), AFTER);
+        assert_eq!(drag(&mut rt, end(last), start(first)), AFTER, "dragged up");
+
+        // All of it, rows not built included: the code, without hunk headers.
+        command(&mut rt, 'a');
+        let all = copied(&mut rt);
+        assert!(all.starts_with(AFTER), "{all}");
+        assert!(all.contains("Ok(written)") && !all.contains("@@"), "{all}");
+    }
+
+    #[test]
+    fn a_split_drag_keeps_to_the_side_it_began_on() {
+        let mut rt = open(split);
+        for (side, want) in [(0, BEFORE), (1, AFTER), (0, BEFORE)] {
+            let (first, last) = (cells(&rt, FIRST)[side], cells(&rt, LAST)[side]);
+            assert_eq!(drag(&mut rt, start(first), end(last)), want, "side {side}");
+        }
+    }
 }

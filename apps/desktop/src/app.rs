@@ -83,6 +83,8 @@ pub struct App {
     pub drafts: HashMap<DraftKey, TextEdit>,
     /// The diff line with its comment box open.
     pub line_comment: Option<DraftKey>,
+    /// In a split diff, whether a drag selects down the old side: the side last pressed.
+    pub selecting_old_side: bool,
     /// Threads with their reply box open: "merge request id|thread id".
     pub replying: HashSet<String>,
     /// The pending comment open for editing, as a `DraftKey::Edit`.
@@ -226,6 +228,7 @@ impl Default for App {
             folders: HashMap::new(),
             drafts: HashMap::new(),
             line_comment: None,
+            selecting_old_side: false,
             replying: HashSet::new(),
             editing: None,
             confirm_delete: None,

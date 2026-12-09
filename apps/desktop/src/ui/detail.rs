@@ -459,6 +459,9 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         list = list.virtual_rows_version(&(id.as_str(), version));
     }
     list = list.virtual_rows(count, 22.0, move |_: &App, i| Cow::Owned(keys[i].clone()), move |s: &App, i| build_row(s, &built.0, tab, &built.1, i));
+    if tab == Tab::Changes {
+        list = diff::selects(list, prefs::read(|p| p.diff_mode) == DiffMode::Split);
+    }
     let key = scroll_key(&id, tab);
     let view = col().key(key.clone()).w_full().min_h(0.0);
     if tab != open {
@@ -2023,7 +2026,14 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
     let item = &page.item;
     let file = &page.files[f];
     let side = |l: Option<usize>| l.map(|l| (l, (item.is_open() && page.commits.is_none()).then(|| DraftKey::Line(item.id.clone(), file.id(), l))));
-    let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::split_view(p, k, file, side(old), side(new)));
+    let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::split_view(
+        p,
+        k,
+        file,
+        side(old),
+        side(new),
+        s.selecting_old_side,
+    ));
     let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
     lines.dedup();
     under_lines(s, p, k, page, f, &lines, card)
@@ -2116,8 +2126,11 @@ fn shown_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, new: i64, old: i6
     let spans = diff::text_spans(p, k, &format!("{head}|{}", file.new_path), &file.new_path, &lines, i);
     let key = DraftKey::Context(item.id.clone(), file.id(), new);
     let comment = (item.is_open() && item.kind().comments_outside_diff()).then(|| key.clone());
-    let view =
-        if prefs::read(|p| p.diff_mode) == DiffMode::Split { diff::split_context(p, &line, spans, comment) } else { diff::line_view(p, &line, spans, comment) };
+    let view = if prefs::read(|p| p.diff_mode) == DiffMode::Split {
+        diff::split_context(p, &line, spans, comment, s.selecting_old_side)
+    } else {
+        diff::line_view(p, &line, spans, comment)
+    };
     let mut c = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view);
     if s.line_comment.as_ref() == Some(&key) {
         c = c.child(
