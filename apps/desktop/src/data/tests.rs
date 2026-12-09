@@ -2946,7 +2946,7 @@ mod favourite_reviewers {
     use crate::data::forge::Forge;
     use crate::data::models::{Person, ReviewState, Reviewer, ReviewerKind};
     use crate::data::prefs::Prefs;
-    use crate::data::reviewers::{Favourites, name_blank, scope};
+    use crate::data::reviewers::{Favourites, scope, toggle};
     use crate::data::store::{Msg, PEOPLE_PAGE, Store};
 
     fn person(username: &str, name: &str) -> Person {
@@ -3071,31 +3071,39 @@ mod favourite_reviewers {
     }
 
     #[test]
-    fn favourites_saved_without_a_host_move_to_the_clis_default() {
-        let mut all = std::collections::BTreeMap::new();
-        let mut blank = starred(&["maya", "sam"]);
-        blank.set_default(Some("sam"));
-        all.insert("github:".to_string(), blank);
-        all.insert("github:github.com".to_string(), starred(&["amari", "maya"]));
-        all.insert("gitlab:".to_string(), starred(&["marta"]));
+    fn a_host_is_passed_to_the_cli_only_when_settings_named_one() {
+        // `echo` stands in for both CLIs, answering with what it was asked.
+        let echo = || Prefs { glab_path: "/bin/echo".into(), gh_path: "/bin/echo".into(), ..Prefs::default() };
+        let asked = |cli: crate::data::cli::Cli| String::from_utf8(cli.api(&["user".into()], None).unwrap()).unwrap();
+        for forge in [Forge::Gitlab, Forge::Github] {
+            crate::data::prefs::set_ephemeral(Some(echo()));
+            let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+            item.forge = forge;
+            item.host = Some(String::new());
+            assert_eq!(asked(forge.cli()), "api user\n", "a blank setting leaves the CLI to choose");
 
-        name_blank(&mut all, Forge::Github, "github.com");
-        assert_eq!(all.keys().collect::<Vec<_>>(), ["github:github.com", "gitlab:"], "one row per host");
-        let github = &all["github:github.com"];
-        assert_eq!(usernames(&github.people), ["amari", "maya", "sam"]);
-        assert_eq!(github.default_person().map(|p| p.username.as_str()), Some("sam"));
-
-        name_blank(&mut all, Forge::Gitlab, "gitlab.example.com");
-        assert_eq!(usernames(&all["gitlab:gitlab.example.com"].people), ["marta"]);
-        assert!(!all.contains_key("gitlab:"));
+            crate::data::prefs::update(|p| {
+                p.hostname = " git.example.com:8443 ".into();
+                p.github_host = " git.example.com:8443 ".into();
+            });
+            assert_eq!(asked(forge.cli()), "api --hostname git.example.com:8443 user\n");
+            assert_eq!(asked(item.cli()), "api user\n", "blank stays blank");
+            item.host = Some("a.example.com".into());
+            assert_eq!(asked(item.cli()), "api --hostname a.example.com user\n");
+        }
+        crate::data::prefs::set_ephemeral(Some(Prefs::default()));
     }
 
     #[test]
-    fn a_named_host_is_asked_by_that_name() {
-        use crate::data::cli::Cli;
-        for cli in [Cli::glab(), Cli::gh()] {
-            assert_eq!(cli.on(Some("https://GitLab.Example.com/".into())).resolve_host().as_deref(), Ok("gitlab.example.com"));
-        }
+    fn a_host_with_no_favourites_left_is_dropped() {
+        crate::data::prefs::set_ephemeral(Some(Prefs::default()));
+        let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+        item.host = Some(String::new());
+        toggle(&item, &person("maya", "Maya Lindqvist"));
+        let starred = crate::data::prefs::read(|p| p.favourite_reviewers.keys().cloned().collect::<Vec<_>>());
+        toggle(&item, &person("maya", "Maya Lindqvist"));
+        let unstarred = crate::data::prefs::read(|p| p.favourite_reviewers.len());
+        assert_eq!((starred, unstarred), (vec!["gitlab:".to_string()], 0));
     }
 
     #[test]
@@ -3169,7 +3177,7 @@ mod favourite_reviewers {
     #[test]
     fn favourites_are_kept_per_forge_and_host_and_survive_a_reload() {
         let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
-        item.host = Some("GitLab.Example.com".into());
+        item.host = Some("gitlab.example.com".into());
         assert_eq!(scope(&item), "gitlab:gitlab.example.com");
         let mut other = item.clone();
         other.forge = Forge::Github;

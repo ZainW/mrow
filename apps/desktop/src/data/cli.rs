@@ -62,32 +62,8 @@ impl Cli {
     /// The host from Settings (or the one given to `on`), blank for the CLI's default.
     pub fn host(&self) -> String {
         match &self.on {
-            Some(host) => canonical_host(host),
-            None => prefs::read(|p| canonical_host(if self.is_gitlab { &p.hostname } else { &p.github_host })),
-        }
-    }
-
-    /// The host a call goes to, by name: `host`, or the one the CLI would pick for itself. Every
-    /// call names it, so a change to the CLI's default can't send one somewhere else.
-    pub fn resolve_host(&self) -> Result<String, String> {
-        let host = self.host();
-        if !host.is_empty() {
-            return Ok(host);
-        }
-        let named: &[&str] = if self.is_gitlab { &["GITLAB_HOST", "GITLAB_URI", "GL_HOST"] } else { &["GH_HOST"] };
-        if let Some(host) = named.iter().filter_map(|name| std::env::var(name).ok()).map(|v| canonical_host(&v)).find(|v| !v.is_empty()) {
-            return Ok(host);
-        }
-        if self.is_gitlab {
-            let host = canonical_host(&String::from_utf8_lossy(&self.run(&["config".into(), "get".into(), "host".into()], None)?));
-            return Ok(if host.is_empty() { "gitlab.com".into() } else { host });
-        }
-        // gh has no command naming its default: it's the one host signed in to, else github.com.
-        let (status, out, err) = self.output(&["auth".into(), "status".into()], None)?;
-        match gh_hosts(&format!("{}\n{}", String::from_utf8_lossy(&out), String::from_utf8_lossy(&err))).as_slice() {
-            [one] => Ok(one.clone()),
-            [] if !status.success() => Err(self.tidy(&String::from_utf8_lossy(&err), status.code().unwrap_or(-1))),
-            _ => Ok("github.com".into()),
+            Some(host) => host.trim().to_string(),
+            None => prefs::read(|p| if self.is_gitlab { p.hostname.trim().to_string() } else { p.github_host.trim().to_string() }),
         }
     }
 
@@ -118,9 +94,14 @@ impl Cli {
         }
     }
 
-    /// `<cli> api …` against `resolve_host`, returning the response body.
+    /// `<cli> api …` against `host`, returning the response body.
     pub fn api(&self, args: &[String], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-        let mut all = vec!["api".to_string(), "--hostname".into(), self.resolve_host()?];
+        let mut all = vec!["api".to_string()];
+        let host = self.host();
+        if !host.is_empty() {
+            all.push("--hostname".into());
+            all.push(host);
+        }
         all.extend(args.iter().cloned());
         self.run(&all, input)
     }
@@ -172,16 +153,6 @@ impl Cli {
     }
 
     pub fn run(&self, args: &[String], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-        let (status, stdout, stderr) = self.output(args, input)?;
-        if status.success() {
-            return Ok(stdout);
-        }
-        let message = String::from_utf8_lossy(if stderr.is_empty() { &stdout } else { &stderr }).to_string();
-        Err(self.tidy(&message, status.code().unwrap_or(-1)))
-    }
-
-    /// Runs the CLI to its end, however it ends: its status, stdout and stderr.
-    fn output(&self, args: &[String], input: Option<&[u8]>) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
         let path = self.executable()?;
         let mut cmd = Command::new(&path);
         cmd.args(args);
@@ -192,8 +163,14 @@ impl Cli {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
         let (status, stdout, stderr) = run_within(&mut cmd, input, TIMEOUT).map_err(|e| format!("Couldn't run {}: {e}", self.name))?;
-        let status = status.ok_or_else(|| format!("{} didn't answer within a minute, so Mrow stopped it.", self.name))?;
-        Ok((status, stdout, stderr))
+        match status {
+            None => Err(format!("{} didn't answer within a minute, so Mrow stopped it.", self.name)),
+            Some(s) if s.success() => Ok(stdout),
+            Some(s) => {
+                let message = String::from_utf8_lossy(if stderr.is_empty() { &stdout } else { &stderr }).to_string();
+                Err(self.tidy(&message, s.code().unwrap_or(-1)))
+            }
+        }
     }
 
     /// The CLIs' errors come boxed with ANSI art and blank lines; keep the words.
@@ -215,19 +192,6 @@ impl Cli {
         }
         text
     }
-}
-
-/// A host as one name: no scheme, no trailing slash, lower case.
-pub fn canonical_host(raw: &str) -> String {
-    let host = raw.trim().to_ascii_lowercase();
-    host.split_once("://").map_or(host.as_str(), |(_, rest)| rest).trim_end_matches('/').to_string()
-}
-
-/// The hosts `gh auth status` reports on: the lines that aren't indented under one.
-fn gh_hosts(status: &str) -> Vec<String> {
-    let mut hosts: Vec<String> = status.lines().filter(|l| !l.is_empty() && !l.contains(char::is_whitespace)).map(canonical_host).collect();
-    hosts.dedup();
-    hosts
 }
 
 /// How long to wait for a finished command's output to end: a helper it started (an ssh
@@ -361,24 +325,6 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         command
-    }
-
-    #[test]
-    fn a_host_has_one_spelling() {
-        for raw in ["gitlab.example.com", " GitLab.Example.com ", "https://gitlab.example.com/", "http://GITLAB.example.com"] {
-            assert_eq!(canonical_host(raw), "gitlab.example.com", "{raw}");
-        }
-        assert_eq!(canonical_host("gitlab.example.com:8443"), "gitlab.example.com:8443");
-        assert_eq!(canonical_host("  "), "");
-    }
-
-    #[test]
-    fn gh_auth_status_names_its_hosts() {
-        let one = "github.com\n  ✓ Logged in to github.com account maya (keyring)\n  - Active account: true\n";
-        assert_eq!(gh_hosts(one), ["github.com"]);
-        let two = format!("{one}\nGHE.example.com\n  X Failed to log in to ghe.example.com account maya (keyring)\n");
-        assert_eq!(gh_hosts(&two), ["github.com", "ghe.example.com"]);
-        assert!(gh_hosts("You are not logged into any GitHub hosts. To log in, run: gh auth login\n").is_empty());
     }
 
     #[test]

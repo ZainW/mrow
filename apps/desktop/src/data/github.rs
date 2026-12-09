@@ -249,8 +249,7 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     let since = chrono::Utc::now() - chrono::Duration::days(done_days);
     let day = since.format("%Y-%m-%d").to_string();
     // Read once: every search asks the same host, and each request records it.
-    let setting = cli().host();
-    let host = cli().resolve_host()?;
+    let host = cli().host();
     let on = cli().on(Some(host.clone()));
     let common = "is:pr archived:false";
     let queries = [
@@ -282,7 +281,7 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
         Ok(found) => (found.1.iter().map(|n| build(n, &me.username, false, &host)).collect(), None),
         Err(e) => (vec![], Some(e)),
     };
-    Ok(QueueResult { setting, me, open, done, mine, mine_error })
+    Ok(QueueResult { setting: host, me, open, done, mine, mine_error })
 }
 
 fn search(cli: &Cli, query: &str, pages: usize, mine: bool) -> Result<(Option<Actor>, Vec<PullNode>), String> {

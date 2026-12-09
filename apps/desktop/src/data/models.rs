@@ -197,8 +197,8 @@ pub struct MergeRequest {
     /// request from one.
     #[serde(default)]
     pub source_project: Option<String>,
-    /// The host the CLI was asked for it, by name. None, or blank, for one saved before this
-    /// was kept.
+    /// The Settings host its queue was fetched under, blank for the CLI's default. None for
+    /// one saved before this was kept.
     #[serde(default)]
     pub host: Option<String>,
 }

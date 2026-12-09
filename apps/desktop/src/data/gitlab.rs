@@ -235,8 +235,7 @@ fn cli() -> Cli {
 pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     let since = chrono::Utc::now() - chrono::Duration::days(done_days);
     // Read once: every fetch asks the same host, and each request records it.
-    let setting = cli().host();
-    let host = cli().resolve_host()?;
+    let host = cli().host();
     let on = cli().on(Some(host.clone()));
     let (a, b, c, d) = (on.clone(), on.clone(), on.clone(), on.clone());
     let mut pages = parallel(vec![
@@ -264,7 +263,7 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
         Ok(found) => (found.1.iter().map(|n| build(n, &me.username, &[], &host)).collect(), None),
         Err(e) => (vec![], Some(e)),
     };
-    Ok(QueueResult { setting, me, open, done, mine, mine_error })
+    Ok(QueueResult { setting: host, me, open, done, mine, mine_error })
 }
 
 fn fetch(cli: &Cli, state: &str, since: Option<Date>, pages: usize, mine: bool) -> Result<(Option<Person>, Vec<MrNode>), String> {

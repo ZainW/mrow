@@ -388,14 +388,19 @@ fn picked_default(id: &str) -> Option<&str> {
     (id != NOBODY).then_some(id)
 }
 
-fn default_reviewer(p: &Pal, scope: &str, favourites: &Favourites) -> El {
+/// What a favourites scope is called: the forge for its own host, saying so when Settings
+/// names none, else the host.
+fn scope_label(scope: &str) -> String {
     let (forge, host) = scope.split_once(':').unwrap_or((scope, ""));
-    let forge = Forge::from_raw(forge);
-    // The host is named only when it isn't the forge's own.
-    let label = match forge {
-        Some(f) if host.is_empty() || f.default_host() == host => f.name().to_string(),
+    match Forge::from_raw(forge) {
+        Some(f) if host.is_empty() => format!("{} (CLI default)", f.name()),
+        Some(f) if f.default_host() == host => f.name().to_string(),
         _ => host.to_string(),
-    };
+    }
+}
+
+fn default_reviewer(p: &Pal, scope: &str, favourites: &Favourites) -> El {
+    let label = scope_label(scope);
     let current = favourites.default_person();
     let title = current.map_or_else(|| "None".to_string(), |c| c.name.clone());
     let menu = default_menu(favourites);
@@ -667,6 +672,14 @@ mod tests {
                 PICKED.lock().unwrap().push(s.0.default_person().map(|p| p.username.clone()));
             });
         })
+    }
+
+    #[test]
+    fn the_clis_default_is_never_mistaken_for_a_named_host() {
+        assert_eq!(scope_label("github:"), "GitHub (CLI default)");
+        assert_eq!(scope_label("github:github.com"), "GitHub");
+        assert_eq!(scope_label("gitlab:"), "GitLab (CLI default)");
+        assert_eq!(scope_label("gitlab:gitlab.example.com:8443"), "gitlab.example.com:8443");
     }
 
     /// Rune checks a menu only as it opens one, so this goes through its headless runner. A

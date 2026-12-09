@@ -1,11 +1,8 @@
 //! Favourite reviewers, and the one of them asked by default. They're kept per forge and host,
 //! so a username on one never stands for someone on another.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
-use super::forge::Forge;
 use super::models::{MergeRequest, Person, Reviewer, ReviewerKind};
 use super::prefs;
 use super::store::PEOPLE_PAGE;
@@ -26,14 +23,10 @@ fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-/// Where `item`'s favourites are kept: its forge and the host it was fetched from, which is
-/// the one calls about it go to.
+/// Where `item`'s favourites are kept: its forge and the host calls about it go to. A blank
+/// host (the CLI's default) is a place of its own.
 pub fn scope(item: &MergeRequest) -> String {
-    scope_on(item.forge, &item.cli().host())
-}
-
-fn scope_on(forge: Forge, host: &str) -> String {
-    format!("{}:{host}", forge.raw())
+    format!("{}:{}", item.forge.raw(), item.cli().host())
 }
 
 /// Whether anyone could be asked on `item`: it's open with nobody asked.
@@ -94,16 +87,6 @@ impl Favourites {
         listed.into_iter().chain(searched).flatten().find(|p| same(&p.username, &default.username)).cloned()
     }
 
-    /// Takes on `other`'s favourites, and its default if there's none here.
-    fn absorb(&mut self, other: Favourites) {
-        for person in other.people {
-            if !self.has(&person.username) {
-                self.people.push(person);
-            }
-        }
-        self.default = self.default.take().or(other.default);
-    }
-
     /// The picker's list: favourites first, then everyone else in `pool`, keeping those whose
     /// name or username has every word of `query` and who aren't `taken`. A favourite missing
     /// from a `complete` pool can't review in this project, so is left out.
@@ -116,24 +99,6 @@ impl Favourites {
         let pinned = self.people.iter().filter_map(|f| pool.iter().find(|p| same(&p.username, &f.username)).or((!complete).then_some(f)));
         let rest = pool.iter().filter(|p| !self.has(&p.username));
         pinned.chain(rest).filter(|p| wanted(p)).take(SHOWN).cloned().collect()
-    }
-}
-
-/// Favourites saved under a blank host were for the CLI's default, `host`: moves them to its name.
-pub fn name_blank(all: &mut BTreeMap<String, Favourites>, forge: Forge, host: &str) {
-    if let Some(blank) = all.remove(&scope_on(forge, "")) {
-        all.entry(scope_on(forge, host)).or_default().absorb(blank);
-    }
-}
-
-/// `name_blank` on the saved settings, asking the CLI for its default only when there's
-/// something to move. Blocks, so run it off the UI thread.
-pub fn adopt_blank(forge: Forge) {
-    if !prefs::read(|p| p.favourite_reviewers.contains_key(&scope_on(forge, ""))) {
-        return;
-    }
-    if let Ok(host) = forge.cli().on(Some(String::new())).resolve_host() {
-        prefs::update(|p| name_blank(&mut p.favourite_reviewers, forge, &host));
     }
 }
 

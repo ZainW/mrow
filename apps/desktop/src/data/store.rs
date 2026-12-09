@@ -11,7 +11,6 @@ use chrono::{Local, Utc};
 
 use super::bg::Bg;
 use super::cache::{self, Detail, Disk, SavedAccount, SavedQueue};
-use super::cli::canonical_host;
 use super::diff::{self, DiffLine, Gap, Reveal, Shown};
 use super::forge::{CommitCache, Forge, QueueResult};
 use super::inbox::{self, Event, Notice};
@@ -1140,11 +1139,7 @@ impl Store {
         self.refresh_gen += 1;
         let fetch = self.refresh_gen;
         self.bg.spawn(move || {
-            let fetch_one = move |f: Forge| {
-                reviewers::adopt_blank(f);
-                f.queue(days)
-            };
-            let handles: Vec<_> = forges.into_iter().map(|f| (f, std::thread::spawn(move || fetch_one(f)))).collect();
+            let handles: Vec<_> = forges.into_iter().map(|f| (f, std::thread::spawn(move || f.queue(days)))).collect();
             Msg::Queue(fetch, handles.into_iter().map(|(f, h)| (f, h.join().unwrap_or_else(|_| Err("The fetch crashed.".into())))).collect())
         });
     }
@@ -2888,12 +2883,12 @@ impl Store {
         let Some(saved) = saved else { return };
         let forges = self.forges();
         for (forge, mut a) in saved.accounts {
-            if !forges.contains(&forge) || canonical_host(&a.host) != forge.cli().host() || self.accounts.contains_key(&forge) {
+            if !forges.contains(&forge) || a.host.trim() != forge.cli().host() || self.accounts.contains_key(&forge) {
                 continue;
             }
             // Lists kept before requests recorded their host came from the account's.
             for item in a.open.iter_mut().chain(a.done.iter_mut()).chain(a.mine.iter_mut()) {
-                item.host.get_or_insert_with(|| canonical_host(&a.host));
+                item.host.get_or_insert_with(|| a.host.trim().to_string());
             }
             let account = Account {
                 setting: a.host,
