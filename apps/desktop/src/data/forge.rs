@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 
 use super::cli::{Cli, parallel_map};
-use super::models::{Commit, Cut, DiffRefs, Discussion, FileDiff, FilesRead, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, Reviewer, Verdict};
+use super::models::{
+    Commit, Cut, DiffRefs, Discussion, FileDiff, FilesRead, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, ReviewRequests, Reviewer, Verdict,
+};
 use super::{github, gitlab};
 use crate::data::diff::DiffLine;
 
@@ -204,7 +206,7 @@ impl Forge {
     pub fn set_resolved(self, item: &MergeRequest, thread: &Discussion, resolved: bool) -> Result<(), String> {
         match self {
             Forge::Gitlab => gitlab::set_resolved(item, thread, resolved),
-            Forge::Github => github::set_resolved(thread, resolved),
+            Forge::Github => github::set_resolved(item, thread, resolved),
         }
     }
 
@@ -229,14 +231,14 @@ impl Forge {
     pub fn edit_draft(self, item: &MergeRequest, note: &Note, body: &str) -> Result<(), String> {
         match self {
             Forge::Gitlab => gitlab::edit_draft(item, note, body),
-            Forge::Github => github::edit_draft(note, body),
+            Forge::Github => github::edit_draft(item, note, body),
         }
     }
 
     pub fn delete_draft(self, item: &MergeRequest, note: &Note) -> Result<(), String> {
         match self {
             Forge::Gitlab => gitlab::delete_draft(item, note),
-            Forge::Github => github::delete_draft(note),
+            Forge::Github => github::delete_draft(item, note),
         }
     }
 
@@ -350,6 +352,14 @@ impl Forge {
         self == Forge::Gitlab
     }
 
+    /// How it stands on its host right now: whether it's open, and whether anyone is asked.
+    pub fn review_requests(self, item: &MergeRequest) -> Result<ReviewRequests, String> {
+        match self {
+            Forge::Gitlab => gitlab::review_requests(item),
+            Forge::Github => github::review_requests(item),
+        }
+    }
+
     /// People who can review in the request's project, matching `query` (blank for the first 100).
     pub fn find_people(self, item: &MergeRequest, query: &str) -> Result<Vec<Person>, String> {
         match self {
@@ -439,6 +449,8 @@ pub fn encode_path(path: &str, slashes: bool) -> String {
 /// One forge's review queue, as fetched.
 #[derive(Clone, Debug)]
 pub struct QueueResult {
+    /// The host Settings named when it was fetched, blank for the CLI's default.
+    pub setting: String,
     pub me: Person,
     pub open: Vec<MergeRequest>,
     pub done: Vec<MergeRequest>,

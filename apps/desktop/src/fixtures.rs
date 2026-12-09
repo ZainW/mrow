@@ -73,8 +73,8 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         comment_count: 3,
         description: description.into(),
         reviewers: vec![
-            Reviewer { person: person("robin", "Robin Okafor"), state: s.my_state, approved: s.my_state == ReviewState::Approved, team: false },
-            Reviewer { person: person("tomas.v", "Tomás Varga"), state: ReviewState::Approved, approved: true, team: false },
+            Reviewer { person: person("robin", "Robin Okafor"), state: s.my_state, approved: s.my_state == ReviewState::Approved, kind: ReviewerKind::Person },
+            Reviewer { person: person("tomas.v", "Tomás Varga"), state: ReviewState::Approved, approved: true, kind: ReviewerKind::Person },
         ],
         approved_by: if s.my_state == ReviewState::Approved { vec!["robin".into(), "tomas.v".into()] } else { vec!["tomas.v".into()] },
         additions: s.counts.0,
@@ -445,7 +445,7 @@ fn mine() -> Vec<MergeRequest> {
             m.reviewers = o
                 .reviewers
                 .iter()
-                .map(|(u, n, state)| Reviewer { person: person(u, n), state: *state, approved: *state == ReviewState::Approved, team: false })
+                .map(|(u, n, state)| Reviewer { person: person(u, n), state: *state, approved: *state == ReviewState::Approved, kind: ReviewerKind::Person })
                 .collect();
             m.approved_by = m.reviewers.iter().filter(|r| r.approved).map(|r| r.person.username.clone()).collect();
             m.labels.clear();
@@ -649,9 +649,21 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
     let now = Some(Utc::now());
     accounts.insert(
         Forge::Gitlab,
-        Account { me: Some(me.clone()), open: gitlab_open.clone(), done: gitlab_done, mine: mine(), mine_error: None, error: None, last_refreshed: now },
+        Account {
+            setting: String::new(),
+            me: Some(me.clone()),
+            open: gitlab_open.clone(),
+            done: gitlab_done,
+            mine: mine(),
+            mine_error: None,
+            error: None,
+            last_refreshed: now,
+        },
     );
-    accounts.insert(Forge::Github, Account { me: Some(me), open: github_open, done: vec![], mine: vec![], mine_error: None, error: None, last_refreshed: now });
+    accounts.insert(
+        Forge::Github,
+        Account { setting: String::new(), me: Some(me), open: github_open, done: vec![], mine: vec![], mine_error: None, error: None, last_refreshed: now },
+    );
 
     let first = &gitlab_open[0];
     let mut diffs = HashMap::new();

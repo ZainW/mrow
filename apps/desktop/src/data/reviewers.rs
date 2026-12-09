@@ -1,9 +1,12 @@
 //! Favourite reviewers, and the one of them asked by default. They're kept per forge and host,
 //! so a username on one never stands for someone on another.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use super::models::{MergeRequest, Person, Reviewer};
+use super::forge::Forge;
+use super::models::{MergeRequest, Person, Reviewer, ReviewerKind};
 use super::prefs;
 use super::store::PEOPLE_PAGE;
 
@@ -24,9 +27,18 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 /// Where `item`'s favourites are kept: its forge and the host it was fetched from, which is
-/// the one calls about it go to. Blank after the colon for the CLI's default.
+/// the one calls about it go to.
 pub fn scope(item: &MergeRequest) -> String {
-    format!("{}:{}", item.forge.raw(), item.cli().host().to_ascii_lowercase())
+    scope_on(item.forge, &item.cli().host())
+}
+
+fn scope_on(forge: Forge, host: &str) -> String {
+    format!("{}:{host}", forge.raw())
+}
+
+/// Whether anyone could be asked on `item`: it's open with nobody asked.
+pub fn could_ask(item: &MergeRequest) -> bool {
+    item.is_open() && item.reviewers.is_empty()
 }
 
 /// Whether an answer to a blank search holds everyone who can review in the project.
@@ -62,24 +74,34 @@ impl Favourites {
     }
 
     /// Whether to show a star beside someone already asked, and whether it's filled. None for a
-    /// team, which is never a favourite.
+    /// team, which is never a favourite, and for what may be one.
     pub fn star(&self, reviewer: &Reviewer) -> Option<bool> {
-        (!reviewer.team).then(|| self.has(&reviewer.person.username))
+        (reviewer.kind == ReviewerKind::Person).then(|| self.has(&reviewer.person.username))
     }
 
     /// The default reviewer, if `item` is one to ask them on: open, with nobody asked, and not
     /// theirs. Whether they can review in its project is `default_for`'s question.
     pub fn wanted_for(&self, item: &MergeRequest) -> Option<&Person> {
-        self.default_person().filter(|p| item.is_open() && item.reviewers.is_empty() && !same(&p.username, &item.author.username))
+        self.default_person().filter(|p| could_ask(item) && !same(&p.username, &item.author.username))
     }
 
-    /// Who to offer to ask on `item`: the default reviewer, once `people` (who can review in its
-    /// project) is known and the picker would list them from it. Favourites are per host, so
-    /// the default needn't be in every project there.
-    pub fn default_for(&self, item: &MergeRequest, people: Option<&[Person]>) -> Option<Person> {
+    /// Who to offer to ask on `item`: the default reviewer, once they turn up by username among
+    /// the people who can review in its project, in `listed` (the first page of them) or in
+    /// `searched` (a search for that username). Favourites are per host, so the default needn't
+    /// be in every project there.
+    pub fn default_for(&self, item: &MergeRequest, listed: Option<&[Person]>, searched: Option<&[Person]>) -> Option<Person> {
         let default = self.wanted_for(item)?;
-        let pool = people?;
-        self.offer(pool, complete(pool), "", |p| !same(&p.username, &default.username)).into_iter().next()
+        listed.into_iter().chain(searched).flatten().find(|p| same(&p.username, &default.username)).cloned()
+    }
+
+    /// Takes on `other`'s favourites, and its default if there's none here.
+    fn absorb(&mut self, other: Favourites) {
+        for person in other.people {
+            if !self.has(&person.username) {
+                self.people.push(person);
+            }
+        }
+        self.default = self.default.take().or(other.default);
     }
 
     /// The picker's list: favourites first, then everyone else in `pool`, keeping those whose
@@ -94,6 +116,24 @@ impl Favourites {
         let pinned = self.people.iter().filter_map(|f| pool.iter().find(|p| same(&p.username, &f.username)).or((!complete).then_some(f)));
         let rest = pool.iter().filter(|p| !self.has(&p.username));
         pinned.chain(rest).filter(|p| wanted(p)).take(SHOWN).cloned().collect()
+    }
+}
+
+/// Favourites saved under a blank host were for the CLI's default, `host`: moves them to its name.
+pub fn name_blank(all: &mut BTreeMap<String, Favourites>, forge: Forge, host: &str) {
+    if let Some(blank) = all.remove(&scope_on(forge, "")) {
+        all.entry(scope_on(forge, host)).or_default().absorb(blank);
+    }
+}
+
+/// `name_blank` on the saved settings, asking the CLI for its default only when there's
+/// something to move. Blocks, so run it off the UI thread.
+pub fn adopt_blank(forge: Forge) {
+    if !prefs::read(|p| p.favourite_reviewers.contains_key(&scope_on(forge, ""))) {
+        return;
+    }
+    if let Ok(host) = forge.cli().on(Some(String::new())).resolve_host() {
+        prefs::update(|p| name_blank(&mut p.favourite_reviewers, forge, &host));
     }
 }
 

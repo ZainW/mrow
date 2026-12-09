@@ -7,7 +7,7 @@ use rune_kit::{Kit, Spinner, TextArea, TextInput};
 
 use crate::app::{App, Confirm, RequestEdit};
 use crate::data::mine::{self, Standing};
-use crate::data::models::{MergeRequest, Person, Reviewer};
+use crate::data::models::{MergeRequest, Person, Reviewer, ReviewerKind};
 use crate::data::reviewers;
 use crate::data::store::{Loadable, PEOPLE_PAGE};
 use crate::ui::components::{ChromeButton, action_button, avatar, keys, rule, state_icon};
@@ -247,7 +247,8 @@ pub fn candidates(s: &App, item: &MergeRequest) -> Result<Option<Vec<Person>>, S
     let complete = reviewers::complete(&base);
     let pool = searched.unwrap_or(base);
     let taken = |p: &Person| {
-        p.username.eq_ignore_ascii_case(&item.author.username) || item.reviewers.iter().any(|r| !r.team && r.person.username.eq_ignore_ascii_case(&p.username))
+        p.username.eq_ignore_ascii_case(&item.author.username)
+            || item.reviewers.iter().any(|r| r.kind != ReviewerKind::Team && r.person.username.eq_ignore_ascii_case(&p.username))
     };
     let found = reviewers::of(item).offer(&pool, complete, &query, taken);
     if found.is_empty() && !query.is_empty() && matches!(s.store.people(item, &query), Some(Loadable::Loading)) {
@@ -272,13 +273,13 @@ fn toggle_favourite(s: &mut App, person: &Person) {
     s.people_pick = was.and_then(|u| on(s).iter().position(|p| p.username == u)).unwrap_or(0);
 }
 
-/// The ☆ beside a person: filled once they're a favourite.
+/// The ☆ beside a person: filled once they're a favourite. A press leaves the keyboard where
+/// it was.
 fn star_button(p: &Pal, person: &Person, starred: bool) -> El {
     let title = if starred { format!("Remove {} from favourites", person.name) } else { format!("Add {} to favourites", person.name) };
     let who = person.clone();
     let button = ChromeButton::new(format!("star-{}", person.username), title).icon(if starred { &I::STAR_FILL } else { &I::STAR }, 13.0).build(p);
-    // A Tab stop; a click leaves the keyboard in the search.
-    button.focusable(true).tab_always(true).keyboard_focus_only().press_on_return().on_press_tx(move |s: &mut App, tx: &mut Tx| {
+    button.preserve_focus_on_press(true).on_press_tx(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
         toggle_favourite(s, &who);
     })
@@ -311,10 +312,11 @@ fn quiet_line(p: &Pal, line: String) -> El {
 fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, star: Option<bool>, s: &App) -> El {
     let first = first_name(&reviewer.person).to_string();
     // A team's slug may match someone's username, and rows need keys of their own.
-    let name = if reviewer.team { format!("team:{}", reviewer.person.username) } else { reviewer.person.username.clone() };
-    let idle = !s.store.is_readying(&item.id);
+    let name = if reviewer.kind == ReviewerKind::Team { format!("team:{}", reviewer.person.username) } else { reviewer.person.username.clone() };
+    let idle = !s.store.is_readying(item);
+    let known = reviewer.kind != ReviewerKind::Unknown;
     let (id, who) = (item.id.clone(), reviewer.clone());
-    let again = ChromeButton::new(format!("again-{name}"), format!("Ask {first} Again")).icon(&I::BELL, 13.0).enabled(idle).build(p).on_press_tx(
+    let again = ChromeButton::new(format!("again-{name}"), format!("Ask {first} Again")).icon(&I::BELL, 13.0).enabled(known && idle).build(p).on_press_tx(
         move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if let Some(item) = s.store.item(&id).cloned() {
@@ -324,7 +326,8 @@ fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, star: Option<
     );
     let removable = mine::can_remove(item, reviewer);
     let (id, who) = (item.id.clone(), reviewer.clone());
-    let remove_title = if removable { format!("Remove {first}") } else { format!("{first} reviewed it, so {} keeps them listed", item.kind().name()) };
+    let remove_title =
+        if removable || !known { format!("Remove {first}") } else { format!("{first} reviewed it, so {} keeps them listed", item.kind().name()) };
     let remove = ChromeButton::new(format!("remove-{name}"), remove_title).icon(&I::CLOSE, 12.0).enabled(removable && idle).build(p).on_press_tx(
         move |s: &mut App, tx: &mut Tx| {
             tx.instant();
@@ -360,7 +363,8 @@ fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, star: Option<
         .child(again)
         .child(remove)
         .child(match star {
-            Some(on) => star_button(p, &reviewer.person, on),
+            // A Tab stop, as the row's other buttons are.
+            Some(on) => star_button(p, &reviewer.person, on).focusable(true).keyboard_focus_only().tab_always(true).press_on_return(),
             None => el().w(STAR_WIDTH),
         })
 }
@@ -409,7 +413,8 @@ fn person_row(s: &App, p: &Pal, item: &MergeRequest, person: &Person, on: bool, 
                 s.store.add_reviewer(&item, &who);
             }
         });
-    // Hidden from assistive tech, so the list holds options only; the option has the action.
+    // For the pointer only: hidden from assistive tech and never focused, so the list holds
+    // options only. The option has the action, and the search has its key.
     let star = star_button(p, person, starred).a11y_hidden();
     let beside = row().key(format!("pick-{}", person.username)).role("presentation").w_full().pr(2.0).gap(2.0).center_y();
     beside.child(ask).child(star)

@@ -5,12 +5,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::{Local, Utc};
 
 use super::bg::Bg;
 use super::cache::{self, Detail, Disk, SavedAccount, SavedQueue};
+use super::cli::canonical_host;
 use super::diff::{self, DiffLine, Gap, Reveal, Shown};
 use super::forge::{CommitCache, Forge, QueueResult};
 use super::inbox::{self, Event, Notice};
@@ -138,16 +139,24 @@ type Undo = Box<dyn Fn(&mut MergeRequest, &MergeRequest) + Send>;
 #[derive(Default)]
 struct Outcome {
     /// The request it changes, and how.
-    item: Option<(String, Forge, Rc<dyn Fn(&mut MergeRequest)>)>,
+    item: Option<(RequestKey, Rc<dyn Fn(&mut MergeRequest)>)>,
     /// How the request's loaded threads change; the reload that follows has the last word.
     threads: Option<(String, Box<dyn Fn(&mut Vec<Discussion>)>)>,
-    /// Set while a draft is being marked ready: the request, and who to ask once it is.
-    readies: Option<(String, Option<Person>)>,
+    /// Set while a draft is being marked ready.
+    readies: Option<Readying>,
+}
+
+/// A draft on its way to ready, and the ask that follows.
+struct Readying {
+    key: RequestKey,
+    ask: Option<Person>,
+    /// What the host said about its reviewers once it was ready, for the ask to go by.
+    now: Arc<OnceLock<Result<ReviewRequests, String>>>,
 }
 
 impl Outcome {
     fn item(item: &MergeRequest, change: impl Fn(&mut MergeRequest) + 'static) -> Self {
-        Outcome { item: Some((item.id.clone(), item.forge, Rc::new(change))), ..Outcome::default() }
+        Outcome { item: Some((item.key(), Rc::new(change))), ..Outcome::default() }
     }
 
     fn threads(item: &MergeRequest, change: impl Fn(&mut Vec<Discussion>) + 'static) -> Self {
@@ -164,8 +173,7 @@ impl Outcome {
 /// after it (numbered `from` or later) does: a fetch already on its way when the action finished
 /// would otherwise put the request back as it was. That later one is the forge's word, kept or not.
 struct Overlay {
-    id: String,
-    forge: Forge,
+    key: RequestKey,
     from: u64,
     change: Rc<dyn Fn(&mut MergeRequest)>,
 }
@@ -176,6 +184,8 @@ const WALK_PATIENCE_MINUTES: i64 = 45;
 /// One forge's side of the queue: who I am there and what's waiting.
 #[derive(Clone, Debug, Default)]
 pub struct Account {
+    /// The host Settings named when these lists were fetched, blank for the CLI's default.
+    pub setting: String,
     pub me: Option<Person>,
     pub open: Vec<MergeRequest>,
     pub done: Vec<MergeRequest>,
@@ -359,6 +369,9 @@ pub struct Store {
     /// The forge's answer to the next action, for the self-tests: it lands without asking.
     #[cfg(test)]
     pub answer: Option<Result<(), String>>,
+    /// What the next Mark Ready hears from the host about its reviewers, in self-tests.
+    #[cfg(test)]
+    pub host_says: Option<Result<ReviewRequests, String>>,
     requests: HashMap<String, u64>,
     /// Finished actions whose result a view is waiting for (a comment box clears on success).
     pub finished: HashMap<u64, bool>,
@@ -435,6 +448,8 @@ impl Default for Store {
             outcomes: HashMap::new(),
             #[cfg(test)]
             answer: None,
+            #[cfg(test)]
+            host_says: None,
             requests: HashMap::new(),
             finished: HashMap::new(),
             next_ticket: 0,
@@ -842,10 +857,8 @@ impl Store {
 
     /// A project's people that failed to load are asked for again when its request is reopened.
     fn forget_failed_people(&mut self, id: &str) {
-        let Some(key) = self.item(id).map(|item| Store::people_key(item, "")) else { return };
-        if matches!(self.people.get(&key), Some(Loadable::Failed(_))) {
-            self.people.remove(&key);
-        }
+        let Some((project, _)) = self.item(id).map(|item| Store::people_key(item, "")) else { return };
+        self.people.retain(|(found_in, _), found| *found_in != project || !matches!(found, Loadable::Failed(_)));
     }
 
     /// Keeps when a merge request was last seen, before showing it marks it seen again: what
@@ -1127,7 +1140,11 @@ impl Store {
         self.refresh_gen += 1;
         let fetch = self.refresh_gen;
         self.bg.spawn(move || {
-            let handles: Vec<_> = forges.into_iter().map(|f| (f, std::thread::spawn(move || f.queue(days)))).collect();
+            let fetch_one = move |f: Forge| {
+                reviewers::adopt_blank(f);
+                f.queue(days)
+            };
+            let handles: Vec<_> = forges.into_iter().map(|f| (f, std::thread::spawn(move || fetch_one(f)))).collect();
             Msg::Queue(fetch, handles.into_iter().map(|(f, h)| (f, h.join().unwrap_or_else(|_| Err("The fetch crashed.".into())))).collect())
         });
     }
@@ -1143,11 +1160,12 @@ impl Store {
         // An overlay goes once a fetch started after it lands for its account, or the account goes.
         let loaded: Vec<Forge> = results.iter().filter(|(_, r)| r.is_ok()).map(|(f, _)| *f).collect();
         let accounts: Vec<Forge> = self.accounts.keys().copied().chain(loaded.iter().copied()).collect();
-        self.overlays.retain(|o| accounts.contains(&o.forge) && !(fetch >= o.from && loaded.contains(&o.forge)));
+        self.overlays.retain(|o| accounts.contains(&o.key.forge) && !(fetch >= o.from && loaded.contains(&o.key.forge)));
         for (forge, result) in results {
             let account = self.accounts.entry(forge).or_default();
             match result {
                 Ok(q) => {
+                    account.setting = q.setting;
                     account.me = Some(q.me);
                     account.open = q.open;
                     account.done = q.done;
@@ -1215,8 +1233,8 @@ impl Store {
         self.prune_moved_back(&loaded);
         // After the inbox has compared what the forge said with what it said last time.
         let overlays = std::mem::take(&mut self.overlays);
-        for o in overlays.iter().filter(|o| loaded.contains(&o.forge)) {
-            self.reshape(&o.id, &*o.change);
+        for o in overlays.iter().filter(|o| loaded.contains(&o.key.forge)) {
+            self.reshape(&o.key, &*o.change);
         }
         self.overlays = overlays;
         self.advance_walks();
@@ -1407,36 +1425,57 @@ impl Store {
             m.title = mine::title_parts(m).1.to_string();
             m.draft = false;
         });
-        let outcome = Outcome { readies: Some((item.id.clone(), reviewer)), ..shown };
-        self.perform("Marking it ready…", format!("{} is ready for review", item.short_reference()), true, None, outcome, move || it.kind().mark_ready(&it));
+        let now = Arc::new(OnceLock::new());
+        let (read, ask) = (now.clone(), reviewer.is_some());
+        #[cfg(test)]
+        if let Some(said) = self.host_says.take() {
+            let _ = now.set(said);
+        }
+        let outcome = Outcome { readies: Some(Readying { key: item.key(), ask: reviewer, now }), ..shown };
+        self.perform("Marking it ready…", format!("{} is ready for review", item.short_reference()), true, None, outcome, move || {
+            it.kind().mark_ready(&it)?;
+            // Someone may have been asked on the web while that ran, so the host is asked again.
+            if ask {
+                let _ = read.set(it.kind().review_requests(&it));
+            }
+            Ok(())
+        });
     }
 
-    /// Whether `id` is on its way to being marked ready. Its reviewers hold still until then, so
-    /// nobody is asked by hand before the ask that follows.
-    pub fn is_readying(&self, id: &str) -> bool {
-        self.outcomes.values().any(|o| o.readies.as_ref().is_some_and(|(readying, _)| readying == id))
+    /// Whether `item` is on its way to being marked ready. Its reviewers hold still until then,
+    /// so nobody is asked by hand before the ask that follows.
+    pub fn is_readying(&self, item: &MergeRequest) -> bool {
+        self.outcomes.values().any(|o| o.readies.as_ref().is_some_and(|r| item.is(&r.key)))
     }
 
     /// Says why a reviewer can't be changed yet, when it can't.
     fn reviewers_held(&mut self, item: &MergeRequest) -> bool {
-        let held = self.is_readying(&item.id);
+        let held = self.is_readying(item);
         if held {
             self.show(&format!("Reviewers can change once {} is marked ready.", item.short_reference()));
         }
         held
     }
 
-    /// Asks `person` now that a draft is ready, unless it has closed or someone was asked
-    /// meanwhile. Says whether the ask went out.
-    fn ask_once_ready(&mut self, id: &str, person: &Person) -> bool {
-        let Some(item) = self.item(id).cloned() else { return false };
-        if !item.is_open() || !item.reviewers.is_empty() {
-            let why = if item.is_open() { "someone is asked already" } else { "it isn’t open any more" };
-            self.show(&format!("{} is ready. Didn’t ask {}: {why}.", item.short_reference(), person.name));
-            return false;
-        }
-        self.add_reviewer(&item, person);
-        true
+    /// Asks the reviewer now that a draft is ready, unless it has closed or someone was asked
+    /// meanwhile, by what its host just said and what's listed. Says whether the ask went out.
+    fn ask_once_ready(&mut self, ready: Readying) -> bool {
+        let Some(person) = ready.ask else { return false };
+        let item = self.every_item().find(|m| m.is(&ready.key)).cloned();
+        let now = ready.now.get().cloned().unwrap_or_else(|| Err("its host didn’t say who’s asked".into()));
+        let why = match (&item, now) {
+            (None, _) => "it isn’t listed any more".to_string(),
+            (_, Err(e)) => format!("couldn’t check who’s asked ({e})"),
+            (Some(item), Ok(now)) if !now.open || !item.is_open() => "it isn’t open any more".into(),
+            (Some(item), Ok(now)) if now.asked || !item.reviewers.is_empty() => "someone is asked already".into(),
+            (Some(item), Ok(_)) => {
+                self.add_reviewer(item, &person);
+                return true;
+            }
+        };
+        let reference = item.map_or_else(|| "It".into(), |m| m.short_reference());
+        self.show(&format!("{reference} is ready. Didn’t ask {}: {why}.", person.name));
+        false
     }
 
     pub fn unapprove(&mut self, item: &MergeRequest) {
@@ -1748,9 +1787,9 @@ impl Store {
     /// Shows what a finished action changed. The request's change stays over queues fetched
     /// before now (see `Overlay`).
     fn show_outcome(&mut self, outcome: Outcome) {
-        if let Some((id, forge, change)) = outcome.item {
-            self.reshape(&id, &*change);
-            self.overlays.push(Overlay { id, forge, from: self.refresh_gen + 1, change });
+        if let Some((key, change)) = outcome.item {
+            self.reshape(&key, &*change);
+            self.overlays.push(Overlay { key, from: self.refresh_gen + 1, change });
         }
         if let Some((id, change)) = outcome.threads
             && let Some(Loadable::Loaded(threads)) = self.discussions.get(&id)
@@ -1846,10 +1885,10 @@ impl Store {
                     let outcome = ticket.and_then(|t| self.outcomes.remove(&t));
                     match result {
                         Ok(()) => {
-                            let mut then_ask = None;
+                            let mut readied = None;
                             // Before `refresh`, so a fetch already on its way counts as stale.
                             if let Some(mut outcome) = outcome {
-                                then_ask = outcome.readies.take().and_then(|(id, who)| Some((id, who?)));
+                                readied = outcome.readies.take();
                                 self.show_outcome(outcome);
                                 effects.badge = Some(self.badge());
                             }
@@ -1857,18 +1896,25 @@ impl Store {
                             if let Some(item) = reload {
                                 self.load_discussions(&item);
                             }
-                            let asking = then_ask.is_some_and(|(id, person)| self.ask_once_ready(&id, &person));
+                            let asking = readied.is_some_and(|ready| self.ask_once_ready(ready));
                             // An ask refreshes when it lands, so one refresh does for both.
                             if refresh && !asking {
                                 self.refresh();
                             }
                         }
-                        // A failed step ends a stack's merge: nothing goes on without a look.
-                        Err(e) if !self.walks.is_empty() => {
-                            self.walks.clear();
-                            self.show(&format!("Stopped merging the stack: {e}"));
+                        Err(e) => {
+                            // A failed step ends a stack's merge: nothing goes on without a look.
+                            if self.walks.is_empty() {
+                                self.show(&e);
+                            } else {
+                                self.walks.clear();
+                                self.show(&format!("Stopped merging the stack: {e}"));
+                            }
+                            // A timeout may have gone through all the same.
+                            if refresh {
+                                self.refresh();
+                            }
                         }
-                        Err(e) => self.show(&e),
                     }
                     if let Some(t) = ticket {
                         self.finished.insert(t, ok);
@@ -2571,28 +2617,45 @@ impl Store {
 
     /// The default reviewer to offer on `item`, once its project's people say they can review.
     pub fn default_reviewer(&self, item: &MergeRequest) -> Option<Person> {
-        let people = self.people(item, "").and_then(Loadable::value);
-        reviewers::of(item).default_for(item, people.map(|p| p.as_slice()))
+        // Asked every frame, so settings are read only for a request that could use them.
+        if !reviewers::could_ask(item) || !self.is_mine(item) {
+            return None;
+        }
+        let favourites = reviewers::of(item);
+        let username = &favourites.default_person()?.username;
+        let found = |query: &str| self.people(item, query).and_then(Loadable::value).map(|p| p.as_slice());
+        favourites.default_for(item, found(""), found(username))
     }
 
     /// Starts loading the people the selected request of mine needs before it can offer the
-    /// default reviewer. Says whether it did. A failed load waits for the request to be opened
-    /// again, or for the picker.
+    /// default reviewer: the project's first page of them, then a search for the default if
+    /// they aren't on it. Says whether it did. A failed load waits for the request to be
+    /// opened again, or for the picker.
     pub fn find_default_reviewer(&mut self) -> bool {
-        let Some(item) = self.selected().filter(|m| self.is_mine(m)) else { return false };
-        if self.offline || self.people(item, "").is_some() || reviewers::of(item).wanted_for(item).is_none() {
+        let Some(item) = self.selected().filter(|m| reviewers::could_ask(m) && self.is_mine(m)) else { return false };
+        if self.offline {
+            return false;
+        }
+        let favourites = reviewers::of(item);
+        let Some(default) = favourites.wanted_for(item) else { return false };
+        let query = match self.people(item, "") {
+            None => "",
+            Some(Loadable::Loaded(listed)) if favourites.default_for(item, Some(listed), None).is_none() => &default.username,
+            _ => return false,
+        };
+        if self.people(item, query).is_some() {
             return false;
         }
         let item = item.clone();
-        self.find_people(&item, "");
+        self.find_people(&item, query);
         true
     }
 
-    /// Changes `id` wherever it's listed, and returns how it was.
-    fn reshape(&mut self, id: &str, change: impl Fn(&mut MergeRequest)) -> Option<MergeRequest> {
-        let was = self.item(id).cloned()?;
+    /// Changes `key`'s request wherever it's listed, and returns how it was.
+    fn reshape(&mut self, key: &RequestKey, change: impl Fn(&mut MergeRequest)) -> Option<MergeRequest> {
+        let was = self.every_item().find(|m| m.is(key)).cloned()?;
         for account in self.accounts.values_mut() {
-            for m in account.open.iter_mut().chain(account.done.iter_mut()).chain(account.mine.iter_mut()).filter(|m| m.id == id) {
+            for m in account.open.iter_mut().chain(account.done.iter_mut()).chain(account.mine.iter_mut()).filter(|m| m.is(key)) {
                 change(m);
             }
         }
@@ -2619,7 +2682,7 @@ impl Store {
             self.finished.insert(ticket, false);
             return ticket;
         }
-        let was = self.reshape(&item.id, change).unwrap_or_else(|| item.clone());
+        let was = self.reshape(&item.key(), change).unwrap_or_else(|| item.clone());
         self.busy = Some(label.into());
         let undo: Undo = Box::new(undo);
         self.bg.spawn(move || Msg::Edited { was, undo, result: answer.unwrap_or_else(work), message, ticket });
@@ -2632,7 +2695,7 @@ impl Store {
         match result {
             Ok(()) => self.show(&message),
             Err(e) => {
-                self.reshape(&was.id, |m| undo(m, &was));
+                self.reshape(&was.key(), |m| undo(m, &was));
                 self.show(&e);
             }
         }
@@ -2641,25 +2704,26 @@ impl Store {
     }
 
     pub fn add_reviewer(&mut self, item: &MergeRequest, person: &Person) {
-        let asked = item.reviewers.iter().any(|r| !r.team && r.person.username.eq_ignore_ascii_case(&person.username));
+        let asked = item.reviewers.iter().any(|r| r.kind != ReviewerKind::Team && r.person.username.eq_ignore_ascii_case(&person.username));
         if asked || self.reviewers_held(item) {
             return;
         }
         let (it, who) = (item.clone(), person.clone());
         let first = person.name.split(' ').next().unwrap_or(&person.name).to_string();
-        let added = Reviewer { person: person.clone(), state: ReviewState::Unreviewed, approved: false, team: false };
+        let added = Reviewer { person: person.clone(), state: ReviewState::Unreviewed, approved: false, kind: ReviewerKind::Person };
+        let undone = added.clone();
         self.perform_edit(
             item,
             &format!("Asking {first}…"),
             format!("Asked {first} to review"),
             move |m| m.reviewers.push(added.clone()),
-            restore_reviewers,
+            move |m, _| m.reviewers.retain(|r| !same_reviewer(r, &undone)),
             move || it.kind().add_reviewer(&it, &who.username),
         );
     }
 
     pub fn remove_reviewer(&mut self, item: &MergeRequest, reviewer: &Reviewer) {
-        if self.reviewers_held(item) {
+        if reviewer.kind == ReviewerKind::Unknown || self.reviewers_held(item) {
             return;
         }
         if !mine::can_remove(item, reviewer) {
@@ -2667,13 +2731,18 @@ impl Store {
             return;
         }
         let (it, who) = (item.clone(), reviewer.clone());
-        let (username, team) = (reviewer.person.username.clone(), reviewer.team);
+        let (gone, back) = (reviewer.clone(), reviewer.clone());
         self.perform_edit(
             item,
             &format!("Removing {}…", reviewer.person.name),
             format!("Removed {}", reviewer.person.name),
-            move |m| m.reviewers.retain(|r| r.person.username != username || r.team != team),
-            restore_reviewers,
+            move |m| m.reviewers.retain(|r| !same_reviewer(r, &gone)),
+            move |m, was| {
+                if !m.reviewers.iter().any(|r| same_reviewer(r, &back)) {
+                    let at = was.reviewers.iter().position(|r| same_reviewer(r, &back)).unwrap_or(usize::MAX);
+                    m.reviewers.insert(at.min(m.reviewers.len()), back.clone());
+                }
+            },
             move || it.kind().remove_reviewer(&it, &who),
         );
     }
@@ -2681,7 +2750,7 @@ impl Store {
     /// Asks these reviewers for another look. It counts as activity, so a quiet request goes
     /// back to waiting at once.
     pub fn ask_again(&mut self, item: &MergeRequest, reviewers: Vec<Reviewer>) {
-        if reviewers.is_empty() || self.reviewers_held(item) {
+        if reviewers.is_empty() || reviewers.iter().any(|r| r.kind == ReviewerKind::Unknown) || self.reviewers_held(item) {
             return;
         }
         let first: Vec<&str> = reviewers.iter().map(|r| r.person.name.split(' ').next().unwrap_or(&r.person.name)).collect();
@@ -2691,22 +2760,28 @@ impl Store {
             [a, rest @ ..] => format!("{a} and {} others", rest.len()),
             [] => String::new(),
         };
-        // A team's slug may be someone's username, so both say who.
-        let names: Vec<(String, bool)> = reviewers.iter().map(|r| (r.person.username.clone(), r.team)).collect();
+        let asked = reviewers.clone();
+        let theirs = reviewers.clone();
         let it = item.clone();
+        let at = Utc::now();
         self.perform_edit(
             item,
             &format!("Asking {who} again…"),
             format!("Asked {who} again"),
             move |m| {
-                m.updated_at = Utc::now();
-                for r in m.reviewers.iter_mut().filter(|r| names.iter().any(|(name, team)| *name == r.person.username && *team == r.team)) {
+                m.updated_at = at;
+                for r in m.reviewers.iter_mut().filter(|r| asked.iter().any(|a| same_reviewer(r, a))) {
                     r.state = ReviewState::Unreviewed;
                 }
             },
-            |m, was| {
-                restore_reviewers(m, was);
-                m.updated_at = was.updated_at;
+            move |m, was| {
+                // Only what still reads as this left it: anything newer is the forge's.
+                for r in m.reviewers.iter_mut().filter(|r| r.state == ReviewState::Unreviewed && theirs.iter().any(|a| same_reviewer(r, a))) {
+                    r.state = was.reviewers.iter().find(|w| same_reviewer(w, r)).map_or(r.state, |w| w.state);
+                }
+                if m.updated_at == at {
+                    m.updated_at = was.updated_at;
+                }
             },
             move || reviewers.iter().try_for_each(|r| it.kind().ask_again(&it, r)),
         );
@@ -2784,19 +2859,12 @@ impl Store {
     }
 }
 
-fn restore_reviewers(m: &mut MergeRequest, was: &MergeRequest) {
-    m.reviewers = was.reviewers.clone();
+/// Whether two entries are the same reviewer. A team's slug may be someone's username.
+fn same_reviewer(a: &Reviewer, b: &Reviewer) -> bool {
+    a.kind == b.kind && a.person.username.eq_ignore_ascii_case(&b.person.username)
 }
 
 // MARK: Saved
-
-/// The host an account is fetched from, as set (blank for the CLI's default).
-fn host(forge: Forge) -> String {
-    prefs::read(|p| match forge {
-        Forge::Gitlab => p.hostname.clone(),
-        Forge::Github => p.github_host.clone(),
-    })
-}
 
 impl Store {
     /// Opens the window filled: each account's lists as the last refresh left them, the request
@@ -2814,14 +2882,15 @@ impl Store {
         let Some(saved) = saved else { return };
         let forges = self.forges();
         for (forge, mut a) in saved.accounts {
-            if !forges.contains(&forge) || a.host != host(forge) || self.accounts.contains_key(&forge) {
+            if !forges.contains(&forge) || canonical_host(&a.host) != forge.cli().host() || self.accounts.contains_key(&forge) {
                 continue;
             }
             // Lists kept before requests recorded their host came from the account's.
             for item in a.open.iter_mut().chain(a.done.iter_mut()).chain(a.mine.iter_mut()) {
-                item.host.get_or_insert_with(|| a.host.trim().to_string());
+                item.host.get_or_insert_with(|| canonical_host(&a.host));
             }
             let account = Account {
+                setting: a.host,
                 me: Some(a.me),
                 open: a.open,
                 done: a.done,
@@ -2875,7 +2944,7 @@ impl Store {
             .iter()
             .filter_map(|(forge, a)| {
                 let account = SavedAccount {
-                    host: host(*forge),
+                    host: a.setting.clone(),
                     me: a.me.clone()?,
                     open: a.open.clone(),
                     done: a.done.clone(),

@@ -73,6 +73,7 @@ impl Recording {
     /// Loads the recording into a store the way the app holds a refreshed queue.
     pub fn fill(&self, store: &mut Store) {
         let account = Account {
+            setting: String::new(),
             me: Some(self.me.clone()),
             open: self.open.clone(),
             done: self.done.clone(),

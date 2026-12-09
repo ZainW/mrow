@@ -5,7 +5,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::forge::Forge;
-use super::models::{Date, MergeRequest, PipelineStatus, ReviewState, Reviewer};
+use super::models::{Date, MergeRequest, PipelineStatus, ReviewState, Reviewer, ReviewerKind};
 
 /// Asked this long ago with no review yet: the wait has gone quiet.
 const QUIET_DAYS: i64 = 3;
@@ -368,7 +368,7 @@ pub fn ask_again(item: &MergeRequest, status: &Status) -> Vec<Reviewer> {
     if status.standing != Standing::Quiet || item.auto_merge {
         return vec![];
     }
-    item.reviewers.iter().filter(|r| r.state.needs_review() && !r.approved).cloned().collect()
+    item.reviewers.iter().filter(|r| r.kind != ReviewerKind::Unknown && r.state.needs_review() && !r.approved).cloned().collect()
 }
 
 /// Whether its branch has to catch up with the target before it can merge: the forge offers a
@@ -379,7 +379,7 @@ pub fn needs_update(item: &MergeRequest) -> bool {
 
 /// Whether a reviewer can be taken off the request.
 pub fn can_remove(item: &MergeRequest, reviewer: &Reviewer) -> bool {
-    item.kind().removes_reviewed() || reviewer.state == ReviewState::Unreviewed
+    reviewer.kind != ReviewerKind::Unknown && (item.kind().removes_reviewed() || reviewer.state == ReviewState::Unreviewed)
 }
 
 /// The ways GitLab reads a title as a draft's, longest first; matched without case.

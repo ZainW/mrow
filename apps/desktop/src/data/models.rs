@@ -78,9 +78,19 @@ pub struct Reviewer {
     pub person: Person,
     pub state: ReviewState,
     pub approved: bool,
-    /// A team asked to review (GitHub). Its slug may match someone's username.
     #[serde(default)]
-    pub team: bool,
+    pub kind: ReviewerKind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReviewerKind {
+    Person,
+    /// A team asked to review (GitHub). Its slug may match someone's username.
+    Team,
+    /// Saved before this was kept, so it may be either until the next refresh says: nothing
+    /// that names them to the forge can be done till then.
+    #[default]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -187,15 +197,38 @@ pub struct MergeRequest {
     /// request from one.
     #[serde(default)]
     pub source_project: Option<String>,
-    /// The host the CLI was asked for it (blank for the CLI's default), as Settings had it
-    /// then. None for one saved before this was kept.
+    /// The host the CLI was asked for it, by name. None, or blank, for one saved before this
+    /// was kept.
     #[serde(default)]
     pub host: Option<String>,
+}
+
+/// Which request this is. Two hosts can hand out the same ID, so the ID alone doesn't say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestKey {
+    pub forge: Forge,
+    pub host: String,
+    pub id: String,
+}
+
+/// What a host says about a request's reviewers, asked just now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewRequests {
+    pub open: bool,
+    pub asked: bool,
 }
 
 impl MergeRequest {
     pub fn kind(&self) -> Forge {
         self.forge
+    }
+
+    pub fn key(&self) -> RequestKey {
+        RequestKey { forge: self.forge, host: self.host.clone().unwrap_or_default(), id: self.id.clone() }
+    }
+
+    pub fn is(&self, key: &RequestKey) -> bool {
+        self.id == key.id && self.forge == key.forge && self.host.as_deref().unwrap_or_default() == key.host
     }
 
     pub fn is_open(&self) -> bool {
