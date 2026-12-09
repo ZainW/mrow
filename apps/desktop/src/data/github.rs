@@ -1075,12 +1075,18 @@ pub fn people_from_json(json: &str) -> Result<Vec<Person>, String> {
     Ok(people_of(payload))
 }
 
-fn requested_reviewers(item: &MergeRequest, method: &str, login: &str) -> Result<(), String> {
-    item.cli().send(&format!("{}/requested_reviewers", base(item)), method, &json!({ "reviewers": [login] })).map(drop)
+/// The body naming who a review request is for. A team goes by its slug in a list of its own;
+/// withdrawing wants `reviewers` there even when it's empty.
+pub fn reviewer_request(name: &str, team: bool) -> Value {
+    if team { json!({ "reviewers": [], "team_reviewers": [name] }) } else { json!({ "reviewers": [name] }) }
+}
+
+fn requested_reviewers(item: &MergeRequest, method: &str, name: &str, team: bool) -> Result<(), String> {
+    item.cli().send(&format!("{}/requested_reviewers", base(item)), method, &reviewer_request(name, team)).map(drop)
 }
 
 pub fn add_reviewer(item: &MergeRequest, login: &str) -> Result<(), String> {
-    requested_reviewers(item, "POST", login)
+    requested_reviewers(item, "POST", login, false)
 }
 
 /// Withdraws a pending request. Someone who already reviewed stays listed whatever is sent, so
@@ -1089,16 +1095,16 @@ pub fn remove_reviewer(item: &MergeRequest, reviewer: &Reviewer) -> Result<(), S
     if reviewer.state != ReviewState::Unreviewed {
         return Err(format!("{} already reviewed it, and GitHub keeps everyone who reviewed on the list.", reviewer.person.name));
     }
-    requested_reviewers(item, "DELETE", &reviewer.person.username)
+    requested_reviewers(item, "DELETE", &reviewer.person.username, reviewer.team)
 }
 
 /// Requests another review. Asking someone whose request is still pending changes nothing on
 /// GitHub, so that request is withdrawn and made again, which notifies them.
 pub fn ask_again(item: &MergeRequest, reviewer: &Reviewer) -> Result<(), String> {
     if reviewer.state == ReviewState::Unreviewed {
-        requested_reviewers(item, "DELETE", &reviewer.person.username)?;
+        requested_reviewers(item, "DELETE", &reviewer.person.username, reviewer.team)?;
     }
-    requested_reviewers(item, "POST", &reviewer.person.username)
+    requested_reviewers(item, "POST", &reviewer.person.username, reviewer.team)
 }
 
 /// Merges the base branch into the head. GitHub does it in the background; a short wait lets

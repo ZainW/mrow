@@ -2867,6 +2867,13 @@ mod favourite_reviewers {
     }
 
     #[test]
+    fn a_team_is_asked_and_withdrawn_as_a_team() {
+        use crate::data::github::reviewer_request;
+        assert_eq!(reviewer_request("core", true), serde_json::json!({ "reviewers": [], "team_reviewers": ["core"] }));
+        assert_eq!(reviewer_request("maya", false), serde_json::json!({ "reviewers": ["maya"] }));
+    }
+
+    #[test]
     fn people_are_cached_per_host() {
         let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
         let here = Store::people_key(&item, "");

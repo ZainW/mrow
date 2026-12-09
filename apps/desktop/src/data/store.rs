@@ -2682,7 +2682,8 @@ impl Store {
             [a, rest @ ..] => format!("{a} and {} others", rest.len()),
             [] => String::new(),
         };
-        let names: Vec<String> = reviewers.iter().map(|r| r.person.username.clone()).collect();
+        // A team's slug may be someone's username, so both say who.
+        let names: Vec<(String, bool)> = reviewers.iter().map(|r| (r.person.username.clone(), r.team)).collect();
         let it = item.clone();
         self.perform_edit(
             item,
@@ -2690,7 +2691,7 @@ impl Store {
             format!("Asked {who} again"),
             move |m| {
                 m.updated_at = Utc::now();
-                for r in m.reviewers.iter_mut().filter(|r| names.contains(&r.person.username)) {
+                for r in m.reviewers.iter_mut().filter(|r| names.iter().any(|(name, team)| *name == r.person.username && *team == r.team)) {
                     r.state = ReviewState::Unreviewed;
                 }
             },
