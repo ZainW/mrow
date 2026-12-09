@@ -1126,6 +1126,35 @@ fn dump_models() -> i32 {
     0
 }
 
+/// The window and its hooks, which the pop-up menu tests drive too.
+fn window_app() -> rune::App<App> {
+    let size = (1240.0, 820.0);
+    let spec = AppSpec {
+        min_size: Some((760.0, 460.0)),
+        scenes: SCENES,
+        fonts: ui::theme::FONTS,
+        families: ui::theme::FAMILIES,
+        setup: Some(setup),
+        poll: Some(poll),
+        on_key: Some(ui::actions::on_key),
+        ..AppSpec::new("Mrow", size, App::default, ui::view)
+    };
+    rune::App::new(spec)
+        .chrome(Chrome { full_size_content: true, traffic_lights: Some((13.0, 13.0)), drag_regions: true })
+        .standard_menus()
+        .on_popup_menu(ui::popup::open)
+        // Closing the window keeps the app (and its badge) around, like Mail.
+        .keep_running()
+        .on_reopen(|_: &mut App, _visible: bool, _: &mut Tx| true)
+        .on_quit(|s: &mut App, _: &mut Tx| {
+            s.ask.shutdown();
+            // With the request on screen, so the next launch opens on it.
+            s.store.save_now();
+            // A launch that came while quitting starts the next Mrow, which can claim the name now.
+            rune::release_instance();
+        })
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
@@ -1183,30 +1212,7 @@ fn main() {
     // matches it to packaging/linux/com.zain.mrow.desktop and its icon. Same id as the macOS bundle.
     rune::set_app_id("com.zain.mrow");
     data::update::remember_exe();
-    let size = (1240.0, 820.0);
-    let spec = AppSpec {
-        min_size: Some((760.0, 460.0)),
-        scenes: SCENES,
-        fonts: ui::theme::FONTS,
-        families: ui::theme::FAMILIES,
-        setup: Some(setup),
-        poll: Some(poll),
-        on_key: Some(ui::actions::on_key),
-        ..AppSpec::new("Mrow", size, App::default, ui::view)
-    };
-    let mut app = rune::App::new(spec)
-        .chrome(Chrome { full_size_content: true, traffic_lights: Some((13.0, 13.0)), drag_regions: true })
-        .standard_menus()
-        // Closing the window keeps the app (and its badge) around, like Mail.
-        .keep_running()
-        .on_reopen(|_: &mut App, _visible: bool, _: &mut Tx| true)
-        .on_quit(|s: &mut App, _: &mut Tx| {
-            s.ask.shutdown();
-            // With the request on screen, so the next launch opens on it.
-            s.store.save_now();
-            // A launch that came while quitting starts the next Mrow, which can claim the name now.
-            rune::release_instance();
-        });
+    let mut app = window_app();
     for item in ui::actions::menu_items() {
         app = app.menu_item(item);
     }

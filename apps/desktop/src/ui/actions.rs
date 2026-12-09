@@ -663,6 +663,10 @@ const LETTERS: &[Letter] = &[
 /// Keys the menu bar doesn't carry: ⌃Tab between tabs, Escape out of the settings sheet, the
 /// letters through a review, and off macOS every command's keys.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    // An open menu has the keyboard: nothing behind it, Escape included, hears a key.
+    if s.popup.is_some() {
+        return false;
+    }
     if s.whats_new.is_some() {
         return crate::ui::whats_new::on_key(s, ev, tx);
     }
