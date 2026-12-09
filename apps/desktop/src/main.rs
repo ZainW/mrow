@@ -81,6 +81,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.images.poll();
     changed |= fold_viewed(s);
     changed |= load_commits(s);
+    changed |= s.store.find_default_reviewer();
     if let Some(jump) = s.pending_jump.take() {
         ui::detail::go(s, tx, jump);
         changed = true;
@@ -645,12 +646,19 @@ fn favourite_reviewers() {
     prefs::set_ephemeral(Some(p));
 }
 
+/// The people of the selected request's project, as the forge would answer.
+fn project_people(s: &mut App) {
+    let Some(item) = s.store.selected().cloned() else { return };
+    s.store.people.insert(data::store::Store::people_key(&item, ""), data::store::Loadable::Loaded(std::rc::Rc::new(fixtures::people())));
+}
+
 /// A draft of mine about to be marked ready, asking the default reviewer with it.
 fn scene_mine_ready(s: &mut App) {
     scene_mine(s);
     favourite_reviewers();
     let id = s.store.mine().iter().find(|m| m.iid == "233").map(|m| m.id.clone());
     s.store.select(id.clone());
+    project_people(s);
     if let Some(id) = id {
         s.confirm = Some((id, app::Confirm::Ready));
     }
@@ -660,6 +668,7 @@ fn scene_mine_ready(s: &mut App) {
 fn scene_mine_unasked(s: &mut App) {
     scene_mine_quiet(s);
     favourite_reviewers();
+    project_people(s);
     let id = s.store.selected_id.clone();
     if let Some(account) = s.store.accounts.get_mut(&Forge::Gitlab) {
         for m in account.mine.iter_mut().filter(|m| Some(&m.id) == id.as_ref()) {
@@ -678,8 +687,8 @@ fn scene_reviewers_favourites(s: &mut App) {
 fn scene_reviewers(s: &mut App) {
     scene_mine_quiet(s);
     favourite_reviewers();
+    project_people(s);
     let Some(item) = s.store.selected().cloned() else { return };
-    s.store.people.insert(data::store::Store::people_key(&item, ""), data::store::Loadable::Loaded(std::rc::Rc::new(fixtures::people())));
     s.pick_reviewers(&item.id);
     s.people_filter = rune::TextEdit::new("ma");
 }

@@ -73,8 +73,8 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         comment_count: 3,
         description: description.into(),
         reviewers: vec![
-            Reviewer { person: person("robin", "Robin Okafor"), state: s.my_state, approved: s.my_state == ReviewState::Approved },
-            Reviewer { person: person("tomas.v", "Tomás Varga"), state: ReviewState::Approved, approved: true },
+            Reviewer { person: person("robin", "Robin Okafor"), state: s.my_state, approved: s.my_state == ReviewState::Approved, team: false },
+            Reviewer { person: person("tomas.v", "Tomás Varga"), state: ReviewState::Approved, approved: true, team: false },
         ],
         approved_by: if s.my_state == ReviewState::Approved { vec!["robin".into(), "tomas.v".into()] } else { vec!["tomas.v".into()] },
         additions: s.counts.0,
@@ -441,8 +441,11 @@ fn mine() -> Vec<MergeRequest> {
             m.target_branch = o.branches.1.into();
             m.updated_at = Utc::now() - Duration::minutes(o.minutes);
             m.merge_status = Some(o.merge.into());
-            m.reviewers =
-                o.reviewers.iter().map(|(u, n, state)| Reviewer { person: person(u, n), state: *state, approved: *state == ReviewState::Approved }).collect();
+            m.reviewers = o
+                .reviewers
+                .iter()
+                .map(|(u, n, state)| Reviewer { person: person(u, n), state: *state, approved: *state == ReviewState::Approved, team: false })
+                .collect();
             m.approved_by = m.reviewers.iter().filter(|r| r.approved).map(|r| r.person.username.clone()).collect();
             m.labels.clear();
             m.requested_by = None;

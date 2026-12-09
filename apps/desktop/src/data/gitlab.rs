@@ -230,6 +230,11 @@ fn cli() -> Cli {
     Cli::glab()
 }
 
+/// The CLI bound to the host `item` came from, for writes that must not land anywhere else.
+fn cli_for(item: &MergeRequest) -> Cli {
+    cli().on(item.web_host())
+}
+
 // MARK: Queue
 
 pub fn queue(done_days: i64) -> Result<QueueResult, String> {
@@ -396,6 +401,7 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote]) -> MergeRequest {
         .nodes
         .iter()
         .map(|r| Reviewer {
+            team: false,
             person: Person { username: r.username.clone(), name: r.name.clone(), avatar_url: r.avatar_url.clone() },
             state: r.merge_request_interaction.as_ref().and_then(|i| i.review_state.as_deref()).map_or(ReviewState::Unknown, ReviewState::from_gitlab),
             approved: r.merge_request_interaction.as_ref().and_then(|i| i.approved).unwrap_or(false),
@@ -710,7 +716,7 @@ pub fn mark_ready(item: &MergeRequest) -> Result<(), String> {
 
 /// Runs a mutation on the merge request that answers with a list of `errors` under `field`.
 fn mutate(item: &MergeRequest, query: &str, field: &str) -> Result<(), String> {
-    let payload: Value = cli().graphql(query, &[("path", Some(item.project_path.clone())), ("iid", Some(item.iid.clone()))], &[])?;
+    let payload: Value = cli_for(item).graphql(query, &[("path", Some(item.project_path.clone())), ("iid", Some(item.iid.clone()))], &[])?;
     let errors: Vec<&str> = payload[field]["errors"].as_array().map(|e| e.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
 }
@@ -821,7 +827,7 @@ fn escape(text: &str) -> String {
 /// Everyone who's a member of the project, directly or through its groups, matching `query`.
 pub fn find_people(item: &MergeRequest, query: &str) -> Result<Vec<Person>, String> {
     let path = format!("projects/{}/members/all?per_page=100&query={}", item.project_id(), escape(query.trim()));
-    people_from_json(&cli().api(&[path], None)?)
+    people_from_json(&cli_for(item).api(&[path], None)?)
 }
 
 /// A `/members/all` response, active members only, each once.
@@ -868,8 +874,11 @@ pub fn ask_again(item: &MergeRequest, reviewer: &Reviewer) -> Result<(), String>
     struct UserId {
         id: String,
     }
-    let found: Found =
-        cli().graphql("query($username: String!) { user(username: $username) { id } }", &[("username", Some(reviewer.person.username.clone()))], &[])?;
+    let found: Found = cli_for(item).graphql(
+        "query($username: String!) { user(username: $username) { id } }",
+        &[("username", Some(reviewer.person.username.clone()))],
+        &[],
+    )?;
     let id = found.user.ok_or_else(|| format!("GitLab doesn't know @{}.", reviewer.person.username))?.id;
     let query = format!(
         "mutation($path: ID!, $iid: String!) {{ mergeRequestReviewerRereview(input: {{ projectPath: $path, iid: $iid, userId: {} }}) {{ errors }} }}",

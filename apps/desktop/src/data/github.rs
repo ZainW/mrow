@@ -243,6 +243,11 @@ fn cli() -> Cli {
     Cli::gh()
 }
 
+/// The CLI bound to the host `item` came from, for writes that must not land anywhere else.
+fn cli_for(item: &MergeRequest) -> Cli {
+    cli().on(item.web_host())
+}
+
 // MARK: Queue
 
 pub fn queue(done_days: i64) -> Result<QueueResult, String> {
@@ -348,12 +353,14 @@ fn build(node: &PullNode, me: &str, pending: bool) -> MergeRequest {
                 person: Person { username: login.clone(), name: r.name.clone().unwrap_or(login.clone()), avatar_url: r.avatar_url.clone() },
                 state: ReviewState::Unreviewed,
                 approved: false,
+                team: false,
             });
         } else if let Some(slug) = &r.slug {
             if !listed.insert(format!("team:{slug}")) {
                 continue;
             }
-            reviewers.push(Reviewer { person: Person::new(slug, r.name.as_deref().unwrap_or(slug)), state: ReviewState::Unreviewed, approved: false });
+            let person = Person::new(slug, r.name.as_deref().unwrap_or(slug));
+            reviewers.push(Reviewer { person, state: ReviewState::Unreviewed, approved: false, team: true });
         }
     }
     let mut my_review = None;
@@ -370,7 +377,7 @@ fn build(node: &PullNode, me: &str, pending: bool) -> MergeRequest {
         if !listed.insert(author.username.to_lowercase()) {
             continue;
         }
-        reviewers.push(Reviewer { person: author, state, approved: state == ReviewState::Approved });
+        reviewers.push(Reviewer { person: author, state, approved: state == ReviewState::Approved, team: false });
     }
     let my_state = if pending || requested_from_me {
         // Asked (again): it's my turn, whatever I said last time.
@@ -880,7 +887,7 @@ pub fn set_auto_merge(item: &MergeRequest, on: bool) -> Result<(), String> {
 
 pub fn mark_ready(item: &MergeRequest) -> Result<(), String> {
     let query = "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }";
-    cli().graphql::<Value>(query, &[("id", Some(item.id.clone()))], &[]).map(drop)
+    cli_for(item).graphql::<Value>(query, &[("id", Some(item.id.clone()))], &[]).map(drop)
 }
 
 /// Points it at another branch: what a stacked pull request needs once the one below it merged.
@@ -1048,7 +1055,7 @@ pub fn find_people(item: &MergeRequest, query: &str) -> Result<Vec<Person>, Stri
     let (owner, name) = item.project_path.split_once('/').ok_or("GitHub didn't say whose repository this is.")?;
     let query = query.trim();
     let vars = [("owner", Some(owner.to_string())), ("name", Some(name.to_string())), ("query", (!query.is_empty()).then(|| query.to_string()))];
-    let payload: PeoplePayload = cli().graphql(PEOPLE, &vars, &[])?;
+    let payload: PeoplePayload = cli_for(item).graphql(PEOPLE, &vars, &[])?;
     Ok(people_of(payload))
 }
 
@@ -1065,7 +1072,7 @@ pub fn people_from_json(json: &str) -> Result<Vec<Person>, String> {
 }
 
 fn requested_reviewers(item: &MergeRequest, method: &str, login: &str) -> Result<(), String> {
-    cli().send(&format!("{}/requested_reviewers", base(item)), method, &json!({ "reviewers": [login] })).map(drop)
+    cli_for(item).send(&format!("{}/requested_reviewers", base(item)), method, &json!({ "reviewers": [login] })).map(drop)
 }
 
 pub fn add_reviewer(item: &MergeRequest, login: &str) -> Result<(), String> {

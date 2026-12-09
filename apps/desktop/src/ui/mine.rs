@@ -9,7 +9,6 @@ use rune::{El, GrowthSpec, PointerPress, Tx, col, el, icon, row, text};
 use crate::app::{App, Confirm};
 use crate::data::mine::{self, Standing, Status};
 use crate::data::models::{MergeRequest, PipelineStatus, ReviewState};
-use crate::data::reviewers;
 use crate::data::store::{MineLine, Rail, Store};
 use crate::ui::components::{action_button, filled_mark, short_time, state_icon};
 use crate::ui::icons as I;
@@ -357,7 +356,9 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
         .center_y()
         .child(standing_mark(p, status.standing, 15.0, p.well))
         .child(text(status.step.clone()).font(ui(14.0, SEMIBOLD)).color(p.text).wrap().grow(1.0).shrink().min_w(0.0));
-    let why = text(mine::explain(item, &status, below, above)).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap();
+    // Who the card offers to ask: now, or with marking a draft ready.
+    let default = store.default_reviewer(item);
+    let why = text(mine::explain(item, &status, below, above, default.is_some())).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap();
     let card =
         col().key("next-step").w_full().max_w(READING_WIDTH).gap(8.0).padding(14.0).radius(10.0).fill(p.well).border(1.0, p.line).child(headline).child(why);
     let idle = store.busy.is_none();
@@ -378,9 +379,7 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let mut actions = Vec::new();
     let confirm = s.confirm.as_ref().filter(|(id, _)| id == &item.id).map(|(_, kind)| *kind);
     let mut card = card;
-    // Who marking it ready would ask, if there's a default reviewer and nobody is asked yet.
-    let default = item.draft.then(|| reviewers::of(item).default_for(item).cloned()).flatten();
-    if let (Some(Confirm::Ready), Some(person)) = (confirm, &default) {
+    if let (Some(Confirm::Ready), Some(person), true) = (confirm, &default, item.draft) {
         let (question, answers) = crate::ui::manage::ready_confirm(s, p, item, person);
         card = card.child(note(question));
         actions.extend(answers);

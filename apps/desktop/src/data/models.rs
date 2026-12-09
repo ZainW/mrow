@@ -77,6 +77,9 @@ pub struct Reviewer {
     pub person: Person,
     pub state: ReviewState,
     pub approved: bool,
+    /// A team asked to review (GitHub). Its slug may match someone's username.
+    #[serde(default)]
+    pub team: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -192,6 +195,13 @@ impl MergeRequest {
 
     pub fn is_open(&self) -> bool {
         self.state == "opened"
+    }
+
+    /// The host its page is on, which is the forge it came from whatever Settings says now.
+    /// Blank without a page address.
+    pub fn web_host(&self) -> String {
+        let address = self.web_url.split_once("://").map_or(self.web_url.as_str(), |(_, rest)| rest);
+        address.split('/').next().unwrap_or_default().to_ascii_lowercase()
     }
 
     pub fn was_re_requested(&self) -> bool {

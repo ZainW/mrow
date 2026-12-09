@@ -242,7 +242,7 @@ mod mine {
     }
 
     fn reviewer(name: &str, state: ReviewState) -> Reviewer {
-        Reviewer { person: Person::new(&name.to_lowercase(), name), state, approved: state == ReviewState::Approved }
+        Reviewer { person: Person::new(&name.to_lowercase(), name), state, approved: state == ReviewState::Approved, team: false }
     }
 
     fn approved(mut m: MergeRequest) -> MergeRequest {
@@ -265,7 +265,7 @@ mod mine {
         assert_eq!(quiet.standing, Standing::Quiet);
         let who: Vec<String> = ask_again(&asked, &quiet).into_iter().map(|r| r.person.name).collect();
         assert_eq!(who, ["Tomás Varga"], "only the one still to review, not Maya who approved");
-        assert!(explain(&asked, &quiet, None, None).contains("Ask again"));
+        assert!(explain(&asked, &quiet, None, None, false).contains("Ask again"));
 
         asked.auto_merge = true;
         assert!(ask_again(&asked, &status(&asked, None)).is_empty(), "auto-merge says it merges by itself; nothing to ask");
@@ -280,9 +280,9 @@ mod mine {
         let st = status(&behind, None);
         assert_eq!((st.standing, st.step.as_str()), (Standing::NeedsYou, "Needs a rebase"));
         assert!(needs_update(&behind));
-        assert!(explain(&behind, &st, None, None).contains("Rebase it"));
+        assert!(explain(&behind, &st, None, None, false).contains("Rebase it"));
         behind.forge = Forge::Github;
-        assert!(explain(&behind, &st, None, None).contains("Update the branch"), "GitHub's word for it");
+        assert!(explain(&behind, &st, None, None, false).contains("Update the branch"), "GitHub's word for it");
         behind.merge_status = Some("conflict".into());
         assert!(!needs_update(&behind), "a conflict needs a person, not a button");
         behind.merge_status = Some("need_rebase".into());
@@ -680,7 +680,7 @@ mod inbox {
         m.requested_by = None;
         m.reviewers = ["maya", "sam"]
             .iter()
-            .map(|u| Reviewer { person: Person::new(u, &format!("{u} name")), state: ReviewState::Unreviewed, approved: false })
+            .map(|u| Reviewer { person: Person::new(u, &format!("{u} name")), state: ReviewState::Unreviewed, approved: false, team: false })
             .collect();
         m
     }
@@ -840,7 +840,7 @@ mod inbox {
     #[test]
     fn my_own_doing_is_no_news() {
         let mut q = Queue::new(vec![request("1", "maya")], vec![own("2"), own("3")]);
-        q.mine[0].reviewers.push(Reviewer { person: Person::new("me", "Me"), state: ReviewState::Unreviewed, approved: false });
+        q.mine[0].reviewers.push(Reviewer { person: Person::new("me", "Me"), state: ReviewState::Unreviewed, approved: false, team: false });
         let (snapshot, _) = run(&Snapshot::default(), &q, &HashSet::new());
 
         // I approve the review and my own request, and merge the other from Mrow.
@@ -1445,7 +1445,7 @@ mod shown_on_success {
 
     use crate::data::forge::{Forge, QueueResult};
     use crate::data::mine::Standing;
-    use crate::data::models::{MergeRequest, ReviewState, Verdict};
+    use crate::data::models::{MergeRequest, Person, ReviewState, Reviewer, Verdict};
     use crate::data::prefs;
     use crate::data::store::{Account, QueueMode, Store};
 
@@ -1632,6 +1632,71 @@ mod shown_on_success {
         let now = store.item(&draft.id).unwrap();
         assert!(!now.draft);
         assert_eq!(now.reviewers.iter().map(|r| r.person.username.as_str()).collect::<Vec<_>>(), ["maya"]);
+    }
+
+    /// A draft of mine with nobody asked.
+    fn unasked_draft(store: &mut Store) -> MergeRequest {
+        let draft = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0];
+        draft.draft = true;
+        draft.reviewers.clear();
+        draft.clone()
+    }
+
+    fn asked(username: &str) -> Reviewer {
+        Reviewer { person: Person::new(username, username), state: ReviewState::Unreviewed, approved: false, team: false }
+    }
+
+    fn usernames(store: &Store, id: &str) -> Vec<String> {
+        store.item(id).unwrap().reviewers.iter().map(|r| r.person.username.clone()).collect()
+    }
+
+    #[test]
+    fn reviewers_hold_still_while_a_draft_is_being_marked_ready() {
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].reviewers.push(asked("sam"));
+        store.answer = Some(Ok(()));
+        store.mark_ready(&draft, None);
+        assert!(store.is_readying(&draft.id));
+
+        let now = store.item(&draft.id).unwrap().clone();
+        // Each would land if it ran: the answer is there to be taken.
+        store.answer = Some(Err("no".into()));
+        store.add_reviewer(&now, &Person::new("maya", "Maya"));
+        store.remove_reviewer(&now, &asked("sam"));
+        store.ask_again(&now, vec![asked("sam")]);
+        assert!(store.answer.take().is_some(), "none of them ran");
+        assert_eq!(usernames(&store, &draft.id), ["sam"]);
+
+        settle(&mut store);
+        assert!(!store.is_readying(&draft.id));
+        let now = store.item(&draft.id).unwrap().clone();
+        store.answer = Some(Ok(()));
+        store.add_reviewer(&now, &Person::new("maya", "Maya"));
+        settle(&mut store);
+        assert_eq!(usernames(&store, &draft.id), ["sam", "maya"]);
+    }
+
+    #[test]
+    fn an_ask_that_no_longer_fits_is_dropped_and_the_queue_still_refreshes() {
+        for closed in [false, true] {
+            let (mut store, _) = store();
+            let draft = unasked_draft(&mut store);
+            store.hold_refreshes();
+            store.answer = Some(Ok(()));
+            store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
+            // A fetch lands meanwhile, with a change made on the web.
+            let item = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0];
+            if closed {
+                item.state = "closed".into();
+            } else {
+                item.reviewers.push(asked("sam"));
+            }
+            settle(&mut store);
+            assert!(!usernames(&store, &draft.id).contains(&"maya".to_string()));
+            assert!(store.refresh_queued(), "nothing else would refresh");
+            assert!(store.toast.as_deref().unwrap().contains("Didn’t ask Maya"));
+        }
     }
 }
 
@@ -1956,7 +2021,7 @@ mod snooze {
             merge_status: Some("not_approved".into()),
             comment_count: 2,
             description: String::new(),
-            reviewers: vec![Reviewer { person: Person::new("sam", "Sam"), state: ReviewState::Unreviewed, approved: false }],
+            reviewers: vec![Reviewer { person: Person::new("sam", "Sam"), state: ReviewState::Unreviewed, approved: false, team: false }],
             approved_by: vec![],
             additions: 10,
             deletions: 4,
@@ -2695,10 +2760,12 @@ fn parallel_map_keeps_order_and_its_bound() {
 }
 
 mod favourite_reviewers {
+    use super::PULL;
     use crate::data::forge::Forge;
     use crate::data::models::{Person, ReviewState, Reviewer};
     use crate::data::prefs::Prefs;
     use crate::data::reviewers::{Favourites, scope};
+    use crate::data::store::{PEOPLE_PAGE, Store};
 
     fn person(username: &str, name: &str) -> Person {
         Person::new(username, name)
@@ -2760,16 +2827,50 @@ mod favourite_reviewers {
         let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
         item.state = "opened".into();
         item.reviewers.clear();
-        assert!(favourites.default_for(&item).is_some());
+        let team = team();
+        assert!(favourites.default_for(&item, Some(&team)).is_some());
 
         let mut asked = item.clone();
-        asked.reviewers.push(Reviewer { person: person("sam", "Sam"), state: ReviewState::Unreviewed, approved: false });
-        assert!(favourites.default_for(&asked).is_none());
+        asked.reviewers.push(Reviewer { person: person("sam", "Sam"), state: ReviewState::Unreviewed, approved: false, team: false });
+        assert!(favourites.default_for(&asked, Some(&team)).is_none());
         let mut own = item.clone();
         own.author = person("maya", "Maya Lindqvist");
-        assert!(favourites.default_for(&own).is_none(), "nobody reviews their own");
+        assert!(favourites.default_for(&own, Some(&team)).is_none(), "nobody reviews their own");
         item.state = "closed".into();
-        assert!(favourites.default_for(&item).is_none());
+        assert!(favourites.default_for(&item, Some(&team)).is_none());
+    }
+
+    #[test]
+    fn the_default_is_offered_only_where_they_can_review() {
+        let mut favourites = starred(&["maya"]);
+        favourites.set_default(Some("maya"));
+        let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+        item.state = "opened".into();
+        item.reviewers.clear();
+        assert!(favourites.default_for(&item, None).is_none(), "not before the project's people are known");
+        assert_eq!(favourites.default_for(&item, Some(&team())).map(|p| p.username), Some("maya".into()));
+        assert!(favourites.default_for(&item, Some(&[person("amari", "Amari Mensah")])).is_none(), "not in this project");
+        let cut: Vec<Person> = (0..PEOPLE_PAGE).map(|i| person(&format!("u{i}"), "Someone")).collect();
+        assert!(favourites.default_for(&item, Some(&cut)).is_some(), "a list cut short may be missing them, as in the picker");
+    }
+
+    #[test]
+    fn a_team_never_gets_a_star_even_with_a_favourites_username() {
+        let pull = PULL.replace(r#"{"slug":"core","name":"Core"}}]"#, r#"{"slug":"maya","name":"Maya's team"}},{"requestedReviewer":{"login":"maya"}}]"#);
+        let item = crate::data::github::build_from_json(&pull, "me", false).unwrap();
+        let favourites = starred(&["maya"]);
+        let stars: Vec<(bool, Option<bool>)> = item.reviewers.iter().filter(|r| r.person.username == "maya").map(|r| (r.team, favourites.star(r))).collect();
+        assert_eq!(stars, [(true, None), (false, Some(true))]);
+    }
+
+    #[test]
+    fn people_are_cached_per_host() {
+        let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+        let here = Store::people_key(&item, "");
+        item.web_url = item.web_url.replace("gitlab.example.com", "gitlab.other.example");
+        assert_ne!(Store::people_key(&item, ""), here);
+        assert_eq!(item.web_host(), "gitlab.other.example");
+        assert_eq!(crate::data::cli::Cli::glab().on(item.web_host()).host(), "gitlab.other.example");
     }
 
     #[test]

@@ -3,8 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::models::{MergeRequest, Person};
+use super::models::{MergeRequest, Person, Reviewer};
 use super::prefs;
+use super::store::PEOPLE_PAGE;
 
 /// The most people the picker lists.
 const SHOWN: usize = 50;
@@ -24,9 +25,12 @@ fn same(a: &str, b: &str) -> bool {
 
 /// Where `item`'s favourites are kept: its forge and the host its page is on.
 pub fn scope(item: &MergeRequest) -> String {
-    let address = item.web_url.split_once("://").map_or(item.web_url.as_str(), |(_, rest)| rest);
-    let host = address.split('/').next().unwrap_or_default();
-    format!("{}:{}", item.forge.raw(), host.to_ascii_lowercase())
+    format!("{}:{}", item.forge.raw(), item.web_host())
+}
+
+/// Whether an answer to a blank search holds everyone who can review in the project.
+pub fn complete(pool: &[Person]) -> bool {
+    pool.len() < PEOPLE_PAGE
 }
 
 impl Favourites {
@@ -56,9 +60,25 @@ impl Favourites {
         self.people.iter().find(|p| same(&p.username, default))
     }
 
-    /// Who to offer to ask on `item`: the default reviewer, while nobody has been asked.
-    pub fn default_for(&self, item: &MergeRequest) -> Option<&Person> {
+    /// Whether to show a star beside someone already asked, and whether it's filled. None for a
+    /// team, which is never a favourite.
+    pub fn star(&self, reviewer: &Reviewer) -> Option<bool> {
+        (!reviewer.team).then(|| self.has(&reviewer.person.username))
+    }
+
+    /// The default reviewer, if `item` is one to ask them on: open, with nobody asked, and not
+    /// theirs. Whether they can review in its project is `default_for`'s question.
+    pub fn wanted_for(&self, item: &MergeRequest) -> Option<&Person> {
         self.default_person().filter(|p| item.is_open() && item.reviewers.is_empty() && !same(&p.username, &item.author.username))
+    }
+
+    /// Who to offer to ask on `item`: the default reviewer, once `people` (who can review in its
+    /// project) is known and the picker would list them from it. Favourites are per host, so
+    /// the default needn't be in every project there.
+    pub fn default_for(&self, item: &MergeRequest, people: Option<&[Person]>) -> Option<Person> {
+        let default = self.wanted_for(item)?;
+        let pool = people?;
+        self.offer(pool, complete(pool), "", |p| !same(&p.username, &default.username)).into_iter().next()
     }
 
     /// The picker's list: favourites first, then everyone else in `pool`, keeping those whose
@@ -79,6 +99,15 @@ impl Favourites {
 /// The favourites for `item`'s host, as saved.
 pub fn of(item: &MergeRequest) -> Favourites {
     prefs::read(|p| p.favourite_reviewers.get(&scope(item)).cloned().unwrap_or_default())
+}
+
+/// Makes a favourite of `scope`'s host its default reviewer, or None for nobody, and saves it.
+pub fn set_default(scope: &str, username: Option<&str>) {
+    prefs::update(|p| {
+        if let Some(favourites) = p.favourite_reviewers.get_mut(scope) {
+            favourites.set_default(username);
+        }
+    });
 }
 
 /// Stars or unstars `person` on `item`'s host, and saves it.

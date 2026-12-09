@@ -319,8 +319,9 @@ fn stack_name(titles: &[&str]) -> Option<String> {
     (name.chars().count() >= 3).then(|| name.to_string())
 }
 
-/// The sentence under the next step: what happened, or what will. `above` is what's stacked on it.
-pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest>, above: Option<&MergeRequest>) -> String {
+/// The sentence under the next step: what happened, or what will. `above` is what's stacked on it,
+/// and `offers_reviewer` is whether the card has a button to ask someone.
+pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest>, above: Option<&MergeRequest>, offers_reviewer: bool) -> String {
     let pending: Vec<&str> = item.reviewers.iter().filter(|r| r.state.needs_review() && !r.approved).map(|r| r.person.name.as_str()).collect();
     let (has, was) = if pending.len() == 1 { ("hasn't", "was") } else { ("haven't", "were") };
     match status.standing {
@@ -352,6 +353,7 @@ pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest
         },
         Standing::Waiting | Standing::Quiet if item.auto_merge => format!("{} merges it by itself once everything passes.", item.kind().name()),
         Standing::Quiet => format!("{} {was} asked {} ago and {has} reviewed yet. Ask again, or add someone else.", names(&pending), span(item.updated_at)),
+        Standing::Waiting if pending.is_empty() && offers_reviewer => "Nobody asked yet.".into(),
         Standing::Waiting if pending.is_empty() => "Nothing for you to do right now.".into(),
         Standing::Waiting => format!("Nothing for you to do. {} {has} reviewed yet.", names(&pending)),
         Standing::Draft => "Nobody is asked to review a draft. Mark it ready when you want reviews.".into(),

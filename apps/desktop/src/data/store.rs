@@ -17,6 +17,7 @@ use super::inbox::{self, Event, Notice};
 use super::mine::{self, Stack, Standing, Status, WalkStep};
 use super::models::*;
 use super::prefs;
+use super::reviewers;
 use super::snooze::{self, Hold, Snooze};
 use super::turn::{self, MovedBack, Turn};
 
@@ -136,8 +137,8 @@ struct Outcome {
     item: Option<(String, Forge, Rc<dyn Fn(&mut MergeRequest)>)>,
     /// How the request's loaded threads change; the reload that follows has the last word.
     threads: Option<(String, Box<dyn Fn(&mut Vec<Discussion>)>)>,
-    /// A reviewer to ask once it has gone through: (request, who).
-    then_ask: Option<(String, Person)>,
+    /// Set while a draft is being marked ready: the request, and who to ask once it is.
+    readies: Option<(String, Option<Person>)>,
 }
 
 impl Outcome {
@@ -815,6 +816,7 @@ impl Store {
         if id != self.selected_id {
             if let Some(id) = &id {
                 self.start_visit(id);
+                self.forget_failed_people(id);
             }
         }
         self.selected_id = id;
@@ -831,6 +833,14 @@ impl Store {
         self.load_details_if_needed(&item);
         self.keep_detail(&item.id);
         self.fetch_ahead();
+    }
+
+    /// A project's people that failed to load are asked for again when its request is reopened.
+    fn forget_failed_people(&mut self, id: &str) {
+        let Some(key) = self.item(id).map(|item| Store::people_key(item, "")) else { return };
+        if matches!(self.people.get(&key), Some(Loadable::Failed(_))) {
+            self.people.remove(&key);
+        }
     }
 
     /// Keeps when a merge request was last seen, before showing it marks it seen again: what
@@ -1392,13 +1402,36 @@ impl Store {
             m.title = mine::title_parts(m).1.to_string();
             m.draft = false;
         });
-        // Asking refreshes when it lands, so one refresh does for both.
-        let refresh = reviewer.is_none();
-        let then_ask = reviewer.map(|r| (item.id.clone(), r));
-        let outcome = Outcome { then_ask, ..shown };
-        self.perform("Marking it ready…", format!("{} is ready for review", item.short_reference()), refresh, None, outcome, move || {
-            it.kind().mark_ready(&it)
-        });
+        let outcome = Outcome { readies: Some((item.id.clone(), reviewer)), ..shown };
+        self.perform("Marking it ready…", format!("{} is ready for review", item.short_reference()), true, None, outcome, move || it.kind().mark_ready(&it));
+    }
+
+    /// Whether `id` is on its way to being marked ready. Its reviewers hold still until then: a
+    /// refused edit puts the whole request back as it was, which would be a draft again.
+    pub fn is_readying(&self, id: &str) -> bool {
+        self.outcomes.values().any(|o| o.readies.as_ref().is_some_and(|(readying, _)| readying == id))
+    }
+
+    /// Says why a reviewer can't be changed yet, when it can't.
+    fn reviewers_held(&mut self, item: &MergeRequest) -> bool {
+        let held = self.is_readying(&item.id);
+        if held {
+            self.show(&format!("Reviewers can change once {} is marked ready.", item.short_reference()));
+        }
+        held
+    }
+
+    /// Asks `person` now that a draft is ready, unless it has closed or someone was asked
+    /// meanwhile. Says whether the ask went out.
+    fn ask_once_ready(&mut self, id: &str, person: &Person) -> bool {
+        let Some(item) = self.item(id).cloned() else { return false };
+        if !item.is_open() || !item.reviewers.is_empty() {
+            let why = if item.is_open() { "someone is asked already" } else { "it isn’t open any more" };
+            self.show(&format!("{} is ready. Didn’t ask {}: {why}.", item.short_reference(), person.name));
+            return false;
+        }
+        self.add_reviewer(&item, person);
+        true
     }
 
     pub fn unapprove(&mut self, item: &MergeRequest) {
@@ -1694,6 +1727,19 @@ impl Store {
         ticket
     }
 
+    /// Lets a self-test see a refresh being asked for: one already looks to be running, so
+    /// asking only queues another.
+    #[cfg(test)]
+    pub fn hold_refreshes(&mut self) {
+        self.offline = false;
+        self.refreshing = true;
+    }
+
+    #[cfg(test)]
+    pub fn refresh_queued(&self) -> bool {
+        self.refresh_again
+    }
+
     /// Shows what a finished action changed. The request's change stays over queues fetched
     /// before now (see `Overlay`).
     fn show_outcome(&mut self, outcome: Outcome) {
@@ -1707,11 +1753,6 @@ impl Store {
             let mut threads = threads.as_ref().clone();
             change(&mut threads);
             self.discussions.insert(id, Loadable::Loaded(Rc::new(threads)));
-        }
-        if let Some((id, person)) = outcome.then_ask
-            && let Some(item) = self.item(&id).cloned()
-        {
-            self.add_reviewer(&item, &person);
         }
     }
 
@@ -1800,8 +1841,10 @@ impl Store {
                     let outcome = ticket.and_then(|t| self.outcomes.remove(&t));
                     match result {
                         Ok(()) => {
+                            let mut then_ask = None;
                             // Before `refresh`, so a fetch already on its way counts as stale.
-                            if let Some(outcome) = outcome {
+                            if let Some(mut outcome) = outcome {
+                                then_ask = outcome.readies.take().and_then(|(id, who)| Some((id, who?)));
                                 self.show_outcome(outcome);
                                 effects.badge = Some(self.badge());
                             }
@@ -1809,7 +1852,9 @@ impl Store {
                             if let Some(item) = reload {
                                 self.load_discussions(&item);
                             }
-                            if refresh {
+                            let asking = then_ask.is_some_and(|(id, person)| self.ask_once_ready(&id, &person));
+                            // An ask refreshes when it lands, so one refresh does for both.
+                            if refresh && !asking {
                                 self.refresh();
                             }
                         }
@@ -2497,9 +2542,10 @@ pub const PEOPLE_PAGE: usize = 100;
 /// Managing a request of my own: reviewers, its branch, closing it, its title and description.
 /// What's cheap to show (a reviewer, a title) shows at once and goes back if the forge refuses.
 impl Store {
-    /// Where a search for people in `item`'s project is kept: the project, and the search.
+    /// Where a search for people in `item`'s project is kept: the project on its host, and the
+    /// search.
     pub fn people_key(item: &MergeRequest, query: &str) -> (String, String) {
-        (format!("{}:{}", item.forge.raw(), item.project_path), query.trim().to_lowercase())
+        (format!("{}/{}", reviewers::scope(item), item.project_path), query.trim().to_lowercase())
     }
 
     pub fn people(&self, item: &MergeRequest, query: &str) -> Option<&Loadable<Rc<Vec<Person>>>> {
@@ -2516,6 +2562,25 @@ impl Store {
         self.people.insert(key.clone(), Loadable::Loading);
         let (it, query) = (item.clone(), query.trim().to_string());
         self.bg.spawn(move || Msg::People { key, result: it.kind().find_people(&it, &query) });
+    }
+
+    /// The default reviewer to offer on `item`, once its project's people say they can review.
+    pub fn default_reviewer(&self, item: &MergeRequest) -> Option<Person> {
+        let people = self.people(item, "").and_then(Loadable::value);
+        reviewers::of(item).default_for(item, people.map(|p| p.as_slice()))
+    }
+
+    /// Starts loading the people the selected request of mine needs before it can offer the
+    /// default reviewer. Says whether it did. A failed load waits for the request to be opened
+    /// again, or for the picker.
+    pub fn find_default_reviewer(&mut self) -> bool {
+        let Some(item) = self.selected().filter(|m| self.is_mine(m)) else { return false };
+        if self.offline || self.people(item, "").is_some() || reviewers::of(item).wanted_for(item).is_none() {
+            return false;
+        }
+        let item = item.clone();
+        self.find_people(&item, "");
+        true
     }
 
     /// Changes `id` wherever it's listed, and returns how it was.
@@ -2569,12 +2634,13 @@ impl Store {
     }
 
     pub fn add_reviewer(&mut self, item: &MergeRequest, person: &Person) {
-        if item.reviewers.iter().any(|r| r.person.username.eq_ignore_ascii_case(&person.username)) {
+        let asked = item.reviewers.iter().any(|r| !r.team && r.person.username.eq_ignore_ascii_case(&person.username));
+        if asked || self.reviewers_held(item) {
             return;
         }
         let (it, who) = (item.clone(), person.clone());
         let first = person.name.split(' ').next().unwrap_or(&person.name).to_string();
-        let added = Reviewer { person: person.clone(), state: ReviewState::Unreviewed, approved: false };
+        let added = Reviewer { person: person.clone(), state: ReviewState::Unreviewed, approved: false, team: false };
         self.perform_edit(
             item,
             &format!("Asking {first}…"),
@@ -2585,17 +2651,20 @@ impl Store {
     }
 
     pub fn remove_reviewer(&mut self, item: &MergeRequest, reviewer: &Reviewer) {
+        if self.reviewers_held(item) {
+            return;
+        }
         if !mine::can_remove(item, reviewer) {
             self.show(&format!("{} already reviewed it, and {} keeps everyone who reviewed on the list.", reviewer.person.name, item.kind().name()));
             return;
         }
         let (it, who) = (item.clone(), reviewer.clone());
-        let username = reviewer.person.username.clone();
+        let (username, team) = (reviewer.person.username.clone(), reviewer.team);
         self.perform_edit(
             item,
             &format!("Removing {}…", reviewer.person.name),
             format!("Removed {}", reviewer.person.name),
-            move |m| m.reviewers.retain(|r| r.person.username != username),
+            move |m| m.reviewers.retain(|r| r.person.username != username || r.team != team),
             move || it.kind().remove_reviewer(&it, &who),
         );
     }
@@ -2603,7 +2672,7 @@ impl Store {
     /// Asks these reviewers for another look. It counts as activity, so a quiet request goes
     /// back to waiting at once.
     pub fn ask_again(&mut self, item: &MergeRequest, reviewers: Vec<Reviewer>) {
-        if reviewers.is_empty() {
+        if reviewers.is_empty() || self.reviewers_held(item) {
             return;
         }
         let first: Vec<&str> = reviewers.iter().map(|r| r.person.name.split(' ').next().unwrap_or(&r.person.name)).collect();

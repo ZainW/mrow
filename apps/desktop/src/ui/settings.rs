@@ -9,7 +9,7 @@ use crate::data::diff::DiffMode;
 use crate::data::forge::Forge;
 use crate::data::inbox::{self, Kind, Level};
 use crate::data::prefs::{self, Appearance, Prefs};
-use crate::data::reviewers::Favourites;
+use crate::data::reviewers::{self, Favourites};
 use crate::data::update::{self, Phase};
 use crate::ui::actions;
 use crate::ui::components::{Chrome, ChromeButton, action_button};
@@ -372,6 +372,22 @@ fn default_reviewers(p: &Pal, prefs: &Prefs) -> El {
     group(p, Some("Default reviewer"), rows)
 }
 
+/// The menu's id for no default reviewer. Menu items need an id, and no username on either
+/// forge starts with a hyphen.
+const NOBODY: &str = "-none";
+
+/// None, then each favourite, with the current default checked.
+fn default_menu(favourites: &Favourites) -> PopupMenu {
+    let people = favourites.people.iter().map(|f| (f.username.as_str(), f.name.as_str()));
+    let selected = favourites.default_person().map_or(NOBODY, |c| c.username.as_str());
+    PopupMenu::picker(std::iter::once((NOBODY, "None")).chain(people), selected)
+}
+
+/// The default a pick in that menu stands for.
+fn picked_default(id: &str) -> Option<&str> {
+    (id != NOBODY).then_some(id)
+}
+
 fn default_reviewer(p: &Pal, scope: &str, favourites: &Favourites) -> El {
     let (forge, host) = scope.split_once(':').unwrap_or((scope, ""));
     let forge = Forge::from_raw(forge);
@@ -382,22 +398,14 @@ fn default_reviewer(p: &Pal, scope: &str, favourites: &Favourites) -> El {
     };
     let current = favourites.default_person();
     let title = current.map_or_else(|| "None".to_string(), |c| c.name.clone());
-    // An id no username can have stands for nobody.
-    let options: Vec<(String, String)> =
-        std::iter::once((String::new(), "None".to_string())).chain(favourites.people.iter().map(|f| (f.username.clone(), f.name.clone()))).collect();
-    let selected = current.map_or_else(String::new, |c| c.username.clone());
+    let menu = default_menu(favourites);
     let (key, scope) = (format!("default-reviewer-{scope}"), scope.to_string());
     let anchor = key.clone();
     let button = popup_button(p, key, format!("Default reviewer on {label}: {title}"), title).on_press_tx(move |_: &mut App, tx: &mut Tx| {
-        let menu = PopupMenu::picker(options.clone(), &selected);
         let scope = scope.clone();
-        tx.popup_menu(menu, anchor.clone(), move |_: &mut App, picked, _| {
+        tx.popup_menu(menu.clone(), anchor.clone(), move |_: &mut App, picked, _| {
             if let Some(id) = picked {
-                prefs::update(|p| {
-                    if let Some(favourites) = p.favourite_reviewers.get_mut(&scope) {
-                        favourites.set_default(Some(id).filter(|id| !id.is_empty()));
-                    }
-                });
+                reviewers::set_default(&scope, picked_default(id));
             }
         });
     });
@@ -629,4 +637,58 @@ fn updates(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     }
     let rows = vec![line(p, "Version", None, row().grow(1.0).gap(8.0).center_y().child(version).child(button)), more.child(notes)];
     vec![group(p, None, rows)]
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, El, el};
+
+    use super::*;
+    use crate::data::models::Person;
+
+    /// Opens the default reviewer's menu on a press and keeps what was picked.
+    #[derive(Default)]
+    struct Chooser(Favourites);
+
+    static PICKED: std::sync::Mutex<Vec<Option<String>>> = std::sync::Mutex::new(Vec::new());
+
+    fn chooser() -> Chooser {
+        let mut favourites = Favourites::default();
+        favourites.toggle(&Person::new("maya", "Maya Lindqvist"));
+        Chooser(favourites)
+    }
+
+    fn chooser_view(_: &Chooser, _: &mut Cx<Chooser>) -> El {
+        el().key("choose").size(100.0, 40.0).on_press_tx(|s: &mut Chooser, tx: &mut Tx| {
+            tx.popup_menu(default_menu(&s.0), "choose", |s: &mut Chooser, picked, _| {
+                if let Some(id) = picked {
+                    s.0.set_default(picked_default(id));
+                }
+                PICKED.lock().unwrap().push(s.0.default_person().map(|p| p.username.clone()));
+            });
+        })
+    }
+
+    /// Rune checks a menu only as it opens one, so this goes through its headless runner. A
+    /// menu it refuses can't be picked from, which ends the run with an error. Needs a GPU, or
+    /// a software one such as lavapipe, like the scenes.
+    #[test]
+    fn the_default_reviewer_menu_opens_and_can_set_and_clear_it() {
+        let dir = std::env::temp_dir().join(format!("mrow-menu-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, tree) = (dir.join("script.json"), dir.join("tree.json"));
+        let events = serde_json::json!([
+            {"t": 0.1, "type": "tap", "key": "choose"},
+            {"t": 0.4, "type": "menu-pick", "id": "maya"},
+            {"t": 0.6, "type": "tap", "key": "choose"},
+            {"t": 0.9, "type": "menu-pick", "id": NOBODY},
+            {"t": 1.2, "type": "mark", "name": "end"},
+        ]);
+        std::fs::write(&script, events.to_string()).unwrap();
+        let args = ["mrow", "--script", script.to_str().unwrap(), "--tree", tree.to_str().unwrap()];
+        let app = rune::App::new(rune::AppSpec::new("Chooser", (200.0, 100.0), chooser, chooser_view));
+        rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(String::from).to_vec()));
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(*PICKED.lock().unwrap(), [Some("maya".to_string()), None]);
+    }
 }

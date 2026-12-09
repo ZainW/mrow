@@ -22,6 +22,8 @@ pub struct Cli {
     pub env: &'static [(&'static str, &'static str)],
     pub login_command: &'static str,
     is_gitlab: bool,
+    /// The host to ask instead of the one in Settings.
+    on: Option<String>,
 }
 
 /// Found once per CLI; the first fetches run at the same time, hence the lock.
@@ -32,7 +34,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 impl Cli {
     pub fn glab() -> Cli {
-        Cli { name: "glab", service: "GitLab", env: &[("GLAB_NO_PROMPT", "1")], login_command: "glab auth login", is_gitlab: true }
+        Cli { name: "glab", service: "GitLab", env: &[("GLAB_NO_PROMPT", "1")], login_command: "glab auth login", is_gitlab: true, on: None }
     }
 
     pub fn gh() -> Cli {
@@ -42,6 +44,7 @@ impl Cli {
             env: &[("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")],
             login_command: "gh auth login",
             is_gitlab: false,
+            on: None,
         }
     }
 
@@ -49,8 +52,18 @@ impl Cli {
         prefs::read(|p| if self.is_gitlab { p.glab_path.trim().to_string() } else { p.gh_path.trim().to_string() })
     }
 
-    /// The host from Settings, blank for the CLI's default.
+    /// Asks `host` whatever Settings says, for calls about a request that came from there. A
+    /// blank one leaves Settings' host.
+    pub fn on(mut self, host: String) -> Cli {
+        self.on = (!host.is_empty()).then_some(host);
+        self
+    }
+
+    /// The host from Settings (or the one given to `on`), blank for the CLI's default.
     pub fn host(&self) -> String {
+        if let Some(host) = &self.on {
+            return host.clone();
+        }
         prefs::read(|p| if self.is_gitlab { p.hostname.trim().to_string() } else { p.github_host.trim().to_string() })
     }
 
