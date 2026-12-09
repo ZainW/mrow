@@ -12,6 +12,8 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::collections::hash_map::{DefaultHasher, Entry};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -345,6 +347,16 @@ struct Page {
     mine: bool,
     /// In commit mode, the commits whose files `files` is; the threads aren't placed on them.
     commits: Option<Rc<CommitSet>>,
+    copying: Copying,
+}
+
+/// What copying the diff reads that its rows and files don't hold.
+#[derive(Clone)]
+struct Copying {
+    /// Changes whenever the lines the rows show do, which lets go of a selection over them.
+    revision: u64,
+    /// The texts of the files with lines shown from their gaps, by file.
+    shown: Rc<HashMap<usize, Rc<Vec<String>>>>,
 }
 
 impl Page {
@@ -362,6 +374,7 @@ impl Page {
             look: self.look.clone(),
             mine: self.mine,
             commits: Some(set),
+            copying: self.copying.clone(),
         }
     }
 
@@ -421,6 +434,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         look,
         mine,
         commits: None,
+        copying: lists.copying.clone(),
     });
     // In commit mode the Changes tab draws the commits' files, and the other tabs the request's.
     let changes_page = match commits {
@@ -445,6 +459,21 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room)).child(pages)
 }
 
+/// What row `i` of the changes has to copy.
+fn code_of(page: &Page, rows: &[Row], split: bool, i: usize) -> diff::Code {
+    let (f, item) = match rows.get(i) {
+        Some(&Row::Line(f, l)) => (f, Item::Line(l)),
+        Some(&Row::Merged(f, old, new)) => (f, Item::Merged { old, new }),
+        Some(&Row::Split(f, old, new)) => (f, Item::Pair(old, new)),
+        Some(&Row::Shown(f, new, _)) => {
+            let line = page.copying.shown.get(&f).and_then(|lines| lines.get((new - 1).max(0) as usize)).cloned().unwrap_or_default();
+            return if split { diff::Code::Split(Some(line.clone()), Some(line)) } else { diff::Code::One(line) };
+        }
+        _ => return diff::Code::None,
+    };
+    diff::code(&page.files[f], item)
+}
+
 /// A tab's rows, their keys, and for a long list the version those keys go with.
 type Rows = (Rc<Vec<String>>, Rc<Vec<Row>>, Option<u64>);
 
@@ -460,7 +489,10 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     }
     list = list.virtual_rows(count, 22.0, move |_: &App, i| Cow::Owned(keys[i].clone()), move |s: &App, i| build_row(s, &built.0, tab, &built.1, i));
     if tab == Tab::Changes {
-        list = diff::selects(list, prefs::read(|p| p.diff_mode) == DiffMode::Split);
+        let (page, rows) = (page.clone(), rows.clone());
+        let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
+        let revision = page.copying.revision;
+        list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
     }
     let key = scroll_key(&id, tab);
     let view = col().key(key.clone()).w_full().min_h(0.0);
@@ -759,6 +791,7 @@ struct PageRows {
     fresh: bool,
     /// Counts the times the rows were worked out, so the list re-reads its keys only then.
     version: u64,
+    copying: Copying,
 }
 
 /// What those rows are made of. Changes and threads compare by pointer: the store shares them.
@@ -913,6 +946,7 @@ fn page_rows(
         }
         None => rows.iter().map(|r| r.key(files, threads)).collect(),
     };
+    let copying = copying(s, item, &inputs, &rows, &keys, files);
     let talk_rows = conversation_rows(talk, threads.len());
     let talk_keys = talk_rows.iter().map(|r| r.key(files, threads)).collect();
     let fresh = inputs.seen.is_some() && threads.iter().any(|t| s.store.has_fresh(item, t));
@@ -929,9 +963,34 @@ fn page_rows(
         tree: Rc::new(tree),
         fresh,
         version,
+        copying,
     };
     PAGE_ROWS.with(|c| *c.borrow_mut() = Some((inputs, made.clone())));
     made
+}
+
+/// What copying reads for these `rows`. Its revision comes from what their lines say rather than
+/// from `version`, so a comment arriving doesn't let go of a selection.
+fn copying(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[String], files: &[FileDiff]) -> Copying {
+    let files = match inputs.commits.as_ref().and_then(Loadable::value) {
+        Some(set) => set.files.as_slice(),
+        None => files,
+    };
+    let mut revision = DefaultHasher::new();
+    (&inputs.item, &inputs.head, inputs.mode == DiffMode::Split, keys).hash(&mut revision);
+    for file in files {
+        file.digest.hash(&mut revision);
+    }
+    let mut shown = HashMap::new();
+    for row in rows {
+        let Row::Shown(f, ..) = *row else { continue };
+        if let Entry::Vacant(slot) = shown.entry(f) {
+            if let Some(text) = s.store.file_text(item, &files[f]).and_then(Loadable::value) {
+                slot.insert(text.clone());
+            }
+        }
+    }
+    Copying { revision: revision.finish(), shown: Rc::new(shown) }
 }
 
 /// A file's lines with the gaps around its hunks: the lines shown from each gap's ends, the
@@ -2032,7 +2091,7 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
         file,
         side(old),
         side(new),
-        s.selecting_old_side,
+        Some(s.selecting_old_side),
     ));
     let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
     lines.dedup();
@@ -2127,7 +2186,7 @@ fn shown_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, new: i64, old: i6
     let key = DraftKey::Context(item.id.clone(), file.id(), new);
     let comment = (item.is_open() && item.kind().comments_outside_diff()).then(|| key.clone());
     let view = if prefs::read(|p| p.diff_mode) == DiffMode::Split {
-        diff::split_context(p, &line, spans, comment, s.selecting_old_side)
+        diff::split_context(p, &line, spans, comment, Some(s.selecting_old_side))
     } else {
         diff::line_view(p, &line, spans, comment)
     };
@@ -2596,6 +2655,115 @@ pub fn comment_on_line(s: &mut App, tx: &mut Tx, key: DraftKey) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window on the first review's changes, showing `files`, in the default settings.
+    fn changes(files: Vec<FileDiff>, prepare: impl FnOnce(&mut App, &MergeRequest)) -> rune::Runtime<App> {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut app = App::default();
+        app.store.load_fixture(accounts, diffs, threads);
+        let id = app.store.visible_items().first().map(|m| m.id.clone()).expect("a review");
+        app.store.select(Some(id.clone()));
+        app.store.diffs.insert(id.clone(), Loadable::Loaded(Rc::new(files)));
+        app.detail_tabs.insert(id.clone(), Tab::Changes);
+        let item = app.store.item(&id).cloned().expect("the review");
+        prepare(&mut app, &item);
+        let mut rt = rune::Runtime::new(app, crate::ui::view, (1240.0, 820.0), rune::Env::new(true, 1.0));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    /// Scrolls to a line of code that starts with `start`, clicks it, selects all and copies.
+    fn copy_all(rt: &mut rune::Runtime<App>, start: &str) -> String {
+        let mut found = None;
+        for _ in 0..200 {
+            found = rt.elements().into_iter().find(|e| e.rect[1] > 200.0 && e.rect[1] < 700.0 && e.text.as_deref().is_some_and(|t| t.starts_with(start)));
+            if found.is_some() {
+                break;
+            }
+            rt.wheel(800.0, 500.0, -300.0);
+            rt.frame(1.0 / 60.0);
+        }
+        let line = found.expect("the line scrolls into view").rect;
+        let (x, y) = (line[0] + 2.0, line[1] + 8.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        for c in ['a', 'c'] {
+            rt.key(rune::KeyEvent { key: rune::Key::Command(c), mods: rune::Mods { cmd: true, ..Default::default() } });
+            rt.frame(1.0 / 60.0);
+        }
+        clipboard.text().expect("copying wrote the clipboard").to_string()
+    }
+
+    fn code_lines(files: &[FileDiff]) -> Vec<&str> {
+        files.iter().flat_map(|f| &f.lines).filter(|l| !matches!(l.kind, LineKind::Hunk | LineKind::Note)).map(|l| l.text.as_str()).collect()
+    }
+
+    #[test]
+    fn select_all_copies_every_line_of_a_big_diff() {
+        // More lines than Rune collects from unbuilt rows by itself.
+        let files = crate::fixtures::big_diff(60, 300);
+        let want = code_lines(&files).join("\n");
+        assert!(want.lines().count() > 10_000);
+        let mut rt = changes(files, |_, _| {});
+        let copied = copy_all(&mut rt, "    fn entry_");
+        assert_eq!(copied.lines().count(), want.lines().count());
+        assert!(copied == want, "the lines, in order");
+    }
+
+    #[test]
+    fn a_comment_under_a_line_copies_its_own_words() {
+        let (_, mut diffs, _) = crate::fixtures::load();
+        let mut rt = changes(Vec::new(), |app, item| {
+            let files = diffs.remove(&item.id).expect("the review's diff");
+            app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Rc::new(files)));
+        });
+        let mut found = None;
+        for _ in 0..40 {
+            found =
+                rt.elements().into_iter().find(|e| e.rect[1] > 200.0 && e.rect[1] < 700.0 && e.text.as_deref().is_some_and(|t| t.starts_with("It backs off")));
+            if found.is_some() {
+                break;
+            }
+            rt.wheel(800.0, 500.0, -200.0);
+            rt.frame(1.0 / 60.0);
+        }
+        let words = found.expect("the reply scrolls into view");
+        let [x, y, w, _] = words.rect;
+        rt.pointer_move(x + 0.5, y + 8.0);
+        rt.pointer_down(x + 0.5, y + 8.0);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_move(x + w - 1.0, y + 8.0);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x + w - 1.0, y + 8.0);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        rt.key(rune::KeyEvent { key: rune::Key::Command('c'), mods: rune::Mods { cmd: true, ..Default::default() } });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(clipboard.text().expect("copying wrote the clipboard").to_string(), "It backs off to ten seconds after the first minute.");
+    }
+
+    #[test]
+    fn copying_takes_the_lines_shown_from_a_gap() {
+        let file = crate::fixtures::job_rs_wide();
+        let mut rt = changes(vec![file.clone()], |app, item| {
+            let head = crate::fixtures::HEAD.to_string();
+            let refs = crate::data::models::DiffRefs { base_sha: "a07c3e".into(), start_sha: "a07c3e".into(), head_sha: head.clone() };
+            app.store.diff_refs.insert(item.id.clone(), refs);
+            app.store.insert_file_text(&head, &file.new_path, crate::fixtures::JOB_RS);
+            let gap = app.store.gaps(item, &file)[0];
+            app.store.reveal(item, &file, &gap, Reveal::All);
+        });
+        let copied = copy_all(&mut rt, "/// Writes a ledger");
+        let above = crate::fixtures::JOB_RS.lines().take_while(|l| !l.starts_with("/// Writes a ledger")).collect::<Vec<_>>().join("\n");
+        assert!(copied.starts_with(&format!("{above}\n/// Writes a ledger")), "{copied}");
+    }
 
     #[test]
     fn files_step_one_at_a_time_and_stop_at_the_ends() {

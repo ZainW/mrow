@@ -83,7 +83,7 @@ pub struct App {
     pub drafts: HashMap<DraftKey, TextEdit>,
     /// The diff line with its comment box open.
     pub line_comment: Option<DraftKey>,
-    /// In a split diff, whether a drag selects down the old side: the side last pressed.
+    /// In a split diff, whether the old column was last selected in: the one Select All copies.
     pub selecting_old_side: bool,
     /// Threads with their reply box open: "merge request id|thread id".
     pub replying: HashSet<String>,
