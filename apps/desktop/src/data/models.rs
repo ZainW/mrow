@@ -4,6 +4,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use super::cli::Cli;
 use super::diff::DiffLine;
 use super::forge::Forge;
 
@@ -186,6 +187,10 @@ pub struct MergeRequest {
     /// request from one.
     #[serde(default)]
     pub source_project: Option<String>,
+    /// The host the CLI was asked for it (blank for the CLI's default), as Settings had it
+    /// then. None for one saved before this was kept.
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 impl MergeRequest {
@@ -197,11 +202,10 @@ impl MergeRequest {
         self.state == "opened"
     }
 
-    /// The host its page is on, which is the forge it came from whatever Settings says now.
-    /// Blank without a page address.
-    pub fn web_host(&self) -> String {
-        let address = self.web_url.split_once("://").map_or(self.web_url.as_str(), |(_, rest)| rest);
-        address.split('/').next().unwrap_or_default().to_ascii_lowercase()
+    /// The CLI for calls about this one: on the host it was fetched from, whatever Settings
+    /// says now.
+    pub fn cli(&self) -> Cli {
+        self.forge.cli().on(self.host.clone())
     }
 
     pub fn was_re_requested(&self) -> bool {

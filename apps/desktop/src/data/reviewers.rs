@@ -23,9 +23,10 @@ fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-/// Where `item`'s favourites are kept: its forge and the host its page is on.
+/// Where `item`'s favourites are kept: its forge and the host it was fetched from, which is
+/// the one calls about it go to. Blank after the colon for the CLI's default.
 pub fn scope(item: &MergeRequest) -> String {
-    format!("{}:{}", item.forge.raw(), item.web_host())
+    format!("{}:{}", item.forge.raw(), item.cli().host().to_ascii_lowercase())
 }
 
 /// Whether an answer to a blank search holds everyone who can review in the project.

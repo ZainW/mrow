@@ -230,20 +230,19 @@ fn cli() -> Cli {
     Cli::glab()
 }
 
-/// The CLI bound to the host `item` came from, for writes that must not land anywhere else.
-fn cli_for(item: &MergeRequest) -> Cli {
-    cli().on(item.web_host())
-}
-
 // MARK: Queue
 
 pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     let since = chrono::Utc::now() - chrono::Duration::days(done_days);
+    // Read once: every fetch asks the same host, and each request records it.
+    let host = cli().host();
+    let on = cli().on(Some(host.clone()));
+    let (a, b, c, d) = (on.clone(), on.clone(), on.clone(), on.clone());
     let mut pages = parallel(vec![
-        Box::new(|| fetch("opened", None, 5, false)),
-        Box::new(move || fetch("merged", Some(since), 2, false)),
-        Box::new(move || fetch("closed", Some(since), 1, false)),
-        Box::new(|| fetch("opened", None, 3, true)),
+        Box::new(move || fetch(&a, "opened", None, 5, false)),
+        Box::new(move || fetch(&b, "merged", Some(since), 2, false)),
+        Box::new(move || fetch(&c, "closed", Some(since), 1, false)),
+        Box::new(move || fetch(&d, "opened", None, 3, true)),
     ]);
     let authored = pages.pop().unwrap();
     let closed = pages.pop().unwrap()?;
@@ -252,27 +251,28 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     let me = opened.0.ok_or("glab isn't signed in.")?;
 
     let all: Vec<MrNode> = opened.1.iter().chain(&merged.1).chain(&closed.1).cloned().collect();
-    let extra = fetch_missing_request_notes(&all, &me.username);
-    let build_all =
-        |nodes: &[MrNode]| -> Vec<MergeRequest> { nodes.iter().map(|n| build(n, &me.username, extra.get(&n.id).map(Vec::as_slice).unwrap_or(&[]))).collect() };
+    let extra = fetch_missing_request_notes(&on, &all, &me.username);
+    let build_all = |nodes: &[MrNode]| -> Vec<MergeRequest> {
+        nodes.iter().map(|n| build(n, &me.username, extra.get(&n.id).map(Vec::as_slice).unwrap_or(&[]), &host)).collect()
+    };
     let open = build_all(&opened.1);
     let mut done = build_all(&merged.1);
     done.extend(build_all(&closed.1));
     // My own are a second ask: if it fails, the reviews above still show.
     let (mine, mine_error) = match authored {
-        Ok(found) => (found.1.iter().map(|n| build(n, &me.username, &[])).collect(), None),
+        Ok(found) => (found.1.iter().map(|n| build(n, &me.username, &[], &host)).collect(), None),
         Err(e) => (vec![], Some(e)),
     };
     Ok(QueueResult { me, open, done, mine, mine_error })
 }
 
-fn fetch(state: &str, since: Option<Date>, pages: usize, mine: bool) -> Result<(Option<Person>, Vec<MrNode>), String> {
+fn fetch(cli: &Cli, state: &str, since: Option<Date>, pages: usize, mine: bool) -> Result<(Option<Person>, Vec<MrNode>), String> {
     let mut user = None;
     let mut nodes = Vec::new();
     let mut cursor: Option<String> = None;
     let query = queue_query(mine);
     for _ in 0..pages {
-        let payload: QueuePayload = cli().graphql(
+        let payload: QueuePayload = cli.graphql(
             &query,
             &[
                 ("state", Some(state.to_string())),
@@ -296,7 +296,7 @@ fn fetch(state: &str, since: Option<Date>, pages: usize, mine: bool) -> Result<(
 
 /// Busy merge requests can have more than 100 activity notes, and only the newest 100 come
 /// with the queue; page back through older ones until the review request turns up.
-fn fetch_missing_request_notes(nodes: &[MrNode], me: &str) -> std::collections::HashMap<String, Vec<ActivityNote>> {
+fn fetch_missing_request_notes(cli: &Cli, nodes: &[MrNode], me: &str) -> std::collections::HashMap<String, Vec<ActivityNote>> {
     let missing: Vec<MrNode> = nodes
         .iter()
         .filter(|n| request_notes(&n.notes.nodes, me).is_empty() && n.notes.page_info.as_ref().and_then(|p| p.has_previous_page) == Some(true))
@@ -306,12 +306,13 @@ fn fetch_missing_request_notes(nodes: &[MrNode], me: &str) -> std::collections::
     let jobs: Vec<Box<dyn FnOnce() -> (String, Vec<ActivityNote>) + Send>> = missing
         .into_iter()
         .map(|node| {
+            let cli = cli.clone();
             Box::new(move || {
                 let mut notes = Vec::new();
                 let mut cursor = node.notes.page_info.as_ref().and_then(|p| p.start_cursor.clone());
                 for _ in 0..5 {
                     let Some(before) = cursor.take() else { break };
-                    let Ok(payload) = cli().graphql::<NotesPayload>(
+                    let Ok(payload) = cli.graphql::<NotesPayload>(
                         MORE_NOTES,
                         &[("path", Some(node.project.full_path.clone())), ("iid", Some(node.iid.clone())), ("before", Some(before))],
                         &[],
@@ -392,7 +393,7 @@ fn mentions(text: &str, username: &str) -> bool {
     false
 }
 
-fn build(node: &MrNode, me: &str, extra: &[ActivityNote]) -> MergeRequest {
+fn build(node: &MrNode, me: &str, extra: &[ActivityNote], host: &str) -> MergeRequest {
     let all: Vec<ActivityNote> = node.notes.nodes.iter().chain(extra).cloned().collect();
     let mut requests = request_notes(&all, me);
     requests.sort_by_key(|n| n.created_at);
@@ -450,6 +451,7 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote]) -> MergeRequest {
         my_review_at,
         pushed_since_review,
         source_project: node.source_project.as_ref().map(|p| p.full_path.clone()),
+        host: Some(host.into()),
         unresolved_threads: node.resolvable_discussions_count.map(|all| (all - node.resolved_discussions_count.unwrap_or(0)).max(0)),
         failed_job: node.head_pipeline.as_ref().and_then(|p| p.jobs.as_ref()).and_then(|j| j.nodes.iter().find_map(|n| n.name.clone())),
     }
@@ -716,7 +718,7 @@ pub fn mark_ready(item: &MergeRequest) -> Result<(), String> {
 
 /// Runs a mutation on the merge request that answers with a list of `errors` under `field`.
 fn mutate(item: &MergeRequest, query: &str, field: &str) -> Result<(), String> {
-    let payload: Value = cli_for(item).graphql(query, &[("path", Some(item.project_path.clone())), ("iid", Some(item.iid.clone()))], &[])?;
+    let payload: Value = item.cli().graphql(query, &[("path", Some(item.project_path.clone())), ("iid", Some(item.iid.clone()))], &[])?;
     let errors: Vec<&str> = payload[field]["errors"].as_array().map(|e| e.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
 }
@@ -827,7 +829,7 @@ fn escape(text: &str) -> String {
 /// Everyone who's a member of the project, directly or through its groups, matching `query`.
 pub fn find_people(item: &MergeRequest, query: &str) -> Result<Vec<Person>, String> {
     let path = format!("projects/{}/members/all?per_page=100&query={}", item.project_id(), escape(query.trim()));
-    people_from_json(&cli_for(item).api(&[path], None)?)
+    people_from_json(&item.cli().api(&[path], None)?)
 }
 
 /// A `/members/all` response, active members only, each once.
@@ -874,11 +876,8 @@ pub fn ask_again(item: &MergeRequest, reviewer: &Reviewer) -> Result<(), String>
     struct UserId {
         id: String,
     }
-    let found: Found = cli_for(item).graphql(
-        "query($username: String!) { user(username: $username) { id } }",
-        &[("username", Some(reviewer.person.username.clone()))],
-        &[],
-    )?;
+    let found: Found =
+        item.cli().graphql("query($username: String!) { user(username: $username) { id } }", &[("username", Some(reviewer.person.username.clone()))], &[])?;
     let id = found.user.ok_or_else(|| format!("GitLab doesn't know @{}.", reviewer.person.username))?.id;
     let query = format!(
         "mutation($path: ID!, $iid: String!) {{ mergeRequestReviewerRereview(input: {{ projectPath: $path, iid: $iid, userId: {} }}) {{ errors }} }}",

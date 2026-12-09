@@ -52,10 +52,10 @@ impl Cli {
         prefs::read(|p| if self.is_gitlab { p.glab_path.trim().to_string() } else { p.gh_path.trim().to_string() })
     }
 
-    /// Asks `host` whatever Settings says, for calls about a request that came from there. A
-    /// blank one leaves Settings' host.
-    pub fn on(mut self, host: String) -> Cli {
-        self.on = (!host.is_empty()).then_some(host);
+    /// Asks `host` whatever Settings says, blank being the CLI's default. None leaves
+    /// Settings' host.
+    pub fn on(mut self, host: Option<String>) -> Cli {
+        self.on = host;
         self
     }
 

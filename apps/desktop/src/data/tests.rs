@@ -238,6 +238,7 @@ mod mine {
             my_review_at: None,
             pushed_since_review: None,
             source_project: None,
+            host: None,
         }
     }
 
@@ -670,6 +671,7 @@ mod inbox {
             my_review_at: None,
             pushed_since_review: None,
             source_project: None,
+            host: None,
         }
     }
 
@@ -2041,6 +2043,7 @@ mod snooze {
             my_review_at: None,
             pushed_since_review: None,
             source_project: None,
+            host: None,
         }
     }
 
@@ -2867,20 +2870,48 @@ mod favourite_reviewers {
     fn people_are_cached_per_host() {
         let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
         let here = Store::people_key(&item, "");
-        item.web_url = item.web_url.replace("gitlab.example.com", "gitlab.other.example");
+        item.web_url = item.web_url.replace("gitlab.example.com", "web.gitlab.example.com:8443");
+        assert_eq!(Store::people_key(&item, ""), here, "the page's address doesn't say where to ask");
+        item.host = Some("gitlab.other.example".into());
         assert_ne!(Store::people_key(&item, ""), here);
-        assert_eq!(item.web_host(), "gitlab.other.example");
-        assert_eq!(crate::data::cli::Cli::glab().on(item.web_host()).host(), "gitlab.other.example");
+    }
+
+    #[test]
+    fn calls_go_to_the_host_a_request_was_fetched_from() {
+        crate::data::prefs::set_ephemeral(Some(Prefs::default()));
+        for forge in [Forge::Gitlab, Forge::Github] {
+            let accounts = crate::fixtures::load().0;
+            let mut item = accounts[&forge].open.iter().chain(&accounts[&forge].mine).next().expect("a request on each forge").clone();
+            item.host = Some("a.example.com".into());
+            let mut unset = item.clone();
+            unset.host = Some(String::new());
+            let mut old = item.clone();
+            old.host = None;
+
+            // Settings now name another host.
+            crate::data::prefs::update(|p| {
+                p.hostname = "b.example.com".into();
+                p.github_host = "b.example.com".into();
+            });
+            let (fetched, blank, saved_before) = (item.cli().host(), unset.cli().host(), old.cli().host());
+            let scopes = (scope(&item), scope(&unset));
+            crate::data::prefs::set_ephemeral(Some(Prefs::default()));
+
+            assert_eq!(fetched, "a.example.com");
+            assert_eq!(blank, "", "the CLI's default stays the CLI's default");
+            assert_eq!(saved_before, "b.example.com", "nothing recorded, so Settings'");
+            assert_eq!(scopes, (format!("{}:a.example.com", forge.raw()), format!("{}:", forge.raw())));
+        }
     }
 
     #[test]
     fn favourites_are_kept_per_forge_and_host_and_survive_a_reload() {
         let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
-        item.web_url = "https://GitLab.Example.com/group/app/-/merge_requests/1".into();
+        item.host = Some("GitLab.Example.com".into());
         assert_eq!(scope(&item), "gitlab:gitlab.example.com");
         let mut other = item.clone();
         other.forge = Forge::Github;
-        other.web_url = "https://github.com/group/app/pull/1".into();
+        other.host = Some("github.com".into());
         assert_eq!(scope(&other), "github:github.com");
 
         let mut favourites = starred(&["maya"]);

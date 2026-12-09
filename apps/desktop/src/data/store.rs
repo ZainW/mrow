@@ -2782,9 +2782,13 @@ impl Store {
         self.saved.disk = Some(disk);
         let Some(saved) = saved else { return };
         let forges = self.forges();
-        for (forge, a) in saved.accounts {
+        for (forge, mut a) in saved.accounts {
             if !forges.contains(&forge) || a.host != host(forge) || self.accounts.contains_key(&forge) {
                 continue;
+            }
+            // Lists kept before requests recorded their host came from the account's.
+            for item in a.open.iter_mut().chain(a.done.iter_mut()).chain(a.mine.iter_mut()) {
+                item.host.get_or_insert_with(|| a.host.trim().to_string());
             }
             let account = Account {
                 me: Some(a.me),

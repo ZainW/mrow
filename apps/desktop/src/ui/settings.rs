@@ -393,7 +393,7 @@ fn default_reviewer(p: &Pal, scope: &str, favourites: &Favourites) -> El {
     let forge = Forge::from_raw(forge);
     // The host is named only when it isn't the forge's own.
     let label = match forge {
-        Some(f) if f.default_host() == host => f.name().to_string(),
+        Some(f) if host.is_empty() || f.default_host() == host => f.name().to_string(),
         _ => host.to_string(),
     };
     let current = favourites.default_person();

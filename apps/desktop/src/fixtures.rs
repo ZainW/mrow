@@ -48,8 +48,8 @@ fn pushed(mut m: MergeRequest, hours: i64) -> MergeRequest {
 fn mr(s: Spec, description: &str) -> MergeRequest {
     let author = person(s.author.0, s.author.1);
     let host = match s.forge {
-        Forge::Gitlab => "https://gitlab.example.com",
-        Forge::Github => "https://github.com",
+        Forge::Gitlab => "gitlab.example.com",
+        Forge::Github => "github.com",
     };
     let path = if s.forge == Forge::Gitlab { "-/merge_requests" } else { "pull" };
     let name = s.project.rsplit('/').next().unwrap_or(s.project);
@@ -57,7 +57,7 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         id: format!("{}:{}!{}", s.forge.raw(), s.project, s.iid),
         iid: s.iid.into(),
         title: s.title.into(),
-        web_url: format!("{host}/{}/{path}/{}", s.project, s.iid),
+        web_url: format!("https://{host}/{}/{path}/{}", s.project, s.iid),
         project_path: s.project.into(),
         project_name: name.into(),
         author: author.clone(),
@@ -103,6 +103,7 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         my_review_at: (s.my_state != ReviewState::Unreviewed).then(|| ago(s.hours * 3 / 4)),
         pushed_since_review: None,
         source_project: None,
+        host: Some(host.into()),
     }
 }
 

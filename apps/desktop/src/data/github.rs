@@ -243,16 +243,14 @@ fn cli() -> Cli {
     Cli::gh()
 }
 
-/// The CLI bound to the host `item` came from, for writes that must not land anywhere else.
-fn cli_for(item: &MergeRequest) -> Cli {
-    cli().on(item.web_host())
-}
-
 // MARK: Queue
 
 pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     let since = chrono::Utc::now() - chrono::Duration::days(done_days);
     let day = since.format("%Y-%m-%d").to_string();
+    // Read once: every search asks the same host, and each request records it.
+    let host = cli().host();
+    let on = cli().on(Some(host.clone()));
     let common = "is:pr archived:false";
     let queries = [
         (format!("{common} is:open review-requested:@me"), 5),
@@ -261,9 +259,14 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
         (format!("{common} is:closed review-requested:@me updated:>={day}"), 1),
     ];
     type Found = Result<(Option<Actor>, Vec<PullNode>), String>;
-    let mut jobs: Vec<Box<dyn FnOnce() -> Found + Send>> =
-        queries.into_iter().map(|(q, pages)| Box::new(move || search(&q, pages, false)) as Box<dyn FnOnce() -> Found + Send>).collect();
-    jobs.push(Box::new(move || search(&format!("{common} is:open author:@me"), 2, true)));
+    let mut jobs: Vec<Box<dyn FnOnce() -> Found + Send>> = queries
+        .into_iter()
+        .map(|(q, pages)| {
+            let on = on.clone();
+            Box::new(move || search(&on, &q, pages, false)) as Box<dyn FnOnce() -> Found + Send>
+        })
+        .collect();
+    jobs.push(Box::new(move || search(&on, &format!("{common} is:open author:@me"), 2, true)));
     let mut results = parallel(jobs).into_iter();
     let (asked, mine, done_a, done_b) = (results.next().unwrap()?, results.next().unwrap()?, results.next().unwrap()?, results.next().unwrap()?);
     let viewer = asked.0.clone().or(mine.0.clone()).ok_or("gh isn't signed in.")?;
@@ -271,23 +274,23 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
 
     // Asked through a team still counts as asked, though no request names me.
     let asked_ids: HashSet<String> = asked.1.iter().map(|n| n.id.clone()).collect();
-    let open = unique(asked.1.into_iter().chain(mine.1)).iter().map(|n| build(n, &me.username, asked_ids.contains(&n.id))).collect();
-    let done = unique(done_a.1.into_iter().chain(done_b.1)).iter().map(|n| build(n, &me.username, false)).collect();
+    let open = unique(asked.1.into_iter().chain(mine.1)).iter().map(|n| build(n, &me.username, asked_ids.contains(&n.id), &host)).collect();
+    let done = unique(done_a.1.into_iter().chain(done_b.1)).iter().map(|n| build(n, &me.username, false, &host)).collect();
     // My own are a second ask: if it fails, the reviews above still show.
     let (mine, mine_error) = match results.next().unwrap() {
-        Ok(found) => (found.1.iter().map(|n| build(n, &me.username, false)).collect(), None),
+        Ok(found) => (found.1.iter().map(|n| build(n, &me.username, false, &host)).collect(), None),
         Err(e) => (vec![], Some(e)),
     };
     Ok(QueueResult { me, open, done, mine, mine_error })
 }
 
-fn search(query: &str, pages: usize, mine: bool) -> Result<(Option<Actor>, Vec<PullNode>), String> {
+fn search(cli: &Cli, query: &str, pages: usize, mine: bool) -> Result<(Option<Actor>, Vec<PullNode>), String> {
     let mut viewer = None;
     let mut nodes = Vec::new();
     let mut cursor: Option<String> = None;
     let q = search_query(mine);
     for _ in 0..pages {
-        let payload: SearchPayload = cli().graphql(&q, &[("q", Some(query.to_string())), ("after", cursor.clone())], &[])?;
+        let payload: SearchPayload = cli.graphql(&q, &[("q", Some(query.to_string())), ("after", cursor.clone())], &[])?;
         viewer = payload.viewer;
         for node in payload.search.nodes.into_iter().flatten() {
             if node.get("id").is_some() {
@@ -330,10 +333,10 @@ fn person(actor: Option<&Actor>) -> Person {
 #[cfg(test)]
 pub fn build_from_json(json: &str, me: &str, pending: bool) -> Result<MergeRequest, String> {
     let node: PullNode = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    Ok(build(&node, me, pending))
+    Ok(build(&node, me, pending, ""))
 }
 
-fn build(node: &PullNode, me: &str, pending: bool) -> MergeRequest {
+fn build(node: &PullNode, me: &str, pending: bool, host: &str) -> MergeRequest {
     let is_me = |login: Option<&str>| login.is_some_and(|l| l.eq_ignore_ascii_case(me));
 
     // Reviewers: pending requests first (a re-request supersedes the old review), then reviews.
@@ -470,6 +473,7 @@ fn build(node: &PullNode, me: &str, pending: bool) -> MergeRequest {
         my_review_at,
         pushed_since_review,
         source_project: node.head_repository.as_ref().map(|r| r.name_with_owner.clone()),
+        host: Some(host.into()),
     }
 }
 
@@ -887,7 +891,7 @@ pub fn set_auto_merge(item: &MergeRequest, on: bool) -> Result<(), String> {
 
 pub fn mark_ready(item: &MergeRequest) -> Result<(), String> {
     let query = "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { clientMutationId } }";
-    cli_for(item).graphql::<Value>(query, &[("id", Some(item.id.clone()))], &[]).map(drop)
+    item.cli().graphql::<Value>(query, &[("id", Some(item.id.clone()))], &[]).map(drop)
 }
 
 /// Points it at another branch: what a stacked pull request needs once the one below it merged.
@@ -1055,7 +1059,7 @@ pub fn find_people(item: &MergeRequest, query: &str) -> Result<Vec<Person>, Stri
     let (owner, name) = item.project_path.split_once('/').ok_or("GitHub didn't say whose repository this is.")?;
     let query = query.trim();
     let vars = [("owner", Some(owner.to_string())), ("name", Some(name.to_string())), ("query", (!query.is_empty()).then(|| query.to_string()))];
-    let payload: PeoplePayload = cli_for(item).graphql(PEOPLE, &vars, &[])?;
+    let payload: PeoplePayload = item.cli().graphql(PEOPLE, &vars, &[])?;
     Ok(people_of(payload))
 }
 
@@ -1072,7 +1076,7 @@ pub fn people_from_json(json: &str) -> Result<Vec<Person>, String> {
 }
 
 fn requested_reviewers(item: &MergeRequest, method: &str, login: &str) -> Result<(), String> {
-    cli_for(item).send(&format!("{}/requested_reviewers", base(item)), method, &json!({ "reviewers": [login] })).map(drop)
+    item.cli().send(&format!("{}/requested_reviewers", base(item)), method, &json!({ "reviewers": [login] })).map(drop)
 }
 
 pub fn add_reviewer(item: &MergeRequest, login: &str) -> Result<(), String> {
