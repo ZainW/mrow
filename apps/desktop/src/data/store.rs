@@ -129,6 +129,10 @@ pub struct Walk {
 /// (GitHub's two pages of 30). At or past this, the list may be cut short.
 const MINE_PAGE_FLOOR: usize = 60;
 
+/// Puts back, from the request as it was, only what an edit changed: another action may have
+/// changed the rest since.
+type Undo = Box<dyn Fn(&mut MergeRequest, &MergeRequest) + Send>;
+
 /// What an action changes here once the forge says it went through, before the lists or
 /// threads say so. Nothing of it shows when the action fails.
 #[derive(Default)]
@@ -261,10 +265,11 @@ pub enum Msg {
         key: (String, String),
         result: Result<Vec<Person>, String>,
     },
-    /// A change to one of my requests, already shown; `was` is the request before it, put
-    /// back if the forge said no.
+    /// A change to one of my requests, already shown; `was` is the request before it, and
+    /// `undo` puts back what the change touched if the forge said no.
     Edited {
         was: MergeRequest,
+        undo: Undo,
         result: Result<(), String>,
         message: String,
         ticket: u64,
@@ -1406,8 +1411,8 @@ impl Store {
         self.perform("Marking it ready…", format!("{} is ready for review", item.short_reference()), true, None, outcome, move || it.kind().mark_ready(&it));
     }
 
-    /// Whether `id` is on its way to being marked ready. Its reviewers hold still until then: a
-    /// refused edit puts the whole request back as it was, which would be a draft again.
+    /// Whether `id` is on its way to being marked ready. Its reviewers hold still until then, so
+    /// nobody is asked by hand before the ask that follows.
     pub fn is_readying(&self, id: &str) -> bool {
         self.outcomes.values().any(|o| o.readies.as_ref().is_some_and(|(readying, _)| readying == id))
     }
@@ -1910,7 +1915,7 @@ impl Store {
                 Msg::People { key, result } => {
                     self.people.insert(key, result.map_or_else(Loadable::Failed, |found| Loadable::Loaded(Rc::new(found))));
                 }
-                Msg::Edited { was, result, message, ticket } => self.landed_edit(was, result, message, ticket),
+                Msg::Edited { was, undo, result, message, ticket } => self.landed_edit(was, undo, result, message, ticket),
                 Msg::FileText { key, request, result } => self.landed_file_text(key, request, result),
                 Msg::Cached { id, detail } => {
                     if let Some(detail) = detail {
@@ -2602,6 +2607,7 @@ impl Store {
         label: &str,
         message: String,
         change: impl Fn(&mut MergeRequest),
+        undo: impl Fn(&mut MergeRequest, &MergeRequest) + Send + 'static,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> u64 {
         let ticket = self.ticket();
@@ -2615,17 +2621,18 @@ impl Store {
         }
         let was = self.reshape(&item.id, change).unwrap_or_else(|| item.clone());
         self.busy = Some(label.into());
-        self.bg.spawn(move || Msg::Edited { was, result: answer.unwrap_or_else(work), message, ticket });
+        let undo: Undo = Box::new(undo);
+        self.bg.spawn(move || Msg::Edited { was, undo, result: answer.unwrap_or_else(work), message, ticket });
         ticket
     }
 
-    fn landed_edit(&mut self, was: MergeRequest, result: Result<(), String>, message: String, ticket: u64) {
+    fn landed_edit(&mut self, was: MergeRequest, undo: Undo, result: Result<(), String>, message: String, ticket: u64) {
         self.busy = None;
         self.finished.insert(ticket, result.is_ok());
         match result {
             Ok(()) => self.show(&message),
             Err(e) => {
-                self.reshape(&was.id, |m| *m = was.clone());
+                self.reshape(&was.id, |m| undo(m, &was));
                 self.show(&e);
             }
         }
@@ -2646,6 +2653,7 @@ impl Store {
             &format!("Asking {first}…"),
             format!("Asked {first} to review"),
             move |m| m.reviewers.push(added.clone()),
+            restore_reviewers,
             move || it.kind().add_reviewer(&it, &who.username),
         );
     }
@@ -2665,6 +2673,7 @@ impl Store {
             &format!("Removing {}…", reviewer.person.name),
             format!("Removed {}", reviewer.person.name),
             move |m| m.reviewers.retain(|r| r.person.username != username || r.team != team),
+            restore_reviewers,
             move || it.kind().remove_reviewer(&it, &who),
         );
     }
@@ -2695,6 +2704,10 @@ impl Store {
                     r.state = ReviewState::Unreviewed;
                 }
             },
+            |m, was| {
+                restore_reviewers(m, was);
+                m.updated_at = was.updated_at;
+            },
             move || reviewers.iter().try_for_each(|r| it.kind().ask_again(&it, r)),
         );
     }
@@ -2724,6 +2737,10 @@ impl Store {
                 m.state = if open { "opened" } else { "closed" }.into();
                 m.closed_at = (!open).then(Utc::now);
             },
+            |m, was| {
+                m.state = was.state.clone();
+                m.closed_at = was.closed_at;
+            },
             move || it.kind().set_open(&it, open),
         );
     }
@@ -2741,6 +2758,7 @@ impl Store {
         }
         let it = item.clone();
         let (t, d) = (new_title.clone(), new_description.clone());
+        let (titled, described) = (t.is_some(), d.is_some());
         self.perform_edit(
             item,
             "Saving…",
@@ -2753,9 +2771,21 @@ impl Store {
                     m.description = d.clone();
                 }
             },
+            move |m, was| {
+                if titled {
+                    m.title = was.title.clone();
+                }
+                if described {
+                    m.description = was.description.clone();
+                }
+            },
             move || it.kind().edit(&it, new_title.as_deref(), new_description.as_deref()),
         )
     }
+}
+
+fn restore_reviewers(m: &mut MergeRequest, was: &MergeRequest) {
+    m.reviewers = was.reviewers.clone();
 }
 
 // MARK: Saved

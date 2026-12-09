@@ -1680,6 +1680,20 @@ mod shown_on_success {
     }
 
     #[test]
+    fn a_refused_edit_leaves_a_draft_marked_ready_meanwhile() {
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        store.answer = Some(Err("no".into()));
+        store.set_open(&draft, false);
+        // Mark Ready goes through before the refusal is read: nothing lands until `settle`.
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].draft = false;
+        settle(&mut store);
+        let now = store.item(&draft.id).unwrap();
+        assert!(!now.draft, "not a draft again");
+        assert!(now.is_open() && now.closed_at.is_none(), "the refused close is undone");
+    }
+
+    #[test]
     fn an_ask_that_no_longer_fits_is_dropped_and_the_queue_still_refreshes() {
         for closed in [false, true] {
             let (mut store, _) = store();
