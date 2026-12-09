@@ -9,6 +9,7 @@ use crate::data::diff::DiffMode;
 use crate::data::forge::Forge;
 use crate::data::inbox::{self, Kind, Level};
 use crate::data::prefs::{self, Appearance, Prefs};
+use crate::data::reviewers::Favourites;
 use crate::data::update::{self, Phase};
 use crate::ui::actions;
 use crate::ui::components::{Chrome, ChromeButton, action_button};
@@ -292,10 +293,22 @@ fn picker(p: &Pal, key: &'static str, name: &str, options: &[(&'static str, &'st
     let title = options.iter().find(|(id, _)| *id == current).map_or(current, |(_, t)| t).to_string();
     let selected = current.to_string();
     let options = options.to_vec();
+    popup_button(p, key, format!("{name}: {title}"), title).on_press_tx(move |_: &mut App, tx: &mut Tx| {
+        let menu = PopupMenu::picker(options.iter().copied(), &selected);
+        tx.popup_menu(menu, key, move |_: &mut App, picked, _| {
+            if let Some(id) = picked {
+                prefs::update(|p| pick(p, id));
+            }
+        });
+    })
+}
+
+/// A pop-up button's face; the caller opens its menu.
+fn popup_button(p: &Pal, key: impl Into<String>, label: String, title: String) -> El {
     row()
-        .key(key)
+        .key(key.into())
         .role("button")
-        .label(format!("{name}: {title}"))
+        .label(label)
         .h(26.0)
         .pl(10.0)
         .pr(8.0)
@@ -307,14 +320,6 @@ fn picker(p: &Pal, key: &'static str, name: &str, options: &[(&'static str, &'st
         .hover(p.hover)
         .child(text(title).font(ui(13.0, 400.0)).color(p.text).single_line())
         .child(icon(&I::CHEVRON_UP_DOWN, 10.0).color(p.secondary))
-        .on_press_tx(move |_: &mut App, tx: &mut Tx| {
-            let menu = PopupMenu::picker(options.iter().copied(), &selected);
-            tx.popup_menu(menu, key, move |_: &mut App, picked, _| {
-                if let Some(id) = picked {
-                    prefs::update(|p| pick(p, id));
-                }
-            });
-        })
 }
 
 const REFRESH: &[(&str, &str)] = &[("0", "Never"), ("1", "Minute"), ("5", "5 minutes"), ("15", "15 minutes"), ("30", "30 minutes")];
@@ -328,26 +333,75 @@ fn queue(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
         .child(text(format!("{days} days")).font(ui(13.0, 400.0).features("'tnum' 1")).color(p.text))
         .child(step(p, "done-less", "−", days > 1, -1))
         .child(step(p, "done-more", "+", days < 90, 1));
-    vec![group(
-        p,
-        None,
-        vec![
-            line(
-                p,
-                "Refresh every",
-                Some("How often to check."),
-                picker(p, "refresh-every", "Refresh every", REFRESH, &prefs.refresh_minutes.to_string(), |p, id| p.refresh_minutes = id.parse().unwrap_or(5)),
-            ),
-            line(p, "Done looks back", Some("How far back Done goes."), stepper),
-            line(
-                p,
-                "Sort",
-                None,
-                picker(p, "sort-order", "Sort", SORT, if prefs.oldest_first { "oldest" } else { "newest" }, |p, id| p.oldest_first = id == "oldest"),
-            ),
-            check(p, k, "Show drafts in To review", None, prefs.show_drafts, |p| p.show_drafts = !p.show_drafts, false),
-        ],
-    )]
+    vec![
+        group(
+            p,
+            None,
+            vec![
+                line(
+                    p,
+                    "Refresh every",
+                    Some("How often to check."),
+                    picker(p, "refresh-every", "Refresh every", REFRESH, &prefs.refresh_minutes.to_string(), |p, id| {
+                        p.refresh_minutes = id.parse().unwrap_or(5)
+                    }),
+                ),
+                line(p, "Done looks back", Some("How far back Done goes."), stepper),
+                line(
+                    p,
+                    "Sort",
+                    None,
+                    picker(p, "sort-order", "Sort", SORT, if prefs.oldest_first { "oldest" } else { "newest" }, |p, id| p.oldest_first = id == "oldest"),
+                ),
+                check(p, k, "Show drafts in To review", None, prefs.show_drafts, |p| p.show_drafts = !p.show_drafts, false),
+            ],
+        ),
+        default_reviewers(p, prefs),
+    ]
+}
+
+/// The default reviewer for each host with favourites, chosen among them.
+fn default_reviewers(p: &Pal, prefs: &Prefs) -> El {
+    let mut rows: Vec<El> = prefs.favourite_reviewers.iter().map(|(scope, favourites)| default_reviewer(p, scope, favourites)).collect();
+    let help = if rows.is_empty() {
+        "Star someone in a request's reviewer picker, then choose them here."
+    } else {
+        "Offered on your requests with nobody asked. Mrow asks them only when you say so."
+    };
+    rows.push(text(help).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap().w_full());
+    group(p, Some("Default reviewer"), rows)
+}
+
+fn default_reviewer(p: &Pal, scope: &str, favourites: &Favourites) -> El {
+    let (forge, host) = scope.split_once(':').unwrap_or((scope, ""));
+    let forge = Forge::from_raw(forge);
+    // The host is named only when it isn't the forge's own.
+    let label = match forge {
+        Some(f) if f.default_host() == host => f.name().to_string(),
+        _ => host.to_string(),
+    };
+    let current = favourites.default_person();
+    let title = current.map_or_else(|| "None".to_string(), |c| c.name.clone());
+    // An id no username can have stands for nobody.
+    let options: Vec<(String, String)> =
+        std::iter::once((String::new(), "None".to_string())).chain(favourites.people.iter().map(|f| (f.username.clone(), f.name.clone()))).collect();
+    let selected = current.map_or_else(String::new, |c| c.username.clone());
+    let (key, scope) = (format!("default-reviewer-{scope}"), scope.to_string());
+    let anchor = key.clone();
+    let button = popup_button(p, key, format!("Default reviewer on {label}: {title}"), title).on_press_tx(move |_: &mut App, tx: &mut Tx| {
+        let menu = PopupMenu::picker(options.clone(), &selected);
+        let scope = scope.clone();
+        tx.popup_menu(menu, anchor.clone(), move |_: &mut App, picked, _| {
+            if let Some(id) = picked {
+                prefs::update(|p| {
+                    if let Some(favourites) = p.favourite_reviewers.get_mut(&scope) {
+                        favourites.set_default(Some(id).filter(|id| !id.is_empty()));
+                    }
+                });
+            }
+        });
+    });
+    line(p, &label, None, button)
 }
 
 /// The master switch for banners, then each kind of event: a banner and the inbox, the inbox

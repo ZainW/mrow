@@ -20,6 +20,8 @@ pub enum Confirm {
     Stack,
     /// Closing it without merging.
     Close,
+    /// Marking a draft ready, which asks the default reviewer too.
+    Ready,
 }
 
 /// Where a comment being written goes.

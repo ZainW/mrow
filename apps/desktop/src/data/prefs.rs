@@ -15,6 +15,7 @@ use super::diff::DiffMode;
 use super::forge::Forge;
 use super::inbox;
 use super::models::CommitMark;
+use super::reviewers::Favourites;
 use super::snooze;
 use super::turn;
 
@@ -66,6 +67,8 @@ pub struct Prefs {
     pub inbox: Vec<inbox::Event>,
     /// What the last refresh saw, to tell what changed since. None before the first.
     pub inbox_snapshot: Option<inbox::Snapshot>,
+    /// Starred reviewers and the default one, by forge and host (see `reviewers::scope`).
+    pub favourite_reviewers: BTreeMap<String, Favourites>,
     /// Requests snoozed or muted out of To review and Mine, by global ID (unique across forges).
     pub snoozed: BTreeMap<String, snooze::Snooze>,
     /// Requests I asked changes on and moved back to To review by hand, by global ID.
@@ -149,6 +152,7 @@ impl Default for Prefs {
             inbox_levels: BTreeMap::new(),
             inbox: Vec::new(),
             inbox_snapshot: None,
+            favourite_reviewers: BTreeMap::new(),
             snoozed: BTreeMap::new(),
             moved_back: BTreeMap::new(),
             auto_update: true,

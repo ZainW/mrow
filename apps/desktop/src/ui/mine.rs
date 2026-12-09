@@ -9,6 +9,7 @@ use rune::{El, GrowthSpec, PointerPress, Tx, col, el, icon, row, text};
 use crate::app::{App, Confirm};
 use crate::data::mine::{self, Standing, Status};
 use crate::data::models::{MergeRequest, PipelineStatus, ReviewState};
+use crate::data::reviewers;
 use crate::data::store::{MineLine, Rail, Store};
 use crate::ui::components::{action_button, filled_mark, short_time, state_icon};
 use crate::ui::icons as I;
@@ -377,7 +378,13 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let mut actions = Vec::new();
     let confirm = s.confirm.as_ref().filter(|(id, _)| id == &item.id).map(|(_, kind)| *kind);
     let mut card = card;
-    if confirm == Some(Confirm::Close) {
+    // Who marking it ready would ask, if there's a default reviewer and nobody is asked yet.
+    let default = item.draft.then(|| reviewers::of(item).default_for(item).cloned()).flatten();
+    if let (Some(Confirm::Ready), Some(person)) = (confirm, &default) {
+        let (question, answers) = crate::ui::manage::ready_confirm(s, p, item, person);
+        card = card.child(note(question));
+        actions.extend(answers);
+    } else if confirm == Some(Confirm::Close) {
         // Closing is undone only by reopening, so it takes a second press, as merging does.
         let (question, answers) = crate::ui::manage::close_confirm(s, p, item);
         card = card.child(note(question));
@@ -386,7 +393,7 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
         // Its stack is merging: say so, and offer the way out. Nothing else can be started.
         card = card.child(note("Merging the stack: each part merges as soon as it's ready. Keep Mrow open until it's done.".into()));
         actions.push(act(action_button(p, "stop-walk", Some(&I::CLOSE), "Stop", false, true), |s, item| s.store.stop_walk(&item.id)));
-    } else if let (Some(kind), Standing::Ready) = (confirm, status.standing) {
+    } else if let (Some(kind @ (Confirm::Merge | Confirm::Stack)), Standing::Ready) = (confirm, status.standing) {
         // Merging can't be taken back, so it takes a second press.
         let (question, title): (String, &str) = match (kind, above) {
             (Confirm::Stack, Some(a)) => (
@@ -408,7 +415,7 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
                     s.confirm = None;
                     s.store.merge_stack(item);
                 },
-                Confirm::Merge | Confirm::Close => |s, item| {
+                _ => |s, item| {
                     s.confirm = None;
                     s.store.merge_here(item);
                 },
@@ -484,8 +491,11 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
                         .help(format!("{} merges it by itself once everything passes", item.kind().name())),
                 );
             }
+            Standing::Draft if default.is_some() => {
+                actions.push(ask(action_button(p, "ready", Some(&I::CHECK), "Mark Ready…", false, idle), Confirm::Ready));
+            }
             Standing::Draft => {
-                actions.push(act(action_button(p, "ready", Some(&I::CHECK), "Mark Ready", false, idle), |s, item| s.store.mark_ready(item)));
+                actions.push(act(action_button(p, "ready", Some(&I::CHECK), "Mark Ready", false, idle), |s, item| s.store.mark_ready(item, None)));
             }
             Standing::NeedsYou => {}
         }

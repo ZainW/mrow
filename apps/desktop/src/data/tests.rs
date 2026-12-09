@@ -1602,11 +1602,36 @@ mod shown_on_success {
         draft.draft = true;
         let draft = draft.clone();
         store.answer = Some(Ok(()));
-        store.mark_ready(&draft);
+        store.mark_ready(&draft, None);
         settle(&mut store);
         let now = store.item(&draft.id).unwrap();
         assert!(!now.draft);
         assert!(!now.title.to_lowercase().starts_with("draft"), "{}", now.title);
+    }
+
+    #[test]
+    fn the_reviewer_is_asked_only_once_the_draft_is_ready() {
+        let (mut store, _) = store();
+        let draft = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0];
+        draft.draft = true;
+        draft.reviewers.clear();
+        let draft = draft.clone();
+        let maya = crate::data::models::Person::new("maya", "Maya Lindqvist");
+
+        store.answer = Some(Err("no".into()));
+        store.mark_ready(&draft, Some(maya.clone()));
+        settle(&mut store);
+        let now = store.item(&draft.id).unwrap();
+        assert!(now.draft && now.reviewers.is_empty(), "nothing is asked when it stays a draft");
+
+        store.answer = Some(Ok(()));
+        store.mark_ready(&draft, Some(maya));
+        // Taken by the ask that follows.
+        store.answer = Some(Ok(()));
+        settle(&mut store);
+        let now = store.item(&draft.id).unwrap();
+        assert!(!now.draft);
+        assert_eq!(now.reviewers.iter().map(|r| r.person.username.as_str()).collect::<Vec<_>>(), ["maya"]);
     }
 }
 
@@ -2667,4 +2692,105 @@ fn parallel_map_keeps_order_and_its_bound() {
     assert_eq!(out, items.iter().map(|i| i * 2).collect::<Vec<_>>());
     assert!(most.load(Ordering::SeqCst) <= 6);
     assert!(super::cli::parallel_map(&[] as &[usize], 6, |&i| i).is_empty());
+}
+
+mod favourite_reviewers {
+    use crate::data::forge::Forge;
+    use crate::data::models::{Person, ReviewState, Reviewer};
+    use crate::data::prefs::Prefs;
+    use crate::data::reviewers::{Favourites, scope};
+
+    fn person(username: &str, name: &str) -> Person {
+        Person::new(username, name)
+    }
+
+    fn team() -> Vec<Person> {
+        vec![person("amari", "Amari Mensah"), person("maya", "Maya Lindqvist"), person("sam", "Samuel Achterberg"), person("marta", "Marta Nowak")]
+    }
+
+    fn starred(names: &[&str]) -> Favourites {
+        let mut favourites = Favourites::default();
+        for name in names {
+            favourites.toggle(&team().into_iter().find(|p| p.username == *name).unwrap_or_else(|| person(name, name)));
+        }
+        favourites
+    }
+
+    fn usernames(list: &[Person]) -> Vec<&str> {
+        list.iter().map(|p| p.username.as_str()).collect()
+    }
+
+    #[test]
+    fn favourites_come_first_in_the_order_they_were_starred() {
+        let found = starred(&["marta", "maya"]).offer(&team(), true, "", |_| false);
+        assert_eq!(usernames(&found), ["marta", "maya", "amari", "sam"]);
+    }
+
+    #[test]
+    fn a_search_and_those_already_asked_apply_to_favourites_too() {
+        let favourites = starred(&["sam", "maya"]);
+        assert_eq!(usernames(&favourites.offer(&team(), true, "MA", |_| false)), ["maya", "amari", "marta"]);
+        assert_eq!(usernames(&favourites.offer(&team(), true, "ma lind", |_| false)), ["maya"]);
+        assert_eq!(usernames(&favourites.offer(&team(), true, "", |p| p.username == "sam")), ["maya", "amari", "marta"]);
+    }
+
+    #[test]
+    fn a_favourite_outside_the_project_shows_only_when_the_list_is_cut_short() {
+        let favourites = starred(&["elsewhere"]);
+        assert!(!usernames(&favourites.offer(&team(), true, "", |_| false)).contains(&"elsewhere"));
+        assert_eq!(favourites.offer(&team(), false, "", |_| false)[0].username, "elsewhere");
+    }
+
+    #[test]
+    fn unstarring_the_default_leaves_no_default() {
+        let mut favourites = starred(&["maya", "sam"]);
+        favourites.set_default(Some("amari"));
+        assert_eq!(favourites.default_person(), None, "only a favourite can be the default");
+        favourites.set_default(Some("MAYA"));
+        assert_eq!(favourites.default_person().map(|p| p.username.as_str()), Some("maya"));
+        favourites.toggle(&person("Maya", "Maya Lindqvist"));
+        assert_eq!(favourites.default_person(), None);
+        assert_eq!(usernames(&favourites.people), ["sam"]);
+    }
+
+    #[test]
+    fn the_default_is_offered_only_while_nobody_is_asked() {
+        let mut favourites = starred(&["maya"]);
+        favourites.set_default(Some("maya"));
+        let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+        item.state = "opened".into();
+        item.reviewers.clear();
+        assert!(favourites.default_for(&item).is_some());
+
+        let mut asked = item.clone();
+        asked.reviewers.push(Reviewer { person: person("sam", "Sam"), state: ReviewState::Unreviewed, approved: false });
+        assert!(favourites.default_for(&asked).is_none());
+        let mut own = item.clone();
+        own.author = person("maya", "Maya Lindqvist");
+        assert!(favourites.default_for(&own).is_none(), "nobody reviews their own");
+        item.state = "closed".into();
+        assert!(favourites.default_for(&item).is_none());
+    }
+
+    #[test]
+    fn favourites_are_kept_per_forge_and_host_and_survive_a_reload() {
+        let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+        item.web_url = "https://GitLab.Example.com/group/app/-/merge_requests/1".into();
+        assert_eq!(scope(&item), "gitlab:gitlab.example.com");
+        let mut other = item.clone();
+        other.forge = Forge::Github;
+        other.web_url = "https://github.com/group/app/pull/1".into();
+        assert_eq!(scope(&other), "github:github.com");
+
+        let mut favourites = starred(&["maya"]);
+        favourites.set_default(Some("maya"));
+        let mut prefs = Prefs::default();
+        prefs.favourite_reviewers.insert(scope(&item), favourites.clone());
+        let saved = serde_json::to_vec(&prefs).unwrap();
+        let read: Prefs = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(read.favourite_reviewers.get(&scope(&item)), Some(&favourites));
+        assert_eq!(read.favourite_reviewers.get(&scope(&other)), None);
+        // Settings saved before favourites existed still load.
+        assert!(serde_json::from_str::<Prefs>("{}").unwrap().favourite_reviewers.is_empty());
+    }
 }

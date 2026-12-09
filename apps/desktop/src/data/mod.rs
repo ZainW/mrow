@@ -18,6 +18,7 @@ pub mod models;
 pub mod paths;
 pub mod prefs;
 pub mod releases;
+pub mod reviewers;
 pub mod snooze;
 pub mod store;
 pub mod styler;

@@ -136,11 +136,13 @@ struct Outcome {
     item: Option<(String, Forge, Rc<dyn Fn(&mut MergeRequest)>)>,
     /// How the request's loaded threads change; the reload that follows has the last word.
     threads: Option<(String, Box<dyn Fn(&mut Vec<Discussion>)>)>,
+    /// A reviewer to ask once it has gone through: (request, who).
+    then_ask: Option<(String, Person)>,
 }
 
 impl Outcome {
     fn item(item: &MergeRequest, change: impl Fn(&mut MergeRequest) + 'static) -> Self {
-        Outcome { item: Some((item.id.clone(), item.forge, Rc::new(change))), threads: None }
+        Outcome { item: Some((item.id.clone(), item.forge, Rc::new(change))), ..Outcome::default() }
     }
 
     fn threads(item: &MergeRequest, change: impl Fn(&mut Vec<Discussion>) + 'static) -> Self {
@@ -1381,14 +1383,22 @@ impl Store {
         self.perform(label, done.into(), true, None, Outcome::item(item, move |m| m.auto_merge = on), move || it.kind().set_auto_merge(&it, on));
     }
 
-    pub fn mark_ready(&mut self, item: &MergeRequest) {
+    /// Marks a draft ready, then asks `reviewer` if there is one. They're asked only once it's
+    /// ready, and a refusal there leaves it ready.
+    pub fn mark_ready(&mut self, item: &MergeRequest, reviewer: Option<Person>) {
         let it = item.clone();
         // GitLab keeps a draft's flag in its title, and takes it off with the flag.
         let shown = Outcome::item(item, |m| {
             m.title = mine::title_parts(m).1.to_string();
             m.draft = false;
         });
-        self.perform("Marking it ready…", format!("{} is ready for review", item.short_reference()), true, None, shown, move || it.kind().mark_ready(&it));
+        // Asking refreshes when it lands, so one refresh does for both.
+        let refresh = reviewer.is_none();
+        let then_ask = reviewer.map(|r| (item.id.clone(), r));
+        let outcome = Outcome { then_ask, ..shown };
+        self.perform("Marking it ready…", format!("{} is ready for review", item.short_reference()), refresh, None, outcome, move || {
+            it.kind().mark_ready(&it)
+        });
     }
 
     pub fn unapprove(&mut self, item: &MergeRequest) {
@@ -1697,6 +1707,11 @@ impl Store {
             let mut threads = threads.as_ref().clone();
             change(&mut threads);
             self.discussions.insert(id, Loadable::Loaded(Rc::new(threads)));
+        }
+        if let Some((id, person)) = outcome.then_ask
+            && let Some(item) = self.item(&id).cloned()
+        {
+            self.add_reviewer(&item, &person);
         }
     }
 
@@ -2525,13 +2540,17 @@ impl Store {
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> u64 {
         let ticket = self.ticket();
-        if self.offline {
+        #[cfg(test)]
+        let answer = self.answer.take();
+        #[cfg(not(test))]
+        let answer: Option<Result<(), String>> = None;
+        if self.offline && answer.is_none() {
             self.finished.insert(ticket, false);
             return ticket;
         }
         let was = self.reshape(&item.id, change).unwrap_or_else(|| item.clone());
         self.busy = Some(label.into());
-        self.bg.spawn(move || Msg::Edited { was, result: work(), message, ticket });
+        self.bg.spawn(move || Msg::Edited { was, result: answer.unwrap_or_else(work), message, ticket });
         ticket
     }
 
