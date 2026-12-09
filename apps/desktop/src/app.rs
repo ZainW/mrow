@@ -85,6 +85,9 @@ pub struct App {
     pub line_comment: Option<DraftKey>,
     /// In a split diff, whether the old column was last selected in: the one Select All copies.
     pub selecting_old_side: bool,
+    /// The column of the split diff's code under the press now being handled, until its pane
+    /// says whether the press was in view.
+    pub pressed_column: Option<bool>,
     /// Threads with their reply box open: "merge request id|thread id".
     pub replying: HashSet<String>,
     /// The pending comment open for editing, as a `DraftKey::Edit`.
@@ -229,6 +232,7 @@ impl Default for App {
             drafts: HashMap::new(),
             line_comment: None,
             selecting_old_side: false,
+            pressed_column: None,
             replying: HashSet::new(),
             editing: None,
             confirm_delete: None,

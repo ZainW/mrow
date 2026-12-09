@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::text::Span;
-use rune::{Color, El, Tx, VirtualDocumentCopyRange, VirtualDocumentEndpoint, col, el, icon, rich, row, text};
+use rune::{Color, El, PointerButton, PointerEvent, Tx, VirtualDocumentCopyRange, VirtualDocumentEndpoint, col, el, icon, rich, row, text};
 use rune_kit::Kit;
 use rune_kit::syntax::{self, Paint, SyntaxTheme};
 
@@ -269,6 +269,7 @@ fn all_of(start: End, end: End, rows: usize, code: &dyn Fn(usize) -> Code) -> bo
 
 /// The split column a selection is in, `true` for the old: where it began. `None` when it has no
 /// column of its own (Select All of both, or only headers), which leaves the one last selected in.
+/// A drag over everything reads as Select All does, and the press that began it has said which.
 fn column(range: &VirtualDocumentCopyRange, rows: usize, code: &dyn Fn(usize) -> Code) -> Option<bool> {
     let (start, end) = (End::of(range.start())?, End::of(range.end())?);
     if !range.backward() && all_of(start, end, rows, code) {
@@ -301,12 +302,13 @@ fn part(text: &str, from: usize, to: usize, skip: &[Range<usize>]) -> String {
 
 /// What copying `range` takes: the code from one end to the other, a line each, read from the
 /// diff itself so rows never built copy too. In a split diff it's one column's, `old` saying
-/// which when the selection doesn't. `None` leaves a selection of anything else to Rune.
+/// which when the selection doesn't. `None` leaves a selection of anything else to Rune, which
+/// would copy the drawn text: the diff's own selection of no code is empty instead.
 fn copied(range: &VirtualDocumentCopyRange, rows: usize, code: &dyn Fn(usize) -> Code, old: bool) -> Option<String> {
     let (start, end) = (End::of(range.start())?, End::of(range.end())?);
     if start.row == end.row {
         if let Code::Aside(text) = code(start.row) {
-            return Some(part(&text, start.at, end.at, &[])).filter(|t| !t.is_empty());
+            return Some(part(&text, start.at, end.at, &[]));
         }
     }
     let old = column(range, rows, code).unwrap_or(old);
@@ -336,7 +338,7 @@ fn copied(range: &VirtualDocumentCopyRange, rows: usize, code: &dyn Fn(usize) ->
             lines.push(part(text, from, to, skip));
         }
     }
-    Some(lines.join("\n")).filter(|t| !t.is_empty())
+    Some(lines.join("\n"))
 }
 
 /// Makes the code in `list`, a virtual list of `rows` rows each reading as `code` says, one
@@ -353,6 +355,22 @@ pub fn selects(list: El, rows: usize, revision: u64, old_column: Option<bool>, c
     // Only the column's own lines are highlighted, so say which that is as soon as one begins.
     list.on_selection_change(move |s: &mut App, change, tx: &mut Tx| match change.virtual_document_selection().and_then(|range| column(range, rows, &*code)) {
         Some(old) if s.selecting_old_side != old => s.selecting_old_side = old,
+        _ => tx.live_only(),
+    })
+}
+
+/// Whether a press at `at` is a primary one inside the element observing it.
+fn pressed_in(button: PointerButton, at: PointerEvent) -> bool {
+    button == PointerButton::Primary && (0.0..at.w).contains(&at.x) && (0.0..at.h).contains(&at.y)
+}
+
+/// Makes a click on a split diff's code in `pane`, its scroll view, pick that column, as a
+/// selection there does: a bare click selects nothing, but Select All follows it. The code
+/// says which column was under the press and the pane, which hears it after, that it was in
+/// view. Both only watch, so no line becomes something to press.
+pub fn clicks_pick_a_column(pane: El) -> El {
+    pane.on_any_press(|s: &mut App, button, at, tx: &mut Tx| match s.pressed_column.take() {
+        Some(old) if pressed_in(button, at) && s.selecting_old_side != old => s.selecting_old_side = old,
         _ => tx.live_only(),
     })
 }
@@ -474,7 +492,13 @@ fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, old_side: bool, unl
         .py(1.0)
         .pr(12.0)
         .child(gutter(p, format!("{} ", number_column(number)), sign, sign_color, number_color, 56.0, comment))
-        .child(selectable_code(code, if old_side { OLD } else { NEW }));
+        .child(selectable_code(code, if old_side { OLD } else { NEW }).on_any_press(move |s: &mut App, button, at, tx: &mut Tx| {
+            // Shift goes on from where the selection began, in that column.
+            if pressed_in(button, at) && !tx.mods().shift {
+                s.pressed_column = Some(old_side);
+            }
+            tx.live_only();
+        }));
     if let Some(f) = fill {
         r = r.fill(f);
     }
@@ -595,7 +619,10 @@ mod tests {
             tx.read_primary_selection(|_: &mut App, text, _| PRIMARY.set(text));
         });
         let list = selects(list, count, 1, old_column, move |i| code(&file, rows[i]));
-        let pane = col().w_full().grow(1.0).min_h(0.0).child(list).scroll(ScrollSpec { stick_bottom: false });
+        let mut pane = col().w_full().grow(1.0).min_h(0.0).child(list).scroll(ScrollSpec { stick_bottom: false });
+        if split {
+            pane = clicks_pick_a_column(pane);
+        }
         col().w_full().h_full().child(bar).child(pane)
     }
 
@@ -800,6 +827,82 @@ mod tests {
         command(&mut rt, 'a');
         let all = copied(&mut rt);
         assert!(all.contains("cursor: Cursor,") && !all.contains("cursor: Option<RowId>,"), "{all}");
+    }
+
+    /// Split, down to the first hunk's `LAST`, so every row fits on screen.
+    fn short(s: &App, _: &mut Cx<App>) -> El {
+        let mut file = job();
+        let last = file.lines.iter().position(|l| l.text == LAST).expect("the job has its impl");
+        file.lines.truncate(last + 1);
+        file.digest += 2;
+        view_of(s, file, true, DiffMode::Split)
+    }
+
+    #[test]
+    fn a_split_drag_over_everything_is_not_select_all() {
+        let mut rt = open(short);
+        let (first, last) = (cells(&rt, FIRST)[0], cells(&rt, LAST)[1]);
+        assert_eq!(flick(&mut rt, start(first), end(last)), BEFORE);
+
+        // A click, then Shift-click at the far end of the other column, each in a single frame.
+        let mut rt = open(short);
+        let (first, last) = (cells(&rt, FIRST)[0], cells(&rt, LAST)[1]);
+        click(&mut rt, start(first), PointerButton::Primary);
+        rt.physical_input(PhysicalInput::Modifiers(Mods { shift: true, ..Mods::default() }));
+        assert_eq!(flick(&mut rt, end(last), end(last)), BEFORE);
+    }
+
+    /// Copies over a clipboard already holding something, which stays if nothing is written.
+    fn copy_over(rt: &mut Runtime<App>) -> String {
+        let clipboard = rune::clipboard::memory();
+        clipboard.set_text("before");
+        rt.use_clipboard(&clipboard);
+        command(rt, 'c');
+        clipboard.text().expect("the clipboard holds text").to_string()
+    }
+
+    #[test]
+    fn a_selection_of_no_code_copies_none_of_the_drawn_text() {
+        let nothing = |copied: String| assert!(copied.is_empty() || copied == "before", "copied {copied:?}");
+
+        // From the end of an old line into a row only the new side has.
+        let mut rt = open(split);
+        let (old, new) = (cells(&rt, "    cursor: Option<RowId>,")[0], cells(&rt, "    batch: Batch,")[0]);
+        drag(&mut rt, end(old), end(new));
+        nothing(copy_over(&mut rt));
+
+        // From a hunk header to the start of the first line.
+        let mut rt = open(inline);
+        let (header, _) = at(&rt, "@@");
+        let first = cells(&rt, FIRST)[0];
+        drag(&mut rt, start(header), start(first));
+        nothing(copy_over(&mut rt));
+    }
+
+    fn click(rt: &mut Runtime<App>, at: (f32, f32), button: PointerButton) {
+        rt.pointer_move(at.0, at.1);
+        rt.button_down(at.0, at.1, button);
+        rt.button_up(at.0, at.1, button);
+        settle(rt);
+    }
+
+    #[test]
+    fn a_click_on_split_code_picks_its_column() {
+        let mut rt = open(split);
+        let (old, new) = (cells(&rt, FIRST)[0], cells(&rt, FIRST)[1]);
+        click(&mut rt, start(old), PointerButton::Primary);
+        command(&mut rt, 'a');
+        settle(&mut rt);
+        assert!(copied(&mut rt).starts_with(BEFORE));
+
+        click(&mut rt, start(new), PointerButton::Primary);
+        command(&mut rt, 'a');
+        settle(&mut rt);
+        assert!(copied(&mut rt).starts_with(AFTER));
+
+        // A right click, as before Copy in a menu, leaves it.
+        click(&mut rt, start(old), PointerButton::Secondary);
+        assert!(!rt.state.selecting_old_side);
     }
 
     #[test]

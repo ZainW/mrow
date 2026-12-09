@@ -548,6 +548,9 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     }
     let mut view = view.grow(1.0).role("tabpanel").label(tab.title()).child(list).scroll(ScrollSpec { stick_bottom: false });
     if tab == Tab::Changes {
+        if prefs::read(|p| p.diff_mode) == DiffMode::Split {
+            view = diff::clicks_pick_a_column(view);
+        }
         // Only J and K read it, so reaching or leaving the bottom rebuilds nothing.
         view = view.on_at_bottom_if(move |s: &mut App, at| {
             s.spies.entry(id.clone()).or_default().bottom = at;
@@ -2763,6 +2766,18 @@ mod tests {
         let copied = copy_all(&mut rt, "/// Writes a ledger");
         let above = crate::fixtures::JOB_RS.lines().take_while(|l| !l.starts_with("/// Writes a ledger")).collect::<Vec<_>>().join("\n");
         assert!(copied.starts_with(&format!("{above}\n/// Writes a ledger")), "{copied}");
+    }
+
+    #[test]
+    fn a_click_in_the_split_tabs_old_column_aims_select_all_at_it() {
+        let mut rt = changes(vec![crate::fixtures::job_rs_wide()], |_, _| {});
+        prefs::set_ephemeral(Some(prefs::Prefs { diff_mode: DiffMode::Split, ..Default::default() }));
+        rt.invalidate();
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let copied = copy_all(&mut rt, "/// Writes a ledger");
+        assert!(copied.contains("cursor: Option<RowId>,") && !copied.contains("cursor: Cursor,"), "{copied}");
     }
 
     #[test]
