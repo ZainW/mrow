@@ -1457,7 +1457,7 @@ impl Store {
         held
     }
 
-    /// Asks the reviewer now that a draft is ready, unless it has closed or someone was asked
+    /// Asks the reviewer now that a draft is ready, unless it has closed or they were asked
     /// meanwhile, by what its host just said and what's listed. Says whether the ask went out.
     fn ask_once_ready(&mut self, ready: Readying) -> bool {
         let Some(person) = ready.ask else { return false };
@@ -1467,7 +1467,13 @@ impl Store {
             (None, _) => "it isn’t listed any more".to_string(),
             (_, Err(e)) => format!("couldn’t check who’s asked ({e})"),
             (Some(item), Ok(now)) if !now.open || !item.is_open() => "it isn’t open any more".into(),
-            (Some(item), Ok(now)) if now.asked || !item.reviewers.is_empty() => "someone is asked already".into(),
+            // Code owners GitHub adds on ready don't count: I said to ask them. Only they do.
+            (Some(item), Ok(now))
+                if now.has(&person.username)
+                    || item.reviewers.iter().any(|r| r.kind != ReviewerKind::Team && r.person.username.eq_ignore_ascii_case(&person.username)) =>
+            {
+                format!("{} is asked already", person.name)
+            }
             (Some(item), Ok(_)) => {
                 self.add_reviewer(item, &person);
                 return true;

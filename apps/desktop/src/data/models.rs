@@ -212,10 +212,17 @@ pub struct RequestKey {
 }
 
 /// What a host says about a request's reviewers, asked just now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewRequests {
     pub open: bool,
-    pub asked: bool,
+    /// The usernames of the people asked (not teams).
+    pub people: Vec<String>,
+}
+
+impl ReviewRequests {
+    pub fn has(&self, username: &str) -> bool {
+        self.people.iter().any(|p| p.eq_ignore_ascii_case(username))
+    }
 }
 
 impl MergeRequest {

@@ -1651,7 +1651,7 @@ mod shown_on_success {
         draft.clone()
     }
 
-    const NOBODY: ReviewRequests = ReviewRequests { open: true, asked: false };
+    const NOBODY: ReviewRequests = ReviewRequests { open: true, people: Vec::new() };
 
     fn asked(username: &str) -> Reviewer {
         Reviewer { person: Person::new(username, username), state: ReviewState::Unreviewed, approved: false, kind: ReviewerKind::Person }
@@ -1704,25 +1704,33 @@ mod shown_on_success {
 
     #[test]
     fn an_ask_that_no_longer_fits_is_dropped_and_the_queue_still_refreshes() {
-        for closed in [false, true] {
-            let (mut store, _) = store();
-            let draft = unasked_draft(&mut store);
-            store.hold_refreshes();
-            store.answer = Some(Ok(()));
-            store.host_says = Some(Ok(NOBODY));
-            store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
-            // A fetch lands meanwhile, with a change made on the web.
-            let item = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0];
-            if closed {
-                item.state = "closed".into();
-            } else {
-                item.reviewers.push(asked("sam"));
-            }
-            settle(&mut store);
-            assert!(!usernames(&store, &draft.id).contains(&"maya".to_string()));
-            assert!(store.refresh_queued(), "nothing else would refresh");
-            assert!(store.toast.as_deref().unwrap().contains("Didn’t ask Maya"));
-        }
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        store.hold_refreshes();
+        store.answer = Some(Ok(()));
+        store.host_says = Some(Ok(NOBODY));
+        store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
+        // A fetch lands meanwhile: it was closed on the web.
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].state = "closed".into();
+        settle(&mut store);
+        assert!(!usernames(&store, &draft.id).contains(&"maya".to_string()));
+        assert!(store.refresh_queued(), "nothing else would refresh");
+        assert!(store.toast.as_deref().unwrap().contains("Didn’t ask Maya"));
+    }
+
+    #[test]
+    fn someone_else_asked_meanwhile_still_leaves_the_default_to_ask() {
+        // Code owners asked on ready, or a reviewer added on the web: I said to ask Maya too.
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        store.hold_refreshes();
+        store.answer = Some(Ok(()));
+        store.host_says = Some(Ok(ReviewRequests { open: true, people: vec!["sam".into()] }));
+        store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
+        store.answer = Some(Ok(())); // for the ask that follows
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].reviewers.push(asked("sam"));
+        settle(&mut store);
+        assert!(usernames(&store, &draft.id).contains(&"maya".to_string()), "{:?}", store.toast);
     }
 
     /// Lands every one of `count` actions already running.
@@ -1756,9 +1764,9 @@ mod shown_on_success {
 
     #[test]
     fn what_the_host_says_after_mark_ready_decides_the_ask() {
-        let closed = ReviewRequests { open: false, asked: false };
-        let someone = ReviewRequests { open: true, asked: true };
-        for (said, why) in [(Ok(someone), "someone is asked already"), (Ok(closed), "it isn’t open any more"), (Err("timed out".to_string()), "timed out")] {
+        let closed = ReviewRequests { open: false, people: Vec::new() };
+        let maya = ReviewRequests { open: true, people: vec!["Maya".into()] };
+        for (said, why) in [(Ok(maya), "Maya is asked already"), (Ok(closed), "it isn’t open any more"), (Err("timed out".to_string()), "timed out")] {
             let (mut store, _) = store();
             let draft = unasked_draft(&mut store);
             store.hold_refreshes();
@@ -3092,13 +3100,14 @@ mod favourite_reviewers {
 
     #[test]
     fn a_hosts_word_on_who_is_asked_decodes() {
-        let gitlab = |json: &str| crate::data::gitlab::review_requests_from_json(json.as_bytes()).map(|r| (r.open, r.asked));
-        assert_eq!(gitlab(r#"{"state":"opened","reviewers":[]}"#), Ok((true, false)));
-        assert_eq!(gitlab(r#"{"state":"merged","reviewers":[{"username":"sam"}]}"#), Ok((false, true)));
-        let github = |json: &str| crate::data::github::review_requests_from_json(json.as_bytes()).map(|r| (r.open, r.asked));
-        assert_eq!(github(r#"{"state":"open","requested_reviewers":[],"requested_teams":[]}"#), Ok((true, false)));
-        assert_eq!(github(r#"{"state":"open","requested_reviewers":[],"requested_teams":[{"slug":"core"}]}"#), Ok((true, true)));
-        assert_eq!(github(r#"{"state":"closed","requested_reviewers":[{"login":"sam"}],"requested_teams":[]}"#), Ok((false, true)));
+        let gitlab = |json: &str| crate::data::gitlab::review_requests_from_json(json.as_bytes()).map(|r| (r.open, r.people));
+        assert_eq!(gitlab(r#"{"state":"opened","reviewers":[]}"#), Ok((true, vec![])));
+        assert_eq!(gitlab(r#"{"state":"merged","reviewers":[{"username":"sam"}]}"#), Ok((false, vec!["sam".to_string()])));
+        let github = |json: &str| crate::data::github::review_requests_from_json(json.as_bytes()).map(|r| (r.open, r.people));
+        assert_eq!(github(r#"{"state":"open","requested_reviewers":[],"requested_teams":[]}"#), Ok((true, vec![])));
+        // A team (code owners, say) isn't a person asked.
+        assert_eq!(github(r#"{"state":"open","requested_reviewers":[],"requested_teams":[{"slug":"core"}]}"#), Ok((true, vec![])));
+        assert_eq!(github(r#"{"state":"closed","requested_reviewers":[{"login":"sam"}],"requested_teams":[]}"#), Ok((false, vec!["sam".to_string()])));
         assert!(github("{}").is_err());
     }
 

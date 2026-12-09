@@ -1086,11 +1086,14 @@ pub fn review_requests_from_json(raw: &[u8]) -> Result<ReviewRequests, String> {
     #[derive(Deserialize)]
     struct Now {
         state: String,
-        requested_reviewers: Vec<Value>,
-        requested_teams: Vec<Value>,
+        requested_reviewers: Vec<Login>,
+    }
+    #[derive(Deserialize)]
+    struct Login {
+        login: String,
     }
     let now: Now = serde_json::from_slice(raw).map_err(|e| format!("GitHub sent something unexpected: {e}"))?;
-    Ok(ReviewRequests { open: now.state == "open", asked: !now.requested_reviewers.is_empty() || !now.requested_teams.is_empty() })
+    Ok(ReviewRequests { open: now.state == "open", people: now.requested_reviewers.into_iter().map(|r| r.login).collect() })
 }
 
 /// The body naming who a review request is for. A team goes by its slug in a list of its own;

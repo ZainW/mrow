@@ -837,10 +837,14 @@ pub fn review_requests_from_json(raw: &[u8]) -> Result<ReviewRequests, String> {
     #[derive(Deserialize)]
     struct Now {
         state: String,
-        reviewers: Vec<Value>,
+        reviewers: Vec<Username>,
+    }
+    #[derive(Deserialize)]
+    struct Username {
+        username: String,
     }
     let now: Now = serde_json::from_slice(raw).map_err(|e| format!("GitLab sent something unexpected: {e}"))?;
-    Ok(ReviewRequests { open: now.state == "opened", asked: !now.reviewers.is_empty() })
+    Ok(ReviewRequests { open: now.state == "opened", people: now.reviewers.into_iter().map(|r| r.username).collect() })
 }
 
 /// Everyone who's a member of the project, directly or through its groups, matching `query`.
