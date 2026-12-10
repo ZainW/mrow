@@ -1,4 +1,5 @@
-//! The settings sheet: tabs for accounts, the queue, notifications, Ask, the appearance and updates. Changes apply as they're made;
+//! The settings sheet: tabs for accounts, the queue, notifications, Ask, the appearance, updates and
+//! experiments. Changes apply as they're made;
 //! the queue refreshes when the sheet closes if an account changed.
 
 use rune::{El, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
@@ -26,10 +27,12 @@ pub enum Tab {
     Ask,
     Appearance,
     Updates,
+    /// Features still being tried: each is off until switched on here.
+    Experimental,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [Tab::Accounts, Tab::Queue, Tab::Notifications, Tab::Ask, Tab::Appearance, Tab::Updates];
+    pub const ALL: [Tab; 7] = [Tab::Accounts, Tab::Queue, Tab::Notifications, Tab::Ask, Tab::Appearance, Tab::Updates, Tab::Experimental];
 
     fn name(self) -> &'static str {
         match self {
@@ -39,6 +42,7 @@ impl Tab {
             Tab::Ask => "Ask",
             Tab::Appearance => "Appearance",
             Tab::Updates => "Updates",
+            Tab::Experimental => "Experimental",
         }
     }
 
@@ -50,6 +54,7 @@ impl Tab {
             Tab::Ask => "settings-tab-ask",
             Tab::Appearance => "settings-tab-appearance",
             Tab::Updates => "settings-tab-updates",
+            Tab::Experimental => "settings-tab-experimental",
         }
     }
 
@@ -61,6 +66,7 @@ impl Tab {
             Tab::Ask => &I::BRAIN,
             Tab::Appearance => &I::APPEARANCE,
             Tab::Updates => &I::ARROW_UP,
+            Tab::Experimental => &I::FLASK,
         }
     }
 }
@@ -95,6 +101,7 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         Tab::Ask => ("Ask", ask(p, k, &prefs)),
         Tab::Appearance => ("Appearance", appearance(p, k, &prefs)),
         Tab::Updates => ("Updates", updates(s, p, k, &prefs)),
+        Tab::Experimental => ("Experimental", experimental(p, k, &prefs)),
     };
     let mut content = col()
         .key(format!("settings-pane-{}", tab.name()))
@@ -612,6 +619,23 @@ fn pick_theme(dark: bool, id: &str) {
     if forced_other {
         crate::platform::apply_appearance();
     }
+}
+
+/// Features still being tried, each off until switched on here.
+fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
+    vec![group(
+        p,
+        None,
+        vec![check(
+            p,
+            k,
+            "Hide tests, stories and generated files",
+            Some("Adds chips to a review’s Changes tab that hide those files from its list and its diffs."),
+            prefs.experimental_quick_filter,
+            |p| p.experimental_quick_filter = !p.experimental_quick_filter,
+            false,
+        )],
+    )]
 }
 
 fn updates(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {

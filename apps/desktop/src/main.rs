@@ -350,6 +350,69 @@ fn scene_big_diff(s: &mut App) {
     s.store.diffs.insert(id, crate::data::store::Loadable::Loaded(std::rc::Rc::new(fixtures::big_diff(40, 300))));
 }
 
+/// The changes of `paths` on the Changes tab with the quick filter on and `hide` hidden, and one
+/// thread on a test file. It sets ephemeral prefs, so a live `--scene` window never writes the
+/// person's settings.
+fn scene_quick_filter(s: &mut App, paths: &[&str], hide: &[data::file_category::Category]) {
+    scene_changes(s);
+    let mut p = prefs::get();
+    p.experimental_quick_filter = true;
+    p.quick_filter_hidden = hide.iter().map(|c| c.key().to_string()).collect();
+    prefs::set_ephemeral(Some(p));
+    let Some(id) = s.store.selected_id.clone() else { return };
+    if let Some(threads) = s.store.discussions.get(&id).and_then(|l| l.value()).cloned() {
+        let mut threads: Vec<_> = threads.iter().take(1).cloned().collect();
+        if let (Some(thread), Some(on)) = (threads.first_mut(), paths.iter().find(|p| p.ends_with("cursor_test.go"))) {
+            for note in &mut thread.notes {
+                note.position = Some(data::models::Position {
+                    new_path: Some(on.to_string()),
+                    old_path: Some(on.to_string()),
+                    new_line: Some(2),
+                    old_line: None,
+                    head_sha: None,
+                });
+            }
+        }
+        s.store.discussions.insert(id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
+    }
+    s.store.diffs.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(fixtures::filter_files(paths))));
+}
+
+/// Tests and stories hidden from a request with generated files among its changes too.
+fn scene_changes_filtered(s: &mut App) {
+    use data::file_category::Category::{Stories, Tests};
+    scene_quick_filter(s, fixtures::FILTER_PATHS, &[Tests, Stories]);
+}
+
+/// The filter in the narrowest the Changes tab gets: the sidebar at its widest in the smallest
+/// window (draw it at `--size 760x700`).
+fn scene_changes_filtered_narrow(s: &mut App) {
+    scene_changes_filtered(s);
+    s.sidebar_width = 520.0;
+}
+
+/// A jump to the thread on a hidden test file, as from its header in the conversation: the file
+/// shows, so the line it's on is there.
+fn scene_changes_filtered_thread(s: &mut App) {
+    scene_changes_filtered(s);
+    s.pending_jump = Some(Jump::Line("t1".into()));
+}
+
+/// The filter on with nothing hidden yet: the chips alone.
+fn scene_changes_filter_open(s: &mut App) {
+    scene_quick_filter(s, fixtures::FILTER_PATHS, &[]);
+}
+
+/// Every file of the request hidden: the list says so and offers them back.
+fn scene_changes_filtered_empty(s: &mut App) {
+    scene_quick_filter(s, fixtures::FILTER_ONLY_SKIMMABLE, &data::file_category::Category::ALL);
+}
+
+/// The settings' experiments.
+fn scene_settings_experimental(s: &mut App) {
+    scene_settings_tab(s, ui::settings::Tab::Experimental);
+}
+
 /// The big diff's file list partly read: `src/` and two folders in it open, some files viewed.
 fn scene_big_diff_viewed(s: &mut App) {
     scene_big_diff(s);
@@ -935,6 +998,12 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-updates", scene_settings_updates),
     ("toast", scene_toast),
     ("update", scene_update),
+    ("changes-filtered", scene_changes_filtered),
+    ("changes-filtered-thread", scene_changes_filtered_thread),
+    ("changes-filtered-narrow", scene_changes_filtered_narrow),
+    ("changes-filter-open", scene_changes_filter_open),
+    ("changes-filtered-empty", scene_changes_filtered_empty),
+    ("settings-experimental", scene_settings_experimental),
     ("big-diff", scene_big_diff),
     ("big-diff-viewed", scene_big_diff_viewed),
     ("huge-diff", scene_huge_diff),

@@ -1021,6 +1021,84 @@ pub fn big_diff(files: usize, lines: usize) -> Vec<FileDiff> {
         .collect()
 }
 
+/// A ledger export's changes with every kind of file the Changes tab's quick filter hides among
+/// the source: long paths, 41 files, sorted as a forge lists them.
+pub const FILTER_PATHS: &[&str] = &[
+    "docs/architecture/exports/streaming-ledger-exports.md",
+    "packages/ledger-web/src/__generated__/gql.ts",
+    "packages/ledger-web/src/__generated__/graphql.ts",
+    "packages/ledger-web/src/features/exports/api/client.ts",
+    "packages/ledger-web/src/features/exports/api/exportJob.graphql",
+    "packages/ledger-web/src/features/exports/components/ExportProgressPanel/ExportProgressPanel.stories.tsx",
+    "packages/ledger-web/src/features/exports/components/ExportProgressPanel/ExportProgressPanel.test.tsx",
+    "packages/ledger-web/src/features/exports/components/ExportProgressPanel/ExportProgressPanel.tsx",
+    "packages/ledger-web/src/features/exports/components/ExportProgressPanel/index.ts",
+    "packages/ledger-web/src/features/exports/components/RetryBanner/RetryBanner.stories.tsx",
+    "packages/ledger-web/src/features/exports/components/RetryBanner/RetryBanner.test.tsx",
+    "packages/ledger-web/src/features/exports/components/RetryBanner/RetryBanner.tsx",
+    "packages/ledger-web/src/features/exports/hooks/__tests__/useCursorPagination.test.ts",
+    "packages/ledger-web/src/features/exports/hooks/useCursorPagination.ts",
+    "packages/ledger-web/src/features/exports/hooks/useExportProgress.ts",
+    "packages/ledger-web/src/features/settings/ExportSettingsForm.tsx",
+    "packages/ui/src/components/ProgressBar/ProgressBar.stories.tsx",
+    "packages/ui/src/components/ProgressBar/ProgressBar.test.tsx",
+    "packages/ui/src/components/ProgressBar/ProgressBar.tsx",
+    "packages/ui/src/components/ProgressBar/__snapshots__/ProgressBar.test.tsx.snap",
+    "pnpm-lock.yaml",
+    "proto/export/v1/export.pb.go",
+    "proto/export/v1/export.proto",
+    "schema.graphql",
+    "services/export/go.mod",
+    "services/export/go.sum",
+    "services/export/internal/cursor/cursor.go",
+    "services/export/internal/cursor/cursor_test.go",
+    "services/export/internal/replica/lag.go",
+    "services/export/internal/replica/lag_test.go",
+    "services/export/internal/replica/testdata/lag_samples.csv",
+    "services/export/internal/writer/csv_writer.go",
+    "services/export/internal/writer/csv_writer_test.go",
+    "services/export/openapi/server_types.go",
+    "services/export/server/handler.go",
+    "services/export/server/routes.go",
+    "spec/openapi/exports.yaml",
+    "spec/requests/exports_spec.rb",
+    "tests/e2e/export-a-very-large-ledger-and-resume-after-the-replica-falls-behind.spec.ts",
+    "tests/fixtures/ledger-with-two-million-rows.json",
+    "web/stories/StoryViewer.tsx",
+];
+
+/// The one file of `FILTER_PATHS` that only the forge's word calls generated.
+pub const FILTER_FORGE_GENERATED: &str = "services/export/openapi/server_types.go";
+
+/// Changes that are all tests, stories and generated files: the filter can hide every one.
+pub const FILTER_ONLY_SKIMMABLE: &[&str] = &[
+    "packages/ledger-web/src/__generated__/graphql.ts",
+    "packages/ledger-web/src/features/exports/components/RetryBanner/RetryBanner.stories.tsx",
+    "packages/ledger-web/src/features/exports/components/RetryBanner/RetryBanner.test.tsx",
+    "pnpm-lock.yaml",
+    "services/export/internal/cursor/cursor_test.go",
+    "tests/e2e/export-a-very-large-ledger-and-resume-after-the-replica-falls-behind.spec.ts",
+];
+
+/// The files at `paths`, each changing a few lines.
+pub fn filter_files(paths: &[&str]) -> Vec<FileDiff> {
+    paths
+        .iter()
+        .enumerate()
+        .map(|(i, path)| {
+            let extra = 2 + (i * 7) % 9;
+            let mut diff = format!("@@ -1,4 +1,{} @@\n // {path}\n-const BATCH = 500;\n+const BATCH = 2000;\n", 4 + extra);
+            for line in 0..extra {
+                diff.push_str(&format!("+const step{line} = cursor.after(rows[{line}]);\n"));
+            }
+            diff.push_str(" export {};\n");
+            let mut f = file(path, path, &diff, path.contains("RetryBanner"));
+            f.generated_file = *path == FILTER_FORGE_GENERATED;
+            f
+        })
+        .collect()
+}
+
 /// The commit the first review's changes are shown at, for its files' texts.
 pub const HEAD: &str = "5e1f0a9c2b7d";
 
