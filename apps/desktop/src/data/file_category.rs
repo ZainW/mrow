@@ -186,7 +186,8 @@ pub fn category(file: &FileDiff) -> Option<Category> {
     if file.generated_file { Some(Category::Generated) } else { category_of_path(file.path()) }
 }
 
-/// Lockfiles, and the schema dump codegen writes. A `schema.graphql` is not here: schema-first
+/// Lockfiles, TanStack Router's route tree (which sits in `routes/`, where a `.gen.` mark is
+/// otherwise a URL), and the schema dump codegen writes. A `schema.graphql` is not here: schema-first
 /// repos write theirs by hand.
 const GENERATED_NAMES: &[&str] = &[
     "package-lock.json",
@@ -213,6 +214,7 @@ const GENERATED_NAMES: &[&str] = &[
     "packages.lock.json",
     ".terraform.lock.hcl",
     "graphql.schema.json",
+    "routeTree.gen.ts",
 ];
 
 /// Folders that are generated output wherever they sit. A plain `generated/` is not here: a
@@ -258,19 +260,33 @@ const CLASS_TESTS: &[&str] = &["java", "kt", "kts", "swift", "cs", "scala", "php
 const WORKSPACES: &[&str] = &["apps", "packages", "libs", "services", "crates", "plugins", "modules"];
 
 /// The folder is a test source folder: `test/` and `tests/` where a project keeps them (see
-/// `test_folder`), SwiftPM's `Tests/`, an Xcode or .NET project of tests (`LedgerTests/`,
-/// `Ledger.Tests/`), a Gradle source set (`src/androidTest/`).
+/// `test_folder`), SwiftPM's `Tests/`, an Xcode or .NET project of tests, a Gradle source set
+/// (`src/androidTest/`). A folder named `...Tests` is one only at the repo's root
+/// (`LedgerTests/`), under a test folder (`Tests/LedgerTests/`) or, dotted as .NET names a test
+/// project, under `src/` (`src/Acme.Tests/`): `Features/ABTests/` and `src/ABTests/` are features.
 fn test_source(folders: &[&str]) -> bool {
-    test_folder(folders, false) || folders.iter().enumerate().any(|(i, f)| f.ends_with("Tests") || (i > 0 && folders[i - 1] == "src" && f.ends_with("Test")))
+    test_folder(folders, "")
+        || folders.iter().enumerate().any(|(i, f)| {
+            let parent = i.checked_sub(1).map(|p| folders[p]);
+            let project = f.ends_with("Tests")
+                && match parent {
+                    None | Some("Tests" | "tests" | "test") => true,
+                    Some("src") => f.ends_with(".Tests"),
+                    Some(_) => false,
+                };
+            project || (parent == Some("src") && f.ends_with("Test"))
+        })
 }
 
 /// A `test/` or `tests/` that holds a project's tests: at the repo's root or a project's, or
 /// straight under `src/` (Maven and Gradle's `src/test/`). Any other is a page, a feature or a
 /// framework's own module (`src/pages/tests/[id].tsx`, `django/test/client.py`). Python is the
 /// one language where a nested `tests/` package is the convention, so there it counts anywhere.
-fn test_folder(folders: &[&str], python: bool) -> bool {
+/// Dart keeps its private code in `lib/src/`, so there `src/test/` is a feature, not a source set.
+fn test_folder(folders: &[&str], extension: &str) -> bool {
     const NAMES: &[&str] = &["test", "tests", "Tests"];
-    project_folder(folders, NAMES) || under_src(folders, NAMES) || (python && folders.contains(&"tests"))
+    let dart_lib = extension == "dart" && folders.contains(&"lib");
+    project_folder(folders, NAMES) || (under_src(folders, NAMES) && !dart_lib) || (extension == "py" && folders.contains(&"tests"))
 }
 
 /// `wanted` is a folder straight under `src/`: `src/generated/`, not `src/reports/generated/`.
@@ -303,8 +319,9 @@ pub fn category_of_path(path: &str) -> Option<Category> {
     // `api.story.$storyId.ts` is not marked at all.
     let marked_by = |mark: &str| stem.rsplit_once('.').is_some_and(|(_, part)| part == mark);
     // Flat-route frameworks (TanStack, Remix) spell a URL with dots, so `routes/account.test.tsx`
-    // is the page `/account/test`, and no mark of a test or story means one there.
-    let routes = inside(&["routes"]);
+    // is the page `/account/test`, and no mark of a test or story means one there. Next's
+    // `pages/` names URLs by file too (`pages/api/health.test.ts`).
+    let routes = inside(&["routes", "pages"]);
     let marked = |mark: &str| !routes && marked_by(mark);
     let code = CODE.contains(&extension);
     let js = JS.contains(&extension);
@@ -316,7 +333,7 @@ pub fn category_of_path(path: &str) -> Option<Category> {
         || under_src(&folders, &["generated"])
         || GENERATED_ENDINGS.iter().any(|end| name.ends_with(end))
         || name.starts_with("zz_generated")
-        || ((code || graphql) && (marked_by("generated") || marked_by("gen")))
+        || ((code || graphql) && (marked("generated") || marked("gen")))
     {
         return Some(Category::Generated);
     }
@@ -326,20 +343,21 @@ pub fn category_of_path(path: &str) -> Option<Category> {
     let named_test = match extension {
         _ if js && (marked("test") || marked("spec") || marked("e2e") || (marked("cy") && inside(&["cypress"]))) => true,
         "go" => stem.ends_with("_test"),
-        "py" => stem.starts_with("test_") || stem == "conftest" || (stem.ends_with("_test") && test_folder(&folders, true)),
-        "c" | "cc" | "cpp" => stem.ends_with("_unittest") || stem.ends_with("_browsertest") || (stem.ends_with("_test") && test_folder(&folders, false)),
+        "py" => stem.starts_with("test_") || stem == "conftest" || (stem.ends_with("_test") && test_folder(&folders, extension)),
+        "c" | "cc" | "cpp" => stem.ends_with("_unittest") || stem.ends_with("_browsertest") || (stem.ends_with("_test") && test_folder(&folders, extension)),
         "dart" => stem.ends_with("_test") && project_folder(&folders, &["test", "integration_test"]),
         "exs" => stem.ends_with("_test"),
         "rb" => stem.ends_with("_spec") && inside(&["spec"]),
         _ => false,
     };
     let in_test_source = CLASS_TESTS.contains(&extension) && ["Test", "Tests"].iter().any(|end| stem.ends_with(end)) && test_source(&folders);
-    // A root `spec/` holds API descriptions too (`spec/openapi.ts`).
+    // A root `spec/` holds API descriptions too (`spec/openapi.ts`), and is a test folder only
+    // for Ruby's RSpec and JS's specs: `spec/v1/config.go` and `spec/types.rs` are source.
     let api_description = ["openapi", "swagger", "asyncapi"].iter().any(|api| stem.to_ascii_lowercase().starts_with(api));
     let in_tests = inside(&["__tests__", "__snapshots__", "__mocks__", "__fixtures__", "testdata"])
-        || test_folder(&folders, extension == "py")
+        || test_folder(&folders, extension)
         || (code && project_folder(&folders, &["e2e"]))
-        || (code && !api_description && project_folder(&folders, &["spec"]));
+        || ((extension == "rb" || js) && !api_description && project_folder(&folders, &["spec"]));
     (named_test || in_test_source || in_tests).then_some(Category::Tests)
 }
 
@@ -520,6 +538,26 @@ mod tests {
                 "src/routes/account.test.tsx",
                 "src/routes/account.spec.tsx",
                 "app/routes/api.story.$storyId.ts",
+                "src/routes/api.gen.ts",
+                "app/routes/images.gen.tsx",
+                "src/routes/reports.generated.tsx",
+                // Next's `pages/` names URLs by file too.
+                "src/pages/api/health.test.ts",
+                "pages/reports.generated.tsx",
+                "pages/api/users.spec.ts",
+                // A folder named `...Tests` is a test project only at the root, under a test
+                // folder or, dotted, under `src/`.
+                "src/Acme.Web/Features/ABTests/ABTest.cs",
+                "Acme/Features/SplitTests/SplitTest.cs",
+                "Sources/App/SpeedTests/SpeedTest.swift",
+                "Sources/Experiments/ABTests/ABTests.swift",
+                "src/ABTests/ABTest.php",
+                "app/Http/Controllers/LoadTests/LoadTest.php",
+                // A root `spec/` is a test folder for Ruby and JS only.
+                "spec/v1/config.go",
+                "spec/types.rs",
+                // Dart keeps its code in `lib/src/`.
+                "lib/src/test/test_mode.dart",
                 // `generated/` is output at a project's root or under `src/`, not any folder so named.
                 "src/reports/generated/ReportList.tsx",
                 "app/features/generated/Card.tsx",
@@ -543,12 +581,20 @@ mod tests {
     #[test]
     fn what_a_folder_or_a_framework_does_hold_still_counts() {
         all(&["src/routes/__tests__/account.tsx", "app/routes/__tests__/api.story.ts"], Some(Category::Tests));
-        all(&["src/routes/routeTree.gen.ts"], Some(Category::Generated));
+        // The route tree is named, so it stays generated in `routes/`, where `.gen.` is otherwise a URL.
+        all(&["src/routes/routeTree.gen.ts", "app/routeTree.gen.ts", "routeTree.gen.ts"], Some(Category::Generated));
         all(
             &["generated/api.ts", "apps/web/generated/client.ts", "src/generated/client.ts", "a/b/__generated__/c.ts", "node_modules/x/index.js"],
             Some(Category::Generated),
         );
         all(&["test/Ledger.java", "crates/ledger/tests/export.rs", "src/test/java/com/acme/LedgerTest.java"], Some(Category::Tests));
+        all(&["pages/__tests__/index.tsx"], Some(Category::Tests));
+        all(
+            &["LedgerTests/ExportTests.cs", "Tests/LedgerTests/LedgerTests.swift", "tests/Acme.Tests/LedgerTests.cs", "src/Acme.Tests/LedgerTests.cs"],
+            Some(Category::Tests),
+        );
+        all(&["spec/models/ledger.rb", "spec/ledger.ts", "spec/ledger.js"], Some(Category::Tests));
+        all(&["test/ledger_test.dart", "packages/ui/test/button_test.dart"], Some(Category::Tests));
     }
 
     #[test]

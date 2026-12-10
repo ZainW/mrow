@@ -250,6 +250,15 @@ fn step_shown(shown: &[usize], from: Option<usize>, by: i64) -> Option<usize> {
     }
 }
 
+/// `step_file` over all `files` when the filter hides none (`shown` is None), and `step_shown`
+/// over the files it leaves when it hides some.
+fn step_to(shown: Option<&[usize]>, files: usize, from: Option<usize>, by: i64) -> Option<usize> {
+    match shown {
+        Some(shown) => step_shown(shown, from, by),
+        None => step_file(from, by, files),
+    }
+}
+
 /// One row of a tab's page.
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
@@ -943,10 +952,11 @@ fn page_rows(
         (Some(hide), Some(diff)) => Filtered::new(&filter::categories(diff), hide, &inputs.revealed),
         _ => Filtered::off(files.len()),
     });
-    if let Some(diff) = diff.filter(|_| filter.hidden_count() > 0) {
+    let hidden = if inputs.quick.is_some() { filter.hidden_count() } else { 0 };
+    if let Some(diff) = diff.filter(|_| hidden > 0) {
         placed.on_hidden = filter::threads_on_hidden(diff, threads, &filter);
     }
-    let tree = if filter.hidden_count() == 0 { FileTree::new(files) } else { FileTree::of_kept(files, &filter.shown()) };
+    let tree = if hidden == 0 { FileTree::new(files) } else { FileTree::of_kept(files, &filter.shown()) };
     let mut rows = Vec::new();
     match diffs {
         _ if commits.is_some() => {}
@@ -957,12 +967,11 @@ fn page_rows(
                 Node::Folder(d) => Row::Folder(d),
                 Node::File(f) => Row::Entry(f),
             }));
-            if filter.shown().is_empty() {
+            if hidden == files.len() {
                 rows.push(Row::AllHidden);
             }
             rows.push(Row::ListEnd);
-            for f in filter.shown() {
-                let file = &files[f];
+            for (f, file) in files.iter().enumerate().filter(|&(f, _)| hidden == 0 || !filter.is_hidden(f)) {
                 rows.push(Row::FileHeader(f));
                 if inputs.folds[f] == 1 {
                     continue;
@@ -1210,11 +1219,12 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
         }
         return true;
     }
-    let files = s.store.diffs.get(&id).and_then(Loadable::value).cloned().unwrap_or_default();
-    // Only the files the quick filter leaves are stepped through.
-    let shown = s.store.item(&id).map_or_else(|| (0..files.len()).collect(), |item| filter::current(s, item, &files).shown());
+    let files = s.store.diffs.get(&id).and_then(Loadable::value).cloned();
     let from = s.spies.get(&id).and_then(|spy| spy.aimed.or(spy.top));
-    go(s, tx, Jump::File(step_shown(&shown, from, by)));
+    // Only the files the quick filter leaves are stepped through, and only when it hides some.
+    let shown = files.as_ref().zip(s.store.item(&id)).and_then(|(files, item)| filter::shown(s, item, files));
+    let to = step_to(shown.as_deref(), files.map_or(0, |f| f.len()), from, by);
+    go(s, tx, Jump::File(to));
     true
 }
 
@@ -3022,6 +3032,16 @@ mod tests {
         assert_eq!(step_shown(&[2, 3], Some(0), -1), None, "before the first shown, K goes to the top");
         assert_eq!(step_shown(&[2, 3], Some(0), 1), Some(2));
         assert_eq!(step_shown(&[], Some(4), -1), None);
+    }
+
+    #[test]
+    fn j_and_k_with_nothing_hidden_step_as_without_the_filter() {
+        assert_eq!(step_to(None, 3, Some(7), -1), Some(1), "K from a stale index past the end goes to the file before the last");
+        assert_eq!(step_to(None, 3, Some(7), -1), step_file(Some(7), -1, 3));
+        assert_eq!(step_to(None, 3, Some(7), 1), Some(2));
+        assert_eq!(step_to(None, 3, None, 1), Some(0));
+        assert_eq!(step_to(None, 0, None, 1), None);
+        assert_eq!(step_to(Some(&[0, 2, 3, 6]), 7, Some(9), -1), Some(6), "with files hidden it goes by the shown ones");
     }
 
     #[test]

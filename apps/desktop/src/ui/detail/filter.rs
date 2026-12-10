@@ -130,6 +130,14 @@ pub(super) fn current(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -
     }
 }
 
+/// The files the filter leaves, by index, when it hides any; None with nothing hidden, which is
+/// the tab as it is without the experiment and costs it no pass over the files.
+pub(super) fn shown(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Option<Vec<usize>> {
+    let hide = hide().filter(|&hide| hide != Hide::default())?;
+    let filter = Filtered::new(&categories(files), hide, &revealed(s, item, files));
+    (filter.hidden_count() > 0).then(|| filter.shown())
+}
+
 /// A jump to file `f` brings it back if the filter hides it, so the row it lands on is there.
 /// Commits mode has no filter, so there is nothing to bring back.
 pub(super) fn reveal(s: &mut App, item_id: &str, files: &Rc<Vec<FileDiff>>, f: usize) {
