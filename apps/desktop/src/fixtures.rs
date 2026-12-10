@@ -135,6 +135,8 @@ Ran the export against a copy of the staging ledger (about 1.4M rows) with the d
 </details>
 
 > Follow-up: the import side has the same single-writer problem.
+>
+> This was the slow half of #12; the import half is still open.
 "#;
 
 const DIFF_RS: &str = "@@ -12,21 +12,29 @@ use crate::ledger::Ledger;

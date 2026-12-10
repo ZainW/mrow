@@ -171,7 +171,7 @@ fn job_row(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, job: &Job, slot: bool
             .hover(p.hover)
             .press(p.hover)
             .child(icon(if open { &I::CHEVRON_DOWN } else { &I::CHEVRON_RIGHT }, 10.0).color(p.tertiary).group_color(p.text))
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 // Opened and closed often while reading a failure: no motion.
                 tx.instant();
                 s.store.toggle_log(&it, &j);
@@ -187,7 +187,7 @@ fn job_row(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, job: &Job, slot: bool
             .hover(p.hover)
             .press(p.hover)
             .child(icon(&I::ARROW_UP_RIGHT, 11.0).color(p.tertiary).group_color(p.text))
-            .on_press_tx(move |_: &mut App, tx: &mut Tx| {
+            .on_press(move |_: &mut App, tx: &mut Tx| {
                 let _ = tx.open_url(&url);
             });
     }
@@ -207,11 +207,10 @@ fn job_row(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, job: &Job, slot: bool
     match action {
         Some((verb, glyph, label)) => {
             let (it, j) = (item.clone(), job.clone());
-            let b =
-                action_button(p, verb, Some(glyph), label, false, true).label(format!("{label} {}", job.name)).on_press_tx(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
-                    s.store.retry_job(&it, &j);
-                });
+            let b = action_button(p, verb, Some(glyph), label, false, true).label(format!("{label} {}", job.name)).on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                s.store.retry_job(&it, &j);
+            });
             line = line.child(row().w(ACTION_SLOT).justify_end().child(b.mr(2.0)));
         }
         // The times line up in a column: where some line has a button, the others keep its room.
@@ -271,7 +270,7 @@ fn log_text(p: &Pal, item: &MergeRequest, job: &Job, log: &JobLog) -> El {
                     .hover_group()
                     .child(text("Open the full log").font(ui(12.0, MEDIUM)).color(p.secondary).group_color(p.text).single_line())
                     .child(icon(&I::ARROW_UP_RIGHT, 10.0).color(p.secondary).group_color(p.text))
-                    .on_press_tx(move |_: &mut App, tx: &mut Tx| {
+                    .on_press(move |_: &mut App, tx: &mut Tx| {
                         let _ = tx.open_url(&url);
                     }),
             );

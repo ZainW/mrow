@@ -128,7 +128,7 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
                 .center_y()
                 .child(text(title).font(ui(16.0, SEMIBOLD)).color(p.text))
                 .child(el().grow(1.0))
-                .child(ChromeButton::new("close-settings", "Close").icon(&I::CLOSE, 13.0).build(p).on_press_tx(close)),
+                .child(ChromeButton::new("close-settings", "Close").icon(&I::CLOSE, 13.0).build(p).on_press(close)),
         )
         .child(content);
     let body = row()
@@ -300,7 +300,7 @@ fn picker(p: &Pal, key: &'static str, name: &str, options: &[(&'static str, &'st
     let title = options.iter().find(|(id, _)| *id == current).map_or(current, |(_, t)| t).to_string();
     let selected = current.to_string();
     let options = options.to_vec();
-    popup_button(p, key, format!("{name}: {title}"), title).on_press_tx(move |_: &mut App, tx: &mut Tx| {
+    popup_button(p, key, format!("{name}: {title}"), title).on_press(move |_: &mut App, tx: &mut Tx| {
         let menu = PopupMenu::picker(options.iter().copied(), &selected);
         crate::ui::popup::menu(tx, menu, key, move |_: &mut App, picked, _| {
             if let Some(id) = picked {
@@ -325,12 +325,14 @@ fn popup_button(p: &Pal, key: impl Into<String>, label: String, title: String) -
         .fill(p.paper)
         .border(1.0, p.strong_line)
         .hover(p.hover)
+        .press(p.selected)
         // In the Tab order on every system, without taking focus from a click.
         .focusable(true)
         .keyboard_focus_only()
         .tab_always(true)
         .press_on_return()
-        .focus_ring(2.0, 1.0, p.accent.alpha(0.6))
+        // Opaque: at 60% the ring lands at 2.3:1 on paper, under the 3:1 a focus ring needs.
+        .focus_ring(2.0, 1.0, p.accent)
         .child(text(title).font(ui(13.0, 400.0)).color(p.text).single_line())
         .child(icon(&I::CHEVRON_UP_DOWN, 10.0).color(p.secondary))
 }
@@ -419,7 +421,7 @@ fn default_reviewer(p: &Pal, scope: &str, favourites: &Favourites) -> El {
     let menu = default_menu(favourites);
     let (key, scope) = (format!("default-reviewer-{scope}"), scope.to_string());
     let anchor = key.clone();
-    let button = popup_button(p, key, format!("Default reviewer on {label}: {title}"), title).on_press_tx(move |_: &mut App, tx: &mut Tx| {
+    let button = popup_button(p, key, format!("Default reviewer on {label}: {title}"), title).on_press(move |_: &mut App, tx: &mut Tx| {
         let scope = scope.clone();
         crate::ui::popup::menu(tx, menu.clone(), anchor.clone(), move |_: &mut App, picked, _| {
             if let Some(id) = picked {
@@ -592,7 +594,7 @@ fn swatch(p: &Pal, dark: bool, id: &'static str, name: &'static str, selected: b
         .child(label);
     let card = if selected { card.outline(2.0, 0.0, p.accent) } else { card.hover(p.hover) };
     // A selected card still answers a click: with the other appearance forced, it switches to this one.
-    card.on_press_tx(move |_: &mut App, tx: &mut Tx| {
+    card.on_press(move |_: &mut App, tx: &mut Tx| {
         tx.instant();
         pick_theme(dark, id)
     })
@@ -674,11 +676,11 @@ fn updates(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
         version = version.child(text(status.clone()).font(ui(13.0, 400.0)).color(tint).truncate().shrink().min_w(0.0).help(status));
     }
     let button = if u.ready().is_some() {
-        action_button(p, "restart-update", None, "Restart to Update", true, true).on_press_tx(actions::restart_to_update)
+        action_button(p, "restart-update", None, "Restart to Update", true, true).on_press(actions::restart_to_update)
     } else {
-        action_button(p, "check-updates", None, "Check Now", false, update::ENABLED && !u.busy()).on_press_tx(actions::check_for_updates)
+        action_button(p, "check-updates", None, "Check Now", false, update::ENABLED && !u.busy()).on_press(actions::check_for_updates)
     };
-    let notes = ChromeButton::new("release-notes", "Release Notes").style(Chrome::Text).build(p).on_press_tx(actions::release_notes);
+    let notes = ChromeButton::new("release-notes", "Release Notes").style(Chrome::Text).build(p).on_press(actions::release_notes);
     let mut more = row().w_full().gap(16.0).center_y();
     if update::ENABLED {
         more = more.child(check(p, k, "Download updates automatically", None, prefs.auto_update, |p| p.auto_update = !p.auto_update, false));
@@ -707,7 +709,7 @@ mod tests {
     }
 
     fn chooser_view(_: &Chooser, _: &mut Cx<Chooser>) -> El {
-        el().key("choose").size(100.0, 40.0).on_press_tx(|s: &mut Chooser, tx: &mut Tx| {
+        el().key("choose").size(100.0, 40.0).on_press(|s: &mut Chooser, tx: &mut Tx| {
             tx.popup_menu(default_menu(&s.0), "choose", |s: &mut Chooser, picked, _| {
                 if let Some(id) = picked {
                     s.0.set_default(picked_default(id));

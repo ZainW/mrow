@@ -109,7 +109,7 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
                 .child(text(n.to_string()).font(ui(11.0, SEMIBOLD).features("'tnum' 1")).color(p.accent).single_line()),
         );
     }
-    r.on_press_tx(|s: &mut App, tx: &mut Tx| menus::accounts(s, tx))
+    r.on_press(|s: &mut App, tx: &mut Tx| menus::accounts(s, tx))
 }
 
 fn mode_bar(store: &Store, p: &Pal) -> El {
@@ -125,7 +125,7 @@ fn mode_bar(store: &Store, p: &Pal) -> El {
             .on(store.mode == mode)
             .build(p)
             .help(crate::ui::components::keys(&format!("{}  ⌘{}", mode.title(), index + 1)))
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 // Switched often, from the keyboard too: the list changes at once.
                 tx.instant();
                 s.store.set_mode(mode);
@@ -204,7 +204,7 @@ const AUTHOR: &str = "author:";
 
 fn author_menu(store: &Store, p: &Pal) -> El {
     let on = store.author_filter.is_some();
-    ChromeButton::new("author", "Filter by Author").icon(if on { &I::PERSON_FILL } else { &I::PERSON }, 13.0).on(on).build(p).on_press_tx(
+    ChromeButton::new("author", "Filter by Author").icon(if on { &I::PERSON_FILL } else { &I::PERSON }, 13.0).on(on).build(p).on_press(
         |s: &mut App, tx: &mut Tx| {
             let mut menu = PopupMenu::new().item(PopupItem::new(EVERYONE, "Everyone").checked(s.store.author_filter.is_none())).separator();
             for (person, count) in s.store.authors() {
@@ -443,7 +443,7 @@ fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came:
         .px(8.0)
         .pb(1.0)
         .child(card)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if tx.mods().cmd {
                 s.store.open_tab(&id, false);
@@ -452,7 +452,7 @@ fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came:
             }
             tx.focus("queue", false);
         })
-        .on_double_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_double_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.store.open_tab(&id2, true);
         })
@@ -575,7 +575,7 @@ fn fold_head(p: &Pal, key: &'static str, label: &str, open: bool, toggle: fn(&mu
             .help(if open { "Hide them  ←" } else { "Show them  →" })
             .child(el().size(10.0, 10.0).center().child(crate::ui::mine::chevron(p, open)))
             .child(text(label.to_string()).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(p.tertiary).group_color(p.secondary).single_line())
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 // Opened from a long list, often from the keyboard: it lands at once.
                 tx.instant();
                 toggle(&mut s.store);
@@ -613,7 +613,7 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
         .press(p.hover)
         .help(verb)
         .child(icon(action.icon, 12.0).color(p.secondary))
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             run(&mut s.store, &id);
         });
@@ -655,7 +655,7 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
         .px(8.0)
         .pb(1.0)
         .child(card)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.store.select(Some(id.clone()));
             tx.focus("queue", false);
@@ -732,7 +732,7 @@ fn footer(s: &App, p: &Pal, dark: bool) -> El {
     if s.sidebar_width >= 280.0 {
         settings = settings.hint(crate::ui::components::keys("⌘,"));
     }
-    let mut r = row().key("footer").padding(8.0).gap(4.0).center_y().child(settings.build(p).on_press_tx(actions::show_settings)).child(el().grow(1.0));
+    let mut r = row().key("footer").padding(8.0).gap(4.0).center_y().child(settings.build(p).on_press(actions::show_settings)).child(el().grow(1.0));
     if let Some(ready) = s.updater.ready() {
         r = r.child(update_button(p, &ready.version));
     } else if let Some(last) = store.last_refreshed() {
@@ -773,5 +773,5 @@ fn update_button(p: &Pal, version: &str) -> El {
         .press(p.accent.alpha(0.28))
         .child(text("Restart to Update").font(ui(12.0, SEMIBOLD)).color(p.accent).single_line())
         .help(format!("Mrow {version} is downloaded. Restarting puts it in place."))
-        .on_press_tx(actions::restart_to_update)
+        .on_press(actions::restart_to_update)
 }

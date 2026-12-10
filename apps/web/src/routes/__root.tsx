@@ -12,6 +12,9 @@ export const Route = createRootRoute({
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
       { title: 'Mrow' },
       { name: 'color-scheme', content: 'light dark' },
+      // The site's own chrome colours, so a phone's browser bars match the page in either scheme.
+      { name: 'theme-color', content: '#f3f1eb', media: '(prefers-color-scheme: light)' },
+      { name: 'theme-color', content: '#131313', media: '(prefers-color-scheme: dark)' },
       { property: 'og:site_name', content: 'Mrow' },
     ],
     links: [
@@ -23,6 +26,7 @@ export const Route = createRootRoute({
       { rel: 'stylesheet', href: appCss },
       { rel: 'alternate', type: 'application/rss+xml', title: 'Mrow changelog', href: '/changelog/rss.xml' },
       { rel: 'icon', href: '/favicon.svg', type: 'image/svg+xml' },
+      { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
     ],
   }),
   component: RootComponent,

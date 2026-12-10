@@ -5,9 +5,9 @@
 //! the bar on every tab, so approving never takes a scroll.
 //!
 //! Each tab is a virtualized list in its own scroll view, so only the rows on screen are built:
-//! a diff of thousands of lines costs what a screenful does. All three stay mounted, the hidden
-//! ones folded to no height, because Rune drops a scroll view's offset and its rows' measured
-//! heights once it leaves the tree: kept, each tab is where it was left when it shows again.
+//! a diff of thousands of lines costs what a screenful does. All three stay mounted, the other
+//! two hidden rather than unmounted, because Rune drops a scroll view's offset and its rows'
+//! measured heights once it leaves the tree: kept, each tab is where it was left when it shows.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -499,7 +499,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         .child(tab_page(s, &page, Tab::Overview, (overview_keys, overview, None), open))
         .child(tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open))
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open))
-        .child(crate::ui::shape::page(s, &item.id, &page.files, page.changes, open, &page.look.p));
+        .child(crate::ui::shape::page(s, &item.id, diffs, open, &page.look.p, &page.look.k));
     col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room)).child(pages)
 }
 
@@ -521,8 +521,8 @@ fn code_of(page: &Page, rows: &[Row], split: bool, i: usize) -> diff::Code {
 /// A tab's rows, their keys, and for a long list the version those keys go with.
 type Rows = (Rc<Vec<String>>, Rc<Vec<Row>>, Option<u64>);
 
-/// One tab's scroll view. The `open` tab's fills the card; the others stay mounted at no height,
-/// out of reach of the pointer, the keyboard and assistive technology, so they keep their place.
+/// One tab's scroll view. The `open` tab's fills the card; the others stay mounted, hidden, so
+/// they keep their place.
 fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, open: Tab) -> El {
     let id = page.item.id.clone();
     let count = rows.len();
@@ -541,7 +541,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     let key = scroll_key(&id, tab);
     let view = col().key(key.clone()).w_full().min_h(0.0);
     if tab != open {
-        return view.h(0.0).inert().a11y_hidden().child(list).scroll(ScrollSpec { stick_bottom: false });
+        return view.hidden(true).child(list).scroll(ScrollSpec { stick_bottom: false });
     }
     if tab != Tab::Overview {
         let seen = id.clone();
@@ -653,7 +653,7 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
                 .label(label)
                 .focus_selected(tab == open)
                 .help(keys(&format!("{}  {}", tab.title(), tab.hint())))
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::Tab(tab))),
+                .on_press(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::Tab(tab))),
         );
     }
     let mut r = row().key("bar").w_full().h(48.0).px(12.0).gap(8.0).center_y().child(tabs).child(el().grow(1.0));
@@ -728,7 +728,7 @@ fn review_button(s: &App, p: &Pal, item: &MergeRequest, room: Room, pending: usi
     if open {
         b = b.fill(p.hover);
     }
-    b.label(label).expanded(open).help(keys("Review  ⇧⌘R")).on_press_tx(actions::review)
+    b.label(label).expanded(open).help(keys("Review  ⇧⌘R")).on_press(actions::review)
 }
 
 /// The panel under the review button: the summary, and the three ways to end the review.
@@ -826,7 +826,7 @@ fn forge_button(p: &Pal, item: &MergeRequest, narrow: bool) -> El {
     } else {
         action_button(p, "open-forge", Some(&I::ARROW_UP_RIGHT), &title, false, true)
     };
-    button.on_press_tx(actions::open_in_browser)
+    button.on_press(actions::open_in_browser)
 }
 
 /// The rows of the Changes tab and of the Conversation tab with their keys, where the threads
@@ -1451,7 +1451,12 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
             let body = if item.description.trim().is_empty() {
                 text("No description.").font(serif(16.0, 400.0).italic()).color(p.tertiary)
             } else {
-                markdown::markdown(s, p, k, Doc { key: &item.id, source: &item.description, base: item.project_url(), size: 16.0, serif: true })
+                markdown::markdown(
+                    s,
+                    p,
+                    k,
+                    Doc { key: &item.id, source: &item.description, base: item.project_url(), forge: item.kind(), size: 16.0, serif: true, streaming: false },
+                )
             };
             el().w_full().max_w(READING_WIDTH).pt(30.0).child(body)
         }
@@ -1553,7 +1558,7 @@ fn standing(s: &App, p: &Pal, page: &Page) -> El {
         }
         None => ("See the Changes".to_string(), Jump::Tab(Tab::Changes)),
     };
-    let start = action_button(p, "start-changes", None, &title, false, true).on_press_tx(move |s: &mut App, tx: &mut Tx| go(s, tx, jump.clone()));
+    let start = action_button(p, "start-changes", None, &title, false, true).on_press(move |s: &mut App, tx: &mut Tx| go(s, tx, jump.clone()));
     col().w_full().pt(34.0).child(rule(p)).child(
         row()
             .w_full()
@@ -1632,7 +1637,7 @@ fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
             _ => action_button(p, "approve", Some(&I::CHECK), "Approve", true, idle),
         };
         // With comments held, it opens the review panel, where they go out with the approval.
-        approve.help(keys("Approve  ⇧⌘A")).on_press_tx(actions::approve)
+        approve.help(keys("Approve  ⇧⌘A")).on_press(actions::approve)
     }
 }
 
@@ -1732,7 +1737,7 @@ fn chips(p: &Pal, item: &MergeRequest, mine: bool) -> El {
             .role("button")
             .help("Click to copy the source branch")
             .hover(p.hover)
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.copy(branch.clone());
                 s.store.show(&format!("Copied {branch}"));
             }),
@@ -1923,7 +1928,7 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize) -> El {
         .child(text(tally).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())
         .child(count_columns(p, folder.added, folder.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
         .child(viewed_mark(p, state, p.well).help(tip))
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.folders.insert(key.clone(), !open);
         });
@@ -1965,7 +1970,7 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize) -> El {
         .child(label)
         .child(count_columns(p, file.added, file.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
         .child(viewed_mark(p, state, p.well))
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::File(Some(f))));
+        .on_press(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::File(Some(f))));
     list_edge(p, false).child(row)
 }
 
@@ -2414,7 +2419,7 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
                         .hover_group()
                         .hover(p.hover)
                         .child(icon(&I::CHEVRON_RIGHT, 10.0).color(p.tertiary).group_color(p.text))
-                        .on_press_tx(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::Line(id.clone())));
+                        .on_press(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::Line(id.clone())));
                 }
                 c = c.child(head).child(rule(p));
             }
@@ -2447,7 +2452,7 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
                 .child(icon(&I::UNDO, 11.0).color(p.secondary))
                 .child(text("Reply").font(ui(12.0, MEDIUM)).color(p.secondary));
             let reply = if here { reply.child(text(keys("R")).font(mono(12.0, 400.0)).color(p.tertiary).single_line()) } else { reply };
-            let reply = reply.on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            let reply = reply.on_press(move |s: &mut App, tx: &mut Tx| {
                 s.replying.insert(open.clone());
                 tx.focus(focus_key.clone(), false);
             });
@@ -2531,7 +2536,20 @@ fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion
     let body = if editing {
         composer(s, p, k, edit, "Edit your comment…", "Save", true)
     } else {
-        markdown::markdown(s, p, k, Doc { key: &format!("note-{}", note.id), source: &note.body, base: item.project_url(), size: 14.0, serif: false })
+        markdown::markdown(
+            s,
+            p,
+            k,
+            Doc {
+                key: &format!("note-{}", note.id),
+                source: &note.body,
+                base: item.project_url(),
+                forge: item.kind(),
+                size: 14.0,
+                serif: false,
+                streaming: false,
+            },
+        )
     };
     let mut content = col().gap(6.0).grow(1.0).shrink().min_w(0.0).child(meta).child(body);
     if confirming {
@@ -2553,7 +2571,7 @@ fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion
 fn note_buttons(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, note: &Note) -> El {
     let idle = s.store.busy.is_none() && !s.saving_note(&item.id, &thread.id, note.id);
     let (id, th, n) = (item.id.clone(), thread.id.clone(), note.id);
-    let edit = ChromeButton::new(format!("edit-{n}"), "Edit").icon(&I::PENCIL_SQUARE, 13.0).enabled(idle).build(p).on_press_tx({
+    let edit = ChromeButton::new(format!("edit-{n}"), "Edit").icon(&I::PENCIL_SQUARE, 13.0).enabled(idle).build(p).on_press({
         let (id, th) = (id.clone(), th.clone());
         move |s: &mut App, tx: &mut Tx| {
             tx.instant();
@@ -2564,7 +2582,7 @@ fn note_buttons(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, note
     let mut buttons = row().gap(2.0).mt(-6.0).mb(-6.0).group_opacity(0.0, 1.0).child(edit);
     if item.kind().deletes_note(thread) {
         let delete =
-            ChromeButton::new(format!("delete-{n}"), "Delete").icon(&I::TRASH, 13.0).enabled(idle).build(p).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            ChromeButton::new(format!("delete-{n}"), "Delete").icon(&I::TRASH, 13.0).enabled(idle).build(p).on_press(move |s: &mut App, tx: &mut Tx| {
                 // Deleting can't be taken back, so it asks first, as merging does.
                 tx.instant();
                 s.confirm_delete = Some((id.clone(), th.clone(), n));
@@ -2584,7 +2602,7 @@ fn delete_confirmation(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussio
     let (id, th, n) = (item.id.clone(), thread.id.clone(), note.id);
     let only = thread.notes.iter().filter(|n| !n.system).count() == 1 && !thread.individual_note;
     let question = if only { "Delete this comment and its thread? This can’t be undone." } else { "Delete this comment? This can’t be undone." };
-    let cancel = action_button(p, "cancel", None, "Cancel", false, true).on_press_tx(|s: &mut App, tx: &mut Tx| {
+    let cancel = action_button(p, "cancel", None, "Cancel", false, true).on_press(|s: &mut App, tx: &mut Tx| {
         tx.instant();
         s.confirm_delete = None;
     });
@@ -2617,7 +2635,7 @@ fn draft_buttons(s: &App, p: &Pal, item: &MergeRequest, note: &Note) -> El {
     let idle = s.store.busy.is_none();
     let (id, editing) = (item.id.clone(), note.clone());
     let (it, deleting) = (item.clone(), note.clone());
-    let edit = ChromeButton::new(format!("edit-{}", note.id), "Edit").icon(&I::PENCIL_SQUARE, 13.0).enabled(idle).build(p).on_press_tx(
+    let edit = ChromeButton::new(format!("edit-{}", note.id), "Edit").icon(&I::PENCIL_SQUARE, 13.0).enabled(idle).build(p).on_press(
         move |s: &mut App, tx: &mut Tx| {
             s.edit_pending(&id, &editing);
             tx.focus(draft_field_key(&DraftKey::Edit(id.clone(), editing.id)), false);
@@ -2817,6 +2835,7 @@ mod tests {
 
     #[test]
     fn select_all_copies_every_line_of_a_big_diff() {
+        let _serial = crate::test_support::serial();
         // More lines than Rune collects from unbuilt rows by itself.
         let files = crate::fixtures::big_diff(60, 300);
         let want = code_lines(&files).join("\n");
@@ -2829,6 +2848,7 @@ mod tests {
 
     #[test]
     fn a_comment_under_a_line_copies_its_own_words() {
+        let _serial = crate::test_support::serial();
         let (_, mut diffs, _) = crate::fixtures::load();
         let mut rt = changes(Vec::new(), |app, item| {
             let files = diffs.remove(&item.id).expect("the review's diff");
@@ -2861,6 +2881,7 @@ mod tests {
 
     #[test]
     fn copying_takes_the_lines_shown_from_a_gap() {
+        let _serial = crate::test_support::serial();
         let file = crate::fixtures::job_rs_wide();
         let mut rt = changes(vec![file.clone()], |app, item| {
             let head = crate::fixtures::HEAD.to_string();
@@ -2877,6 +2898,7 @@ mod tests {
 
     #[test]
     fn a_click_in_the_split_tabs_old_column_aims_select_all_at_it() {
+        let _serial = crate::test_support::serial();
         let mut rt = changes(vec![crate::fixtures::job_rs_wide()], |_, _| {});
         prefs::set_ephemeral(Some(prefs::Prefs { diff_mode: DiffMode::Split, ..Default::default() }));
         rt.invalidate();
@@ -2918,6 +2940,7 @@ mod tests {
 
     #[test]
     fn hidden_files_leave_the_list_and_the_diffs_but_the_viewed_count_keeps_them() {
+        let _serial = crate::test_support::serial();
         let files = quick_files();
         let marked = files.clone();
         let rt = changes(files, |app, item| {
@@ -2934,6 +2957,7 @@ mod tests {
 
     #[test]
     fn with_the_experiment_off_the_tab_is_as_it_was() {
+        let _serial = crate::test_support::serial();
         let rt = changes(quick_files(), |_, _| {
             prefs::set_ephemeral(Some(quick_prefs(false, &["tests", "stories", "generated"])));
         });
@@ -2945,6 +2969,7 @@ mod tests {
 
     #[test]
     fn a_chip_hides_its_files_at_once_and_is_remembered_and_show_all_brings_them_back() {
+        let _serial = crate::test_support::serial();
         let mut rt = changes(quick_files(), |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &[]))));
         let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("quick-filter-tests")).expect("a chip for the one test");
         assert_eq!((chip.role, chip.label.as_deref()), ("button", Some("Hide tests, 1 file")));
@@ -2961,6 +2986,7 @@ mod tests {
 
     #[test]
     fn nothing_filterable_no_chips() {
+        let _serial = crate::test_support::serial();
         let files = crate::fixtures::filter_files(&["src/a.rs", "README.md"]);
         let rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &["tests"]))));
         assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("quick-filter"))));
@@ -2968,6 +2994,7 @@ mod tests {
 
     #[test]
     fn every_file_hidden_says_so_and_offers_them_back() {
+        let _serial = crate::test_support::serial();
         let files = crate::fixtures::filter_files(&["src/a.test.ts", "web/Button.stories.tsx"]);
         let mut rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &["tests", "stories"]))));
         assert!(says(&rt, "All 2 files are hidden"));
@@ -2979,6 +3006,7 @@ mod tests {
 
     #[test]
     fn a_jump_to_a_hidden_file_shows_it() {
+        let _serial = crate::test_support::serial();
         let files = quick_files();
         let marked = Rc::new(files.clone());
         let rt = changes(files, |app, item| {
@@ -2993,6 +3021,7 @@ mod tests {
 
     #[test]
     fn start_with_goes_to_the_first_file_not_viewed_among_those_shown() {
+        let _serial = crate::test_support::serial();
         let files = quick_files();
         let marked = Rc::new(files.clone());
         let (mut hiding, mut all) = (None, None);
@@ -3086,6 +3115,7 @@ mod tests {
 
     #[test]
     fn n_and_p_in_commits_mode_see_the_threads_on_hidden_files() {
+        let _serial = crate::test_support::serial();
         let (mut files_mode, mut hidden_in_files, mut in_commits) = (None, None, None);
         let _rt = changes(quick_files(), |app, item| {
             thread_on(app, item, "src/export.test.ts", None);
@@ -3106,6 +3136,7 @@ mod tests {
 
     #[test]
     fn the_hidden_threads_are_counted_by_their_file_outdated_or_not() {
+        let _serial = crate::test_support::serial();
         let rt = changes(quick_files(), |app, item| {
             // Left on an older commit of the test file: no line of today's diff, still a thread on it.
             thread_on(app, item, "src/export.test.ts", Some("0ld5ha"));

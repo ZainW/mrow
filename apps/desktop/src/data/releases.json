@@ -1,5 +1,33 @@
 [
   {
+    "version": "0.5.0",
+    "headline": "Ask the right reviewer",
+    "hero": null,
+    "features": [
+      {
+        "title": "Favourites, and a default reviewer",
+        "body": "Star people in the reviewer picker to keep them at its top, and pick a default among a host’s favourites in Settings. A request of yours with nobody asked offers them by name, and Mark Ready asks whether to ask them too.",
+        "visual": "reviewers"
+      },
+      {
+        "title": "Read a request as its shape",
+        "body": "The Shape tab puts the lines aside and shows what changed: a map of the files a request adds, changes and removes, and the imports it takes on or drops. Open a row to see the changed lines behind it. Off by default; turn it on in Settings → Experimental.",
+        "visual": "shape"
+      }
+    ],
+    "also": [
+      "Chips under the Files and Commits switch hide tests, stories and generated files, and count the threads inside them (Settings → Experimental).",
+      "#12 and !12 in descriptions, notes and answers link to the issue or request they name.",
+      "An answer still arriving from Ask no longer animates as it lands.",
+      "Taking a reviewer off the review takes a second press, so a stray click can’t.",
+      "Every menu opens on Linux again: the reviewer picker, sort, the Settings pickers and Copy.",
+      "Linux banners come through the desktop’s notifications and survive that service restarting.",
+      "Links and small accent text in the light theme are easier to read.",
+      "Opening Mrow again brings its window back.",
+      "Drag across lines in Changes and copy the code alone."
+    ]
+  },
+  {
     "version": "0.4.1",
     "headline": "Easier to read",
     "hero": null,

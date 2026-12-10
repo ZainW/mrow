@@ -15,12 +15,16 @@ Start site, pnpm).
   - Live read-only check: `target/debug/mrow --queue github` (or `gitlab`). Cursor agent check:
     `target/debug/mrow --ask-models [question]`. `target/debug/mrow --banner` posts one fictional
     notification and waits 15 seconds for a click.
+  - `~/.cache/mrow/rune.log` keeps what Rune reports about itself (a downgraded GPU backend, a lost
+    device, a surface it couldn't replace), which a window launcher from the dock has no console to
+    show. Headless runs fail on duplicate sibling keys; `RUNE_STRICT_KEYS=1` does the same live.
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
     include `to-review`, `changes`, `discussion` (a review's three tabs), `start-file` and `thread-line`
     (jumps into the Changes tab), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `commits`, `commits-fresh` (review by commit), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter),
-    `settings-experimental`, `shape` (the experimental projections tab)). `MROW_SCENE_THEME=<rex theme id>` draws one in
+    `settings-experimental`, `shape` (the experimental projections tab), `whats-new-latest` (the
+    sheet as an update shows it, hero or not)). `MROW_SCENE_THEME=<rex theme id>` draws one in
     that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
   - Frame timings: `cargo build --profile perf --features profile`, then run with
@@ -74,7 +78,7 @@ Start site, pnpm).
   forge-agnostic: use `kind.name()`, `.noun()` and `.reference_mark()` instead of hard-coding
   "GitLab", "merge request" or "!".
 - Platform differences live in `src/data/paths.rs` (folders, tool lookup) and `src/platform.rs`
-  (Dock badge, appearance, notifications: rune-notify on macOS, D-Bus through `zbus` on Linux). Commands and their keys are one table, `COMMANDS` in
+  (Dock badge, appearance, notifications through `rune-notify` on every platform). Commands and their keys are one table, `COMMANDS` in
   `src/ui/actions.rs`: the macOS menu bar on macOS, `on_key` elsewhere. Write shortcut hints with
   Mac glyphs through `components::keys`, which relabels them off macOS.
 - `src/data/shape.rs` reads a request's change as *projections* — files added/changed/removed, and

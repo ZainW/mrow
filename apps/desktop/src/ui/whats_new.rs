@@ -356,7 +356,7 @@ fn pill(s: &App, p: &Pal, tour: &Tour, i: usize, chapter: &Chapter, reduced: boo
         .press_scale(0.97)
         .child(fill)
         .child(text(chapter.name).font(ui(12.0, MEDIUM)).color(if current { p.text } else { p.secondary }).single_line())
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| pick(s, tx, i))
+        .on_press(move |s: &mut App, tx: &mut Tx| pick(s, tx, i))
 }
 
 // MARK: Features
@@ -387,6 +387,8 @@ fn visual(p: &Pal, v: Visual) -> El {
     match v {
         Visual::AgentEdits => agent_steps(p),
         Visual::Themes => theme_row(p),
+        Visual::Reviewers => reviewer_picks(p),
+        Visual::Shape => shape_rows(p),
     }
 }
 
@@ -440,6 +442,61 @@ fn theme_row(p: &Pal) -> El {
     r
 }
 
+/// A reviewer picker with two favourites starred above the rest, one of them the default.
+fn reviewer_picks(p: &Pal) -> El {
+    let people: [(&str, bool); 3] = [("Maya Lindqvist", true), ("Robin Okafor", true), ("Devika Rao", false)];
+    let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
+    for (i, (name, starred)) in people.into_iter().enumerate() {
+        let mut line = row()
+            .w_full()
+            .h(15.0)
+            .gap(7.0)
+            .center_y()
+            .child(icon(if starred { &I::STAR_FILL } else { &I::STAR }, 10.0).color(if starred { p.accent } else { p.tertiary }))
+            .child(text(name).font(ui(12.0, if i == 0 { MEDIUM } else { 400.0 })).color(if starred { p.text } else { p.secondary }).single_line());
+        if i == 0 {
+            // The default sits at the end of its row, away from the names.
+            line = line.child(el().grow(1.0)).child(
+                row().h(15.0).px(5.0).radius(4.0).center_y().fill(p.accent_soft).child(text("Default").font(ui(10.0, MEDIUM)).color(p.text).single_line()),
+            );
+        }
+        list = list.child(line);
+    }
+    list
+}
+
+/// The Shape tab's ledger: a projection open on one file, another below it.
+fn shape_rows(p: &Pal) -> El {
+    let line = |glyph: &'static rune::Icon, name: &'static str, added: &'static str, removed: &'static str| {
+        row()
+            .w_full()
+            .h(16.0)
+            .gap(6.0)
+            .center_y()
+            .child(icon(glyph, 9.0).color(p.tertiary))
+            .child(text(name).font(ui(12.0, MEDIUM)).color(p.text).single_line())
+            .child(el().grow(1.0))
+            .child(text(added).font(mono(11.0, 600.0)).color(p.green).single_line())
+            .child(text(removed).font(mono(11.0, 600.0)).color(p.removed).single_line())
+    };
+    let file = row()
+        .w_full()
+        .h(14.0)
+        .gap(6.0)
+        .center_y()
+        .pl(15.0)
+        .child(text("src/feeder.rs").font(mono(11.0, 400.0)).color(p.secondary).single_line())
+        .child(el().grow(1.0))
+        .child(text("+18").font(mono(11.0, 400.0)).color(p.green).single_line())
+        .child(text("−4").font(mono(11.0, 400.0)).color(p.removed).single_line());
+    col().w_full().h_full().px(14.0).py(8.0).justify_center().gap(4.0).child(line(&I::CHEVRON_DOWN, "Repository map", "+12", "−3")).child(file).child(line(
+        &I::CHEVRON_RIGHT,
+        "Imports",
+        "+6",
+        "−2",
+    ))
+}
+
 // MARK: Footer
 
 fn footer(p: &Pal, release: &Release) -> El {
@@ -450,8 +507,8 @@ fn footer(p: &Pal, release: &Release) -> El {
     row().w_full().px(PAD).pt(14.0).pb(20.0).gap(24.0).center_y().child(also).child(
         row()
             .gap(8.0)
-            .child(action_button(p, "whats-new-changelog", Some(&I::ARROW_UP_RIGHT), "Full Changelog", false, true).on_press_tx(open_changelog))
-            .child(action_button(p, "whats-new-continue", None, "Continue", true, true).default_button().on_press_tx(close)),
+            .child(action_button(p, "whats-new-changelog", Some(&I::ARROW_UP_RIGHT), "Full Changelog", false, true).on_press(open_changelog))
+            .child(action_button(p, "whats-new-continue", None, "Continue", true, true).default_button().on_press(close)),
     )
 }
 

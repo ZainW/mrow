@@ -9,7 +9,7 @@ use std::rc::Rc;
 use rune::text::Span;
 use rune::{Color, El, PointerButton, PointerEvent, Tx, VirtualDocumentCopyRange, VirtualDocumentEndpoint, col, el, icon, rich, row, text};
 use rune_kit::Kit;
-use rune_kit::syntax::{self, Paint, SyntaxTheme};
+use rune_kit::syntax::{self, Highlighter, Paint, SyntaxTheme};
 
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Item, LineKind};
@@ -92,7 +92,7 @@ pub fn style_file(file: &FileDiff) -> Vec<LineStyle<Paint>> {
     let lang = syntax::lang_for_path(&file.new_path);
     let lex = |code: &str| -> Vec<(Range<usize>, Paint)> {
         match lang {
-            Some(l) => syntax::highlight(Some(l), code).iter().cloned().collect(),
+            Some(l) => Highlighter::builtin().highlight(Some(l), code).iter().cloned().collect(),
             None => Vec::new(),
         }
     };
@@ -161,7 +161,7 @@ fn gutter(p: &Pal, numbers: String, sign: &str, sign_color: rune::Color, number_
                 .group_opacity(0.0, 1.0)
                 .help("Comment on this line")
                 .child(icon(&I::PLUS, 11.0).color(p.paper))
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| crate::ui::detail::comment_on_line(s, tx, key.clone())),
+                .on_press(move |s: &mut App, tx: &mut Tx| crate::ui::detail::comment_on_line(s, tx, key.clone())),
         );
     }
     gutter
@@ -546,7 +546,7 @@ pub fn text_spans(p: &Pal, k: &Kit, key: &str, path: &str, lines: &[String], i: 
         let lang = syntax::lang_for_path(path);
         let lex = |code: &str| -> Vec<(Range<usize>, Paint)> {
             match lang {
-                Some(l) => syntax::highlight(Some(l), code).iter().cloned().collect(),
+                Some(l) => Highlighter::builtin().highlight(Some(l), code).iter().cloned().collect(),
                 None => Vec::new(),
             }
         };
@@ -712,6 +712,7 @@ mod tests {
 
     #[test]
     fn a_drag_copies_the_lines_it_crossed() {
+        let _serial = crate::test_support::serial();
         let mut rt = open(inline);
         let (first, last) = (cells(&rt, FIRST)[0], cells(&rt, LAST)[0]);
         // The struck words stay behind, and the blank line stays.
@@ -729,6 +730,7 @@ mod tests {
 
     #[test]
     fn a_drag_keeps_the_line_breaks_at_its_ends() {
+        let _serial = crate::test_support::serial();
         let mut rt = open(inline);
         let (first, second) = (cells(&rt, FIRST)[0], cells(&rt, SECOND)[0]);
         assert_eq!(drag(&mut rt, end(first), end(second)), format!("\n{SECOND}"));
@@ -741,6 +743,7 @@ mod tests {
 
     #[test]
     fn a_hunk_header_copies_only_on_its_own() {
+        let _serial = crate::test_support::serial();
         let mut rt = open(inline);
         let (header, words) = at(&rt, "@@");
         assert_eq!(drag(&mut rt, start(header), end(header)), words);
@@ -751,6 +754,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_primary_selection_reads_as_a_copy_does() {
+        let _serial = crate::test_support::serial();
         let mut rt = open(inline);
         let (first, last) = (cells(&rt, FIRST)[0], cells(&rt, LAST)[0]);
         let want = drag(&mut rt, start(first), end(last));
@@ -773,6 +777,7 @@ mod tests {
 
     #[test]
     fn a_split_selection_takes_the_column_it_began_in() {
+        let _serial = crate::test_support::serial();
         // Select All with nothing selected yet takes the new column.
         let mut rt = open(split);
         command(&mut rt, 'a');
@@ -806,6 +811,7 @@ mod tests {
 
     #[test]
     fn select_all_of_a_diff_that_only_removes_takes_the_old_column() {
+        let _serial = crate::test_support::serial();
         let mut rt = open(removals);
         command(&mut rt, 'a');
         settle(&mut rt);
@@ -815,6 +821,7 @@ mod tests {
 
     #[test]
     fn a_press_outside_the_pane_leaves_the_column() {
+        let _serial = crate::test_support::serial();
         let mut rt = open(split);
         // Rows scrolled up under the bar.
         rt.wheel(500.0, 150.0, -80.0);
@@ -840,6 +847,7 @@ mod tests {
 
     #[test]
     fn a_split_drag_over_everything_is_not_select_all() {
+        let _serial = crate::test_support::serial();
         let mut rt = open(short);
         let (first, last) = (cells(&rt, FIRST)[0], cells(&rt, LAST)[1]);
         assert_eq!(flick(&mut rt, start(first), end(last)), BEFORE);
@@ -863,6 +871,7 @@ mod tests {
 
     #[test]
     fn a_selection_of_no_code_copies_none_of_the_drawn_text() {
+        let _serial = crate::test_support::serial();
         let nothing = |copied: String| assert!(copied.is_empty() || copied == "before", "copied {copied:?}");
 
         // From the end of an old line into a row only the new side has.
@@ -888,6 +897,7 @@ mod tests {
 
     #[test]
     fn a_click_on_split_code_picks_its_column() {
+        let _serial = crate::test_support::serial();
         let mut rt = open(split);
         let (old, new) = (cells(&rt, FIRST)[0], cells(&rt, FIRST)[1]);
         click(&mut rt, start(old), PointerButton::Primary);
@@ -907,6 +917,7 @@ mod tests {
 
     #[test]
     fn a_split_drag_keeps_to_the_side_it_began_on() {
+        let _serial = crate::test_support::serial();
         let mut rt = open(split);
         for (side, want) in [(0, BEFORE), (1, AFTER), (0, BEFORE)] {
             let (first, last) = (cells(&rt, FIRST)[side], cells(&rt, LAST)[side]);

@@ -245,7 +245,7 @@ fn entry_row(p: &Pal, entry: &Entry, index: usize, on: bool) -> El {
         // The panel's 12 less the list's 6 inset, so the corners run parallel.
         .radius(6.0)
         .child(body)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| run(s, tx, index));
+        .on_press(move |s: &mut App, tx: &mut Tx| run(s, tx, index));
     r = if on { r.fill(p.selected) } else { r.hover(p.hover).press(p.hover) };
     r
 }
@@ -428,6 +428,7 @@ mod tests {
 
     #[test]
     fn commands_that_cannot_run_are_left_out_and_say_why_when_asked_for() {
+        let _serial = crate::test_support::serial();
         let mut s = app("approve");
         s.store.select(None);
         assert!(titles(&s).is_empty());
@@ -441,6 +442,7 @@ mod tests {
 
     #[test]
     fn a_field_edit_leaves_a_closed_palette_closed() {
+        let _serial = crate::test_support::serial();
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
         let mut s = App::default();
         assert!(!s.palette.open);
@@ -451,6 +453,7 @@ mod tests {
 
     #[test]
     fn requests_in_the_list_follow_the_commands() {
+        let _serial = crate::test_support::serial();
         let s = app("214");
         let item = s.store.visible_items().into_iter().find(|m| m.iid == "214").expect("a fixture request");
         assert_eq!(titles(&s), [item.reference()]);

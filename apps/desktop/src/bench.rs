@@ -238,7 +238,7 @@ pub fn run(folder: &Path, label: &str) -> i32 {
         for file in &files {
             if let Some(lang) = rune_kit::syntax::lang_for_path(&file.new_path) {
                 let code: Vec<&str> = file.lines.iter().map(|l| l.text.as_str()).collect();
-                std::hint::black_box(rune_kit::syntax::highlight(Some(lang), &code.join("\n")));
+                std::hint::black_box(rune_kit::syntax::Highlighter::builtin().highlight(Some(lang), &code.join("\n")));
             }
         }
     }));

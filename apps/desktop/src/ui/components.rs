@@ -424,7 +424,7 @@ pub fn copy_button(s: &App, p: &Pal, key: &str, value: String, label: &'static s
         } else {
             p.text
         }))
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.copy(value.clone());
             s.copied = Some((what.clone(), tx.clock() + 1.5));
             tx.wake_after(std::time::Duration::from_millis(1550));

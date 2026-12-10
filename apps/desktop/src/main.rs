@@ -11,6 +11,8 @@ mod bench;
 mod data;
 mod fixtures;
 mod platform;
+#[cfg(test)]
+mod test_support;
 mod ui;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,7 +41,6 @@ fn setup(s: &mut App, waker: Waker) {
         s.ask.remembers_sessions = false;
         s.updater.offline = true;
     } else {
-        platform::listen(waker);
         platform::apply_appearance();
     }
 }
@@ -66,11 +67,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     if let Some(id) = platform::take_clicked() {
         tx.instant();
-        match s.store.open_request(&id) {
-            Some(url) => {
-                let _ = tx.open_url(&url);
-            }
-            None => rune_notify::bring_to_front(),
+        if let Some(url) = s.store.open_request(&id) {
+            let _ = tx.open_url(&url);
         }
         changed = true;
     }
@@ -933,6 +931,14 @@ fn scene_whats_new(s: &mut App) {
     }
 }
 
+/// The newest entry's sheet, demo or not: the one an update shows.
+fn scene_whats_new_latest(s: &mut App) {
+    fixture(s);
+    if let Some(release) = data::releases::RELEASES.first() {
+        s.whats_new = Some(ui::whats_new::Tour::new(release, 0.0));
+    }
+}
+
 /// The sheet with its demo held on one chapter, as a pick of its pill leaves it.
 fn scene_whats_new_at(s: &mut App, chapter: usize) {
     scene_whats_new(s);
@@ -1031,6 +1037,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("pipeline", scene_pipeline),
     ("pipeline-mine", scene_pipeline_mine),
     ("whats-new", scene_whats_new),
+    ("whats-new-latest", scene_whats_new_latest),
     ("whats-new-inline", scene_whats_new_inline),
     ("whats-new-split", scene_whats_new_split),
     ("whats-new-commits", scene_whats_new_commits),
@@ -1117,8 +1124,8 @@ fn dump_queue(name: &str) -> i32 {
 /// desktop's notifications end to end.
 fn banner_check() {
     use data::inbox::Notice;
-    #[cfg(target_os = "linux")]
-    platform::watch_banners(|token| println!("clicked, activation token: {}", if token.is_empty() { "none" } else { "given" }));
+    platform::register();
+    platform::listen(|token| println!("clicked, activation token: {}", if token.is_empty() { "none" } else { "given" }));
     platform::notify(&[Notice {
         request: "example".into(),
         title: "Approved by Maya".into(),
@@ -1288,6 +1295,9 @@ fn main() {
         }
         return;
     }
+    // Rune reports a downgraded backend, a lost device or a surface it couldn't replace through
+    // this; launched from the dock there is no console to see it in.
+    platform::log_rune_diagnostics();
     let headless = args.iter().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--strip"));
     HEADLESS.store(headless, Ordering::Relaxed);
     if headless {
@@ -1311,10 +1321,10 @@ fn main() {
     rune::set_app_id("com.zain.mrow");
     data::update::remember_exe();
     let app = window_app();
-    #[cfg(target_os = "linux")]
     if !headless && !rune::is_headless() {
+        platform::register();
         let handle = app.handle();
-        platform::watch_banners(move |token| handle.activate(token));
+        platform::listen(move |token| handle.activate(token));
     }
     app.run();
 }

@@ -216,6 +216,20 @@ impl Prefs {
     pub fn quick_hide(&self) -> Hide {
         if self.experimental_quick_filter { Hide::from_keys(&self.quick_filter_hidden) } else { Hide::default() }
     }
+
+    /// Favourites were once kept under the host exactly as typed, so a request on the CLI's own
+    /// default host had a scope of its own. It's the blank scope's now. True if anything moved.
+    fn fold_default_hosts(&mut self) -> bool {
+        let mut folded = false;
+        for forge in Forge::ALL {
+            let named = format!("{}:{}", forge.raw(), forge.default_host());
+            if let Some(starred) = self.favourite_reviewers.remove(&named) {
+                self.favourite_reviewers.entry(format!("{}:", forge.raw())).or_default().merge(starred);
+                folded = true;
+            }
+        }
+        folded
+    }
 }
 
 struct Shared {
@@ -288,6 +302,11 @@ fn load() -> Prefs {
             // 340 was the width before; a file still holding exactly that was never dragged.
             if prefs.sidebar_width == 340.0 {
                 prefs.sidebar_width = SIDEBAR_WIDTH;
+            }
+            // Favourites were once kept under the host exactly as typed, so a request on the
+            // CLI's own default host had a scope of its own. It's the blank scope's now.
+            if prefs.fold_default_hosts() {
+                save(&prefs);
             }
             return prefs;
         }
@@ -452,5 +471,22 @@ mod tests {
         p.experimental_quick_filter = true;
         let back: Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
         assert_eq!(back.quick_hide(), Hide::default().toggled(Category::Tests));
+    }
+
+    #[test]
+    fn favourites_saved_under_the_clis_own_host_fold_into_the_blank_scope() {
+        let mut p = Prefs::default();
+        let mut starred = crate::data::reviewers::Favourites::default();
+        starred.people.push(crate::data::models::Person::new("maya", "Maya Lindqvist"));
+        starred.set_default(Some("maya"));
+        p.favourite_reviewers.insert("github:github.com".into(), starred);
+        p.favourite_reviewers.insert("gitlab:gitlab.example.com".into(), Default::default());
+
+        assert!(p.fold_default_hosts());
+        let folded = p.favourite_reviewers.get("github:").expect("the blank scope's favourites");
+        assert_eq!(folded.default_person().map(|p| p.username.as_str()), Some("maya"));
+        assert!(!p.favourite_reviewers.contains_key("github:github.com"));
+        assert!(p.favourite_reviewers.contains_key("gitlab:gitlab.example.com"), "another host is another place");
+        assert!(!p.fold_default_hosts(), "and folding twice moves nothing");
     }
 }

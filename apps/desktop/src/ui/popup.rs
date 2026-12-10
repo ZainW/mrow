@@ -171,6 +171,7 @@ mod tests {
 
     #[test]
     fn a_settings_picker_opens_picks_and_closes() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_settings_queue);
 
         // Escape closes the menu and nothing else.
@@ -219,6 +220,7 @@ mod tests {
 
     #[test]
     fn shortcuts_wait_while_a_menu_is_open() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_to_review);
         let settings = KeyEvent { key: Key::Command(','), mods: rune::Mods { cmd: true, ..Default::default() } };
         click(&mut rt, "more");
@@ -234,6 +236,7 @@ mod tests {
 
     #[test]
     fn a_text_fields_menu_acts_on_it_and_leaves_it_focused() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_to_review);
         click(&mut rt, "filter");
         rt.key(KeyEvent::from(Key::Text("ledger".into())));
@@ -255,6 +258,7 @@ mod tests {
 
     #[test]
     fn copy_on_selected_text_reaches_the_clipboard() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_to_review);
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
@@ -289,6 +293,7 @@ mod tests {
 
     #[test]
     fn every_menu_mrow_builds_opens() {
+        let _serial = crate::test_support::serial();
         let check = |rt: &mut Runtime<App>, what: &str, named: bool| {
             assert!(drawn(rt), "{what} opens");
             let anchor = rt.state.popup.as_ref().unwrap().request.anchor().clone();
@@ -337,6 +342,7 @@ mod tests {
 
     #[test]
     fn the_author_menu_filters_and_goes_back_to_everyone() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_to_review);
         let who = rt.state.store.authors()[0].0.username.clone();
         click(&mut rt, "author");
@@ -350,6 +356,7 @@ mod tests {
 
     #[test]
     fn a_relative_links_menu_copies_the_whole_address() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_to_review);
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
@@ -369,6 +376,7 @@ mod tests {
 
     #[test]
     fn the_account_menu_shows_the_keys_that_switch() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_to_review);
         click(&mut rt, "account");
         let menu = rt.state.popup.as_ref().expect("the menu").request.menu();
@@ -379,6 +387,7 @@ mod tests {
 
     #[test]
     fn a_key_the_menu_shows_picks_it() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_to_review);
         let forges = rt.state.store.forges();
         assert!(forges.len() > 1, "the scene has two accounts");
@@ -394,6 +403,7 @@ mod tests {
 
     #[test]
     fn a_menu_goes_when_its_button_does() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_settings_queue);
         click(&mut rt, "sort-order");
         assert!(drawn(&rt));
@@ -404,6 +414,7 @@ mod tests {
 
     #[test]
     fn a_menu_goes_when_the_review_under_it_changes() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_mine);
         click(&mut rt, "manage-more");
         assert!(drawn(&rt));
@@ -418,6 +429,7 @@ mod tests {
 
     #[test]
     fn reopening_takes_down_a_menu_left_over() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_to_review);
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
@@ -435,6 +447,7 @@ mod tests {
 
     #[test]
     fn the_settings_pickers_work_from_the_keyboard() {
+        let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_settings_queue);
         let focused = |rt: &Runtime<App>, key: &str| rt.presented_focus_key().is_some_and(|at| at.ends_with(key));
         for key in ["refresh-every", "sort-order"] {

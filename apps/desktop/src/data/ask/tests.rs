@@ -163,6 +163,7 @@ fn stopping_returns_a_steer_to_the_composer() {
 
 #[test]
 fn stopping_while_the_checkout_is_made_drops_the_question() {
+    let _serial = crate::test_support::serial();
     use super::{AskStore, EntryKind, Msg, Phase, Reach, workspace::Workspace};
     crate::data::prefs::set_ephemeral(None);
     let mut store = AskStore { remembers_sessions: false, ..AskStore::default() };
@@ -202,6 +203,7 @@ fn stopping_while_the_checkout_is_made_drops_the_question() {
 
 #[test]
 fn a_saved_checkout_thats_gone_starts_over_to_read() {
+    let _serial = crate::test_support::serial();
     use super::{AskStore, EntryKind, Msg, Phase, Reach, agents::AgentKind};
     crate::data::prefs::set_ephemeral(None);
     let mut store = AskStore { remembers_sessions: false, offline: true, ..AskStore::default() };
@@ -216,6 +218,7 @@ fn a_saved_checkout_thats_gone_starts_over_to_read() {
 
 #[test]
 fn a_saved_checkout_on_another_branch_reopens_there_to_read() {
+    let _serial = crate::test_support::serial();
     use super::{AskStore, EntryKind, Msg, Reach, agents::AgentKind};
     crate::data::prefs::set_ephemeral(None);
     let moved = std::env::temp_dir().join(format!("mrow-moved-{}", std::process::id()));
@@ -238,6 +241,7 @@ fn a_saved_checkout_on_another_branch_reopens_there_to_read() {
 
 #[test]
 fn opencode_only_reads() {
+    let _serial = crate::test_support::serial();
     use super::{AskStore, Reach, agents::AgentKind};
     crate::data::prefs::set_ephemeral(None);
     crate::data::prefs::update(|p| p.ask_can_edit = true);

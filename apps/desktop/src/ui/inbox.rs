@@ -44,7 +44,7 @@ pub fn bell(s: &App, p: &Pal) -> El {
         .build(p)
         .label(if count > 0 { format!("Inbox, {count} new") } else { "Inbox".to_string() })
         .expanded(open)
-        .on_press_tx(toggle)
+        .on_press(toggle)
 }
 
 fn caption(p: &Pal, title: &str) -> El {
@@ -68,7 +68,7 @@ pub fn panel(s: &App, p: &Pal) -> El {
         .child(text("Inbox").font(ui(13.0, SEMIBOLD)).color(p.text).single_line())
         .child(el().grow(1.0));
     if !new.is_empty() {
-        head = head.child(ChromeButton::new("mark-all-done", "Mark All Done").style(Chrome::Text).build(p).on_press_tx(|s: &mut App, tx: &mut Tx| {
+        head = head.child(ChromeButton::new("mark-all-done", "Mark All Done").style(Chrome::Text).build(p).on_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.store.mark_all_done();
         }));
@@ -134,7 +134,7 @@ fn event_row(p: &Pal, e: &Event) -> El {
                 .press(p.hover)
                 .help(keys("Mark Done  ⌫"))
                 .child(icon(&I::CHECK, 12.0).color(p.secondary))
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
                     s.store.mark_done(&id);
                 }),
@@ -175,7 +175,7 @@ fn event_row(p: &Pal, e: &Event) -> El {
         .focus_fill(p.hover)
         .child(dot)
         .child(body)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.inbox_open = false;
             if let Some(url) = s.store.open_event(&open_id) {
