@@ -2,7 +2,7 @@
 //! reviewers, and asking a quiet one again), bringing its branch up to date, closing it, and its
 //! title and description, edited in place on the overview.
 
-use rune::{Align, El, PopupItem, PopupMenu, ScrollSpec, Side, Tx, col, el, icon, row, text};
+use rune::{Align, El, LiveRegion, PopupItem, PopupMenu, ScrollSpec, Side, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, Spinner, TextArea, TextInput};
 
 use crate::app::{App, Confirm, RequestEdit};
@@ -279,10 +279,17 @@ fn star_button(p: &Pal, person: &Person, starred: bool) -> El {
     let title = if starred { format!("Remove {} from favourites", person.name) } else { format!("Add {} to favourites", person.name) };
     let who = person.clone();
     let button = ChromeButton::new(format!("star-{}", person.username), title).icon(if starred { &I::STAR_FILL } else { &I::STAR }, 13.0).build(p);
+    let said = favourite_said(person, !starred);
     button.preserve_focus_on_press(true).on_press(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
         toggle_favourite(s, &who);
+        tx.announce(said.clone(), LiveRegion::Polite);
     })
+}
+
+/// What starring someone says to a screen reader, where the star is only a picture.
+fn favourite_said(person: &Person, starred: bool) -> String {
+    if starred { format!("{} is a favourite", person.name) } else { format!("{} is no longer a favourite", person.name) }
 }
 
 /// Whether the person the keyboard is on is in the list; the first one otherwise.
@@ -316,26 +323,34 @@ fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, star: Option<
     let idle = !s.store.is_readying(item);
     let known = reviewer.kind != ReviewerKind::Unknown;
     let (id, who) = (item.id.clone(), reviewer.clone());
-    let again = ChromeButton::new(format!("again-{name}"), format!("Ask {first} Again")).icon(&I::BELL, 13.0).enabled(known && idle).build(p).on_press(
-        move |s: &mut App, tx: &mut Tx| {
+    let again = ChromeButton::new(format!("again-{name}"), format!("Ask {first} Again"))
+        .icon(&I::BELL, 13.0)
+        .enabled(known && idle)
+        .build(p)
+        .focusable(true)
+        .press_on_return()
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if let Some(item) = s.store.item(&id).cloned() {
                 s.store.ask_again(&item, vec![who.clone()]);
             }
-        },
-    );
+        });
     let removable = mine::can_remove(item, reviewer);
     let (id, who) = (item.id.clone(), reviewer.clone());
     let remove_title =
         if removable || !known { format!("Remove {first}") } else { format!("{first} reviewed it, so {} keeps them listed", item.kind().name()) };
-    let remove = ChromeButton::new(format!("remove-{name}"), remove_title).icon(&I::CLOSE, 12.0).enabled(removable && idle).build(p).on_press(
-        move |s: &mut App, tx: &mut Tx| {
+    let remove = ChromeButton::new(format!("remove-{name}"), remove_title)
+        .icon(&I::CLOSE, 12.0)
+        .enabled(removable && idle)
+        .build(p)
+        .focusable(true)
+        .press_on_return()
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if let Some(item) = s.store.item(&id).cloned() {
                 s.store.remove_reviewer(&item, &who);
             }
-        },
-    );
+        });
     row()
         .key(format!("reviewer-{name}"))
         .w_full()
@@ -467,7 +482,10 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
                 let Some(item) = picking(s) else { return true };
                 let Ok(Some(list)) = candidates(s, &item) else { return true };
                 if let Some(person) = list.get(picked(s, &list)) {
+                    let starred = reviewers::of(&item).has(&person.username);
                     toggle_favourite(s, person);
+                    // The list reorders under the keyboard and the star is a picture, so say it.
+                    tx.announce(favourite_said(person, !starred), LiveRegion::Polite);
                     tx.scroll_into_view_in("picker-scroll", format!("person-{}", person.username));
                 }
                 true

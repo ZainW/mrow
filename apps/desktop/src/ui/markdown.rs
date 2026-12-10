@@ -216,8 +216,11 @@ fn references(ctx: &InlineTextCtx<'_>, content: &str, p: &Pal, forge: Forge, bas
                 .center()
                 .radius(5.0)
                 .fill(p.accent_soft)
+                .role("link")
                 .help(format!("Open in {}", forge.name()))
-                .child(text(label.to_string()).font(font).color(p.accent))
+                .focusable(true)
+                .press_on_return()
+                .child(text(label.to_string()).font(font).color(p.text))
                 .on_press(move |_: &mut App, tx: &mut Tx| {
                     let _ = tx.open_url(&url);
                 });
