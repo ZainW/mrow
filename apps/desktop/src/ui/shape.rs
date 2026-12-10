@@ -21,6 +21,9 @@ use crate::ui::detail::{self, Tab};
 use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, mono, ui};
 
+/// The most rows the ledger draws at once: it is built row by row, not virtualized.
+const ROWS_SHOWN: usize = 200;
+
 /// What the reviewer is looking at in the Shape tab. One surface at a time, so it isn't keyed by
 /// request; a selection that no longer exists falls back to the first row.
 #[derive(Default)]
@@ -62,7 +65,11 @@ pub fn page(s: &App, id: &str, diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>, open
     } else {
         let mut list = col().key("shape-rows").role("list").label(format!("{} changes", projection.name)).w_full().pb(8.0);
         let mut kind: Option<Kind> = None;
-        for change in projection.grouped() {
+        let grouped = projection.grouped();
+        let total = grouped.len();
+        // The ledger is built row by row rather than virtualized, so a monorepo-sized request
+        // stops at a screenful of rows and says where the rest are.
+        for change in grouped.into_iter().take(ROWS_SHOWN) {
             if kind != Some(change.kind) {
                 kind = Some(change.kind);
                 list = list.child(section(p, projection, change.kind));
@@ -87,6 +94,13 @@ pub fn page(s: &App, id: &str, diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>, open
                 item = item.child(source_of(p, &change.id, source));
             }
             list = list.child(item);
+        }
+        if total > ROWS_SHOWN {
+            list = list.child(quiet(
+                p,
+                &format!("{} more not shown.", total - ROWS_SHOWN),
+                "This projection is longer than the ledger draws; Changes lists every file.",
+            ));
         }
         view = view.child(list);
     }
@@ -389,7 +403,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let Some(files) = s.store.diffs.get(&item.id).and_then(|d| d.value()) else { return false };
     let projections = shape::of(files);
     let Some(projection) = projections.get(s.shape.projection.min(projections.len().saturating_sub(1))) else { return false };
-    let rows: Vec<&Change> = projection.grouped();
+    let rows: Vec<&Change> = projection.grouped().into_iter().take(ROWS_SHOWN).collect();
     if rows.is_empty() {
         return false;
     }
