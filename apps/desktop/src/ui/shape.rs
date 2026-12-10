@@ -9,13 +9,16 @@
 
 use std::rc::Rc;
 
-use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, icon, row, text};
+use rune_kit::{Kit, Spinner};
 
 use crate::app::App;
 use crate::data::diff::LineKind;
 use crate::data::models::FileDiff;
 use crate::data::shape::{self, Change, Kind, Projection};
+use crate::data::store::Loadable;
 use crate::ui::detail::{self, Tab};
+use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, mono, ui};
 
 /// What the reviewer is looking at in the Shape tab. One surface at a time, so it isn't keyed by
@@ -32,16 +35,21 @@ pub struct State {
 
 /// The page, in the card's pages column. Hidden but built for every other tab, so its scroll
 /// position waits where it was left.
-pub fn page(s: &App, id: &str, files: &Rc<Vec<FileDiff>>, loaded: bool, open: Tab, p: &Pal) -> El {
-    let mut view = col().key(detail::scroll_key(id, Tab::Shape)).w_full().min_h(0.0).grow(1.0).scroll(ScrollSpec { stick_bottom: false });
+pub fn page(s: &App, id: &str, diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>, open: Tab, p: &Pal, k: &Kit) -> El {
+    let mut view = col().key(detail::scroll_key(id, Tab::Shape)).w_full().min_h(0.0);
     if open != Tab::Shape {
-        // Mounted but invisible, like the other tabs: it keeps its place for when it is back.
-        return view.h(0.0).inert().a11y_hidden();
+        // Hidden like the other tabs' pages, not merely narrowed to nothing: a page with no
+        // height that keeps its scroller still takes the wheel from the one on screen.
+        return view.hidden(true);
     }
+    view = view.grow(1.0).scroll(ScrollSpec { stick_bottom: false });
 
-    if !loaded {
-        return view.child(quiet(p, "The changes haven't arrived yet.", "Shape reads the request's files and hunks, so it waits for them."));
-    }
+    // The same three states the Changes tab has: on its way, failed, or here.
+    let files = match diffs {
+        Some(Loadable::Loaded(files)) => files,
+        Some(Loadable::Failed(e)) => return view.child(failed(p, e)),
+        _ => return view.child(loading(p, k)),
+    };
 
     let projections = shape::of(files);
     let index = s.shape.projection.min(projections.len().saturating_sub(1));
@@ -108,6 +116,8 @@ fn chooser(p: &Pal, projections: &[Projection], index: usize) -> El {
             .center_y()
             .radius(6.0)
             .help(projection.blurb.to_string())
+            .focusable(true)
+            .press_on_return()
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 if s.shape.projection != i {
@@ -121,7 +131,8 @@ fn chooser(p: &Pal, projections: &[Projection], index: usize) -> El {
         let mut label = row().gap(6.0).center_y().child(text(projection.name).font(ui(12.0, MEDIUM)).color(ink).single_line());
         let counts = counts_text(added, changed, removed);
         if !counts.is_empty() {
-            label = label.child(text(counts).font(mono(11.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line());
+            // On the filled chip the dimmer ink falls under 4.5:1, in both base themes.
+            label = label.child(text(counts).font(mono(11.0, 400.0).features("'tnum' 1")).color(if on { p.secondary } else { p.tertiary }).single_line());
         }
         bar = bar.child(chip.child(label));
     }
@@ -316,6 +327,32 @@ fn quiet(p: &Pal, title: &str, body: &str) -> El {
         .child(text(body.to_string()).font(ui(12.5, 400.0)).color(p.secondary).wrap().max_w(560.0))
 }
 
+/// The diff is still on its way, said the way the Changes tab says it.
+fn loading(p: &Pal, k: &Kit) -> El {
+    row()
+        .key("shape-loading")
+        .w_full()
+        .px(16.0)
+        .py(22.0)
+        .gap(8.0)
+        .center_y()
+        .child(Spinner::new().size(14.0).build(k))
+        .child(text("Loading the changes…").font(ui(13.0, 400.0)).color(p.secondary))
+}
+
+/// The diff failed to load. Says what happened and how back, rather than waiting forever.
+fn failed(p: &Pal, error: &str) -> El {
+    row().key("shape-failed").w_full().px(16.0).py(22.0).gap(6.0).items_start().max_w(560.0).child(icon(&I::WARNING, 13.0).color(p.red)).child(
+        text(format!("Couldn’t load the changes: {}. Switch to Files and back to try again.", error.trim_end_matches('.')))
+            .font(ui(13.0, 400.0))
+            .color(p.red)
+            .wrap()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0),
+    )
+}
+
 /// What this projection can and cannot see. Context, set as a colophon, not a warning.
 fn colophon(p: &Pal, projection: &Projection) -> El {
     col()
@@ -344,7 +381,9 @@ fn short_path(path: &str) -> String {
 /// the one in front, so the review keys keep their meaning everywhere else.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let Some(item) = s.store.selected() else { return false };
-    if s.tab(&item.id) != Tab::Shape {
+    // The sheet only draws the Shape tab for someone who turned the experiment on; a tab left
+    // open when it was turned off falls back to Overview, and its keys must go with it.
+    if s.tab(&item.id) != Tab::Shape || !crate::data::prefs::read(|p| p.experimental_shape) {
         return false;
     }
     let Some(files) = s.store.diffs.get(&item.id).and_then(|d| d.value()) else { return false };

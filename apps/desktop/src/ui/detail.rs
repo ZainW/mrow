@@ -499,7 +499,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         .child(tab_page(s, &page, Tab::Overview, (overview_keys, overview, None), open))
         .child(tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open))
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open))
-        .child(crate::ui::shape::page(s, &item.id, &page.files, page.changes, open, &page.look.p));
+        .child(crate::ui::shape::page(s, &item.id, diffs, open, &page.look.p, &page.look.k));
     col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room)).child(pages)
 }
 
