@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::diff::DiffMode;
+use super::file_category::Hide;
 use super::forge::Forge;
 use super::inbox;
 use super::models::CommitMark;
@@ -107,6 +108,11 @@ pub struct Prefs {
     pub viewed_files: BTreeMap<String, BTreeMap<String, i64>>,
     /// The Changes tab lists the request's commits instead of its files.
     pub commits_mode: bool,
+    /// Experimental: the Changes tab can hide tests, stories and generated files (Settings →
+    /// Experimental). Off, the tab is as it always was, whatever `quick_filter_hidden` holds.
+    pub experimental_quick_filter: bool,
+    /// The categories that filter hides, for every request (`file_category::Category::key`).
+    pub quick_filter_hidden: Vec<String>,
     /// Commits viewed or skipped: merge request, then commit sha, then which. A sha never
     /// changes, so there is nothing to notice changing.
     pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
@@ -173,6 +179,8 @@ impl Default for Prefs {
             tabs: Vec::new(),
             viewed_files: BTreeMap::new(),
             commits_mode: false,
+            experimental_quick_filter: false,
+            quick_filter_hidden: Vec::new(),
             commit_marks: BTreeMap::new(),
             known_requests: BTreeSet::new(),
             known_requests_initialized: false,
@@ -199,6 +207,11 @@ impl Prefs {
 
     pub fn enabled_forges(&self) -> Vec<Forge> {
         Forge::ALL.into_iter().filter(|f| self.is_enabled(*f)).collect()
+    }
+
+    /// What the Changes tab's quick filter hides: nothing while the experiment is off.
+    pub fn quick_hide(&self) -> Hide {
+        if self.experimental_quick_filter { Hide::from_keys(&self.quick_filter_hidden) } else { Hide::default() }
     }
 }
 
@@ -415,4 +428,26 @@ pub fn from_swift(v: &Value) -> Prefs {
         p.ask_recent_models = a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
     }
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::file_category::Category;
+
+    #[test]
+    fn the_quick_filter_is_off_in_settings_that_never_heard_of_it() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
+        assert!(!p.experimental_quick_filter);
+        assert_eq!(p.quick_hide(), Hide::default());
+    }
+
+    #[test]
+    fn what_it_hides_is_saved_but_only_counts_while_the_experiment_is_on() {
+        let mut p = Prefs { quick_filter_hidden: vec!["tests".into(), "from-the-future".into()], ..Prefs::default() };
+        assert_eq!(p.quick_hide(), Hide::default(), "off, nothing is hidden");
+        p.experimental_quick_filter = true;
+        let back: Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        assert_eq!(back.quick_hide(), Hide::default().toggled(Category::Tests));
+    }
 }

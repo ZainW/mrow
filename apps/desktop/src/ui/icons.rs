@@ -212,6 +212,11 @@ icon!(
     r#"<rect x="2.5" y="3" width="3" height="3" rx=".8" stroke="currentColor" stroke-width="1.2" fill="none"/><rect x="2.5" y="9.4" width="3" height="3" rx=".8" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M7.6 4.5h6M7.6 10.9h6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#
 );
 icon!(
+    FLASK,
+    "flask",
+    r#"<path d="M6.3 2.5h3.4M7 2.5v3.8l-3.3 5.6a1.2 1.2 0 0 0 1 1.8h6.6a1.2 1.2 0 0 0 1-1.8L9 6.3V2.5M4.9 9.6h6.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
+);
+icon!(
     PUZZLE,
     "puzzle",
     r#"<path d="M3 5.6h2.4a1.4 1.4 0 1 1 2.8 0H11v2.8a1.4 1.4 0 1 1 0 2.8V13H3v-2.6a1.4 1.4 0 1 0 0-2.8z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#

@@ -80,6 +80,33 @@ impl FileTree {
         Self::of(&paths, &counts)
     }
 
+    /// The tree of just the files `keep` names, by their index in `files`: the rows and folders
+    /// speak of them by those indices, so the rest of the page keeps meaning what it did. The
+    /// list is flat or not by how many files are kept.
+    pub fn of_kept(files: &[FileDiff], keep: &[usize]) -> FileTree {
+        let paths: Vec<&str> = keep.iter().map(|&f| files[f].path()).collect();
+        let counts: Vec<(usize, usize)> = keep.iter().map(|&f| (files[f].added, files[f].removed)).collect();
+        let mut tree = Self::of(&paths, &counts);
+        let real = |node: &mut Node| {
+            if let Node::File(i) = node {
+                *i = keep[*i];
+            }
+        };
+        tree.roots.iter_mut().for_each(real);
+        for folder in &mut tree.folders {
+            folder.children.iter_mut().for_each(real);
+            folder.files.iter_mut().for_each(|f| *f = keep[*f]);
+        }
+        let (mut label_at, mut depth) = (vec![0; files.len()], vec![0; files.len()]);
+        for (i, &f) in keep.iter().enumerate() {
+            label_at[f] = tree.label_at[i];
+            depth[f] = tree.depth[i];
+        }
+        tree.label_at = label_at;
+        tree.depth = depth;
+        tree
+    }
+
     /// The tree of files at `paths`, each with its lines (added, removed).
     pub fn of(paths: &[&str], counts: &[(usize, usize)]) -> FileTree {
         let mut tree = FileTree { label_at: vec![0; paths.len()], depth: vec![0; paths.len()], ..FileTree::default() };
@@ -420,5 +447,52 @@ mod tests {
         assert_eq!(t.rows(|_| true).len(), 1000 + 1 + 40 + 120);
         assert_eq!(t.open_depth, 0, "forty folders in pkg/ don't fit, so it starts folded");
         assert_eq!(t.rows(|d| t.opens(d)), [Node::Folder(0)]);
+    }
+
+    fn diff(path: &str, added: usize) -> FileDiff {
+        FileDiff {
+            old_path: path.into(),
+            new_path: path.into(),
+            diff: String::new(),
+            new_file: false,
+            renamed_file: false,
+            deleted_file: false,
+            too_large: false,
+            collapsed: false,
+            generated_file: false,
+            lines: vec![],
+            added,
+            removed: 0,
+            digest: 0,
+        }
+    }
+
+    #[test]
+    fn a_tree_of_the_kept_files_speaks_of_them_by_their_place_in_all() {
+        // Eleven files; the tests among them are left out and what remains is nine files over the flat length.
+        let mut owned: Vec<String> = (0..9).map(|i| format!("src/ledger/f{i}.rs")).collect();
+        owned.insert(2, "src/ledger/f1.test.rs".into());
+        owned.insert(5, "src/ledger/f4.test.rs".into());
+        let files: Vec<FileDiff> = owned.iter().enumerate().map(|(i, p)| diff(p, i + 1)).collect();
+        let keep: Vec<usize> = (0..files.len()).filter(|&f| !owned[f].ends_with(".test.rs")).collect();
+        assert_eq!(keep.len(), 9);
+        let t = FileTree::of_kept(&files, &keep);
+        assert_eq!(t.folders.len(), 1);
+        assert_eq!(t.folders[0].files, keep, "the folder holds only the kept files, by their index in all");
+        assert_eq!(t.folders[0].added, keep.iter().map(|&f| f + 1).sum::<usize>());
+        assert_eq!(t.rows(|_| true).len(), 1 + 9);
+        assert!(t.rows(|_| true).contains(&Node::File(3)) && !t.rows(|_| true).contains(&Node::File(2)));
+        assert_eq!((t.depth[3], &files[3].path()[t.label_at[3]..]), (1, "f2.rs"));
+    }
+
+    #[test]
+    fn what_is_kept_decides_whether_the_list_is_flat() {
+        let files: Vec<FileDiff> = (0..12).map(|i| diff(&format!("src/a/f{i}.rs"), 1)).collect();
+        assert!(!FileTree::of_kept(&files, &(0..12).collect::<Vec<_>>()).folders.is_empty());
+        let few: Vec<usize> = (0..12).step_by(2).collect();
+        let t = FileTree::of_kept(&files, &few);
+        assert!(t.folders.is_empty(), "six files stay flat, under their whole paths");
+        assert_eq!(t.roots, few.iter().map(|&f| Node::File(f)).collect::<Vec<_>>());
+        assert!(FileTree::of_kept(&files, &[]).roots.is_empty());
     }
 }
