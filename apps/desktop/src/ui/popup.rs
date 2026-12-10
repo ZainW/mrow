@@ -424,11 +424,11 @@ mod tests {
         // Rune's own menu, which no callback of ours hears the end of.
         secondary(&mut rt, "filter");
         assert!(drawn(&rt));
-        rt.update(|s, tx| {
-            crate::reopen(s, false, tx);
-        });
+        let mut handled = true;
+        rt.update(|s, tx| handled = crate::reopen(s, false, tx));
         frames(&mut rt);
         assert!(closed(&rt));
+        assert!(!handled, "Rune's own reopening, which shows a window that was closed or minimized, still runs");
         click(&mut rt, "more");
         assert!(drawn(&rt));
     }

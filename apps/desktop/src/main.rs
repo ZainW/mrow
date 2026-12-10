@@ -1166,10 +1166,12 @@ fn window_app() -> rune::App<App> {
     app
 }
 
+/// The Dock icon clicked, or Mrow launched again. Returning true would mean the app handled it
+/// and skip Rune's default, which shows the window a close or a minimize put away.
 fn reopen(s: &mut App, _visible: bool, tx: &mut Tx) -> bool {
     // A menu left over from before the window went away.
     ui::popup::dismiss(s, tx);
-    true
+    false
 }
 
 fn main() {
