@@ -1,6 +1,8 @@
 //! Descriptions and comments: markdown drawn with rune-kit, in the reading face, with
 //! `<details>` sections that fold and pictures loaded through the forge's CLI.
 
+use std::cell::RefCell;
+
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 use rune::{El, InlineAlign, InlineBox, Tx, col, el, icon, row, text};
 use rune_kit::{InlineDecorations, InlineTextCtx, Kit, Markdown, MarkdownStyle};
@@ -70,7 +72,7 @@ pub fn markdown(s: &App, p: &Pal, k: &Kit, doc: Doc<'_>) -> El {
 fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, source: &str) -> El {
     let (source, _sizes) = markup::strip_sizes(source);
     // Rune offers Open Link and Copy Link only on a whole address.
-    let source = absolute_links(source, doc.base.as_deref());
+    let source = absolute_links_cached(source, doc.base.as_deref());
     let base = doc.base.clone();
     let base_for_images = doc.base.clone();
     let loaded = images::lookup(s);
@@ -90,6 +92,32 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, source: &str) -> El {
         })
         .build(k)
         .w_full()
+}
+
+thread_local! {
+    /// `absolute_links` parses the block with pulldown-cmark, and every block is asked for again
+    /// on each repaint, so the answers to the last few are kept.
+    static LINKS: RefCell<Vec<(String, Option<String>, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `absolute_links`, through a small cache keyed by the block and its project address.
+fn absolute_links_cached(source: String, base: Option<&str>) -> String {
+    if base.is_none() || !(source.contains("](") || source.contains("]:")) {
+        return source;
+    }
+    let base = base.map(str::to_string);
+    LINKS.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((_, _, made)) = cache.iter().find(|(block, address, _)| *address == base && *block == source) {
+            return made.clone();
+        }
+        let made = absolute_links(source.clone(), base.as_deref());
+        if cache.len() >= 64 {
+            cache.remove(0);
+        }
+        cache.push((source, base, made.clone()));
+        made
+    })
 }
 
 /// A link as written, made absolute against the project's web URL.

@@ -23,10 +23,12 @@ fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-/// Where `item`'s favourites are kept: its forge and the host calls about it go to. A blank
-/// host (the CLI's default) is a place of its own.
+/// Where `item`'s favourites are kept: its forge and the host calls about it go to. The CLI's
+/// default host is the blank scope, so typing it out in Settings doesn't lose the stars.
 pub fn scope(item: &MergeRequest) -> String {
-    format!("{}:{}", item.forge.raw(), item.cli().host())
+    let host = item.cli().host();
+    let host = if host.eq_ignore_ascii_case(item.forge.default_host()) { String::new() } else { host };
+    format!("{}:{host}", item.forge.raw())
 }
 
 /// Whether anyone could be asked on `item`: it's open with nobody asked.
@@ -53,6 +55,18 @@ impl Favourites {
         self.people.retain(|p| !same(&p.username, &person.username));
         if self.default.as_deref().is_some_and(|d| same(d, &person.username)) {
             self.default = None;
+        }
+    }
+
+    /// Takes on another list's people, keeping this list's default where it has one.
+    pub fn merge(&mut self, other: Favourites) {
+        for person in other.people {
+            if !self.has(&person.username) {
+                self.people.push(person);
+            }
+        }
+        if self.default.is_none() {
+            self.default = other.default.filter(|d| self.people.iter().any(|p| same(&p.username, d)));
         }
     }
 

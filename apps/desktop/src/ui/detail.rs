@@ -2835,6 +2835,7 @@ mod tests {
 
     #[test]
     fn select_all_copies_every_line_of_a_big_diff() {
+        let _serial = crate::test_support::serial();
         // More lines than Rune collects from unbuilt rows by itself.
         let files = crate::fixtures::big_diff(60, 300);
         let want = code_lines(&files).join("\n");
@@ -2847,6 +2848,7 @@ mod tests {
 
     #[test]
     fn a_comment_under_a_line_copies_its_own_words() {
+        let _serial = crate::test_support::serial();
         let (_, mut diffs, _) = crate::fixtures::load();
         let mut rt = changes(Vec::new(), |app, item| {
             let files = diffs.remove(&item.id).expect("the review's diff");
@@ -2879,6 +2881,7 @@ mod tests {
 
     #[test]
     fn copying_takes_the_lines_shown_from_a_gap() {
+        let _serial = crate::test_support::serial();
         let file = crate::fixtures::job_rs_wide();
         let mut rt = changes(vec![file.clone()], |app, item| {
             let head = crate::fixtures::HEAD.to_string();
@@ -2895,6 +2898,7 @@ mod tests {
 
     #[test]
     fn a_click_in_the_split_tabs_old_column_aims_select_all_at_it() {
+        let _serial = crate::test_support::serial();
         let mut rt = changes(vec![crate::fixtures::job_rs_wide()], |_, _| {});
         prefs::set_ephemeral(Some(prefs::Prefs { diff_mode: DiffMode::Split, ..Default::default() }));
         rt.invalidate();
@@ -2936,6 +2940,7 @@ mod tests {
 
     #[test]
     fn hidden_files_leave_the_list_and_the_diffs_but_the_viewed_count_keeps_them() {
+        let _serial = crate::test_support::serial();
         let files = quick_files();
         let marked = files.clone();
         let rt = changes(files, |app, item| {
@@ -2952,6 +2957,7 @@ mod tests {
 
     #[test]
     fn with_the_experiment_off_the_tab_is_as_it_was() {
+        let _serial = crate::test_support::serial();
         let rt = changes(quick_files(), |_, _| {
             prefs::set_ephemeral(Some(quick_prefs(false, &["tests", "stories", "generated"])));
         });
@@ -2963,6 +2969,7 @@ mod tests {
 
     #[test]
     fn a_chip_hides_its_files_at_once_and_is_remembered_and_show_all_brings_them_back() {
+        let _serial = crate::test_support::serial();
         let mut rt = changes(quick_files(), |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &[]))));
         let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("quick-filter-tests")).expect("a chip for the one test");
         assert_eq!((chip.role, chip.label.as_deref()), ("button", Some("Hide tests, 1 file")));
@@ -2979,6 +2986,7 @@ mod tests {
 
     #[test]
     fn nothing_filterable_no_chips() {
+        let _serial = crate::test_support::serial();
         let files = crate::fixtures::filter_files(&["src/a.rs", "README.md"]);
         let rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &["tests"]))));
         assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("quick-filter"))));
@@ -2986,6 +2994,7 @@ mod tests {
 
     #[test]
     fn every_file_hidden_says_so_and_offers_them_back() {
+        let _serial = crate::test_support::serial();
         let files = crate::fixtures::filter_files(&["src/a.test.ts", "web/Button.stories.tsx"]);
         let mut rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &["tests", "stories"]))));
         assert!(says(&rt, "All 2 files are hidden"));
@@ -2997,6 +3006,7 @@ mod tests {
 
     #[test]
     fn a_jump_to_a_hidden_file_shows_it() {
+        let _serial = crate::test_support::serial();
         let files = quick_files();
         let marked = Rc::new(files.clone());
         let rt = changes(files, |app, item| {
@@ -3011,6 +3021,7 @@ mod tests {
 
     #[test]
     fn start_with_goes_to_the_first_file_not_viewed_among_those_shown() {
+        let _serial = crate::test_support::serial();
         let files = quick_files();
         let marked = Rc::new(files.clone());
         let (mut hiding, mut all) = (None, None);
@@ -3104,6 +3115,7 @@ mod tests {
 
     #[test]
     fn n_and_p_in_commits_mode_see_the_threads_on_hidden_files() {
+        let _serial = crate::test_support::serial();
         let (mut files_mode, mut hidden_in_files, mut in_commits) = (None, None, None);
         let _rt = changes(quick_files(), |app, item| {
             thread_on(app, item, "src/export.test.ts", None);
@@ -3124,6 +3136,7 @@ mod tests {
 
     #[test]
     fn the_hidden_threads_are_counted_by_their_file_outdated_or_not() {
+        let _serial = crate::test_support::serial();
         let rt = changes(quick_files(), |app, item| {
             // Left on an older commit of the test file: no line of today's diff, still a thread on it.
             thread_on(app, item, "src/export.test.ts", Some("0ld5ha"));

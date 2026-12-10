@@ -7,6 +7,7 @@
 //!
 //! Behind Settings → Experimental → Shape, so the tab bar only grows for someone who asked for it.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use rune::{El, ScrollSpec, Tx, col, icon, row, text};
@@ -20,6 +21,27 @@ use crate::data::store::Loadable;
 use crate::ui::detail::{self, Tab};
 use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, mono, ui};
+
+thread_local! {
+    /// The projections of one diff, kept until the store hands out another: reading a big change
+    /// is not free, and the tab rebuilds on every frame and every j or k.
+    static CACHE: RefCell<Option<(Rc<Vec<FileDiff>>, Rc<Vec<Projection>>)>> = const { RefCell::new(None) };
+}
+
+/// `files` as projections, worked out once per diff.
+fn projections(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Projection>> {
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if let Some((cached, made)) = cache.as_ref() {
+            if Rc::ptr_eq(cached, files) {
+                return made.clone();
+            }
+        }
+        let made = Rc::new(shape::of(files));
+        *cache = Some((files.clone(), made.clone()));
+        made
+    })
+}
 
 /// The most rows the ledger draws at once: it is built row by row, not virtualized.
 const ROWS_SHOWN: usize = 200;
@@ -54,7 +76,7 @@ pub fn page(s: &App, id: &str, diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>, open
         _ => return view.child(loading(p, k)),
     };
 
-    let projections = shape::of(files);
+    let projections = projections(files);
     let index = s.shape.projection.min(projections.len().saturating_sub(1));
     let projection = &projections[index];
 
@@ -401,7 +423,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let Some(files) = s.store.diffs.get(&item.id).and_then(|d| d.value()) else { return false };
-    let projections = shape::of(files);
+    let projections = projections(files);
     let Some(projection) = projections.get(s.shape.projection.min(projections.len().saturating_sub(1))) else { return false };
     let rows: Vec<&Change> = projection.grouped().into_iter().take(ROWS_SHOWN).collect();
     if rows.is_empty() {

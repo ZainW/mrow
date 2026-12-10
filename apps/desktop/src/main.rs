@@ -11,6 +11,8 @@ mod bench;
 mod data;
 mod fixtures;
 mod platform;
+#[cfg(test)]
+mod test_support;
 mod ui;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -929,6 +931,14 @@ fn scene_whats_new(s: &mut App) {
     }
 }
 
+/// The newest entry's sheet, demo or not: the one an update shows.
+fn scene_whats_new_latest(s: &mut App) {
+    fixture(s);
+    if let Some(release) = data::releases::RELEASES.first() {
+        s.whats_new = Some(ui::whats_new::Tour::new(release, 0.0));
+    }
+}
+
 /// The sheet with its demo held on one chapter, as a pick of its pill leaves it.
 fn scene_whats_new_at(s: &mut App, chapter: usize) {
     scene_whats_new(s);
@@ -1027,6 +1037,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("pipeline", scene_pipeline),
     ("pipeline-mine", scene_pipeline_mine),
     ("whats-new", scene_whats_new),
+    ("whats-new-latest", scene_whats_new_latest),
     ("whats-new-inline", scene_whats_new_inline),
     ("whats-new-split", scene_whats_new_split),
     ("whats-new-commits", scene_whats_new_commits),

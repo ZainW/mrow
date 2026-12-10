@@ -149,6 +149,8 @@ pub struct App {
     pub walk_refresh: f64,
     /// The merge request whose reviewer picker is open, under its Reviewers button.
     pub reviewer_picker: Option<String>,
+    /// The reviewer the picker was asked to take off, waiting for a second press.
+    pub reviewer_removing: Option<String>,
     /// The picker's search, and the person in its list the keyboard is on.
     pub people_filter: TextEdit,
     pub people_pick: usize,
@@ -274,6 +276,7 @@ impl Default for App {
             confirm: None,
             walk_refresh: 0.0,
             reviewer_picker: None,
+            reviewer_removing: None,
             people_filter: TextEdit::new(""),
             people_pick: 0,
             request_edit: None,
@@ -634,6 +637,7 @@ impl App {
         let Some(item) = self.store.item(id).cloned() else { return };
         self.people_filter = TextEdit::new("");
         self.people_pick = 0;
+        self.reviewer_removing = None;
         self.reviewer_picker = Some(id.to_string());
         self.store.find_people(&item, "");
     }
@@ -671,6 +675,7 @@ mod tests {
 
     #[test]
     fn drafted_comments_land_on_their_lines() {
+        let _serial = crate::test_support::serial();
         let (s, id) = app();
         assert_eq!(placed(&s, &id, "src/export/job.rs:15"), Some((LineKind::Added, None, Some(15))));
         assert_eq!(placed(&s, &id, "b/src/export/job.rs#L15"), Some((LineKind::Added, None, Some(15))), "the diff's b/ and a link's L");
@@ -686,6 +691,7 @@ mod tests {
 
     #[test]
     fn github_comments_stay_in_the_hunks() {
+        let _serial = crate::test_support::serial();
         let (mut s, id) = app();
         for account in s.store.accounts.values_mut() {
             account.open.iter_mut().filter(|m| m.id == id).for_each(|m| m.forge = crate::data::forge::Forge::Github);

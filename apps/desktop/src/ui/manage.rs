@@ -265,6 +265,7 @@ fn picking(s: &App) -> Option<MergeRequest> {
 /// Stars or unstars someone in the picker. The list reorders under the keyboard, so its pick
 /// stays on the person it was on.
 fn toggle_favourite(s: &mut App, person: &Person) {
+    s.reviewer_removing = None;
     let Some(item) = picking(s) else { return };
     let on = |s: &App| candidates(s, &item).ok().flatten().unwrap_or_default();
     let before = on(s);
@@ -299,6 +300,7 @@ fn picked(s: &App, list: &[Person]) -> usize {
 
 /// Asks the person the keyboard is on.
 fn add_picked(s: &mut App) {
+    s.reviewer_removing = None;
     let Some(item) = picking(s) else { return };
     let Ok(Some(list)) = candidates(s, &item) else { return };
     if let Some(person) = list.get(picked(s, &list)) {
@@ -331,26 +333,52 @@ fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, star: Option<
         .press_on_return()
         .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
+            s.reviewer_removing = None;
             if let Some(item) = s.store.item(&id).cloned() {
                 s.store.ask_again(&item, vec![who.clone()]);
             }
         });
     let removable = mine::can_remove(item, reviewer);
-    let (id, who) = (item.id.clone(), reviewer.clone());
     let remove_title =
         if removable || !known { format!("Remove {first}") } else { format!("{first} reviewed it, so {} keeps them listed", item.kind().name()) };
-    let remove = ChromeButton::new(format!("remove-{name}"), remove_title)
-        .icon(&I::CLOSE, 12.0)
-        .enabled(removable && idle)
-        .build(p)
-        .focusable(true)
-        .press_on_return()
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            if let Some(item) = s.store.item(&id).cloned() {
-                s.store.remove_reviewer(&item, &who);
-            }
-        });
+    // Taking someone off the review can't be undone by a stray press, so it takes two: the ✕
+    // arms this row, and the second press is the one the forge hears.
+    let armed = s.reviewer_removing.as_deref() == Some(reviewer.person.username.as_str());
+    let username = reviewer.person.username.clone();
+    let (id, who) = (item.id.clone(), reviewer.clone());
+    let remove = if armed {
+        row()
+            .key(format!("remove-{name}-confirm"))
+            .role("button")
+            .label(format!("Remove {first} from the review"))
+            .help(format!("Press again to remove {first}"))
+            .h(28.0)
+            .px(6.0)
+            .radius(6.0)
+            .center_y()
+            .hover(p.hover)
+            .focusable(true)
+            .press_on_return()
+            .child(text("Remove?").font(ui(12.0, MEDIUM)).color(p.red).single_line())
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                s.reviewer_removing = None;
+                if let Some(item) = s.store.item(&id).cloned() {
+                    s.store.remove_reviewer(&item, &who);
+                }
+            })
+    } else {
+        ChromeButton::new(format!("remove-{name}"), remove_title)
+            .icon(&I::CLOSE, 12.0)
+            .enabled(removable && idle)
+            .build(p)
+            .focusable(true)
+            .press_on_return()
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                s.reviewer_removing = Some(username.clone());
+            })
+    };
     row()
         .key(format!("reviewer-{name}"))
         .w_full()
@@ -600,6 +628,7 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .modal_tx(true, |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.reviewer_picker = None;
+            s.reviewer_removing = None;
         })
         .anchored_fit(REVIEWERS_BUTTON, Side::Bottom, Align::Start, 6.0);
     Some(panel)
@@ -823,6 +852,7 @@ mod tests {
 
     #[test]
     fn an_edit_after_the_editor_closes_leaves_it_closed() {
+        let _serial = crate::test_support::serial();
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
         let mut s = App::default();
         let open = RequestEdit { id: "1".into(), title: rune::TextEdit::new("Cache"), description: rune::TextEdit::new("how"), saving: None };

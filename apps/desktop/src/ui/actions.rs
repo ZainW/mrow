@@ -683,8 +683,10 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if s.whats_new.is_some() {
         return crate::ui::whats_new::on_key(s, ev, tx);
     }
-    // The Shape tab's ledger owns j/k and Return while it is in front.
-    if crate::ui::shape::on_key(s, ev, tx) {
+    // A sheet or a panel has the keyboard before the review behind it: Shape's ledger owns j/k and
+    // Return only while nothing is open over it.
+    let covered = s.settings_open || s.inbox_open || s.review_panel.is_some() || s.confirm_delete.is_some();
+    if !covered && crate::ui::shape::on_key(s, ev, tx) {
         return true;
     }
     let letter = if s.settings_open || s.inbox_open { None } else { LETTERS.iter().find(|(chord, _)| chord.matches_tx(ev, tx)).map(|(_, run)| *run) };

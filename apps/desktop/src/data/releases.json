@@ -19,8 +19,10 @@
       "Chips under the Files and Commits switch hide tests, stories and generated files, and count the threads inside them (Settings → Experimental).",
       "#12 and !12 in descriptions, notes and answers link to the issue or request they name.",
       "An answer still arriving from Ask no longer animates as it lands.",
+      "Taking a reviewer off the review takes a second press, so a stray click can’t.",
       "Every menu opens on Linux again: the reviewer picker, sort, the Settings pickers and Copy.",
       "Linux banners come through the desktop’s notifications and survive that service restarting.",
+      "Links and small accent text in the light theme are easier to read.",
       "Opening Mrow again brings its window back.",
       "Drag across lines in Changes and copy the code alone."
     ]

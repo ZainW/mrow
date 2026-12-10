@@ -515,6 +515,7 @@ mod mine_list {
 
     #[test]
     fn a_stack_shows_what_is_on_me_and_folds_the_rest() {
+        let _serial = crate::test_support::serial();
         let mut store = store();
         assert_eq!(
             shape(&store),
@@ -554,6 +555,7 @@ mod mine_list {
 
     #[test]
     fn merging_a_stack_starts_at_a_ready_bottom_and_stops_where_someone_is_needed() {
+        let _serial = crate::test_support::serial();
         let mut store = store();
         let id = |store: &Store, iid: &str| store.mine().iter().find(|m| m.iid == iid).unwrap().clone();
 
@@ -585,6 +587,7 @@ mod mine_list {
 
     #[test]
     fn a_part_that_leaves_without_the_walk_merging_it_ends_the_walk() {
+        let _serial = crate::test_support::serial();
         let mut store = store();
         let bottom = store.mine().iter().find(|m| m.iid == "240").unwrap().clone();
         store.merge_stack(&bottom);
@@ -597,6 +600,7 @@ mod mine_list {
 
     #[test]
     fn a_walk_whose_only_part_merged_is_done() {
+        let _serial = crate::test_support::serial();
         let mut store = store();
         let bottom = store.mine().iter().find(|m| m.iid == "240").unwrap().clone();
         store.accounts.get_mut(&Forge::Gitlab).unwrap().mine.retain(|m| !m.title.starts_with("Ledger paging") || m.iid == "240" || m.iid == "241");
@@ -611,6 +615,7 @@ mod mine_list {
 
     #[test]
     fn a_filter_makes_the_list_flat() {
+        let _serial = crate::test_support::serial();
         let mut store = store();
         store.mine_filter = Some(Standing::Waiting);
         assert_eq!(shape(&store), ["# Waiting", "307", "241 (2 of 4)", "61 (1 of 2)", "242 (3 of 4)"]);
@@ -954,6 +959,7 @@ mod inbox_store {
 
     #[test]
     fn opening_an_event_goes_to_its_list_and_deals_with_it() {
+        let _serial = crate::test_support::serial();
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let (accounts, diffs, threads) = crate::fixtures::load();
         let mut store = Store::default();
@@ -1182,6 +1188,7 @@ mod ahead {
 
     #[test]
     fn the_next_request_loads_ahead_then_the_one_before() {
+        let _serial = crate::test_support::serial();
         let mut store = store();
         let list: Vec<String> = store.visible_items().into_iter().map(|m| m.id).collect();
         assert!(list.len() >= 3);
@@ -1212,6 +1219,7 @@ mod ahead {
 
     #[test]
     fn with_nothing_selected_the_first_loads_ahead() {
+        let _serial = crate::test_support::serial();
         let mut store = store();
         let first = store.visible_items()[0].id.clone();
         store.selected_id = None;
@@ -1293,6 +1301,7 @@ mod my_comments {
 
     #[test]
     fn only_my_posted_comments_are_mine_to_change() {
+        let _serial = crate::test_support::serial();
         let (store, item) = store();
         let t1 = threads(&store, &item.id).into_iter().find(|t| t.id == "t1").unwrap();
         let mine: Vec<i64> = t1.notes.iter().filter(|n| store.wrote(&item, n)).map(|n| n.id).collect();
@@ -1301,6 +1310,7 @@ mod my_comments {
 
     #[test]
     fn an_edit_shows_at_once_and_goes_back_if_the_forge_refuses() {
+        let _serial = crate::test_support::serial();
         let (mut store, item) = store();
         let was = body(&store, &item.id, "t1", 7).unwrap();
         let ticket = store.change_note_answered(&item, "t1", 7, Some("Fixed a typo.".into()), Err("no".into()));
@@ -1316,6 +1326,7 @@ mod my_comments {
 
     #[test]
     fn deleting_the_only_comment_takes_its_thread_and_a_refusal_puts_it_back() {
+        let _serial = crate::test_support::serial();
         let (mut store, item) = store();
         let mut all = threads(&store, &item.id);
         let mine = all[0].notes.iter().find(|n| n.id == 7).unwrap().clone();
@@ -1499,6 +1510,7 @@ mod shown_on_success {
 
     #[test]
     fn an_approval_shows_as_soon_as_it_goes_through() {
+        let _serial = crate::test_support::serial();
         let (mut store, item) = store();
         approve(&mut store, &item, Ok(()));
         assert_eq!(state(&store, &item.id), ReviewState::Unreviewed, "not before the forge answers");
@@ -1513,6 +1525,7 @@ mod shown_on_success {
 
     #[test]
     fn a_queue_fetched_before_the_approval_doesnt_undo_it() {
+        let _serial = crate::test_support::serial();
         let (mut store, item) = store();
         let before = store.accounts.clone();
         let stale = store.start_refresh();
@@ -1534,6 +1547,7 @@ mod shown_on_success {
 
     #[test]
     fn a_failed_fetch_keeps_the_change_until_one_lands() {
+        let _serial = crate::test_support::serial();
         let (mut store, item) = store();
         let before = store.accounts.clone();
         let stale = store.start_refresh();
@@ -1552,6 +1566,7 @@ mod shown_on_success {
 
     #[test]
     fn a_failed_action_changes_nothing() {
+        let _serial = crate::test_support::serial();
         let (mut store, item) = store();
         let before = store.item(&item.id).cloned();
         approve(&mut store, &item, Err("You can't approve this.".into()));
@@ -1566,6 +1581,7 @@ mod shown_on_success {
 
     #[test]
     fn a_merge_leaves_my_list_at_once_and_stays_merged_over_an_older_fetch() {
+        let _serial = crate::test_support::serial();
         let (mut store, _) = store();
         store.mode = QueueMode::Mine;
         let ready = store.mine().iter().find(|m| store.status_of(m).standing == Standing::Ready && store.stack_of(m).is_none()).unwrap().clone();
@@ -1592,6 +1608,7 @@ mod shown_on_success {
 
     #[test]
     fn submitting_a_review_publishes_my_pending_comments() {
+        let _serial = crate::test_support::serial();
         let (mut store, item) = store();
         assert!(store.pending_count(&item) > 0, "the fixture holds some");
         store.answer = Some(Ok(()));
@@ -1603,6 +1620,7 @@ mod shown_on_success {
 
     #[test]
     fn marking_a_gitlab_draft_ready_takes_the_prefix_off() {
+        let _serial = crate::test_support::serial();
         let (mut store, _) = store();
         let account = store.accounts.get_mut(&Forge::Gitlab).unwrap();
         let draft = &mut account.mine[0];
@@ -1619,6 +1637,7 @@ mod shown_on_success {
 
     #[test]
     fn the_reviewer_is_asked_only_once_the_draft_is_ready() {
+        let _serial = crate::test_support::serial();
         let (mut store, _) = store();
         let draft = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0];
         draft.draft = true;
@@ -1663,6 +1682,7 @@ mod shown_on_success {
 
     #[test]
     fn reviewers_hold_still_while_a_draft_is_being_marked_ready() {
+        let _serial = crate::test_support::serial();
         let (mut store, _) = store();
         let draft = unasked_draft(&mut store);
         store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].reviewers.push(asked("sam"));
@@ -1690,6 +1710,7 @@ mod shown_on_success {
 
     #[test]
     fn a_refused_edit_leaves_a_draft_marked_ready_meanwhile() {
+        let _serial = crate::test_support::serial();
         let (mut store, _) = store();
         let draft = unasked_draft(&mut store);
         store.answer = Some(Err("no".into()));
@@ -1704,6 +1725,7 @@ mod shown_on_success {
 
     #[test]
     fn an_ask_that_no_longer_fits_is_dropped_and_the_queue_still_refreshes() {
+        let _serial = crate::test_support::serial();
         let (mut store, _) = store();
         let draft = unasked_draft(&mut store);
         store.hold_refreshes();
@@ -1720,6 +1742,7 @@ mod shown_on_success {
 
     #[test]
     fn someone_else_asked_meanwhile_still_leaves_the_default_to_ask() {
+        let _serial = crate::test_support::serial();
         // Code owners asked on ready, or a reviewer added on the web: I said to ask Maya too.
         let (mut store, _) = store();
         let draft = unasked_draft(&mut store);
@@ -1747,6 +1770,7 @@ mod shown_on_success {
 
     #[test]
     fn a_request_with_the_same_id_on_another_host_is_left_alone() {
+        let _serial = crate::test_support::serial();
         let (mut store, _) = store();
         let draft = unasked_draft(&mut store);
         store.answer = Some(Ok(()));
@@ -1764,6 +1788,7 @@ mod shown_on_success {
 
     #[test]
     fn what_the_host_says_after_mark_ready_decides_the_ask() {
+        let _serial = crate::test_support::serial();
         let closed = ReviewRequests { open: false, people: Vec::new() };
         let maya = ReviewRequests { open: true, people: vec!["Maya".into()] };
         for (said, why) in [(Ok(maya), "Maya is asked already"), (Ok(closed), "it isn’t open any more"), (Err("timed out".to_string()), "timed out")] {
@@ -1783,6 +1808,7 @@ mod shown_on_success {
 
     #[test]
     fn a_mark_ready_that_may_have_gone_through_refreshes_once_the_hold_is_off() {
+        let _serial = crate::test_support::serial();
         let (mut store, _) = store();
         let draft = unasked_draft(&mut store);
         store.hold_refreshes();
@@ -1796,6 +1822,7 @@ mod shown_on_success {
 
     #[test]
     fn a_refused_reviewer_edit_undoes_only_its_own_reviewer() {
+        let _serial = crate::test_support::serial();
         let (mut store, _) = store();
         let draft = unasked_draft(&mut store);
         let item = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0];
@@ -1837,6 +1864,7 @@ mod shown_on_success {
 
     #[test]
     fn a_reviewer_saved_before_their_kind_was_kept_is_left_alone() {
+        let _serial = crate::test_support::serial();
         let saved = r#"{"person":{"username":"core","name":"Core"},"state":"Unreviewed","approved":false}"#;
         let core: Reviewer = serde_json::from_str(saved).unwrap();
         assert_eq!(core.kind, ReviewerKind::Unknown);
@@ -1876,15 +1904,13 @@ mod saved {
     use crate::data::prefs;
     use crate::data::store::{Account, Loadable, Msg, Store};
 
-    /// A folder of its own under the system's temporary one, gone afterwards. These tests run
-    /// one at a time while one is held: they share the settings, which the inbox keeps its
-    /// snapshot in.
+    /// A folder of its own under the system's temporary one, gone afterwards, holding the
+    /// settings for the test it belongs to: the inbox keeps its snapshot in them.
     struct Dir(PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 
     impl Dir {
         fn new(name: &str) -> Dir {
-            static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+            let turn = crate::test_support::serial();
             let path = std::env::temp_dir().join(format!("mrow-saved-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&path);
             Dir(path, turn)
@@ -2107,37 +2133,23 @@ mod saved {
         assert!(cache::has_detail(&disk, "gitlab:acme/web!new") && cache::has_detail(&disk, &ids[5]));
     }
 
-    /// Settings belong to the whole process, and other tests reset them as they start. A mark
-    /// set before a step and still there after says none did in between.
-    fn undisturbed<T>(step: impl FnOnce() -> T) -> Option<T> {
-        const MARK: f64 = 301.25;
-        prefs::update(|p| p.sidebar_width = MARK);
-        let out = step();
-        (prefs::read(|p| p.sidebar_width) == MARK).then_some(out)
-    }
-
     /// Three launches: the first refresh, a launch that finds the same, and one after a review
-    /// was asked while Mrow was closed. Returns what the last found, or None when another test
-    /// reset the settings on the way.
-    fn three_launches(dir: &Dir) -> Option<Vec<(String, Kind)>> {
+    /// was asked while Mrow was closed. Returns what the last found.
+    fn three_launches(dir: &Dir) -> Vec<(String, Kind)> {
         let (accounts, _, _) = crate::fixtures::load();
         let mut first = live(dir);
-        let snapshot = undisturbed(|| {
-            fetch(&mut first, &accounts);
-            assert!(first.inbox.is_empty(), "a first look is no news");
-            prefs::read(|p| p.inbox_snapshot.clone())
-        })??;
+        fetch(&mut first, &accounts);
+        assert!(first.inbox.is_empty(), "a first look is no news");
+        let snapshot = prefs::read(|p| p.inbox_snapshot.clone()).expect("the first look keeps a snapshot");
 
         let mut next = live(dir);
-        let snapshot = undisturbed(|| {
-            prefs::update(|p| p.inbox_snapshot = Some(snapshot.clone()));
-            assert!(next.from_cache());
-            assert!(next.inbox.is_empty());
-            assert_eq!(prefs::read(|p| p.inbox_snapshot.clone()).as_ref(), Some(&snapshot), "the cache doesn't count as a look");
-            fetch(&mut next, &accounts);
-            assert!(next.inbox.is_empty(), "nothing changed: {:?}", next.inbox);
-            prefs::read(|p| p.inbox_snapshot.clone())
-        })??;
+        prefs::update(|p| p.inbox_snapshot = Some(snapshot.clone()));
+        assert!(next.from_cache());
+        assert!(next.inbox.is_empty());
+        assert_eq!(prefs::read(|p| p.inbox_snapshot.clone()).as_ref(), Some(&snapshot), "the cache doesn't count as a look");
+        fetch(&mut next, &accounts);
+        assert!(next.inbox.is_empty(), "nothing changed: {:?}", next.inbox);
+        let snapshot = prefs::read(|p| p.inbox_snapshot.clone()).expect("the refresh keeps a snapshot");
 
         let mut later = accounts.clone();
         let gitlab = later.get_mut(&Forge::Gitlab).unwrap();
@@ -2150,24 +2162,16 @@ mod saved {
         asked.requested_at_is_guess = false;
         gitlab.open.push(asked);
         let mut third = live(dir);
-        undisturbed(|| {
-            prefs::update(|p| p.inbox_snapshot = Some(snapshot));
-            assert!(third.item("gitlab:fieldnotes/ledger!999").is_none(), "not in what was kept");
-            fetch(&mut third, &later);
-            third.inbox.iter().map(|e| (e.request.clone(), e.kind)).collect()
-        })
+        prefs::update(|p| p.inbox_snapshot = Some(snapshot));
+        assert!(third.item("gitlab:fieldnotes/ledger!999").is_none(), "not in what was kept");
+        fetch(&mut third, &later);
+        third.inbox.iter().map(|e| (e.request.clone(), e.kind)).collect()
     }
 
     #[test]
     fn opening_filled_brings_no_news_and_hides_none() {
         let dir = Dir::new("inbox");
-        for _ in 0..50 {
-            if let Some(found) = three_launches(&dir) {
-                assert_eq!(found, [("gitlab:fieldnotes/ledger!999".to_string(), Kind::ReviewAsked)], "news, once");
-                return;
-            }
-        }
-        panic!("other tests kept resetting the settings");
+        assert_eq!(three_launches(&dir), [("gitlab:fieldnotes/ledger!999".to_string(), Kind::ReviewAsked)], "news, once");
     }
 }
 
@@ -2438,6 +2442,7 @@ mod snooze_store {
 
     #[test]
     fn snoozing_takes_a_review_out_of_the_list_and_the_count() {
+        let _serial = crate::test_support::serial();
         let mut store = store(QueueMode::ToReview);
         let list: Vec<String> = store.visible_items().into_iter().map(|m| m.id).collect();
         assert!(list.len() >= 2);
@@ -2469,6 +2474,7 @@ mod snooze_store {
 
     #[test]
     fn one_of_mine_snoozes_out_of_mine() {
+        let _serial = crate::test_support::serial();
         let mut store = store(QueueMode::Mine);
         let first = store.visible_items()[0].clone();
         let shown = store.visible_items().len();
@@ -2520,6 +2526,7 @@ mod comes_back {
 
     #[test]
     fn gitlab_notes_give_my_last_verdict_and_the_commits_after_it() {
+        let _serial = crate::test_support::serial();
         let at = |h: i64| -> Date { Utc::now() - Duration::hours(h) };
         let notes = vec![
             ActivityNote::by("requested changes", at(50), "me"),
@@ -2553,6 +2560,7 @@ mod comes_back {
 
     #[test]
     fn asked_changes_lands_by_whether_anything_came_since() {
+        let _serial = crate::test_support::serial();
         let mut store = store();
         let (rises, waits) = (iid(&store, "181"), iid(&store, "183"));
         assert_eq!((store.turn_of(&rises), store.turn_of(&waits)), (Turn::CameBack, Turn::Waiting));
@@ -2579,6 +2587,7 @@ mod comes_back {
 
     #[test]
     fn reviewing_again_by_hand_lasts_until_i_review() {
+        let _serial = crate::test_support::serial();
         let mut store = store();
         let waits = iid(&store, "183");
         let before = store.count(QueueMode::ToReview);
@@ -3040,6 +3049,7 @@ mod favourite_reviewers {
 
     #[test]
     fn a_default_missing_from_the_first_page_is_searched_for() {
+        let _serial = crate::test_support::serial();
         let (accounts, diffs, threads) = crate::fixtures::load();
         let mut item = accounts[&Forge::Gitlab].mine[0].clone();
         item.state = "opened".into();
@@ -3072,6 +3082,7 @@ mod favourite_reviewers {
 
     #[test]
     fn a_host_is_passed_to_the_cli_only_when_settings_named_one() {
+        let _serial = crate::test_support::serial();
         // `echo` stands in for both CLIs, answering with what it was asked.
         let echo = || Prefs { glab_path: "/bin/echo".into(), gh_path: "/bin/echo".into(), ..Prefs::default() };
         let asked = |cli: crate::data::cli::Cli| String::from_utf8(cli.api(&["user".into()], None).unwrap()).unwrap();
@@ -3096,6 +3107,7 @@ mod favourite_reviewers {
 
     #[test]
     fn a_host_with_no_favourites_left_is_dropped() {
+        let _serial = crate::test_support::serial();
         crate::data::prefs::set_ephemeral(Some(Prefs::default()));
         let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
         item.host = Some(String::new());
@@ -3148,6 +3160,7 @@ mod favourite_reviewers {
 
     #[test]
     fn calls_go_to_the_host_a_request_was_fetched_from() {
+        let _serial = crate::test_support::serial();
         crate::data::prefs::set_ephemeral(Some(Prefs::default()));
         for forge in [Forge::Gitlab, Forge::Github] {
             let accounts = crate::fixtures::load().0;
@@ -3182,7 +3195,7 @@ mod favourite_reviewers {
         let mut other = item.clone();
         other.forge = Forge::Github;
         other.host = Some("github.com".into());
-        assert_eq!(scope(&other), "github:github.com");
+        assert_eq!(scope(&other), "github:", "the CLI's own default host is the blank scope");
 
         let mut favourites = starred(&["maya"]);
         favourites.set_default(Some("maya"));
