@@ -938,11 +938,14 @@ fn page_rows(
         return rows;
     }
     let threads: &[Discussion] = talk.and_then(Loadable::value).map_or(&[], |t| t.as_slice());
-    let placed = Placed::new(threads, inputs.head.as_deref(), files);
+    let mut placed = Placed::new(threads, inputs.head.as_deref(), files);
     let filter = Rc::new(match (inputs.quick, diff) {
         (Some(hide), Some(diff)) => Filtered::new(&filter::categories(diff), hide, &inputs.revealed),
         _ => Filtered::off(files.len()),
     });
+    if let Some(diff) = diff.filter(|_| filter.hidden_count() > 0) {
+        placed.on_hidden = filter::threads_on_hidden(diff, threads, &filter);
+    }
     let tree = if filter.hidden_count() == 0 { FileTree::new(files) } else { FileTree::of_kept(files, &filter.shown()) };
     let mut rows = Vec::new();
     match diffs {
@@ -2287,20 +2290,14 @@ struct Placed {
     by_line: HashMap<(usize, usize), Vec<usize>>,
     /// The threads under each file's lines.
     by_file: Vec<Vec<usize>>,
-    /// How many threads were left on each file, on a line the diff shows or not, outdated or not.
-    threads_on_file: Vec<usize>,
+    /// How many threads were left on files the quick filter hides, on a line the diff shows or
+    /// not, outdated or not. Counted only when the experiment hides a file.
+    on_hidden: usize,
 }
 
 impl Placed {
     fn new(threads: &[Discussion], head: Option<&str>, files: &[FileDiff]) -> Placed {
-        let mut placed = Placed { by_file: vec![Vec::new(); files.len()], threads_on_file: vec![0; files.len()], ..Placed::default() };
-        for thread in threads {
-            let position = thread.notes.iter().find(|n| !n.system).and_then(|n| n.position.as_ref());
-            let paths = position.into_iter().flat_map(|p| [&p.new_path, &p.old_path]).flatten();
-            if let Some(f) = paths.filter_map(|path| files.iter().position(|f| f.new_path == *path || f.old_path == *path)).next() {
-                placed.threads_on_file[f] += 1;
-            }
-        }
+        let mut placed = Placed { by_file: vec![Vec::new(); files.len()], ..Placed::default() };
         placed.at = threads.iter().map(|thread| line_of(thread, head, files)).collect();
         for (index, at) in placed.at.iter().enumerate() {
             if let Some((f, l)) = *at {
@@ -2311,9 +2308,9 @@ impl Placed {
         placed
     }
 
-    /// How many threads were left on file `f`.
-    fn on_file(&self, f: usize) -> usize {
-        self.threads_on_file[f]
+    /// How many threads were left on the files the quick filter hides.
+    fn on_hidden(&self) -> usize {
+        self.on_hidden
     }
 
     /// The threads under line `l` of file `f`.

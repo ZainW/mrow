@@ -11,6 +11,7 @@
 //! aren't drawn there.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use rune::{El, LiveRegion, Tx, col, el, icon, row, text};
@@ -18,20 +19,27 @@ use rune::{El, LiveRegion, Tx, col, el, icon, row, text};
 use super::{Page, commits, list_edge};
 use crate::app::App;
 use crate::data::file_category::{self, Category, Filtered, Hide};
-use crate::data::models::{FileDiff, MergeRequest};
+use crate::data::models::{Discussion, FileDiff, MergeRequest};
 use crate::data::prefs;
 use crate::ui::components::{action_button, rule};
 use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, ui};
 
 thread_local! {
-    /// The categories of the last diff asked about, kept while the store hands out the same
-    /// diff: working them out reads every path, and the keys and the overview ask on every press
+    /// What was read from the last diff asked about, kept while the store hands out the same
+    /// diff: working it out reads every path, and the keys and the overview ask on every press
     /// and every frame.
-    static CATEGORIES: RefCell<Option<(Rc<Vec<FileDiff>>, Rc<Vec<Option<Category>>>)>> = const { RefCell::new(None) };
+    static READ: RefCell<Option<Read>> = const { RefCell::new(None) };
     /// The files of a request's diff that a jump revealed, as indices, kept while the diff and the
     /// reveals stay as they were.
     static REVEALED: RefCell<Option<Resolved>> = const { RefCell::new(None) };
+}
+
+struct Read {
+    files: Rc<Vec<FileDiff>>,
+    categories: Rc<Vec<Option<Category>>>,
+    /// Each path to the first file it names, old or new; made when threads are counted.
+    paths: Option<Rc<HashMap<String, usize>>>,
 }
 
 struct Resolved {
@@ -50,19 +58,50 @@ pub(super) fn hide() -> Option<Hide> {
     prefs::read(|p| p.experimental_quick_filter.then(|| p.quick_hide()))
 }
 
+/// What's cached of `files`, which is read afresh when the store hands out another diff.
+fn read<T>(files: &Rc<Vec<FileDiff>>, from: impl FnOnce(&mut Read) -> T) -> T {
+    READ.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if !cache.as_ref().is_some_and(|r| Rc::ptr_eq(&r.files, files)) {
+            *cache = Some(Read { files: files.clone(), categories: Rc::new(file_category::categories(files)), paths: None });
+        }
+        from(cache.as_mut().expect("just made"))
+    })
+}
+
 /// Each file's category, worked out once for a diff.
 pub(super) fn categories(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Option<Category>>> {
-    CATEGORIES.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        match cache.as_ref() {
-            Some((was, categories)) if Rc::ptr_eq(was, files) => categories.clone(),
-            _ => {
-                let categories = Rc::new(file_category::categories(files));
-                *cache = Some((files.clone(), categories.clone()));
-                categories
-            }
-        }
-    })
+    read(files, |r| r.categories.clone())
+}
+
+/// How many threads were left on the files `filter` hides, on a line the diff shows or not,
+/// outdated or not. Looked up through a path map made once per diff, and not at all when no file
+/// is hidden, so the experiment costs nothing off.
+pub(super) fn threads_on_hidden(files: &Rc<Vec<FileDiff>>, threads: &[Discussion], filter: &Filtered) -> usize {
+    if filter.hidden_count() == 0 || threads.is_empty() {
+        return 0;
+    }
+    let paths = read(files, |r| {
+        r.paths
+            .get_or_insert_with(|| {
+                let mut paths = HashMap::new();
+                for (f, file) in files.iter().enumerate() {
+                    for path in [&file.new_path, &file.old_path].into_iter().filter(|p| !p.is_empty()) {
+                        paths.entry(path.clone()).or_insert(f);
+                    }
+                }
+                Rc::new(paths)
+            })
+            .clone()
+    });
+    threads
+        .iter()
+        .filter(|thread| {
+            let position = thread.notes.iter().find(|n| !n.system).and_then(|n| n.position.as_ref());
+            let named = position.into_iter().flat_map(|p| [&p.new_path, &p.old_path]).flatten();
+            named.filter_map(|path| paths.get(path)).next().is_some_and(|&f| filter.is_hidden(f))
+        })
+        .count()
 }
 
 /// The files a jump asked for though the filter hides them, by their index in `files`: they
@@ -186,16 +225,15 @@ fn summary(p: &Pal, page: &Page) -> El {
         .shrink()
         .min_w(0.0)
         .child(text(format!("{} hidden", files_word(hidden))).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line());
-    if let Some(threads) = threads_in(p, page, |f| page.filter.is_hidden(f)) {
+    if let Some(threads) = threads_in(p, page) {
         line = line.child(threads);
     }
     line
 }
 
-/// "3 threads in them": the comments on the files `among` takes.
-fn threads_in(p: &Pal, page: &Page, among: impl Fn(usize) -> bool) -> Option<El> {
-    let threads: usize = (0..page.files.len()).filter(|&f| among(f)).map(|f| page.placed.on_file(f)).sum();
-    let said = match threads {
+/// "3 threads in them": the comments on the hidden files.
+fn threads_in(p: &Pal, page: &Page) -> Option<El> {
+    let said = match page.placed.on_hidden() {
         0 => return None,
         1 => "1 thread in them".to_string(),
         n => format!("{n} threads in them"),
@@ -271,7 +309,7 @@ pub(super) fn all_hidden(p: &Pal, page: &Page) -> El {
         .items_center()
         .child(text(title).font(ui(13.0, MEDIUM).features("'tnum' 1")).color(p.text).single_line())
         .child(text(kinds.join(" · ")).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.secondary).single_line());
-    if let Some(threads) = threads_in(p, page, |_| true) {
+    if let Some(threads) = threads_in(p, page) {
         body = body.child(threads);
     }
     let button =
