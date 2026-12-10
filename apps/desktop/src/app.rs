@@ -155,6 +155,8 @@ pub struct App {
     discarded_request_edit: RequestEdit,
     /// The command palette (⇧⌘P).
     pub palette: crate::ui::palette::Palette,
+    /// The pop-up menu the window is drawing, where the platform has none of its own.
+    pub popup: Option<crate::ui::popup::Open>,
     /// The "What's new" sheet, while it's open.
     pub whats_new: Option<crate::ui::whats_new::Tour>,
 }
@@ -275,6 +277,7 @@ impl Default for App {
             discarded_request_edit: RequestEdit::blank(),
             palette: crate::ui::palette::Palette { query: TextEdit::new(""), pick: 0, open: false },
             whats_new: None,
+            popup: None,
         }
     }
 }

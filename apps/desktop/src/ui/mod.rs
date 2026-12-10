@@ -14,6 +14,7 @@ pub mod menus;
 pub mod mine;
 pub mod palette;
 pub mod pipeline;
+pub mod popup;
 mod rex_themes;
 pub mod settings;
 pub mod sidebar;
@@ -96,14 +97,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             body = body.child(row().key("ask-column").h_full().pr(GUTTER).pb(GUTTER).child(ask::panel(s, p, k, item, reduced)));
         }
     }
-    let mut root = col()
-        .key("root")
-        .w_full()
-        .h_full()
-        .fill(p.chrome)
-        .child(header(s, p))
-        .child(body)
-        .on_window_focus(|s: &mut App, focused, tx: &mut Tx| whats_new::window_focus(s, focused, tx));
+    let mut root = col().key("root").w_full().h_full().fill(p.chrome).child(header(s, p)).child(body).on_window_focus(|s: &mut App, focused, tx: &mut Tx| {
+        // Rune has already answered an in-window menu with nothing; take it off the screen.
+        if !focused {
+            popup::dismiss(s, tx);
+        }
+        whats_new::window_focus(s, focused, tx)
+    });
     if let Some(message) = &s.store.toast {
         root = root.child(toast(p, message));
     }
@@ -129,9 +129,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             root = root.child(layer);
         }
     }
-    // Last, over everything: it can open from anywhere, the settings sheet included.
+    // Over everything: it can open from anywhere, the settings sheet included.
     if let Some(palette) = palette::panel(s, p, k) {
         root = root.child(palette);
+    }
+    // Last: a menu can open from any of the layers above.
+    for layer in popup::layers(s, p, k) {
+        root = root.child(layer);
     }
     root
 }

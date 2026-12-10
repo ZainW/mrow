@@ -9,6 +9,7 @@ description = "Mrow: a review queue for GitLab and GitHub, drawn with Rune."
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "f7c0022ed5498c7d46630a1e49338fd984887eb2" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "f7c0022ed5498c7d46630a1e49338fd984887eb2", features = ["markdown", "mermaid"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "f7c0022ed5498c7d46630a1e49338fd984887eb2" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 serde = { version = "1", features = ["derive"] }
