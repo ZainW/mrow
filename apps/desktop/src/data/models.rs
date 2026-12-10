@@ -4,6 +4,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use super::cli::Cli;
 use super::diff::DiffLine;
 use super::forge::Forge;
 
@@ -77,6 +78,19 @@ pub struct Reviewer {
     pub person: Person,
     pub state: ReviewState,
     pub approved: bool,
+    #[serde(default)]
+    pub kind: ReviewerKind,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReviewerKind {
+    Person,
+    /// A team asked to review (GitHub). Its slug may match someone's username.
+    Team,
+    /// Saved before this was kept, so it may be either until the next refresh says: nothing
+    /// that names them to the forge can be done till then.
+    #[default]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -183,6 +197,32 @@ pub struct MergeRequest {
     /// request from one.
     #[serde(default)]
     pub source_project: Option<String>,
+    /// The Settings host its queue was fetched under, blank for the CLI's default. None for
+    /// one saved before this was kept.
+    #[serde(default)]
+    pub host: Option<String>,
+}
+
+/// Which request this is. Two hosts can hand out the same ID, so the ID alone doesn't say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestKey {
+    pub forge: Forge,
+    pub host: String,
+    pub id: String,
+}
+
+/// What a host says about a request's reviewers, asked just now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewRequests {
+    pub open: bool,
+    /// The usernames of the people asked (not teams).
+    pub people: Vec<String>,
+}
+
+impl ReviewRequests {
+    pub fn has(&self, username: &str) -> bool {
+        self.people.iter().any(|p| p.eq_ignore_ascii_case(username))
+    }
 }
 
 impl MergeRequest {
@@ -190,8 +230,22 @@ impl MergeRequest {
         self.forge
     }
 
+    pub fn key(&self) -> RequestKey {
+        RequestKey { forge: self.forge, host: self.host.clone().unwrap_or_default(), id: self.id.clone() }
+    }
+
+    pub fn is(&self, key: &RequestKey) -> bool {
+        self.id == key.id && self.forge == key.forge && self.host.as_deref().unwrap_or_default() == key.host
+    }
+
     pub fn is_open(&self) -> bool {
         self.state == "opened"
+    }
+
+    /// The CLI for calls about this one: on the host it was fetched from, whatever Settings
+    /// says now.
+    pub fn cli(&self) -> Cli {
+        self.forge.cli().on(self.host.clone())
     }
 
     pub fn was_re_requested(&self) -> bool {

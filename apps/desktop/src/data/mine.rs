@@ -5,7 +5,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::forge::Forge;
-use super::models::{Date, MergeRequest, PipelineStatus, ReviewState, Reviewer};
+use super::models::{Date, MergeRequest, PipelineStatus, ReviewState, Reviewer, ReviewerKind};
 
 /// Asked this long ago with no review yet: the wait has gone quiet.
 const QUIET_DAYS: i64 = 3;
@@ -319,8 +319,9 @@ fn stack_name(titles: &[&str]) -> Option<String> {
     (name.chars().count() >= 3).then(|| name.to_string())
 }
 
-/// The sentence under the next step: what happened, or what will. `above` is what's stacked on it.
-pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest>, above: Option<&MergeRequest>) -> String {
+/// The sentence under the next step: what happened, or what will. `above` is what's stacked on it,
+/// and `offers_reviewer` is whether the card has a button to ask someone.
+pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest>, above: Option<&MergeRequest>, offers_reviewer: bool) -> String {
     let pending: Vec<&str> = item.reviewers.iter().filter(|r| r.state.needs_review() && !r.approved).map(|r| r.person.name.as_str()).collect();
     let (has, was) = if pending.len() == 1 { ("hasn't", "was") } else { ("haven't", "were") };
     match status.standing {
@@ -352,6 +353,7 @@ pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest
         },
         Standing::Waiting | Standing::Quiet if item.auto_merge => format!("{} merges it by itself once everything passes.", item.kind().name()),
         Standing::Quiet => format!("{} {was} asked {} ago and {has} reviewed yet. Ask again, or add someone else.", names(&pending), span(item.updated_at)),
+        Standing::Waiting if pending.is_empty() && offers_reviewer => "Nobody asked yet.".into(),
         Standing::Waiting if pending.is_empty() => "Nothing for you to do right now.".into(),
         Standing::Waiting => format!("Nothing for you to do. {} {has} reviewed yet.", names(&pending)),
         Standing::Draft => "Nobody is asked to review a draft. Mark it ready when you want reviews.".into(),
@@ -366,7 +368,7 @@ pub fn ask_again(item: &MergeRequest, status: &Status) -> Vec<Reviewer> {
     if status.standing != Standing::Quiet || item.auto_merge {
         return vec![];
     }
-    item.reviewers.iter().filter(|r| r.state.needs_review() && !r.approved).cloned().collect()
+    item.reviewers.iter().filter(|r| r.kind != ReviewerKind::Unknown && r.state.needs_review() && !r.approved).cloned().collect()
 }
 
 /// Whether its branch has to catch up with the target before it can merge: the forge offers a
@@ -377,7 +379,7 @@ pub fn needs_update(item: &MergeRequest) -> bool {
 
 /// Whether a reviewer can be taken off the request.
 pub fn can_remove(item: &MergeRequest, reviewer: &Reviewer) -> bool {
-    item.kind().removes_reviewed() || reviewer.state == ReviewState::Unreviewed
+    reviewer.kind != ReviewerKind::Unknown && (item.kind().removes_reviewed() || reviewer.state == ReviewState::Unreviewed)
 }
 
 /// The ways GitLab reads a title as a draft's, longest first; matched without case.

@@ -234,11 +234,15 @@ fn cli() -> Cli {
 
 pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     let since = chrono::Utc::now() - chrono::Duration::days(done_days);
+    // Read once: every fetch asks the same host, and each request records it.
+    let host = cli().host();
+    let on = cli().on(Some(host.clone()));
+    let (a, b, c, d) = (on.clone(), on.clone(), on.clone(), on.clone());
     let mut pages = parallel(vec![
-        Box::new(|| fetch("opened", None, 5, false)),
-        Box::new(move || fetch("merged", Some(since), 2, false)),
-        Box::new(move || fetch("closed", Some(since), 1, false)),
-        Box::new(|| fetch("opened", None, 3, true)),
+        Box::new(move || fetch(&a, "opened", None, 5, false)),
+        Box::new(move || fetch(&b, "merged", Some(since), 2, false)),
+        Box::new(move || fetch(&c, "closed", Some(since), 1, false)),
+        Box::new(move || fetch(&d, "opened", None, 3, true)),
     ]);
     let authored = pages.pop().unwrap();
     let closed = pages.pop().unwrap()?;
@@ -247,27 +251,28 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     let me = opened.0.ok_or("glab isn't signed in.")?;
 
     let all: Vec<MrNode> = opened.1.iter().chain(&merged.1).chain(&closed.1).cloned().collect();
-    let extra = fetch_missing_request_notes(&all, &me.username);
-    let build_all =
-        |nodes: &[MrNode]| -> Vec<MergeRequest> { nodes.iter().map(|n| build(n, &me.username, extra.get(&n.id).map(Vec::as_slice).unwrap_or(&[]))).collect() };
+    let extra = fetch_missing_request_notes(&on, &all, &me.username);
+    let build_all = |nodes: &[MrNode]| -> Vec<MergeRequest> {
+        nodes.iter().map(|n| build(n, &me.username, extra.get(&n.id).map(Vec::as_slice).unwrap_or(&[]), &host)).collect()
+    };
     let open = build_all(&opened.1);
     let mut done = build_all(&merged.1);
     done.extend(build_all(&closed.1));
     // My own are a second ask: if it fails, the reviews above still show.
     let (mine, mine_error) = match authored {
-        Ok(found) => (found.1.iter().map(|n| build(n, &me.username, &[])).collect(), None),
+        Ok(found) => (found.1.iter().map(|n| build(n, &me.username, &[], &host)).collect(), None),
         Err(e) => (vec![], Some(e)),
     };
-    Ok(QueueResult { me, open, done, mine, mine_error })
+    Ok(QueueResult { setting: host, me, open, done, mine, mine_error })
 }
 
-fn fetch(state: &str, since: Option<Date>, pages: usize, mine: bool) -> Result<(Option<Person>, Vec<MrNode>), String> {
+fn fetch(cli: &Cli, state: &str, since: Option<Date>, pages: usize, mine: bool) -> Result<(Option<Person>, Vec<MrNode>), String> {
     let mut user = None;
     let mut nodes = Vec::new();
     let mut cursor: Option<String> = None;
     let query = queue_query(mine);
     for _ in 0..pages {
-        let payload: QueuePayload = cli().graphql(
+        let payload: QueuePayload = cli.graphql(
             &query,
             &[
                 ("state", Some(state.to_string())),
@@ -291,7 +296,7 @@ fn fetch(state: &str, since: Option<Date>, pages: usize, mine: bool) -> Result<(
 
 /// Busy merge requests can have more than 100 activity notes, and only the newest 100 come
 /// with the queue; page back through older ones until the review request turns up.
-fn fetch_missing_request_notes(nodes: &[MrNode], me: &str) -> std::collections::HashMap<String, Vec<ActivityNote>> {
+fn fetch_missing_request_notes(cli: &Cli, nodes: &[MrNode], me: &str) -> std::collections::HashMap<String, Vec<ActivityNote>> {
     let missing: Vec<MrNode> = nodes
         .iter()
         .filter(|n| request_notes(&n.notes.nodes, me).is_empty() && n.notes.page_info.as_ref().and_then(|p| p.has_previous_page) == Some(true))
@@ -301,12 +306,13 @@ fn fetch_missing_request_notes(nodes: &[MrNode], me: &str) -> std::collections::
     let jobs: Vec<Box<dyn FnOnce() -> (String, Vec<ActivityNote>) + Send>> = missing
         .into_iter()
         .map(|node| {
+            let cli = cli.clone();
             Box::new(move || {
                 let mut notes = Vec::new();
                 let mut cursor = node.notes.page_info.as_ref().and_then(|p| p.start_cursor.clone());
                 for _ in 0..5 {
                     let Some(before) = cursor.take() else { break };
-                    let Ok(payload) = cli().graphql::<NotesPayload>(
+                    let Ok(payload) = cli.graphql::<NotesPayload>(
                         MORE_NOTES,
                         &[("path", Some(node.project.full_path.clone())), ("iid", Some(node.iid.clone())), ("before", Some(before))],
                         &[],
@@ -387,7 +393,7 @@ fn mentions(text: &str, username: &str) -> bool {
     false
 }
 
-fn build(node: &MrNode, me: &str, extra: &[ActivityNote]) -> MergeRequest {
+fn build(node: &MrNode, me: &str, extra: &[ActivityNote], host: &str) -> MergeRequest {
     let all: Vec<ActivityNote> = node.notes.nodes.iter().chain(extra).cloned().collect();
     let mut requests = request_notes(&all, me);
     requests.sort_by_key(|n| n.created_at);
@@ -396,6 +402,7 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote]) -> MergeRequest {
         .nodes
         .iter()
         .map(|r| Reviewer {
+            kind: ReviewerKind::Person,
             person: Person { username: r.username.clone(), name: r.name.clone(), avatar_url: r.avatar_url.clone() },
             state: r.merge_request_interaction.as_ref().and_then(|i| i.review_state.as_deref()).map_or(ReviewState::Unknown, ReviewState::from_gitlab),
             approved: r.merge_request_interaction.as_ref().and_then(|i| i.approved).unwrap_or(false),
@@ -444,6 +451,7 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote]) -> MergeRequest {
         my_review_at,
         pushed_since_review,
         source_project: node.source_project.as_ref().map(|p| p.full_path.clone()),
+        host: Some(host.into()),
         unresolved_threads: node.resolvable_discussions_count.map(|all| (all - node.resolved_discussions_count.unwrap_or(0)).max(0)),
         failed_job: node.head_pipeline.as_ref().and_then(|p| p.jobs.as_ref()).and_then(|j| j.nodes.iter().find_map(|n| n.name.clone())),
     }
@@ -484,7 +492,7 @@ pub fn diffs(item: &MergeRequest) -> Result<(Vec<FileDiff>, Option<DiffRefs>), S
 }
 
 fn file_diffs(item: &MergeRequest) -> Result<Vec<FileDiff>, String> {
-    let files: Vec<RestDiff> = paged_rest(&cli(), &format!("{}/diffs", base(item)), 10)?;
+    let files: Vec<RestDiff> = paged_rest(&item.cli(), &format!("{}/diffs", base(item)), 10)?;
     Ok(files.into_iter().map(file_diff).collect())
 }
 
@@ -525,7 +533,7 @@ struct RestCommit {
 /// five pages it's the oldest that are left out. GitLab has no username or picture for a commit's
 /// author, only the name it was written under.
 pub fn list_commits(item: &MergeRequest) -> Result<(Vec<Commit>, Option<Cut>), String> {
-    let cli = cli();
+    let cli = item.cli();
     let (newest_first, more) = pages(5, |per, page| {
         let raw = cli.api(&[format!("{}/commits?per_page={per}&page={page}", base(item))], None)?;
         serde_json::from_slice::<Vec<RestCommit>>(&raw).map_err(|e| e.to_string())
@@ -535,7 +543,7 @@ pub fn list_commits(item: &MergeRequest) -> Result<(Vec<Commit>, Option<Cut>), S
 
 /// One commit's files, the first 1000 at most, and whether it changed more.
 pub fn files_of_commit(item: &MergeRequest, sha: &str) -> Result<(Vec<FileDiff>, bool), String> {
-    let cli = cli();
+    let cli = item.cli();
     let path = format!("projects/{}/repository/commits/{sha}/diff", item.project_id());
     let (files, more) = pages(10, |per, page| {
         let raw = cli.api(&[format!("{path}?per_page={per}&page={page}")], None)?;
@@ -560,7 +568,7 @@ fn diff_refs(item: &MergeRequest) -> Result<Option<DiffRefs>, String> {
     struct Payload {
         diff_refs: Option<DiffRefs>,
     }
-    Ok(cli().api_json::<Payload>(&base(item))?.diff_refs)
+    Ok(item.cli().api_json::<Payload>(&base(item))?.diff_refs)
 }
 
 #[derive(Deserialize)]
@@ -603,15 +611,16 @@ struct RestDraft {
 /// their own at the end.
 pub fn discussions(item: &MergeRequest) -> Result<Vec<Discussion>, String> {
     let drafts_path = format!("{}/draft_notes", base(item));
-    let drafts = std::thread::spawn(move || paged_rest::<RestDraft>(&cli(), &drafts_path, 5));
-    let threads: Vec<RestDiscussion> = paged_rest(&cli(), &format!("{}/discussions", base(item)), 10)?;
+    let cli = item.cli();
+    let drafts = std::thread::spawn(move || paged_rest::<RestDraft>(&cli, &drafts_path, 5));
+    let threads: Vec<RestDiscussion> = paged_rest(&item.cli(), &format!("{}/discussions", base(item)), 10)?;
     // Without drafts (a GitLab too old for them) the threads still show, just none of mine pending.
     let drafts = drafts.join().unwrap().unwrap_or_default();
     let threads = threads.into_iter().map(discussion).collect();
     if drafts.is_empty() {
         return Ok(threads);
     }
-    let me: RestAuthor = cli().api_json("user")?;
+    let me: RestAuthor = item.cli().api_json("user")?;
     Ok(with_drafts(threads, drafts, &Person { username: me.username, name: me.name, avatar_url: me.avatar_url }, chrono::Utc::now()))
 }
 
@@ -681,25 +690,25 @@ fn discussion(d: RestDiscussion) -> Discussion {
 // MARK: Actions
 
 pub fn approve(item: &MergeRequest) -> Result<(), String> {
-    cli().send(&format!("{}/approve", base(item)), "POST", &json!({})).map(drop)
+    item.cli().send(&format!("{}/approve", base(item)), "POST", &json!({})).map(drop)
 }
 
 pub fn unapprove(item: &MergeRequest) -> Result<(), String> {
-    cli().send(&format!("{}/unapprove", base(item)), "POST", &json!({})).map(drop)
+    item.cli().send(&format!("{}/unapprove", base(item)), "POST", &json!({})).map(drop)
 }
 
 /// Merges it with the merge request's own settings (squash, removing the source branch).
 pub fn merge(item: &MergeRequest) -> Result<(), String> {
-    cli().send(&format!("{}/merge", base(item)), "PUT", &json!({})).map(drop)
+    item.cli().send(&format!("{}/merge", base(item)), "PUT", &json!({})).map(drop)
 }
 
 /// Turns auto-merge on or off: GitLab merges it once its checks pass. Both spellings of the
 /// option are sent; GitLab 17.11 renamed it and ignores the one it doesn't know.
 pub fn set_auto_merge(item: &MergeRequest, on: bool) -> Result<(), String> {
     if on {
-        cli().send(&format!("{}/merge", base(item)), "PUT", &json!({ "auto_merge": true, "merge_when_pipeline_succeeds": true })).map(drop)
+        item.cli().send(&format!("{}/merge", base(item)), "PUT", &json!({ "auto_merge": true, "merge_when_pipeline_succeeds": true })).map(drop)
     } else {
-        cli().send(&format!("{}/cancel_merge_when_pipeline_succeeds", base(item)), "POST", &json!({})).map(drop)
+        item.cli().send(&format!("{}/cancel_merge_when_pipeline_succeeds", base(item)), "POST", &json!({})).map(drop)
     }
 }
 
@@ -710,22 +719,22 @@ pub fn mark_ready(item: &MergeRequest) -> Result<(), String> {
 
 /// Runs a mutation on the merge request that answers with a list of `errors` under `field`.
 fn mutate(item: &MergeRequest, query: &str, field: &str) -> Result<(), String> {
-    let payload: Value = cli().graphql(query, &[("path", Some(item.project_path.clone())), ("iid", Some(item.iid.clone()))], &[])?;
+    let payload: Value = item.cli().graphql(query, &[("path", Some(item.project_path.clone())), ("iid", Some(item.iid.clone()))], &[])?;
     let errors: Vec<&str> = payload[field]["errors"].as_array().map(|e| e.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
 }
 
 /// Points it at another branch: what a stacked merge request needs once the one below it merged.
 pub fn retarget(item: &MergeRequest, branch: &str) -> Result<(), String> {
-    cli().send(&base(item), "PUT", &json!({ "target_branch": branch })).map(drop)
+    item.cli().send(&base(item), "PUT", &json!({ "target_branch": branch })).map(drop)
 }
 
 pub fn comment(item: &MergeRequest, body: &str) -> Result<(), String> {
-    cli().send(&format!("{}/notes", base(item)), "POST", &json!({ "body": body })).map(drop)
+    item.cli().send(&format!("{}/notes", base(item)), "POST", &json!({ "body": body })).map(drop)
 }
 
 pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    cli().send(&format!("{}/discussions", base(item)), "POST", &json!({ "body": body, "position": line_position(file, line, refs) })).map(drop)
+    item.cli().send(&format!("{}/discussions", base(item)), "POST", &json!({ "body": body, "position": line_position(file, line, refs) })).map(drop)
 }
 
 fn line_position(file: &FileDiff, line: &DiffLine, refs: &DiffRefs) -> Value {
@@ -744,29 +753,29 @@ fn line_position(file: &FileDiff, line: &DiffLine, refs: &DiffRefs) -> Value {
 }
 
 pub fn reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Result<(), String> {
-    cli().send(&format!("{}/discussions/{}/notes", base(item), thread.id), "POST", &json!({ "body": body })).map(drop)
+    item.cli().send(&format!("{}/discussions/{}/notes", base(item), thread.id), "POST", &json!({ "body": body })).map(drop)
 }
 
 pub fn set_resolved(item: &MergeRequest, thread: &Discussion, resolved: bool) -> Result<(), String> {
-    cli().send(&format!("{}/discussions/{}", base(item), thread.id), "PUT", &json!({ "resolved": resolved })).map(drop)
+    item.cli().send(&format!("{}/discussions/{}", base(item), thread.id), "PUT", &json!({ "resolved": resolved })).map(drop)
 }
 
 // MARK: Reviews
 
 pub fn draft_comment(item: &MergeRequest, body: &str) -> Result<(), String> {
-    cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body })).map(drop)
+    item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body })).map(drop)
 }
 
 pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body, "position": line_position(file, line, refs) })).map(drop)
+    item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body, "position": line_position(file, line, refs) })).map(drop)
 }
 
 pub fn edit_draft(item: &MergeRequest, note: &Note, body: &str) -> Result<(), String> {
-    cli().send(&format!("{}/draft_notes/{}", base(item), note.id), "PUT", &json!({ "note": body })).map(drop)
+    item.cli().send(&format!("{}/draft_notes/{}", base(item), note.id), "PUT", &json!({ "note": body })).map(drop)
 }
 
 pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
-    cli().send(&format!("{}/draft_notes/{}", base(item), note.id), "DELETE", &json!({})).map(drop)
+    item.cli().send(&format!("{}/draft_notes/{}", base(item), note.id), "DELETE", &json!({})).map(drop)
 }
 
 /// Publishes my drafts, then the summary as a comment, then the verdict: Approve approves, and
@@ -775,9 +784,9 @@ pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
 /// Comment sets no state of its own: GitLab's API has no call to mark me Reviewed, so it stands
 /// wherever posting the comments left it.
 pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Result<(), String> {
-    let drafts: Vec<RestDraft> = paged_rest(&cli(), &format!("{}/draft_notes", base(item)), 5)?;
+    let drafts: Vec<RestDraft> = paged_rest(&item.cli(), &format!("{}/draft_notes", base(item)), 5)?;
     if !drafts.is_empty() {
-        cli().send(&format!("{}/draft_notes/bulk_publish", base(item)), "POST", &json!({}))?;
+        item.cli().send(&format!("{}/draft_notes/bulk_publish", base(item)), "POST", &json!({}))?;
     }
     if !body.trim().is_empty() {
         comment(item, body)?;
@@ -798,7 +807,7 @@ pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Resul
 /// each merge request's head, so its commits are found here too.
 pub fn file_at(item: &MergeRequest, path: &str, sha: &str) -> Result<Vec<u8>, String> {
     let path = super::forge::encode_path(path, false);
-    cli().api(&[format!("projects/{}/repository/files/{path}/raw?ref={sha}", item.project_id())], None)
+    item.cli().api(&[format!("projects/{}/repository/files/{path}/raw?ref={sha}", item.project_id())], None)
 }
 
 // MARK: Managing my own
@@ -818,10 +827,29 @@ fn escape(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+pub fn review_requests(item: &MergeRequest) -> Result<ReviewRequests, String> {
+    review_requests_from_json(&item.cli().api(&[base(item)], None)?)
+}
+
+/// A `/merge_requests/:iid` response.
+pub fn review_requests_from_json(raw: &[u8]) -> Result<ReviewRequests, String> {
+    #[derive(Deserialize)]
+    struct Now {
+        state: String,
+        reviewers: Vec<Username>,
+    }
+    #[derive(Deserialize)]
+    struct Username {
+        username: String,
+    }
+    let now: Now = serde_json::from_slice(raw).map_err(|e| format!("GitLab sent something unexpected: {e}"))?;
+    Ok(ReviewRequests { open: now.state == "opened", people: now.reviewers.into_iter().map(|r| r.username).collect() })
+}
+
 /// Everyone who's a member of the project, directly or through its groups, matching `query`.
 pub fn find_people(item: &MergeRequest, query: &str) -> Result<Vec<Person>, String> {
     let path = format!("projects/{}/members/all?per_page=100&query={}", item.project_id(), escape(query.trim()));
-    people_from_json(&cli().api(&[path], None)?)
+    people_from_json(&item.cli().api(&[path], None)?)
 }
 
 /// A `/members/all` response, active members only, each once.
@@ -869,7 +897,7 @@ pub fn ask_again(item: &MergeRequest, reviewer: &Reviewer) -> Result<(), String>
         id: String,
     }
     let found: Found =
-        cli().graphql("query($username: String!) { user(username: $username) { id } }", &[("username", Some(reviewer.person.username.clone()))], &[])?;
+        item.cli().graphql("query($username: String!) { user(username: $username) { id } }", &[("username", Some(reviewer.person.username.clone()))], &[])?;
     let id = found.user.ok_or_else(|| format!("GitLab doesn't know @{}.", reviewer.person.username))?.id;
     let query = format!(
         "mutation($path: ID!, $iid: String!) {{ mergeRequestReviewerRereview(input: {{ projectPath: $path, iid: $iid, userId: {} }}) {{ errors }} }}",
@@ -886,10 +914,10 @@ pub fn rebase(item: &MergeRequest) -> Result<(), String> {
         rebase_in_progress: Option<bool>,
         merge_error: Option<String>,
     }
-    cli().send(&format!("{}/rebase", base(item)), "PUT", &json!({}))?;
+    item.cli().send(&format!("{}/rebase", base(item)), "PUT", &json!({}))?;
     for _ in 0..40 {
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        let now: Progress = cli().api_json(&format!("{}?include_rebase_in_progress=true", base(item)))?;
+        let now: Progress = item.cli().api_json(&format!("{}?include_rebase_in_progress=true", base(item)))?;
         if now.rebase_in_progress != Some(true) {
             return match now.merge_error.filter(|e| !e.trim().is_empty()) {
                 Some(e) => Err(format!("GitLab couldn't rebase it: {e}")),
@@ -901,7 +929,7 @@ pub fn rebase(item: &MergeRequest) -> Result<(), String> {
 }
 
 pub fn set_open(item: &MergeRequest, open: bool) -> Result<(), String> {
-    cli().send(&base(item), "PUT", &json!({ "state_event": if open { "reopen" } else { "close" } })).map(drop)
+    item.cli().send(&base(item), "PUT", &json!({ "state_event": if open { "reopen" } else { "close" } })).map(drop)
 }
 
 pub fn edit(item: &MergeRequest, title: Option<&str>, description: Option<&str>) -> Result<(), String> {
@@ -912,7 +940,7 @@ pub fn edit(item: &MergeRequest, title: Option<&str>, description: Option<&str>)
     if let Some(description) = description {
         body["description"] = json!(description);
     }
-    cli().send(&base(item), "PUT", &body).map(drop)
+    item.cli().send(&base(item), "PUT", &body).map(drop)
 }
 
 // MARK: My comments
@@ -920,11 +948,11 @@ pub fn edit(item: &MergeRequest, title: Option<&str>, description: Option<&str>)
 // A note is addressed by its own id under the merge request, in a thread or not.
 
 pub fn edit_note(item: &MergeRequest, note: &Note, body: &str) -> Result<(), String> {
-    cli().send(&format!("{}/notes/{}", base(item), note.id), "PUT", &json!({ "body": body })).map(drop)
+    item.cli().send(&format!("{}/notes/{}", base(item), note.id), "PUT", &json!({ "body": body })).map(drop)
 }
 
 pub fn delete_note(item: &MergeRequest, note: &Note) -> Result<(), String> {
-    cli().api(&["-X".into(), "DELETE".into(), format!("{}/notes/{}", base(item), note.id)], None).map(drop)
+    item.cli().api(&["-X".into(), "DELETE".into(), format!("{}/notes/{}", base(item), note.id)], None).map(drop)
 }
 
 // MARK: Jobs
@@ -955,13 +983,13 @@ fn job_path(item: &MergeRequest, job: &Job) -> String {
 
 /// The jobs of the merge request's latest pipeline, without the ones retried since.
 pub fn jobs(item: &MergeRequest) -> Result<Vec<Job>, String> {
-    let latest: Vec<RestPipeline> = cli().api_json(&format!("{}/pipelines?per_page=1", base(item)))?;
+    let latest: Vec<RestPipeline> = item.cli().api_json(&format!("{}/pipelines?per_page=1", base(item)))?;
     let Some(pipeline) = latest.first() else { return Ok(vec![]) };
     // A fork's merge request runs its pipeline in the fork, so its jobs are asked of the project
     // the pipeline names.
     let project = pipeline.project_id.map_or_else(|| item.project_id(), |p| p.to_string());
     let path = format!("projects/{project}/pipelines/{}/jobs?include_retried=false", pipeline.id);
-    let mut jobs = gitlab_jobs(paged_rest(&cli(), &path, 10)?);
+    let mut jobs = gitlab_jobs(paged_rest(&item.cli(), &path, 10)?);
     for job in &mut jobs {
         job.project = pipeline.project_id;
     }
@@ -1003,10 +1031,10 @@ fn gitlab_jobs(mut rest: Vec<RestJob>) -> Vec<Job> {
 /// Retries a finished job, or runs a manual one.
 pub fn retry_job(item: &MergeRequest, job: &Job) -> Result<(), String> {
     let verb = if job.status == PipelineStatus::Manual { "play" } else { "retry" };
-    cli().send(&format!("{}/{verb}", job_path(item, job)), "POST", &json!({})).map(drop)
+    item.cli().send(&format!("{}/{verb}", job_path(item, job)), "POST", &json!({})).map(drop)
 }
 
 /// The job's whole log, as plain text.
 pub fn job_log(item: &MergeRequest, job: &Job) -> Result<Vec<u8>, String> {
-    cli().api(&[format!("{}/trace", job_path(item, job))], None)
+    item.cli().api(&[format!("{}/trace", job_path(item, job))], None)
 }

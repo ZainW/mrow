@@ -48,8 +48,8 @@ fn pushed(mut m: MergeRequest, hours: i64) -> MergeRequest {
 fn mr(s: Spec, description: &str) -> MergeRequest {
     let author = person(s.author.0, s.author.1);
     let host = match s.forge {
-        Forge::Gitlab => "https://gitlab.example.com",
-        Forge::Github => "https://github.com",
+        Forge::Gitlab => "gitlab.example.com",
+        Forge::Github => "github.com",
     };
     let path = if s.forge == Forge::Gitlab { "-/merge_requests" } else { "pull" };
     let name = s.project.rsplit('/').next().unwrap_or(s.project);
@@ -57,7 +57,7 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         id: format!("{}:{}!{}", s.forge.raw(), s.project, s.iid),
         iid: s.iid.into(),
         title: s.title.into(),
-        web_url: format!("{host}/{}/{path}/{}", s.project, s.iid),
+        web_url: format!("https://{host}/{}/{path}/{}", s.project, s.iid),
         project_path: s.project.into(),
         project_name: name.into(),
         author: author.clone(),
@@ -73,8 +73,8 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         comment_count: 3,
         description: description.into(),
         reviewers: vec![
-            Reviewer { person: person("robin", "Robin Okafor"), state: s.my_state, approved: s.my_state == ReviewState::Approved },
-            Reviewer { person: person("tomas.v", "Tomás Varga"), state: ReviewState::Approved, approved: true },
+            Reviewer { person: person("robin", "Robin Okafor"), state: s.my_state, approved: s.my_state == ReviewState::Approved, kind: ReviewerKind::Person },
+            Reviewer { person: person("tomas.v", "Tomás Varga"), state: ReviewState::Approved, approved: true, kind: ReviewerKind::Person },
         ],
         approved_by: if s.my_state == ReviewState::Approved { vec!["robin".into(), "tomas.v".into()] } else { vec!["tomas.v".into()] },
         additions: s.counts.0,
@@ -103,6 +103,7 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         my_review_at: (s.my_state != ReviewState::Unreviewed).then(|| ago(s.hours * 3 / 4)),
         pushed_since_review: None,
         source_project: None,
+        host: Some(host.into()),
     }
 }
 
@@ -441,8 +442,11 @@ fn mine() -> Vec<MergeRequest> {
             m.target_branch = o.branches.1.into();
             m.updated_at = Utc::now() - Duration::minutes(o.minutes);
             m.merge_status = Some(o.merge.into());
-            m.reviewers =
-                o.reviewers.iter().map(|(u, n, state)| Reviewer { person: person(u, n), state: *state, approved: *state == ReviewState::Approved }).collect();
+            m.reviewers = o
+                .reviewers
+                .iter()
+                .map(|(u, n, state)| Reviewer { person: person(u, n), state: *state, approved: *state == ReviewState::Approved, kind: ReviewerKind::Person })
+                .collect();
             m.approved_by = m.reviewers.iter().filter(|r| r.approved).map(|r| r.person.username.clone()).collect();
             m.labels.clear();
             m.requested_by = None;
@@ -645,9 +649,21 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
     let now = Some(Utc::now());
     accounts.insert(
         Forge::Gitlab,
-        Account { me: Some(me.clone()), open: gitlab_open.clone(), done: gitlab_done, mine: mine(), mine_error: None, error: None, last_refreshed: now },
+        Account {
+            setting: String::new(),
+            me: Some(me.clone()),
+            open: gitlab_open.clone(),
+            done: gitlab_done,
+            mine: mine(),
+            mine_error: None,
+            error: None,
+            last_refreshed: now,
+        },
     );
-    accounts.insert(Forge::Github, Account { me: Some(me), open: github_open, done: vec![], mine: vec![], mine_error: None, error: None, last_refreshed: now });
+    accounts.insert(
+        Forge::Github,
+        Account { setting: String::new(), me: Some(me), open: github_open, done: vec![], mine: vec![], mine_error: None, error: None, last_refreshed: now },
+    );
 
     let first = &gitlab_open[0];
     let mut diffs = HashMap::new();

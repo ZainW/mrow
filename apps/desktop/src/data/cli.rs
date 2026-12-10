@@ -22,6 +22,8 @@ pub struct Cli {
     pub env: &'static [(&'static str, &'static str)],
     pub login_command: &'static str,
     is_gitlab: bool,
+    /// The host to ask instead of the one in Settings.
+    on: Option<String>,
 }
 
 /// Found once per CLI; the first fetches run at the same time, hence the lock.
@@ -32,7 +34,7 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 impl Cli {
     pub fn glab() -> Cli {
-        Cli { name: "glab", service: "GitLab", env: &[("GLAB_NO_PROMPT", "1")], login_command: "glab auth login", is_gitlab: true }
+        Cli { name: "glab", service: "GitLab", env: &[("GLAB_NO_PROMPT", "1")], login_command: "glab auth login", is_gitlab: true, on: None }
     }
 
     pub fn gh() -> Cli {
@@ -42,6 +44,7 @@ impl Cli {
             env: &[("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")],
             login_command: "gh auth login",
             is_gitlab: false,
+            on: None,
         }
     }
 
@@ -49,9 +52,19 @@ impl Cli {
         prefs::read(|p| if self.is_gitlab { p.glab_path.trim().to_string() } else { p.gh_path.trim().to_string() })
     }
 
-    /// The host from Settings, blank for the CLI's default.
+    /// Asks `host` whatever Settings says, blank being the CLI's default. None leaves
+    /// Settings' host.
+    pub fn on(mut self, host: Option<String>) -> Cli {
+        self.on = host;
+        self
+    }
+
+    /// The host from Settings (or the one given to `on`), blank for the CLI's default.
     pub fn host(&self) -> String {
-        prefs::read(|p| if self.is_gitlab { p.hostname.trim().to_string() } else { p.github_host.trim().to_string() })
+        match &self.on {
+            Some(host) => host.trim().to_string(),
+            None => prefs::read(|p| if self.is_gitlab { p.hostname.trim().to_string() } else { p.github_host.trim().to_string() }),
+        }
     }
 
     pub fn executable(&self) -> Result<String, String> {
@@ -81,7 +94,7 @@ impl Cli {
         }
     }
 
-    /// `<cli> api …` against the host from Settings, returning the response body.
+    /// `<cli> api …` against `host`, returning the response body.
     pub fn api(&self, args: &[String], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
         let mut all = vec!["api".to_string()];
         let host = self.host();

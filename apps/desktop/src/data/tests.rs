@@ -238,11 +238,12 @@ mod mine {
             my_review_at: None,
             pushed_since_review: None,
             source_project: None,
+            host: None,
         }
     }
 
     fn reviewer(name: &str, state: ReviewState) -> Reviewer {
-        Reviewer { person: Person::new(&name.to_lowercase(), name), state, approved: state == ReviewState::Approved }
+        Reviewer { person: Person::new(&name.to_lowercase(), name), state, approved: state == ReviewState::Approved, kind: ReviewerKind::Person }
     }
 
     fn approved(mut m: MergeRequest) -> MergeRequest {
@@ -265,7 +266,7 @@ mod mine {
         assert_eq!(quiet.standing, Standing::Quiet);
         let who: Vec<String> = ask_again(&asked, &quiet).into_iter().map(|r| r.person.name).collect();
         assert_eq!(who, ["Tomás Varga"], "only the one still to review, not Maya who approved");
-        assert!(explain(&asked, &quiet, None, None).contains("Ask again"));
+        assert!(explain(&asked, &quiet, None, None, false).contains("Ask again"));
 
         asked.auto_merge = true;
         assert!(ask_again(&asked, &status(&asked, None)).is_empty(), "auto-merge says it merges by itself; nothing to ask");
@@ -280,9 +281,9 @@ mod mine {
         let st = status(&behind, None);
         assert_eq!((st.standing, st.step.as_str()), (Standing::NeedsYou, "Needs a rebase"));
         assert!(needs_update(&behind));
-        assert!(explain(&behind, &st, None, None).contains("Rebase it"));
+        assert!(explain(&behind, &st, None, None, false).contains("Rebase it"));
         behind.forge = Forge::Github;
-        assert!(explain(&behind, &st, None, None).contains("Update the branch"), "GitHub's word for it");
+        assert!(explain(&behind, &st, None, None, false).contains("Update the branch"), "GitHub's word for it");
         behind.merge_status = Some("conflict".into());
         assert!(!needs_update(&behind), "a conflict needs a person, not a button");
         behind.merge_status = Some("need_rebase".into());
@@ -670,6 +671,7 @@ mod inbox {
             my_review_at: None,
             pushed_since_review: None,
             source_project: None,
+            host: None,
         }
     }
 
@@ -680,7 +682,7 @@ mod inbox {
         m.requested_by = None;
         m.reviewers = ["maya", "sam"]
             .iter()
-            .map(|u| Reviewer { person: Person::new(u, &format!("{u} name")), state: ReviewState::Unreviewed, approved: false })
+            .map(|u| Reviewer { person: Person::new(u, &format!("{u} name")), state: ReviewState::Unreviewed, approved: false, kind: ReviewerKind::Person })
             .collect();
         m
     }
@@ -840,7 +842,7 @@ mod inbox {
     #[test]
     fn my_own_doing_is_no_news() {
         let mut q = Queue::new(vec![request("1", "maya")], vec![own("2"), own("3")]);
-        q.mine[0].reviewers.push(Reviewer { person: Person::new("me", "Me"), state: ReviewState::Unreviewed, approved: false });
+        q.mine[0].reviewers.push(Reviewer { person: Person::new("me", "Me"), state: ReviewState::Unreviewed, approved: false, kind: ReviewerKind::Person });
         let (snapshot, _) = run(&Snapshot::default(), &q, &HashSet::new());
 
         // I approve the review and my own request, and merge the other from Mrow.
@@ -1445,7 +1447,7 @@ mod shown_on_success {
 
     use crate::data::forge::{Forge, QueueResult};
     use crate::data::mine::Standing;
-    use crate::data::models::{MergeRequest, ReviewState, Verdict};
+    use crate::data::models::{MergeRequest, Person, ReviewRequests, ReviewState, Reviewer, ReviewerKind, Verdict};
     use crate::data::prefs;
     use crate::data::store::{Account, QueueMode, Store};
 
@@ -1461,8 +1463,14 @@ mod shown_on_success {
 
     /// What a fetch brings back when the forge's lists are `accounts`.
     fn queue(accounts: &BTreeMap<Forge, Account>) -> Vec<(Forge, Result<QueueResult, String>)> {
-        let result =
-            |a: &Account| QueueResult { me: a.me.clone().unwrap(), open: a.open.clone(), done: a.done.clone(), mine: a.mine.clone(), mine_error: None };
+        let result = |a: &Account| QueueResult {
+            setting: a.setting.clone(),
+            me: a.me.clone().unwrap(),
+            open: a.open.clone(),
+            done: a.done.clone(),
+            mine: a.mine.clone(),
+            mine_error: None,
+        };
         accounts.iter().map(|(f, a)| (*f, Ok(result(a)))).collect()
     }
 
@@ -1602,11 +1610,254 @@ mod shown_on_success {
         draft.draft = true;
         let draft = draft.clone();
         store.answer = Some(Ok(()));
-        store.mark_ready(&draft);
+        store.mark_ready(&draft, None);
         settle(&mut store);
         let now = store.item(&draft.id).unwrap();
         assert!(!now.draft);
         assert!(!now.title.to_lowercase().starts_with("draft"), "{}", now.title);
+    }
+
+    #[test]
+    fn the_reviewer_is_asked_only_once_the_draft_is_ready() {
+        let (mut store, _) = store();
+        let draft = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0];
+        draft.draft = true;
+        draft.reviewers.clear();
+        let draft = draft.clone();
+        let maya = crate::data::models::Person::new("maya", "Maya Lindqvist");
+
+        store.answer = Some(Err("no".into()));
+        store.mark_ready(&draft, Some(maya.clone()));
+        settle(&mut store);
+        let now = store.item(&draft.id).unwrap();
+        assert!(now.draft && now.reviewers.is_empty(), "nothing is asked when it stays a draft");
+
+        store.answer = Some(Ok(()));
+        store.host_says = Some(Ok(NOBODY));
+        store.mark_ready(&draft, Some(maya));
+        // Taken by the ask that follows.
+        store.answer = Some(Ok(()));
+        settle(&mut store);
+        let now = store.item(&draft.id).unwrap();
+        assert!(!now.draft);
+        assert_eq!(now.reviewers.iter().map(|r| r.person.username.as_str()).collect::<Vec<_>>(), ["maya"]);
+    }
+
+    /// A draft of mine with nobody asked.
+    fn unasked_draft(store: &mut Store) -> MergeRequest {
+        let draft = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0];
+        draft.draft = true;
+        draft.reviewers.clear();
+        draft.clone()
+    }
+
+    const NOBODY: ReviewRequests = ReviewRequests { open: true, people: Vec::new() };
+
+    fn asked(username: &str) -> Reviewer {
+        Reviewer { person: Person::new(username, username), state: ReviewState::Unreviewed, approved: false, kind: ReviewerKind::Person }
+    }
+
+    fn usernames(store: &Store, id: &str) -> Vec<String> {
+        store.item(id).unwrap().reviewers.iter().map(|r| r.person.username.clone()).collect()
+    }
+
+    #[test]
+    fn reviewers_hold_still_while_a_draft_is_being_marked_ready() {
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].reviewers.push(asked("sam"));
+        store.answer = Some(Ok(()));
+        store.mark_ready(&draft, None);
+        assert!(store.is_readying(&draft));
+
+        let now = store.item(&draft.id).unwrap().clone();
+        // Each would land if it ran: the answer is there to be taken.
+        store.answer = Some(Err("no".into()));
+        store.add_reviewer(&now, &Person::new("maya", "Maya"));
+        store.remove_reviewer(&now, &asked("sam"));
+        store.ask_again(&now, vec![asked("sam")]);
+        assert!(store.answer.take().is_some(), "none of them ran");
+        assert_eq!(usernames(&store, &draft.id), ["sam"]);
+
+        settle(&mut store);
+        assert!(!store.is_readying(&draft));
+        let now = store.item(&draft.id).unwrap().clone();
+        store.answer = Some(Ok(()));
+        store.add_reviewer(&now, &Person::new("maya", "Maya"));
+        settle(&mut store);
+        assert_eq!(usernames(&store, &draft.id), ["sam", "maya"]);
+    }
+
+    #[test]
+    fn a_refused_edit_leaves_a_draft_marked_ready_meanwhile() {
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        store.answer = Some(Err("no".into()));
+        store.set_open(&draft, false);
+        // Mark Ready goes through before the refusal is read: nothing lands until `settle`.
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].draft = false;
+        settle(&mut store);
+        let now = store.item(&draft.id).unwrap();
+        assert!(!now.draft, "not a draft again");
+        assert!(now.is_open() && now.closed_at.is_none(), "the refused close is undone");
+    }
+
+    #[test]
+    fn an_ask_that_no_longer_fits_is_dropped_and_the_queue_still_refreshes() {
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        store.hold_refreshes();
+        store.answer = Some(Ok(()));
+        store.host_says = Some(Ok(NOBODY));
+        store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
+        // A fetch lands meanwhile: it was closed on the web.
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].state = "closed".into();
+        settle(&mut store);
+        assert!(!usernames(&store, &draft.id).contains(&"maya".to_string()));
+        assert!(store.refresh_queued(), "nothing else would refresh");
+        assert!(store.toast.as_deref().unwrap().contains("Didn’t ask Maya"));
+    }
+
+    #[test]
+    fn someone_else_asked_meanwhile_still_leaves_the_default_to_ask() {
+        // Code owners asked on ready, or a reviewer added on the web: I said to ask Maya too.
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        store.hold_refreshes();
+        store.answer = Some(Ok(()));
+        store.host_says = Some(Ok(ReviewRequests { open: true, people: vec!["sam".into()] }));
+        store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
+        store.answer = Some(Ok(())); // for the ask that follows
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].reviewers.push(asked("sam"));
+        settle(&mut store);
+        assert!(usernames(&store, &draft.id).contains(&"maya".to_string()), "{:?}", store.toast);
+    }
+
+    /// Lands every one of `count` actions already running.
+    fn settle_all(store: &mut Store, count: usize) {
+        for _ in 0..400 {
+            store.poll(0.0);
+            if store.finished.len() >= count {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the actions never landed");
+    }
+
+    #[test]
+    fn a_request_with_the_same_id_on_another_host_is_left_alone() {
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        store.answer = Some(Ok(()));
+        store.host_says = Some(Ok(NOBODY));
+        store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
+        // The host changes, and its queue lands with a draft of the same ID.
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].host = Some("gitlab.other.example".into());
+        let other = store.item(&draft.id).unwrap().clone();
+        assert!(!store.is_readying(&other), "not the one being marked ready");
+        settle(&mut store);
+        let now = store.item(&draft.id).unwrap();
+        assert!(now.draft && now.reviewers.is_empty(), "neither shown ready nor asked");
+        assert!(store.toast.as_deref().unwrap().contains("Didn’t ask Maya"), "{:?}", store.toast);
+    }
+
+    #[test]
+    fn what_the_host_says_after_mark_ready_decides_the_ask() {
+        let closed = ReviewRequests { open: false, people: Vec::new() };
+        let maya = ReviewRequests { open: true, people: vec!["Maya".into()] };
+        for (said, why) in [(Ok(maya), "Maya is asked already"), (Ok(closed), "it isn’t open any more"), (Err("timed out".to_string()), "timed out")] {
+            let (mut store, _) = store();
+            let draft = unasked_draft(&mut store);
+            store.hold_refreshes();
+            store.answer = Some(Ok(()));
+            store.host_says = Some(said);
+            // Nothing listed says anyone is asked: only the host does.
+            store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
+            settle(&mut store);
+            assert!(usernames(&store, &draft.id).is_empty(), "{why}");
+            assert!(store.toast.as_deref().unwrap().contains(why), "{:?}", store.toast);
+            assert!(store.refresh_queued());
+        }
+    }
+
+    #[test]
+    fn a_mark_ready_that_may_have_gone_through_refreshes_once_the_hold_is_off() {
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        store.hold_refreshes();
+        store.answer = Some(Err("glab didn't answer within a minute".into()));
+        store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
+        assert!(!store.refresh_queued());
+        settle(&mut store);
+        assert!(!store.is_readying(&draft));
+        assert!(store.refresh_queued());
+    }
+
+    #[test]
+    fn a_refused_reviewer_edit_undoes_only_its_own_reviewer() {
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        let item = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0];
+        item.reviewers = vec![asked("sam"), asked("amari")];
+        item.reviewers[0].state = ReviewState::Reviewed;
+        let maya = Person::new("maya", "maya");
+
+        // An add is refused while a removal goes through.
+        let now = store.item(&draft.id).unwrap().clone();
+        store.answer = Some(Err("no".into()));
+        store.add_reviewer(&now, &maya);
+        let now = store.item(&draft.id).unwrap().clone();
+        store.answer = Some(Ok(()));
+        store.remove_reviewer(&now, &asked("amari"));
+        settle_all(&mut store, 2);
+        assert_eq!(usernames(&store, &draft.id), ["sam"]);
+
+        // A removal is refused while an add goes through: they're back where they were.
+        let now = store.item(&draft.id).unwrap().clone();
+        store.answer = Some(Err("no".into()));
+        store.remove_reviewer(&now, &now.reviewers[0]);
+        let now = store.item(&draft.id).unwrap().clone();
+        store.answer = Some(Ok(()));
+        store.add_reviewer(&now, &maya);
+        settle_all(&mut store, 4);
+        assert_eq!(usernames(&store, &draft.id), ["sam", "maya"]);
+
+        // Asking again is refused while someone else is added.
+        let now = store.item(&draft.id).unwrap().clone();
+        store.answer = Some(Err("no".into()));
+        store.ask_again(&now, vec![now.reviewers[0].clone()]);
+        let now = store.item(&draft.id).unwrap().clone();
+        store.answer = Some(Ok(()));
+        store.add_reviewer(&now, &Person::new("marta", "marta"));
+        settle_all(&mut store, 6);
+        assert_eq!(usernames(&store, &draft.id), ["sam", "maya", "marta"]);
+        assert_eq!(store.item(&draft.id).unwrap().reviewers[0].state, ReviewState::Reviewed);
+    }
+
+    #[test]
+    fn a_reviewer_saved_before_their_kind_was_kept_is_left_alone() {
+        let saved = r#"{"person":{"username":"core","name":"Core"},"state":"Unreviewed","approved":false}"#;
+        let core: Reviewer = serde_json::from_str(saved).unwrap();
+        assert_eq!(core.kind, ReviewerKind::Unknown);
+        assert_eq!(crate::data::reviewers::Favourites::default().star(&core), None);
+
+        let (mut store, _) = store();
+        let draft = unasked_draft(&mut store);
+        let item = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0];
+        item.draft = false;
+        item.reviewers = vec![core.clone()];
+        item.updated_at -= chrono::Duration::days(30);
+        let now = store.item(&draft.id).unwrap().clone();
+        assert!(!crate::data::mine::can_remove(&now, &core));
+        assert!(crate::data::mine::ask_again(&now, &store.status_of(&now)).is_empty());
+        // Each would land if it ran: the answer is there to be taken.
+        store.answer = Some(Ok(()));
+        store.remove_reviewer(&now, &core);
+        store.ask_again(&now, vec![core.clone()]);
+        store.add_reviewer(&now, &Person::new("core", "Core"));
+        assert!(store.answer.take().is_some(), "none of them ran");
+        assert_eq!(usernames(&store, &draft.id), ["core"]);
     }
 }
 
@@ -1661,8 +1912,14 @@ mod saved {
 
     /// A refresh that brings back `accounts`.
     fn fetch(store: &mut Store, accounts: &BTreeMap<Forge, Account>) {
-        let result =
-            |a: &Account| QueueResult { me: a.me.clone().unwrap(), open: a.open.clone(), done: a.done.clone(), mine: a.mine.clone(), mine_error: None };
+        let result = |a: &Account| QueueResult {
+            setting: a.setting.clone(),
+            me: a.me.clone().unwrap(),
+            open: a.open.clone(),
+            done: a.done.clone(),
+            mine: a.mine.clone(),
+            mine_error: None,
+        };
         let fetch = store.start_refresh();
         store.land_queue(fetch, accounts.iter().map(|(f, a)| (*f, Ok(result(a)))).collect());
     }
@@ -1697,6 +1954,20 @@ mod saved {
         store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((diffs[&id].clone(), None)) });
         store.poll(0.0);
         assert!(dir.disk().read_detail(&id, now).is_some());
+    }
+
+    #[test]
+    fn kept_lists_remember_the_host_setting_they_were_fetched_under() {
+        let dir = Dir::new("setting");
+        let (accounts, ..) = crate::fixtures::load();
+        let mut store = live(&dir);
+        fetch(&mut store, &accounts);
+        // Settings change before the next save, with these lists still showing.
+        prefs::update(|p| p.hostname = "gitlab.other.example".into());
+        store.save_now();
+        let saved = dir.disk().read_queue().unwrap();
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        assert_eq!(saved.accounts[&Forge::Gitlab].host, "");
     }
 
     fn lists(a: &Account) -> (Vec<MergeRequest>, Vec<MergeRequest>, Vec<MergeRequest>) {
@@ -1931,7 +2202,7 @@ mod snooze {
             merge_status: Some("not_approved".into()),
             comment_count: 2,
             description: String::new(),
-            reviewers: vec![Reviewer { person: Person::new("sam", "Sam"), state: ReviewState::Unreviewed, approved: false }],
+            reviewers: vec![Reviewer { person: Person::new("sam", "Sam"), state: ReviewState::Unreviewed, approved: false, kind: ReviewerKind::Person }],
             approved_by: vec![],
             additions: 10,
             deletions: 4,
@@ -1951,6 +2222,7 @@ mod snooze {
             my_review_at: None,
             pushed_since_review: None,
             source_project: None,
+            host: None,
         }
     }
 
@@ -2667,4 +2939,260 @@ fn parallel_map_keeps_order_and_its_bound() {
     assert_eq!(out, items.iter().map(|i| i * 2).collect::<Vec<_>>());
     assert!(most.load(Ordering::SeqCst) <= 6);
     assert!(super::cli::parallel_map(&[] as &[usize], 6, |&i| i).is_empty());
+}
+
+mod favourite_reviewers {
+    use super::PULL;
+    use crate::data::forge::Forge;
+    use crate::data::models::{Person, ReviewState, Reviewer, ReviewerKind};
+    use crate::data::prefs::Prefs;
+    use crate::data::reviewers::{Favourites, scope, toggle};
+    use crate::data::store::{Msg, PEOPLE_PAGE, Store};
+
+    fn person(username: &str, name: &str) -> Person {
+        Person::new(username, name)
+    }
+
+    fn team() -> Vec<Person> {
+        vec![person("amari", "Amari Mensah"), person("maya", "Maya Lindqvist"), person("sam", "Samuel Achterberg"), person("marta", "Marta Nowak")]
+    }
+
+    fn starred(names: &[&str]) -> Favourites {
+        let mut favourites = Favourites::default();
+        for name in names {
+            favourites.toggle(&team().into_iter().find(|p| p.username == *name).unwrap_or_else(|| person(name, name)));
+        }
+        favourites
+    }
+
+    fn usernames(list: &[Person]) -> Vec<&str> {
+        list.iter().map(|p| p.username.as_str()).collect()
+    }
+
+    #[test]
+    fn favourites_come_first_in_the_order_they_were_starred() {
+        let found = starred(&["marta", "maya"]).offer(&team(), true, "", |_| false);
+        assert_eq!(usernames(&found), ["marta", "maya", "amari", "sam"]);
+    }
+
+    #[test]
+    fn a_search_and_those_already_asked_apply_to_favourites_too() {
+        let favourites = starred(&["sam", "maya"]);
+        assert_eq!(usernames(&favourites.offer(&team(), true, "MA", |_| false)), ["maya", "amari", "marta"]);
+        assert_eq!(usernames(&favourites.offer(&team(), true, "ma lind", |_| false)), ["maya"]);
+        assert_eq!(usernames(&favourites.offer(&team(), true, "", |p| p.username == "sam")), ["maya", "amari", "marta"]);
+    }
+
+    #[test]
+    fn a_favourite_outside_the_project_shows_only_when_the_list_is_cut_short() {
+        let favourites = starred(&["elsewhere"]);
+        assert!(!usernames(&favourites.offer(&team(), true, "", |_| false)).contains(&"elsewhere"));
+        assert_eq!(favourites.offer(&team(), false, "", |_| false)[0].username, "elsewhere");
+    }
+
+    #[test]
+    fn unstarring_the_default_leaves_no_default() {
+        let mut favourites = starred(&["maya", "sam"]);
+        favourites.set_default(Some("amari"));
+        assert_eq!(favourites.default_person(), None, "only a favourite can be the default");
+        favourites.set_default(Some("MAYA"));
+        assert_eq!(favourites.default_person().map(|p| p.username.as_str()), Some("maya"));
+        favourites.toggle(&person("Maya", "Maya Lindqvist"));
+        assert_eq!(favourites.default_person(), None);
+        assert_eq!(usernames(&favourites.people), ["sam"]);
+    }
+
+    #[test]
+    fn the_default_is_offered_only_while_nobody_is_asked() {
+        let mut favourites = starred(&["maya"]);
+        favourites.set_default(Some("maya"));
+        let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+        item.state = "opened".into();
+        item.reviewers.clear();
+        let team = team();
+        assert!(favourites.default_for(&item, Some(&team), None).is_some());
+
+        let mut asked = item.clone();
+        asked.reviewers.push(Reviewer { person: person("sam", "Sam"), state: ReviewState::Unreviewed, approved: false, kind: ReviewerKind::Person });
+        assert!(favourites.default_for(&asked, Some(&team), None).is_none());
+        let mut own = item.clone();
+        own.author = person("maya", "Maya Lindqvist");
+        assert!(favourites.default_for(&own, Some(&team), None).is_none(), "nobody reviews their own");
+        item.state = "closed".into();
+        assert!(favourites.default_for(&item, Some(&team), None).is_none());
+    }
+
+    #[test]
+    fn the_default_is_offered_only_where_they_can_review() {
+        let mut favourites = starred(&["maya"]);
+        favourites.set_default(Some("maya"));
+        let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+        item.state = "opened".into();
+        item.reviewers.clear();
+        let offered = |listed: Option<&[Person]>, searched: Option<&[Person]>| favourites.default_for(&item, listed, searched).map(|p| p.username);
+        assert_eq!(offered(None, None), None, "not before the project's people are known");
+        assert_eq!(offered(Some(&team()), None), Some("maya".into()));
+        let cut: Vec<Person> = (0..PEOPLE_PAGE).map(|i| person(&format!("u{i}"), "Someone")).collect();
+        assert_eq!(offered(Some(&cut), None), None, "a list cut short doesn't vouch for them");
+        assert_eq!(offered(Some(&cut), Some(&[person("maya.l", "Maya L")])), None, "nor does a near match");
+        assert_eq!(offered(Some(&cut), Some(&[person("Maya", "Maya Lindqvist")])), Some("Maya".into()));
+    }
+
+    #[test]
+    fn a_default_missing_from_the_first_page_is_searched_for() {
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut item = accounts[&Forge::Gitlab].mine[0].clone();
+        item.state = "opened".into();
+        item.reviewers.clear();
+        let mut favourites = starred(&["maya"]);
+        favourites.set_default(Some("maya"));
+        let mut prefs = Prefs::default();
+        prefs.favourite_reviewers.insert(scope(&item), favourites);
+        crate::data::prefs::set_ephemeral(Some(prefs));
+        let mut store = Store::default();
+        store.load_fixture(accounts, diffs, threads);
+        store.offline = false;
+        store.bg.inert = true;
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0] = item.clone();
+        store.selected_id = Some(item.id.clone());
+
+        assert!(store.find_default_reviewer(), "the project's people first");
+        assert!(!store.find_default_reviewer(), "once");
+        let cut: Vec<Person> = (0..PEOPLE_PAGE).map(|i| person(&format!("u{i}"), "Someone")).collect();
+        store.bg.send(Msg::People { key: Store::people_key(&item, ""), result: Ok(cut) });
+        store.poll(0.0);
+        assert_eq!(store.default_reviewer(&item), None);
+        assert!(store.find_default_reviewer(), "then a search for them");
+        assert!(!store.find_default_reviewer());
+        store.bg.send(Msg::People { key: Store::people_key(&item, "maya"), result: Ok(vec![person("maya", "Maya Lindqvist")]) });
+        store.poll(0.0);
+        assert_eq!(store.default_reviewer(&item).map(|p| p.username), Some("maya".into()));
+        crate::data::prefs::set_ephemeral(Some(Prefs::default()));
+    }
+
+    #[test]
+    fn a_host_is_passed_to_the_cli_only_when_settings_named_one() {
+        // `echo` stands in for both CLIs, answering with what it was asked.
+        let echo = || Prefs { glab_path: "/bin/echo".into(), gh_path: "/bin/echo".into(), ..Prefs::default() };
+        let asked = |cli: crate::data::cli::Cli| String::from_utf8(cli.api(&["user".into()], None).unwrap()).unwrap();
+        for forge in [Forge::Gitlab, Forge::Github] {
+            crate::data::prefs::set_ephemeral(Some(echo()));
+            let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+            item.forge = forge;
+            item.host = Some(String::new());
+            assert_eq!(asked(forge.cli()), "api user\n", "a blank setting leaves the CLI to choose");
+
+            crate::data::prefs::update(|p| {
+                p.hostname = " git.example.com:8443 ".into();
+                p.github_host = " git.example.com:8443 ".into();
+            });
+            assert_eq!(asked(forge.cli()), "api --hostname git.example.com:8443 user\n");
+            assert_eq!(asked(item.cli()), "api user\n", "blank stays blank");
+            item.host = Some("a.example.com".into());
+            assert_eq!(asked(item.cli()), "api --hostname a.example.com user\n");
+        }
+        crate::data::prefs::set_ephemeral(Some(Prefs::default()));
+    }
+
+    #[test]
+    fn a_host_with_no_favourites_left_is_dropped() {
+        crate::data::prefs::set_ephemeral(Some(Prefs::default()));
+        let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+        item.host = Some(String::new());
+        toggle(&item, &person("maya", "Maya Lindqvist"));
+        let starred = crate::data::prefs::read(|p| p.favourite_reviewers.keys().cloned().collect::<Vec<_>>());
+        toggle(&item, &person("maya", "Maya Lindqvist"));
+        let unstarred = crate::data::prefs::read(|p| p.favourite_reviewers.len());
+        assert_eq!((starred, unstarred), (vec!["gitlab:".to_string()], 0));
+    }
+
+    #[test]
+    fn a_hosts_word_on_who_is_asked_decodes() {
+        let gitlab = |json: &str| crate::data::gitlab::review_requests_from_json(json.as_bytes()).map(|r| (r.open, r.people));
+        assert_eq!(gitlab(r#"{"state":"opened","reviewers":[]}"#), Ok((true, vec![])));
+        assert_eq!(gitlab(r#"{"state":"merged","reviewers":[{"username":"sam"}]}"#), Ok((false, vec!["sam".to_string()])));
+        let github = |json: &str| crate::data::github::review_requests_from_json(json.as_bytes()).map(|r| (r.open, r.people));
+        assert_eq!(github(r#"{"state":"open","requested_reviewers":[],"requested_teams":[]}"#), Ok((true, vec![])));
+        // A team (code owners, say) isn't a person asked.
+        assert_eq!(github(r#"{"state":"open","requested_reviewers":[],"requested_teams":[{"slug":"core"}]}"#), Ok((true, vec![])));
+        assert_eq!(github(r#"{"state":"closed","requested_reviewers":[{"login":"sam"}],"requested_teams":[]}"#), Ok((false, vec!["sam".to_string()])));
+        assert!(github("{}").is_err());
+    }
+
+    #[test]
+    fn a_team_never_gets_a_star_even_with_a_favourites_username() {
+        let pull = PULL.replace(r#"{"slug":"core","name":"Core"}}]"#, r#"{"slug":"maya","name":"Maya's team"}},{"requestedReviewer":{"login":"maya"}}]"#);
+        let item = crate::data::github::build_from_json(&pull, "me", false).unwrap();
+        let favourites = starred(&["maya"]);
+        let stars: Vec<(ReviewerKind, Option<bool>)> =
+            item.reviewers.iter().filter(|r| r.person.username == "maya").map(|r| (r.kind, favourites.star(r))).collect();
+        assert_eq!(stars, [(ReviewerKind::Team, None), (ReviewerKind::Person, Some(true))]);
+    }
+
+    #[test]
+    fn a_team_is_asked_and_withdrawn_as_a_team() {
+        use crate::data::github::reviewer_request;
+        assert_eq!(reviewer_request("core", true), serde_json::json!({ "reviewers": [], "team_reviewers": ["core"] }));
+        assert_eq!(reviewer_request("maya", false), serde_json::json!({ "reviewers": ["maya"] }));
+    }
+
+    #[test]
+    fn people_are_cached_per_host() {
+        let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+        let here = Store::people_key(&item, "");
+        item.web_url = item.web_url.replace("gitlab.example.com", "web.gitlab.example.com:8443");
+        assert_eq!(Store::people_key(&item, ""), here, "the page's address doesn't say where to ask");
+        item.host = Some("gitlab.other.example".into());
+        assert_ne!(Store::people_key(&item, ""), here);
+    }
+
+    #[test]
+    fn calls_go_to_the_host_a_request_was_fetched_from() {
+        crate::data::prefs::set_ephemeral(Some(Prefs::default()));
+        for forge in [Forge::Gitlab, Forge::Github] {
+            let accounts = crate::fixtures::load().0;
+            let mut item = accounts[&forge].open.iter().chain(&accounts[&forge].mine).next().expect("a request on each forge").clone();
+            item.host = Some("a.example.com".into());
+            let mut unset = item.clone();
+            unset.host = Some(String::new());
+            let mut old = item.clone();
+            old.host = None;
+
+            // Settings now name another host.
+            crate::data::prefs::update(|p| {
+                p.hostname = "b.example.com".into();
+                p.github_host = "b.example.com".into();
+            });
+            let (fetched, blank, saved_before) = (item.cli().host(), unset.cli().host(), old.cli().host());
+            let scopes = (scope(&item), scope(&unset));
+            crate::data::prefs::set_ephemeral(Some(Prefs::default()));
+
+            assert_eq!(fetched, "a.example.com");
+            assert_eq!(blank, "", "the CLI's default stays the CLI's default");
+            assert_eq!(saved_before, "b.example.com", "nothing recorded, so Settings'");
+            assert_eq!(scopes, (format!("{}:a.example.com", forge.raw()), format!("{}:", forge.raw())));
+        }
+    }
+
+    #[test]
+    fn favourites_are_kept_per_forge_and_host_and_survive_a_reload() {
+        let mut item = crate::fixtures::load().0[&Forge::Gitlab].mine[0].clone();
+        item.host = Some("gitlab.example.com".into());
+        assert_eq!(scope(&item), "gitlab:gitlab.example.com");
+        let mut other = item.clone();
+        other.forge = Forge::Github;
+        other.host = Some("github.com".into());
+        assert_eq!(scope(&other), "github:github.com");
+
+        let mut favourites = starred(&["maya"]);
+        favourites.set_default(Some("maya"));
+        let mut prefs = Prefs::default();
+        prefs.favourite_reviewers.insert(scope(&item), favourites.clone());
+        let saved = serde_json::to_vec(&prefs).unwrap();
+        let read: Prefs = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(read.favourite_reviewers.get(&scope(&item)), Some(&favourites));
+        assert_eq!(read.favourite_reviewers.get(&scope(&other)), None);
+        // Settings saved before favourites existed still load.
+        assert!(serde_json::from_str::<Prefs>("{}").unwrap().favourite_reviewers.is_empty());
+    }
 }

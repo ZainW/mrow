@@ -234,6 +234,16 @@ icon!(
 );
 icon!(SQUARE, "square", r#"<rect x="3" y="3" width="10" height="10" rx="2.2" stroke="currentColor" stroke-width="1.3" fill="none"/>"#);
 icon!(ROUNDED_FILL, "rounded-fill", r#"<rect x="2.6" y="2.6" width="10.8" height="10.8" rx="2.4" fill="currentColor"/>"#);
+icon!(
+    STAR,
+    "star",
+    r#"<path d="M8 2.3l1.7 3.5 3.8.55-2.75 2.7.65 3.8L8 11.05l-3.4 1.8.65-3.8L2.5 6.35l3.8-.55z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#
+);
+icon!(
+    STAR_FILL,
+    "star-fill",
+    r#"<path d="M8 2.3l1.7 3.5 3.8.55-2.75 2.7.65 3.8L8 11.05l-3.4 1.8.65-3.8L2.5 6.35l3.8-.55z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="currentColor"/>"#
+);
 icon!(PLUS, "plus", r#"<path d="M8 3.5v9M3.5 8h9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#);
 icon!(
     CLOCK,

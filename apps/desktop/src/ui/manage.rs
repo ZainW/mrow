@@ -7,7 +7,8 @@ use rune_kit::{Kit, Spinner, TextArea, TextInput};
 
 use crate::app::{App, Confirm, RequestEdit};
 use crate::data::mine::{self, Standing};
-use crate::data::models::{MergeRequest, Person, Reviewer};
+use crate::data::models::{MergeRequest, Person, Reviewer, ReviewerKind};
+use crate::data::reviewers;
 use crate::data::store::{Loadable, PEOPLE_PAGE};
 use crate::ui::components::{ChromeButton, action_button, avatar, keys, rule, state_icon};
 use crate::ui::detail::{Jump, Tab, go, scroll_key};
@@ -18,6 +19,10 @@ use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, serif, shade, ui};
 pub const REVIEWERS_BUTTON: &str = "edit-reviewers";
 /// The bar's button with the rest of what can be done to a request of mine.
 const MORE_BUTTON: &str = "manage-more";
+/// Stars the person the keyboard is on, from the picker's search.
+const FAVOURITE: rune::Chord = rune::Chord::new(rune::ChordKey::Char('d')).with(rune::ChordMod::Primary);
+/// A star button's width, kept in a row that has none.
+const STAR_WIDTH: f32 = 28.0;
 /// The title's field, focused when editing starts.
 const TITLE_FIELD: &str = "edit-title/input";
 
@@ -228,7 +233,8 @@ pub fn reviewers_button(s: &App, p: &Pal, item: &MergeRequest) -> El {
 }
 
 /// Who the picker offers: people who can review in the project, matching the search, less those
-/// already asked and the author. None while the first list loads; the error if it failed.
+/// already asked and the author, favourites first. None while the first list loads; the error if
+/// it failed.
 pub fn candidates(s: &App, item: &MergeRequest) -> Result<Option<Vec<Person>>, String> {
     let query = s.people_filter.text.trim().to_lowercase();
     let base = match s.store.people(item, "") {
@@ -238,20 +244,45 @@ pub fn candidates(s: &App, item: &MergeRequest) -> Result<Option<Vec<Person>>, S
     };
     // A project with more people than one answer holds is searched on the forge too.
     let searched = if query.is_empty() { None } else { s.store.people(item, &query).and_then(Loadable::value).cloned() };
+    let complete = reviewers::complete(&base);
     let pool = searched.unwrap_or(base);
     let taken = |p: &Person| {
-        p.username.eq_ignore_ascii_case(&item.author.username) || item.reviewers.iter().any(|r| r.person.username.eq_ignore_ascii_case(&p.username))
+        p.username.eq_ignore_ascii_case(&item.author.username)
+            || item.reviewers.iter().any(|r| r.kind != ReviewerKind::Team && r.person.username.eq_ignore_ascii_case(&p.username))
     };
-    let words: Vec<&str> = query.split_whitespace().collect();
-    let fits = |p: &Person| {
-        let hay = format!("{} {}", p.name.to_lowercase(), p.username.to_lowercase());
-        words.iter().all(|w| hay.contains(w))
-    };
-    let found: Vec<Person> = pool.iter().filter(|p| !taken(p) && fits(p)).take(50).cloned().collect();
+    let found = reviewers::of(item).offer(&pool, complete, &query, taken);
     if found.is_empty() && !query.is_empty() && matches!(s.store.people(item, &query), Some(Loadable::Loading)) {
         return Ok(None);
     }
     Ok(Some(found))
+}
+
+/// The request the picker is open on.
+fn picking(s: &App) -> Option<MergeRequest> {
+    s.reviewer_picker.as_ref().and_then(|id| s.store.item(id)).cloned()
+}
+
+/// Stars or unstars someone in the picker. The list reorders under the keyboard, so its pick
+/// stays on the person it was on.
+fn toggle_favourite(s: &mut App, person: &Person) {
+    let Some(item) = picking(s) else { return };
+    let on = |s: &App| candidates(s, &item).ok().flatten().unwrap_or_default();
+    let before = on(s);
+    let was = before.get(picked(s, &before)).map(|p| p.username.clone());
+    reviewers::toggle(&item, person);
+    s.people_pick = was.and_then(|u| on(s).iter().position(|p| p.username == u)).unwrap_or(0);
+}
+
+/// The ☆ beside a person: filled once they're a favourite. A press leaves the keyboard where
+/// it was.
+fn star_button(p: &Pal, person: &Person, starred: bool) -> El {
+    let title = if starred { format!("Remove {} from favourites", person.name) } else { format!("Add {} to favourites", person.name) };
+    let who = person.clone();
+    let button = ChromeButton::new(format!("star-{}", person.username), title).icon(if starred { &I::STAR_FILL } else { &I::STAR }, 13.0).build(p);
+    button.preserve_focus_on_press(true).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        tx.instant();
+        toggle_favourite(s, &who);
+    })
 }
 
 /// Whether the person the keyboard is on is in the list; the first one otherwise.
@@ -261,7 +292,7 @@ fn picked(s: &App, list: &[Person]) -> usize {
 
 /// Asks the person the keyboard is on.
 fn add_picked(s: &mut App) {
-    let Some(item) = s.reviewer_picker.as_ref().and_then(|id| s.store.item(id)).cloned() else { return };
+    let Some(item) = picking(s) else { return };
     let Ok(Some(list)) = candidates(s, &item) else { return };
     if let Some(person) = list.get(picked(s, &list)) {
         s.store.add_reviewer(&item, person);
@@ -276,11 +307,16 @@ fn quiet_line(p: &Pal, line: String) -> El {
     el().w_full().px(8.0).py(8.0).child(text(line).font(ui(13.0, 400.0)).color(p.secondary).wrap())
 }
 
-/// A reviewer already asked: ask again, or take them off.
-fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, s: &App) -> El {
+/// A reviewer already asked: ask again, take them off, or star them. The star is last, in the
+/// same column as the stars below; `star` is None for a team, which keeps the space.
+fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, star: Option<bool>, s: &App) -> El {
     let first = first_name(&reviewer.person).to_string();
+    // A team's slug may match someone's username, and rows need keys of their own.
+    let name = if reviewer.kind == ReviewerKind::Team { format!("team:{}", reviewer.person.username) } else { reviewer.person.username.clone() };
+    let idle = !s.store.is_readying(item);
+    let known = reviewer.kind != ReviewerKind::Unknown;
     let (id, who) = (item.id.clone(), reviewer.clone());
-    let again = ChromeButton::new(format!("again-{}", reviewer.person.username), format!("Ask {first} Again")).icon(&I::BELL, 13.0).build(p).on_press_tx(
+    let again = ChromeButton::new(format!("again-{name}"), format!("Ask {first} Again")).icon(&I::BELL, 13.0).enabled(known && idle).build(p).on_press_tx(
         move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if let Some(item) = s.store.item(&id).cloned() {
@@ -290,8 +326,9 @@ fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, s: &App) -> E
     );
     let removable = mine::can_remove(item, reviewer);
     let (id, who) = (item.id.clone(), reviewer.clone());
-    let remove_title = if removable { format!("Remove {first}") } else { format!("{first} reviewed it, so {} keeps them listed", item.kind().name()) };
-    let remove = ChromeButton::new(format!("remove-{}", reviewer.person.username), remove_title).icon(&I::CLOSE, 12.0).enabled(removable).build(p).on_press_tx(
+    let remove_title =
+        if removable || !known { format!("Remove {first}") } else { format!("{first} reviewed it, so {} keeps them listed", item.kind().name()) };
+    let remove = ChromeButton::new(format!("remove-{name}"), remove_title).icon(&I::CLOSE, 12.0).enabled(removable && idle).build(p).on_press_tx(
         move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if let Some(item) = s.store.item(&id).cloned() {
@@ -300,7 +337,7 @@ fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, s: &App) -> E
         },
     );
     row()
-        .key(format!("reviewer-{}", reviewer.person.username))
+        .key(format!("reviewer-{name}"))
         .w_full()
         .h(40.0)
         .pl(8.0)
@@ -325,17 +362,31 @@ fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, s: &App) -> E
         )
         .child(again)
         .child(remove)
+        .child(match star {
+            // A Tab stop, as the row's other buttons are.
+            Some(on) => star_button(p, &reviewer.person, on).focusable(true).keyboard_focus_only().tab_always(true).press_on_return(),
+            None => el().w(STAR_WIDTH),
+        })
 }
 
-/// Someone who could be asked; the keyboard's pick has the hover fill.
-fn person_row(s: &App, p: &Pal, item: &MergeRequest, person: &Person, on: bool) -> El {
+/// Someone who could be asked; the keyboard's pick has the hover fill. The star sits beside the
+/// row, so pressing it never asks them.
+fn person_row(s: &App, p: &Pal, item: &MergeRequest, person: &Person, on: bool, starred: bool) -> El {
     let (id, who) = (item.id.clone(), person.clone());
-    row()
+    let starred_too = who.clone();
+    let favourite = if starred { "Remove from favourites" } else { "Add to favourites" };
+    let ask = row()
         .key(format!("person-{}", person.username))
         .role("option")
-        .label(format!("Ask {}", person.name))
+        .label(if starred { format!("Ask {}, a favourite", person.name) } else { format!("Ask {}", person.name) })
+        .a11y_action("favourite", favourite, move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            toggle_favourite(s, &starred_too);
+        })
         .focus_selected(on)
-        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .h(40.0)
         .px(8.0)
         .gap(10.0)
@@ -361,7 +412,12 @@ fn person_row(s: &App, p: &Pal, item: &MergeRequest, person: &Person, on: bool) 
             if let Some(item) = s.store.item(&id).cloned() {
                 s.store.add_reviewer(&item, &who);
             }
-        })
+        });
+    // For the pointer only: hidden from assistive tech and never focused, so the list holds
+    // options only. The option has the action, and the search has its key.
+    let star = star_button(p, person, starred).a11y_hidden();
+    let beside = row().key(format!("pick-{}", person.username)).role("presentation").w_full().pr(2.0).gap(2.0).center_y();
+    beside.child(ask).child(star)
 }
 
 /// The picker under the reviewers: who's asked (ask again, remove), then a search of the people
@@ -372,6 +428,7 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
     let found = candidates(s, item);
     let list = found.as_ref().ok().cloned().flatten().unwrap_or_default();
     let on = picked(s, &list);
+    let favourites = reviewers::of(item);
     let search_id = item.id.clone();
     let field = TextInput::new(&s.people_filter)
         .plain()
@@ -395,7 +452,7 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .on_key(|s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| match ev.key {
             rune::Key::Down | rune::Key::Up => {
                 tx.instant();
-                let Some(item) = s.reviewer_picker.as_ref().and_then(|id| s.store.item(id)).cloned() else { return true };
+                let Some(item) = picking(s) else { return true };
                 let Ok(Some(list)) = candidates(s, &item) else { return true };
                 if list.is_empty() {
                     return true;
@@ -403,6 +460,16 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
                 let now = picked(s, &list);
                 s.people_pick = if matches!(ev.key, rune::Key::Down) { (now + 1).min(list.len() - 1) } else { now.saturating_sub(1) };
                 tx.scroll_into_view_in("picker-scroll", format!("person-{}", list[s.people_pick].username));
+                true
+            }
+            _ if FAVOURITE.matches_tx(ev, tx) => {
+                tx.instant();
+                let Some(item) = picking(s) else { return true };
+                let Ok(Some(list)) = candidates(s, &item) else { return true };
+                if let Some(person) = list.get(picked(s, &list)) {
+                    toggle_favourite(s, person);
+                    tx.scroll_into_view_in("picker-scroll", format!("person-{}", person.username));
+                }
                 true
             }
             _ => false,
@@ -444,9 +511,11 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         body = body.child(quiet_line(p, "Nobody yet.".into()));
     }
     for reviewer in &item.reviewers {
-        body = body.child(reviewer_row(p, item, reviewer, s));
+        body = body.child(reviewer_row(p, item, reviewer, favourites.star(reviewer), s));
     }
-    body = body.child(caption(p, "Add a reviewer"));
+    // Favourites lead the list under their own heading.
+    let pinned = list.iter().take_while(|p| favourites.has(&p.username)).count();
+    body = body.child(caption(p, if pinned > 0 { "Favourites" } else { "Add a reviewer" }));
     let query = s.people_filter.text.trim();
     let mut options = col().role("listbox").label("People who can review").w_full();
     match &found {
@@ -482,13 +551,16 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         }
         Ok(Some(_)) => {
             for (i, person) in list.iter().enumerate() {
-                options = options.child(person_row(s, p, item, person, i == on));
+                if i == pinned && pinned > 0 {
+                    options = options.child(caption(p, "Add a reviewer").a11y_hidden());
+                }
+                options = options.child(person_row(s, p, item, person, i == on, i < pinned));
             }
             body = body.child(options);
         }
     }
     let scroller = col().key("picker-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_margin(8.0).child(body);
-    let hint = text(keys("↑↓ to choose   ↩ to ask   esc to close")).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate();
+    let hint = text(keys("↑↓ choose   ↩ ask   ⌘D favourite   esc close")).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate();
     let panel = col()
         .key("reviewer-picker")
         .role("dialog")
@@ -642,6 +714,22 @@ pub fn next_step_actions(s: &App, p: &Pal, item: &MergeRequest, standing: Standi
             }
         }));
     }
+    // With nobody asked, the default reviewer is one press away, named on the button.
+    if !item.draft
+        && let Some(person) = s.store.default_reviewer(item)
+    {
+        let id = item.id.clone();
+        let title = format!("Ask {} to Review", first_name(&person));
+        let primary = standing == Standing::Waiting;
+        actions.push(action_button(p, "ask-default", Some(&I::STAR_FILL), &title, primary, idle).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            if s.store.busy.is_none()
+                && let Some(item) = s.store.item(&id).cloned()
+            {
+                s.store.add_reviewer(&item, &person);
+            }
+        }));
+    }
     if standing == Standing::NeedsYou && mine::needs_update(item) {
         let id = item.id.clone();
         actions.push(action_button(p, "update-branch", Some(&I::BRANCH), item.kind().update_branch_title(), true, idle).on_press_tx(
@@ -656,6 +744,31 @@ pub fn next_step_actions(s: &App, p: &Pal, item: &MergeRequest, standing: Standi
         ));
     }
     actions
+}
+
+/// What marking a draft ready asks when a default reviewer would be asked with it.
+pub fn ready_confirm(s: &App, p: &Pal, item: &MergeRequest, person: &Person) -> (String, Vec<El>) {
+    let question = format!("Mark {} ready and ask {} to review? {} is your default reviewer.", item.reference(), person.name, first_name(person));
+    let idle = s.store.busy.is_none();
+    let answer = |b: El, reviewer: Option<Person>| {
+        let id = item.id.clone();
+        b.on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            s.confirm = None;
+            if s.store.busy.is_none()
+                && let Some(item) = s.store.item(&id).cloned()
+            {
+                s.store.mark_ready(&item, reviewer.clone());
+            }
+        })
+    };
+    let both = answer(action_button(p, "ready-and-ask", Some(&I::CHECK), "Mark Ready and Ask", true, idle), Some(person.clone()));
+    let only = answer(action_button(p, "ready-only", None, "Mark Ready Only", false, idle), None);
+    let cancel = action_button(p, "cancel-ready", None, "Cancel", false, true).on_press_tx(|s: &mut App, tx: &mut Tx| {
+        tx.instant();
+        s.confirm = None;
+    });
+    (question, vec![both, only, cancel])
 }
 
 /// The question closing asks, in the next step's card, and its two answers.

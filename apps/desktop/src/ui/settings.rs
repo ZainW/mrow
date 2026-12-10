@@ -9,6 +9,7 @@ use crate::data::diff::DiffMode;
 use crate::data::forge::Forge;
 use crate::data::inbox::{self, Kind, Level};
 use crate::data::prefs::{self, Appearance, Prefs};
+use crate::data::reviewers::{self, Favourites};
 use crate::data::update::{self, Phase};
 use crate::ui::actions;
 use crate::ui::components::{Chrome, ChromeButton, action_button};
@@ -292,10 +293,22 @@ fn picker(p: &Pal, key: &'static str, name: &str, options: &[(&'static str, &'st
     let title = options.iter().find(|(id, _)| *id == current).map_or(current, |(_, t)| t).to_string();
     let selected = current.to_string();
     let options = options.to_vec();
+    popup_button(p, key, format!("{name}: {title}"), title).on_press_tx(move |_: &mut App, tx: &mut Tx| {
+        let menu = PopupMenu::picker(options.iter().copied(), &selected);
+        tx.popup_menu(menu, key, move |_: &mut App, picked, _| {
+            if let Some(id) = picked {
+                prefs::update(|p| pick(p, id));
+            }
+        });
+    })
+}
+
+/// A pop-up button's face; the caller opens its menu.
+fn popup_button(p: &Pal, key: impl Into<String>, label: String, title: String) -> El {
     row()
-        .key(key)
+        .key(key.into())
         .role("button")
-        .label(format!("{name}: {title}"))
+        .label(label)
         .h(26.0)
         .pl(10.0)
         .pr(8.0)
@@ -307,14 +320,6 @@ fn picker(p: &Pal, key: &'static str, name: &str, options: &[(&'static str, &'st
         .hover(p.hover)
         .child(text(title).font(ui(13.0, 400.0)).color(p.text).single_line())
         .child(icon(&I::CHEVRON_UP_DOWN, 10.0).color(p.secondary))
-        .on_press_tx(move |_: &mut App, tx: &mut Tx| {
-            let menu = PopupMenu::picker(options.iter().copied(), &selected);
-            tx.popup_menu(menu, key, move |_: &mut App, picked, _| {
-                if let Some(id) = picked {
-                    prefs::update(|p| pick(p, id));
-                }
-            });
-        })
 }
 
 const REFRESH: &[(&str, &str)] = &[("0", "Never"), ("1", "Minute"), ("5", "5 minutes"), ("15", "15 minutes"), ("30", "30 minutes")];
@@ -328,26 +333,88 @@ fn queue(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
         .child(text(format!("{days} days")).font(ui(13.0, 400.0).features("'tnum' 1")).color(p.text))
         .child(step(p, "done-less", "−", days > 1, -1))
         .child(step(p, "done-more", "+", days < 90, 1));
-    vec![group(
-        p,
-        None,
-        vec![
-            line(
-                p,
-                "Refresh every",
-                Some("How often to check."),
-                picker(p, "refresh-every", "Refresh every", REFRESH, &prefs.refresh_minutes.to_string(), |p, id| p.refresh_minutes = id.parse().unwrap_or(5)),
-            ),
-            line(p, "Done looks back", Some("How far back Done goes."), stepper),
-            line(
-                p,
-                "Sort",
-                None,
-                picker(p, "sort-order", "Sort", SORT, if prefs.oldest_first { "oldest" } else { "newest" }, |p, id| p.oldest_first = id == "oldest"),
-            ),
-            check(p, k, "Show drafts in To review", None, prefs.show_drafts, |p| p.show_drafts = !p.show_drafts, false),
-        ],
-    )]
+    vec![
+        group(
+            p,
+            None,
+            vec![
+                line(
+                    p,
+                    "Refresh every",
+                    Some("How often to check."),
+                    picker(p, "refresh-every", "Refresh every", REFRESH, &prefs.refresh_minutes.to_string(), |p, id| {
+                        p.refresh_minutes = id.parse().unwrap_or(5)
+                    }),
+                ),
+                line(p, "Done looks back", Some("How far back Done goes."), stepper),
+                line(
+                    p,
+                    "Sort",
+                    None,
+                    picker(p, "sort-order", "Sort", SORT, if prefs.oldest_first { "oldest" } else { "newest" }, |p, id| p.oldest_first = id == "oldest"),
+                ),
+                check(p, k, "Show drafts in To review", None, prefs.show_drafts, |p| p.show_drafts = !p.show_drafts, false),
+            ],
+        ),
+        default_reviewers(p, prefs),
+    ]
+}
+
+/// The default reviewer for each host with favourites, chosen among them.
+fn default_reviewers(p: &Pal, prefs: &Prefs) -> El {
+    let mut rows: Vec<El> = prefs.favourite_reviewers.iter().map(|(scope, favourites)| default_reviewer(p, scope, favourites)).collect();
+    let help = if rows.is_empty() {
+        "Star someone in a request's reviewer picker, then choose them here."
+    } else {
+        "Offered on your requests with nobody asked. Mrow asks them only when you say so."
+    };
+    rows.push(text(help).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap().w_full());
+    group(p, Some("Default reviewer"), rows)
+}
+
+/// The menu's id for no default reviewer. Menu items need an id, and no username on either
+/// forge starts with a hyphen.
+const NOBODY: &str = "-none";
+
+/// None, then each favourite, with the current default checked.
+fn default_menu(favourites: &Favourites) -> PopupMenu {
+    let people = favourites.people.iter().map(|f| (f.username.as_str(), f.name.as_str()));
+    let selected = favourites.default_person().map_or(NOBODY, |c| c.username.as_str());
+    PopupMenu::picker(std::iter::once((NOBODY, "None")).chain(people), selected)
+}
+
+/// The default a pick in that menu stands for.
+fn picked_default(id: &str) -> Option<&str> {
+    (id != NOBODY).then_some(id)
+}
+
+/// What a favourites scope is called: the forge for its own host, saying so when Settings
+/// names none, else the host.
+fn scope_label(scope: &str) -> String {
+    let (forge, host) = scope.split_once(':').unwrap_or((scope, ""));
+    match Forge::from_raw(forge) {
+        Some(f) if host.is_empty() => format!("{} (CLI default)", f.name()),
+        Some(f) if f.default_host() == host => f.name().to_string(),
+        _ => host.to_string(),
+    }
+}
+
+fn default_reviewer(p: &Pal, scope: &str, favourites: &Favourites) -> El {
+    let label = scope_label(scope);
+    let current = favourites.default_person();
+    let title = current.map_or_else(|| "None".to_string(), |c| c.name.clone());
+    let menu = default_menu(favourites);
+    let (key, scope) = (format!("default-reviewer-{scope}"), scope.to_string());
+    let anchor = key.clone();
+    let button = popup_button(p, key, format!("Default reviewer on {label}: {title}"), title).on_press_tx(move |_: &mut App, tx: &mut Tx| {
+        let scope = scope.clone();
+        tx.popup_menu(menu.clone(), anchor.clone(), move |_: &mut App, picked, _| {
+            if let Some(id) = picked {
+                reviewers::set_default(&scope, picked_default(id));
+            }
+        });
+    });
+    line(p, &label, None, button)
 }
 
 /// The master switch for banners, then each kind of event: a banner and the inbox, the inbox
@@ -575,4 +642,66 @@ fn updates(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     }
     let rows = vec![line(p, "Version", None, row().grow(1.0).gap(8.0).center_y().child(version).child(button)), more.child(notes)];
     vec![group(p, None, rows)]
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, El, el};
+
+    use super::*;
+    use crate::data::models::Person;
+
+    /// Opens the default reviewer's menu on a press and keeps what was picked.
+    #[derive(Default)]
+    struct Chooser(Favourites);
+
+    static PICKED: std::sync::Mutex<Vec<Option<String>>> = std::sync::Mutex::new(Vec::new());
+
+    fn chooser() -> Chooser {
+        let mut favourites = Favourites::default();
+        favourites.toggle(&Person::new("maya", "Maya Lindqvist"));
+        Chooser(favourites)
+    }
+
+    fn chooser_view(_: &Chooser, _: &mut Cx<Chooser>) -> El {
+        el().key("choose").size(100.0, 40.0).on_press_tx(|s: &mut Chooser, tx: &mut Tx| {
+            tx.popup_menu(default_menu(&s.0), "choose", |s: &mut Chooser, picked, _| {
+                if let Some(id) = picked {
+                    s.0.set_default(picked_default(id));
+                }
+                PICKED.lock().unwrap().push(s.0.default_person().map(|p| p.username.clone()));
+            });
+        })
+    }
+
+    #[test]
+    fn the_clis_default_is_never_mistaken_for_a_named_host() {
+        assert_eq!(scope_label("github:"), "GitHub (CLI default)");
+        assert_eq!(scope_label("github:github.com"), "GitHub");
+        assert_eq!(scope_label("gitlab:"), "GitLab (CLI default)");
+        assert_eq!(scope_label("gitlab:gitlab.example.com:8443"), "gitlab.example.com:8443");
+    }
+
+    /// Rune checks a menu only as it opens one, so this goes through its headless runner. A
+    /// menu it refuses can't be picked from, which ends the run with an error. Needs a GPU, or
+    /// a software one such as lavapipe, like the scenes.
+    #[test]
+    fn the_default_reviewer_menu_opens_and_can_set_and_clear_it() {
+        let dir = std::env::temp_dir().join(format!("mrow-menu-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, tree) = (dir.join("script.json"), dir.join("tree.json"));
+        let events = serde_json::json!([
+            {"t": 0.1, "type": "tap", "key": "choose"},
+            {"t": 0.4, "type": "menu-pick", "id": "maya"},
+            {"t": 0.6, "type": "tap", "key": "choose"},
+            {"t": 0.9, "type": "menu-pick", "id": NOBODY},
+            {"t": 1.2, "type": "mark", "name": "end"},
+        ]);
+        std::fs::write(&script, events.to_string()).unwrap();
+        let args = ["mrow", "--script", script.to_str().unwrap(), "--tree", tree.to_str().unwrap()];
+        let app = rune::App::new(rune::AppSpec::new("Chooser", (200.0, 100.0), chooser, chooser_view));
+        rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(String::from).to_vec()));
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(*PICKED.lock().unwrap(), [Some("maya".to_string()), None]);
+    }
 }
