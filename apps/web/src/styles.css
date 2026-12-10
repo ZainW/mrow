@@ -3910,6 +3910,106 @@ button.thread-where {
   margin-top: 1px;
   border-radius: 3px;
 }
+
+/* The reviewer picker: two favourites above the rest, the first marked Default. */
+.rel-picks {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  max-width: 260px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+.rel-picks li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-2);
+}
+.rel-star {
+  width: 12px;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1;
+}
+.rel-picks li.on .rel-star {
+  color: var(--accent);
+}
+.rel-picks li.on .rel-pick-name {
+  color: var(--text);
+}
+.rel-pick-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rel-default {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+/* The Shape tab's ledger: a projection open on a file, another below it. */
+.rel-shape {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  max-width: 260px;
+  font-size: 12px;
+}
+.rel-shape-row,
+.rel-shape-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+.rel-shape-glyph {
+  width: 9px;
+  color: var(--text-3);
+  font-size: 10px;
+}
+.rel-shape-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rel-shape-file {
+  padding-left: 15px;
+  color: var(--text-2);
+  font: 400 11px/1.3 var(--mono);
+}
+.rel-shape-file span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rel-shape-add,
+.rel-shape-del {
+  margin-left: auto;
+  font: 500 11px/1 var(--mono);
+}
+.rel-shape-add + .rel-shape-del {
+  margin-left: 0;
+}
+.rel-shape-add {
+  color: var(--green);
+}
+.rel-shape-del {
+  color: var(--red);
+}
 /* The reading column narrows to 720px here: too tight for the demo or the lists side by side. */
 @media (max-width: 1060px) {
   .led-hero,

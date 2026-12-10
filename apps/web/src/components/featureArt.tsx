@@ -219,6 +219,19 @@ const THEMES = [
   { name: 'Glacier Mint', bg: '#F0F9F6', bar: '#E7EFEC', text: '#2F4640', accent: '#007961' },
 ]
 
+// A reviewer picker with two favourites starred at its top; the first is the default.
+const PICKED = [
+  { name: 'Maya Lindqvist', starred: true, isDefault: true },
+  { name: 'Robin Okafor', starred: true, isDefault: false },
+  { name: 'Devika Rao', starred: false, isDefault: false },
+]
+
+// The Shape tab's ledger: one projection open on a file, another closed below it.
+const SHAPE = [
+  { glyph: '⌄', name: 'Repository map', added: '+12', removed: '−3' },
+  { glyph: '›', name: 'Imports', added: '+6', removed: '−2' },
+]
+
 export function ReleaseArt({ visual }: { visual: Visual }) {
   if (visual === 'agent-edits') {
     return (
@@ -239,6 +252,52 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
             </li>
           ))}
         </ol>
+      </Art>
+    )
+  }
+  if (visual === 'reviewers') {
+    return (
+      <Art label="The reviewer picker. Maya Lindqvist and Robin Okafor are starred, so they sit at the top, and Maya is marked Default. Devika Rao is below them.">
+        <ul className="rel-picks">
+          {PICKED.map((p) => (
+            <li key={p.name} className={p.starred ? 'on' : undefined}>
+              <span className="rel-star" aria-hidden="true">
+                {p.starred ? '★' : '☆'}
+              </span>
+              <span className="rel-pick-name">{p.name}</span>
+              {p.isDefault && <span className="rel-default">Default</span>}
+            </li>
+          ))}
+        </ul>
+      </Art>
+    )
+  }
+  if (visual === 'shape') {
+    return (
+      <Art label="The Shape tab's Repository map, open on src/feeder.rs with 18 lines added and 4 removed, and its Imports projection closed below it.">
+        <div className="rel-shape">
+          <p className="rel-shape-row">
+            <span className="rel-shape-glyph" aria-hidden="true">
+              {SHAPE[0]!.glyph}
+            </span>
+            <span className="rel-shape-name">{SHAPE[0]!.name}</span>
+            <span className="rel-shape-add">{SHAPE[0]!.added}</span>
+            <span className="rel-shape-del">{SHAPE[0]!.removed}</span>
+          </p>
+          <p className="rel-shape-file">
+            <span>src/feeder.rs</span>
+            <span className="rel-shape-add">+18</span>
+            <span className="rel-shape-del">−4</span>
+          </p>
+          <p className="rel-shape-row">
+            <span className="rel-shape-glyph" aria-hidden="true">
+              {SHAPE[1]!.glyph}
+            </span>
+            <span className="rel-shape-name">{SHAPE[1]!.name}</span>
+            <span className="rel-shape-add">{SHAPE[1]!.added}</span>
+            <span className="rel-shape-del">{SHAPE[1]!.removed}</span>
+          </p>
+        </div>
       </Art>
     )
   }

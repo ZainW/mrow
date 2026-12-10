@@ -2,7 +2,7 @@ export type ChangeItem = { text: string; pr?: number; breaking?: boolean }
 export type Release = { version: string; date: string; anchor: string; sections: { title: string; items: ChangeItem[] }[] }
 
 /** One release's "What's New" entry, as apps/desktop/src/data/releases.json writes it. */
-export type Visual = 'agent-edits' | 'themes'
+export type Visual = 'agent-edits' | 'themes' | 'reviewers' | 'shape'
 export type WhatsNew = {
   version: string
   headline: string

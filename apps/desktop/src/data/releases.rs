@@ -71,6 +71,10 @@ pub enum Visual {
     AgentEdits,
     /// A few Rex themes, each in its own colours.
     Themes,
+    /// A reviewer picker with two favourites starred at the top, one of them the default.
+    Reviewers,
+    /// The Shape tab's ledger: a projection open on one file, another below it.
+    Shape,
 }
 
 /// Every entry, parsed once from `releases.json`, which the site's /changelog reads too.
