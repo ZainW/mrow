@@ -5,6 +5,9 @@ node_modules/
 !.env.example
 *.log
 
+# Agent skills materialized by `pnpm install`
+.agents/
+
 # Claude Code session scratch
 .claude/.cc-writes/
 **/.claude/.cc-writes/

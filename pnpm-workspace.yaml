@@ -1,2 +1,7 @@
 packages:
   - apps/web
+permissions:
+  '@tanstack/react-router':
+    skills: true
+  '@tanstack/react-start':
+    skills: true
