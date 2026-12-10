@@ -10,47 +10,94 @@
 //! In Commits mode the filter has no say: a commit's files are shown whole, and the chips
 //! aren't drawn there.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use rune::{El, LiveRegion, Tx, col, el, icon, row, text};
 
-use super::{Page, list_edge};
+use super::{Page, commits, list_edge};
 use crate::app::App;
-use crate::data::file_category::{Category, Filtered, Hide};
+use crate::data::file_category::{self, Category, Filtered, Hide};
 use crate::data::models::{FileDiff, MergeRequest};
 use crate::data::prefs;
 use crate::ui::components::{action_button, rule};
 use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, ui};
 
-/// What the experiment hides, or none while it's off.
+thread_local! {
+    /// The categories of the last diff asked about, kept while the store hands out the same
+    /// diff: working them out reads every path, and the keys and the overview ask on every press
+    /// and every frame.
+    static CATEGORIES: RefCell<Option<(Rc<Vec<FileDiff>>, Rc<Vec<Option<Category>>>)>> = const { RefCell::new(None) };
+    /// The files of a request's diff that a jump revealed, as indices, kept while the diff and the
+    /// reveals stay as they were.
+    static REVEALED: RefCell<Option<Resolved>> = const { RefCell::new(None) };
+}
+
+struct Resolved {
+    item: String,
+    files: Rc<Vec<FileDiff>>,
+    version: u64,
+    indices: Vec<usize>,
+}
+
+/// What the experiment hides on the tab as it's drawn now: none while it's off, and none in
+/// Commits mode, where a commit's files are shown whole.
 pub(super) fn hide() -> Option<Hide> {
+    if commits::on() {
+        return None;
+    }
     prefs::read(|p| p.experimental_quick_filter.then(|| p.quick_hide()))
+}
+
+/// Each file's category, worked out once for a diff.
+pub(super) fn categories(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Option<Category>>> {
+    CATEGORIES.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        match cache.as_ref() {
+            Some((was, categories)) if Rc::ptr_eq(was, files) => categories.clone(),
+            _ => {
+                let categories = Rc::new(file_category::categories(files));
+                *cache = Some((files.clone(), categories.clone()));
+                categories
+            }
+        }
+    })
 }
 
 /// The files a jump asked for though the filter hides them, by their index in `files`: they
 /// show until a chip changes.
-pub(super) fn revealed(s: &App, item: &MergeRequest, files: &[FileDiff]) -> Vec<usize> {
-    if s.revealed.is_empty() {
-        return Vec::new();
+pub(super) fn revealed(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Vec<usize> {
+    let Some(ids) = s.revealed.of(&item.id) else { return Vec::new() };
+    let version = s.revealed.version();
+    let cached = REVEALED.with(|cache| {
+        let cache = cache.borrow();
+        cache.as_ref().filter(|r| r.version == version && r.item == item.id && Rc::ptr_eq(&r.files, files)).map(|r| r.indices.clone())
+    });
+    if let Some(indices) = cached {
+        return indices;
     }
-    (0..files.len()).filter(|&f| s.revealed.contains(&format!("{}|{}", item.id, files[f].id()))).collect()
+    let indices: Vec<usize> = (0..files.len()).filter(|&f| ids.contains(&files[f].id())).collect();
+    REVEALED.with(|cache| *cache.borrow_mut() = Some(Resolved { item: item.id.clone(), files: files.clone(), version, indices: indices.clone() }));
+    indices
 }
 
 /// What the filter leaves of `files` as the tab draws them now, for the keys to walk. It carries
 /// no chips' counts: that is for `page_rows`.
-pub(super) fn current(s: &App, item: &MergeRequest, files: &[FileDiff]) -> Filtered {
+pub(super) fn current(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Filtered {
     match hide() {
-        Some(hide) if hide != Hide::default() => Filtered::new(files, hide, &revealed(s, item, files)),
+        Some(hide) if hide != Hide::default() => Filtered::new(&categories(files), hide, &revealed(s, item, files)),
         _ => Filtered::off(files.len()),
     }
 }
 
 /// A jump to file `f` brings it back if the filter hides it, so the row it lands on is there.
-pub(super) fn reveal(s: &mut App, item_id: &str, files: &[FileDiff], f: usize) {
+/// Commits mode has no filter, so there is nothing to bring back.
+pub(super) fn reveal(s: &mut App, item_id: &str, files: &Rc<Vec<FileDiff>>, f: usize) {
     let Some(hide) = hide() else { return };
     let Some(file) = files.get(f) else { return };
-    let hidden = crate::data::file_category::category(file).is_some_and(|c| hide.hides(c));
-    if hidden {
-        s.revealed.insert(format!("{item_id}|{}", file.id()));
+    if categories(files)[f].is_some_and(|c| hide.hides(c)) {
+        s.revealed.insert(item_id, file.id());
     }
 }
 
@@ -101,16 +148,30 @@ pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
         .label("Hide files")
         .focus_group()
         .tab_always(true)
-        .gap(6.0)
+        .flex_wrap()
+        .shrink()
+        .min_w(0.0)
+        .gaps(6.0, 6.0)
         .center_y()
         .child(text("Hide").font(ui(12.0, 400.0)).color(p.tertiary).single_line().a11y_hidden());
     for c in Category::ALL.into_iter().filter(|&c| filter.count(c) > 0) {
         chips = chips.child(chip(p, c, filter.count(c), hide.hides(c)));
     }
-    let mut r = row().w_full().flex_wrap().min_h(38.0).px(12.0).py(6.0).gap(6.0).center_y().child(chips);
+    // Narrow, each part wraps on its own: the chips among themselves, and the summary above Show all.
+    let mut r = row().w_full().flex_wrap().min_h(38.0).px(12.0).py(6.0).gaps(6.0, 12.0).center_y().child(chips);
     let hidden = filter.hidden_count();
     if hidden > 0 && hidden < filter.files() {
-        r = r.child(row().grow(1.0).gap(8.0).center_y().justify_end().child(summary(p, page)).child(show_all_button(p, "quick-filter-show-all")));
+        r = r.child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .flex_wrap()
+                .gaps(4.0, 8.0)
+                .center_y()
+                .justify_end()
+                .child(summary(p, page))
+                .child(show_all_button(p, "quick-filter-show-all")),
+        );
     }
     Some(col().w_full().child(el().w_full().px(12.0).pt(4.0).child(rule(p))).child(r))
 }
@@ -119,7 +180,8 @@ pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
 fn summary(p: &Pal, page: &Page) -> El {
     let hidden = page.filter.hidden_count();
     let mut line = row()
-        .gap(8.0)
+        .flex_wrap()
+        .gaps(2.0, 8.0)
         .center_y()
         .shrink()
         .min_w(0.0)
@@ -132,7 +194,7 @@ fn summary(p: &Pal, page: &Page) -> El {
 
 /// "3 threads in them": the comments on the files `among` takes.
 fn threads_in(p: &Pal, page: &Page, among: impl Fn(usize) -> bool) -> Option<El> {
-    let threads: usize = (0..page.files.len()).filter(|&f| among(f)).map(|f| page.placed.by_file[f].len()).sum();
+    let threads: usize = (0..page.files.len()).filter(|&f| among(f)).map(|f| page.placed.on_file(f)).sum();
     let said = match threads {
         0 => return None,
         1 => "1 thread in them".to_string(),
@@ -212,6 +274,7 @@ pub(super) fn all_hidden(p: &Pal, page: &Page) -> El {
     if let Some(threads) = threads_in(p, page, |_| true) {
         body = body.child(threads);
     }
-    let button = action_button(p, "quick-filter-show-all-empty", None, "Show all", false, true).focusable(true).press_on_return().on_press_tx(show_all);
+    let button =
+        action_button(p, "quick-filter-show-all-empty", None, "Show all", false, true).focusable(true).tab_always(true).press_on_return().on_press_tx(show_all);
     list_edge(p, false).child(body.child(el().pt(8.0).child(button)))
 }

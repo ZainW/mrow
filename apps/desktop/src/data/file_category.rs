@@ -6,6 +6,8 @@
 //! The Changes tab's quick filter (experimental) hides whole categories: `Hide` is which, and
 //! `Filtered` what that leaves of one request's files.
 
+use std::collections::{HashMap, HashSet};
+
 use super::models::FileDiff;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -94,13 +96,14 @@ impl Filtered {
         Filtered { hidden: vec![false; files], tally: [0; 3] }
     }
 
-    /// `files` under `hide`, except those in `shown_anyway`, which a jump asked for.
-    pub fn new(files: &[FileDiff], hide: Hide, shown_anyway: &[usize]) -> Filtered {
+    /// The files whose categories are `categories` (see `categories`) under `hide`, except those
+    /// in `shown_anyway`, which a jump asked for.
+    pub fn new(categories: &[Option<Category>], hide: Hide, shown_anyway: &[usize]) -> Filtered {
         let mut tally = [0; 3];
-        let hidden = files
+        let hidden = categories
             .iter()
             .enumerate()
-            .map(|(f, file)| match category(file) {
+            .map(|(f, category)| match *category {
                 Some(c) => {
                     tally[c as usize] += 1;
                     hide.hides(c) && !shown_anyway.contains(&f)
@@ -137,6 +140,44 @@ impl Filtered {
     /// The diff has a file the filter could hide, which is what puts its chips on screen.
     pub fn offers(&self) -> bool {
         self.tally.iter().any(|&n| n > 0)
+    }
+}
+
+/// The category of each of a diff's files, for the filter to be worked out from without reading
+/// every path again.
+pub fn categories(files: &[FileDiff]) -> Vec<Option<Category>> {
+    files.iter().map(category).collect()
+}
+
+/// The files a jump went to though the quick filter hides them, per request: they show until a
+/// chip changes. `version` counts the changes, so what's worked out from them can tell.
+#[derive(Debug, Default)]
+pub struct Revealed {
+    files: HashMap<String, HashSet<String>>,
+    version: u64,
+}
+
+impl Revealed {
+    /// `file` (a `FileDiff::id`) of `request` shows.
+    pub fn insert(&mut self, request: &str, file: String) {
+        if self.files.entry(request.to_string()).or_default().insert(file) {
+            self.version += 1;
+        }
+    }
+
+    pub fn clear(&mut self) {
+        if !self.files.is_empty() {
+            self.files.clear();
+            self.version += 1;
+        }
+    }
+
+    pub fn of(&self, request: &str) -> Option<&HashSet<String>> {
+        self.files.get(request)
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
     }
 }
 
@@ -180,7 +221,6 @@ const GENERATED_FOLDERS: &[&str] = &["__generated__", "generated", "node_modules
 const GENERATED_ENDINGS: &[&str] = &[
     ".pb.go",
     ".pb.gw.go",
-    "_gen.go",
     "_generated.go",
     "_pb2.py",
     "_pb2.pyi",
@@ -198,23 +238,58 @@ const GENERATED_ENDINGS: &[&str] = &[
     ".Designer.cs",
 ];
 
-/// Source a test or a story can be written in. A `spec/` folder or a `.spec.` name also holds
-/// API descriptions and prose, which are not tests.
+/// Source a story or generated output can be written in. A `spec/` folder or a `.spec.` name also
+/// holds API descriptions and prose, which are not tests.
 const CODE: &[&str] = &[
     "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "py", "rb", "go", "rs", "java", "kt", "kts", "swift", "cs", "scala", "php", "dart",
     "ex", "exs", "c", "cc", "cpp", "m", "mm", "clj", "hs",
 ];
 
+/// Where `.test.`, `.spec.`, `.e2e.` and `.cy.` names are a convention.
+const JS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte"];
+
+/// Languages that name a test class by an ending (`LedgerTest.java`), which only means a test
+/// inside a test source folder: `ABTest` and `LoadTest` are also what a product calls things.
+const CLASS_TESTS: &[&str] = &["java", "kt", "kts", "swift", "cs", "scala", "php", "m", "mm"];
+
+/// Folders a workspace keeps its projects in: `apps/web/e2e/` is the `e2e/` of `apps/web/`.
+const WORKSPACES: &[&str] = &["apps", "packages", "libs", "services", "crates", "plugins", "modules"];
+
+/// The folder is a test source folder: `test/`, `tests/`, SwiftPM's `Tests/`, an Xcode or .NET
+/// project of tests (`LedgerTests/`, `Ledger.Tests/`), a Gradle source set (`src/androidTest/`).
+fn test_source(folders: &[&str]) -> bool {
+    folders
+        .iter()
+        .enumerate()
+        .any(|(i, f)| matches!(*f, "test" | "tests" | "Tests") || f.ends_with("Tests") || (i > 0 && folders[i - 1] == "src" && f.ends_with("Test")))
+}
+
+/// `wanted` is a folder at the repo's root or a project's (`spec/models/user_spec.rb`,
+/// `apps/web/e2e/login.spec.ts`), not any folder of that name down the path: `src/spec/parser.rs`
+/// and `packages/spec/src/index.ts` are a parser and a package.
+fn project_folder(folders: &[&str], wanted: &[&str]) -> bool {
+    folders
+        .iter()
+        .enumerate()
+        .any(|(i, f)| wanted.contains(f) && (i == 0 || (i == 2 && WORKSPACES.contains(&folders[0]))) && !folders[i + 1..].contains(&"src"))
+}
+
+/// A path that isn't plainly one of the three kinds is None, which keeps it on screen: a test
+/// file missed is a skim, a source file hidden is a review that skipped it. So each rule
+/// is the convention of its own language, not a word that turns up in any.
 pub fn category_of_path(path: &str) -> Option<Category> {
     let (folders, name) = match path.rsplit_once('/') {
         Some((folders, name)) => (folders, name),
         None => ("", path),
     };
-    let inside = |wanted: &[&str]| folders.split('/').any(|f| wanted.contains(&f));
+    let folders: Vec<&str> = if folders.is_empty() { Vec::new() } else { folders.split('/').collect() };
+    let inside = |wanted: &[&str]| folders.iter().any(|f| wanted.contains(f));
     let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
-    // The parts between the name's first dot and its extension: `Button.stories.tsx` has `stories`.
-    let marked = |mark: &str| stem.split('.').skip(1).any(|part| part == mark);
+    // The part right before the extension: `Button.stories.tsx` is marked `stories`, and
+    // `api.story.$storyId.ts` is not marked at all.
+    let marked = |mark: &str| stem.rsplit_once('.').is_some_and(|(_, part)| part == mark);
     let code = CODE.contains(&extension);
+    let js = JS.contains(&extension);
     let graphql = matches!(extension, "graphql" | "gql");
 
     if GENERATED_NAMES.contains(&name)
@@ -228,17 +303,18 @@ pub fn category_of_path(path: &str) -> Option<Category> {
     if inside(&["__stories__"]) || ((code || extension == "mdx") && (marked("stories") || marked("story"))) {
         return Some(Category::Stories);
     }
-    let named_test = code
-        && (marked("test")
-            || marked("spec")
-            || marked("cy")
-            || marked("e2e")
-            || stem.ends_with("_test")
-            || stem.ends_with("_spec")
-            || (extension == "py" && (stem.starts_with("test_") || stem == "conftest"))
-            || (matches!(extension, "java" | "kt" | "swift" | "cs" | "scala" | "php") && ["Test", "Tests", "Spec"].iter().any(|end| stem.ends_with(end))));
-    let in_tests = inside(&["tests", "test", "__tests__", "__snapshots__", "__mocks__", "__fixtures__", "testdata"]) || (code && inside(&["spec", "e2e"]));
-    (named_test || in_tests).then_some(Category::Tests)
+    let named_test = match extension {
+        _ if js && (marked("test") || marked("spec") || marked("e2e") || (marked("cy") && inside(&["cypress"]))) => true,
+        "go" => stem.ends_with("_test"),
+        "py" => stem.starts_with("test_") || stem.ends_with("_test") || stem == "conftest",
+        "c" | "cc" | "cpp" | "dart" | "exs" => stem.ends_with("_test"),
+        "rb" => stem.ends_with("_spec"),
+        _ => false,
+    };
+    let in_test_source = CLASS_TESTS.contains(&extension) && ["Test", "Tests"].iter().any(|end| stem.ends_with(end)) && test_source(&folders);
+    let in_tests = inside(&["tests", "test", "Tests", "__tests__", "__snapshots__", "__mocks__", "__fixtures__", "testdata"])
+        || (code && project_folder(&folders, &["spec", "e2e"]));
+    (named_test || in_test_source || in_tests).then_some(Category::Tests)
 }
 
 #[cfg(test)]
@@ -261,6 +337,10 @@ mod tests {
             removed: 0,
             digest: 0,
         }
+    }
+
+    fn filtered(files: &[FileDiff], hide: Hide, shown_anyway: &[usize]) -> Filtered {
+        Filtered::new(&categories(files), hide, shown_anyway)
     }
 
     fn all(paths: &[&str], wanted: Option<Category>) {
@@ -315,8 +395,19 @@ mod tests {
                 "scripts/test_export.py",
                 "tests/conftest.py",
                 "src/test/java/LedgerTest.java",
-                "Sources/LedgerTests.swift",
-                "e2e/export.cy.ts",
+                "Tests/LedgerTests/LedgerTests.swift",
+                "app/src/androidTest/java/com/acme/LedgerTest.kt",
+                "Ledger.Tests/ExportTests.cs",
+                "tests/export_test.cc",
+                "test/ledger_test.exs",
+                "lib/ledger_test.exs",
+                "pkg/ledger/ledger_test.go",
+                "src/ledger_test.py",
+                "e2e/export.spec.ts",
+                "e2e/login.cy.ts",
+                "cypress/e2e/login.cy.ts",
+                "apps/web/e2e/login.ts",
+                "apps/web/src/export.e2e.ts",
                 "pkg/testdata/rows.csv",
             ],
             Some(Category::Tests),
@@ -340,6 +431,30 @@ mod tests {
                 "src/spec.ts",
                 "src/stories/StoryViewer.tsx",
                 "src/story.ts",
+                // A generic `_gen` is as likely a generator's name as its output.
+                "internal/crypto/key_gen.go",
+                "internal/crypto/id_gen.go",
+                "internal/crypto/token_gen.go",
+                // `Spec` and `Test` endings mean a test only inside a test source folder.
+                "app/src/main/kotlin/TweenSpec.kt",
+                "app/src/main/kotlin/AnimationSpec.kt",
+                "Sources/Layout/LayoutSpec.swift",
+                "src/main/java/com/acme/analytics/ABTest.java",
+                "src/main/kotlin/LoadTest.kt",
+                // `_test` and `_spec` are a test's name in Go, Python, C and Elixir, and Ruby's `_spec`.
+                "src/ab_test.ts",
+                "src/speed_test.rs",
+                "app/services/ab_test.rb",
+                "app/services/ab_spec.ts",
+                // `spec/` and `e2e/` are a project's test folders, not any folder of that name.
+                "src/spec/parser.rs",
+                "packages/spec/src/index.ts",
+                "src/e2e/runner.ts",
+                "lib/e2e/browser.rb",
+                // `.cy.` is Cypress's only under `cypress/`; elsewhere it can be the Welsh locale.
+                "apps/web/src/messages.cy.ts",
+                // A story marker is the part before the extension, not any part of the name.
+                "src/routes/api.story.$storyId.ts",
                 "spec/openapi.yaml",
                 "docs/protocol.spec.md",
                 "api/ledger.graphql",
@@ -398,7 +513,7 @@ mod tests {
 
     #[test]
     fn nothing_is_hidden_until_a_category_is() {
-        let f = Filtered::new(&request(), Hide::default(), &[]);
+        let f = filtered(&request(), Hide::default(), &[]);
         assert_eq!(f.hidden_count(), 0);
         assert_eq!(f.shown(), (0..9).collect::<Vec<_>>());
         assert!(f.offers(), "the chips are there to press");
@@ -407,8 +522,8 @@ mod tests {
     #[test]
     fn each_chip_counts_its_files_hidden_or_not() {
         let files = request();
-        let off = Filtered::new(&files, Hide::default(), &[]);
-        let on = Filtered::new(&files, Hide::default().toggled(Category::Tests), &[]);
+        let off = filtered(&files, Hide::default(), &[]);
+        let on = filtered(&files, Hide::default().toggled(Category::Tests), &[]);
         for f in [&off, &on] {
             assert_eq!((f.count(Category::Tests), f.count(Category::Stories), f.count(Category::Generated)), (3, 2, 2));
             assert_eq!(f.files(), 9);
@@ -418,11 +533,11 @@ mod tests {
     #[test]
     fn hiding_a_category_leaves_the_other_files_in_order() {
         let files = request();
-        let f = Filtered::new(&files, Hide::default().toggled(Category::Tests), &[]);
+        let f = filtered(&files, Hide::default().toggled(Category::Tests), &[]);
         assert_eq!(f.hidden_count(), 3);
         assert_eq!(f.shown(), [0, 4, 5, 6, 7, 8]);
         assert!(f.is_hidden(1) && !f.is_hidden(0));
-        let f = Filtered::new(&files, Hide::default().toggled(Category::Tests).toggled(Category::Stories).toggled(Category::Generated), &[]);
+        let f = filtered(&files, Hide::default().toggled(Category::Tests).toggled(Category::Stories).toggled(Category::Generated), &[]);
         assert_eq!(f.shown(), [0, 8]);
         assert_eq!(f.hidden_count(), 7, "the categories' counts add up to the files hidden");
     }
@@ -430,7 +545,7 @@ mod tests {
     #[test]
     fn a_jump_shows_a_hidden_file_without_changing_the_counts() {
         let files = request();
-        let f = Filtered::new(&files, Hide::default().toggled(Category::Tests), &[2]);
+        let f = filtered(&files, Hide::default().toggled(Category::Tests), &[2]);
         assert_eq!(f.hidden_count(), 2);
         assert!(!f.is_hidden(2));
         assert_eq!(f.count(Category::Tests), 3);
@@ -439,7 +554,7 @@ mod tests {
     #[test]
     fn a_diff_with_nothing_to_filter_offers_nothing() {
         let files = vec![file("src/a.rs", "src/a.rs"), file("README.md", "README.md")];
-        let f = Filtered::new(&files, Hide::default().toggled(Category::Tests), &[]);
+        let f = filtered(&files, Hide::default().toggled(Category::Tests), &[]);
         assert!(!f.offers());
         assert_eq!(f.hidden_count(), 0);
         assert!(!Filtered::off(4).offers());

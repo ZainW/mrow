@@ -382,6 +382,13 @@ fn scene_changes_filtered(s: &mut App) {
     scene_quick_filter(s, fixtures::FILTER_PATHS, &[Tests, Stories]);
 }
 
+/// The filter in the narrowest the Changes tab gets: the sidebar at its widest in the smallest
+/// window (draw it at `--size 760x700`).
+fn scene_changes_filtered_narrow(s: &mut App) {
+    scene_changes_filtered(s);
+    s.sidebar_width = 520.0;
+}
+
 /// A jump to the thread on a hidden test file, as from its header in the conversation: the file
 /// shows, so the line it's on is there.
 fn scene_changes_filtered_thread(s: &mut App) {
@@ -991,6 +998,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("update", scene_update),
     ("changes-filtered", scene_changes_filtered),
     ("changes-filtered-thread", scene_changes_filtered_thread),
+    ("changes-filtered-narrow", scene_changes_filtered_narrow),
     ("changes-filter-open", scene_changes_filter_open),
     ("changes-filtered-empty", scene_changes_filtered_empty),
     ("settings-experimental", scene_settings_experimental),

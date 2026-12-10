@@ -236,10 +236,18 @@ fn step_file(from: Option<usize>, by: i64, files: usize) -> Option<usize> {
 }
 
 /// The file `by` files on from `from` among those `shown` (by index in all the request's), as
-/// `step_file` does. A `from` that isn't shown counts as the last file shown before it.
+/// `step_file` does. A `from` that isn't shown, a file a jump revealed that the filter hides
+/// again, sits between its neighbours: J goes to the first file shown after it and K to the last
+/// shown before it.
 fn step_shown(shown: &[usize], from: Option<usize>, by: i64) -> Option<usize> {
-    let at = from.and_then(|f| shown.iter().rposition(|&o| o <= f));
-    step_file(at, by, shown.len()).map(|i| shown[i])
+    let Some(f) = from else { return step_file(None, by, shown.len()).map(|i| shown[i]) };
+    match shown.binary_search(&f) {
+        Ok(at) => step_file(Some(at), by, shown.len()).map(|i| shown[i]),
+        Err(before) => {
+            let to = if by > 0 { before as i64 + by - 1 } else { before as i64 + by };
+            usize::try_from(to).ok().and_then(|i| shown.get(i.min(shown.len().saturating_sub(1)))).copied()
+        }
+    }
 }
 
 /// One row of a tab's page.
@@ -901,8 +909,12 @@ fn page_rows(
             })
             .collect()
     };
-    let quick = if commits.is_some() { None } else { filter::hide() };
-    let revealed = if quick.is_some() { filter::revealed(s, item, files) } else { Vec::new() };
+    let diff = diffs.and_then(Loadable::value);
+    let quick = filter::hide();
+    let revealed = match (quick, diff) {
+        (Some(_), Some(diff)) => filter::revealed(s, item, diff),
+        _ => Vec::new(),
+    };
     let prefix = format!("{}|", item.id);
     let mut folders: Vec<(String, bool)> = s.folders.iter().filter_map(|(key, &open)| key.strip_prefix(&prefix).map(|path| (path.to_string(), open))).collect();
     folders.sort();
@@ -927,9 +939,9 @@ fn page_rows(
     }
     let threads: &[Discussion] = talk.and_then(Loadable::value).map_or(&[], |t| t.as_slice());
     let placed = Placed::new(threads, inputs.head.as_deref(), files);
-    let filter = Rc::new(match inputs.quick {
-        Some(hide) => Filtered::new(files, hide, &inputs.revealed),
-        None => Filtered::off(files.len()),
+    let filter = Rc::new(match (inputs.quick, diff) {
+        (Some(hide), Some(diff)) => Filtered::new(&filter::categories(diff), hide, &inputs.revealed),
+        _ => Filtered::off(files.len()),
     });
     let tree = if filter.hidden_count() == 0 { FileTree::new(files) } else { FileTree::of_kept(files, &filter.shown()) };
     let mut rows = Vec::new();
@@ -2270,11 +2282,20 @@ struct Placed {
     by_line: HashMap<(usize, usize), Vec<usize>>,
     /// The threads under each file's lines.
     by_file: Vec<Vec<usize>>,
+    /// How many threads were left on each file, on a line the diff shows or not, outdated or not.
+    threads_on_file: Vec<usize>,
 }
 
 impl Placed {
     fn new(threads: &[Discussion], head: Option<&str>, files: &[FileDiff]) -> Placed {
-        let mut placed = Placed { by_file: vec![Vec::new(); files.len()], ..Placed::default() };
+        let mut placed = Placed { by_file: vec![Vec::new(); files.len()], threads_on_file: vec![0; files.len()], ..Placed::default() };
+        for thread in threads {
+            let position = thread.notes.iter().find(|n| !n.system).and_then(|n| n.position.as_ref());
+            let paths = position.into_iter().flat_map(|p| [&p.new_path, &p.old_path]).flatten();
+            if let Some(f) = paths.filter_map(|path| files.iter().position(|f| f.new_path == *path || f.old_path == *path)).next() {
+                placed.threads_on_file[f] += 1;
+            }
+        }
         placed.at = threads.iter().map(|thread| line_of(thread, head, files)).collect();
         for (index, at) in placed.at.iter().enumerate() {
             if let Some((f, l)) = *at {
@@ -2283,6 +2304,11 @@ impl Placed {
             }
         }
         placed
+    }
+
+    /// How many threads were left on file `f`.
+    fn on_file(&self, f: usize) -> usize {
+        self.threads_on_file[f]
     }
 
     /// The threads under line `l` of file `f`.
@@ -2927,11 +2953,11 @@ mod tests {
     #[test]
     fn a_jump_to_a_hidden_file_shows_it() {
         let files = quick_files();
-        let marked = files.clone();
+        let marked = Rc::new(files.clone());
         let rt = changes(files, |app, item| {
             prefs::set_ephemeral(Some(quick_prefs(true, &["tests"])));
             filter::reveal(app, &item.id, &marked, 0);
-            assert!(app.revealed.is_empty(), "a file that isn't hidden needn't be asked for");
+            assert!(app.revealed.of(&item.id).is_none(), "a file that isn't hidden needn't be asked for");
             filter::reveal(app, &item.id, &marked, 1);
         });
         assert!(shows(&rt, "src/export.test.ts"), "asked for, so it shows though its chip is pressed");
@@ -2941,7 +2967,7 @@ mod tests {
     #[test]
     fn start_with_goes_to_the_first_file_not_viewed_among_those_shown() {
         let files = quick_files();
-        let marked = files.clone();
+        let marked = Rc::new(files.clone());
         let (mut hiding, mut all) = (None, None);
         let _rt = changes(files, |app, item| {
             // Only the test file and the lock file are left to view.
@@ -2979,6 +3005,79 @@ mod tests {
         assert_eq!(step_shown(&shown, Some(0), -1), None, "K on the first shown goes to the top");
         assert_eq!(step_shown(&shown, Some(5), 1), Some(6), "from a hidden file, on from the last shown before it");
         assert_eq!(step_shown(&[], None, 1), None);
+    }
+
+    #[test]
+    fn j_and_k_from_a_file_the_filter_hides_again_go_to_its_neighbours() {
+        // A jump revealed file 5, then a chip hid it again: it sits between 3 and 6.
+        let shown = [0, 2, 3, 6];
+        assert_eq!(step_shown(&shown, Some(5), 1), Some(6), "J goes to the first shown after it");
+        assert_eq!(step_shown(&shown, Some(5), -1), Some(3), "K to the last shown before it, not the one before that");
+        assert_eq!(step_shown(&shown, Some(1), -1), Some(0));
+        assert_eq!(step_shown(&shown, Some(1), 1), Some(2));
+        assert_eq!(step_shown(&shown, Some(9), 1), Some(6), "past the last shown, J stays at the end");
+        assert_eq!(step_shown(&shown, Some(9), -1), Some(6));
+        assert_eq!(step_shown(&[2, 3], Some(0), -1), None, "before the first shown, K goes to the top");
+        assert_eq!(step_shown(&[2, 3], Some(0), 1), Some(2));
+        assert_eq!(step_shown(&[], Some(4), -1), None);
+    }
+
+    #[test]
+    fn a_diffs_categories_are_worked_out_once_and_the_reveals_resolved_once() {
+        let files = Rc::new(quick_files());
+        let (first, again) = (filter::categories(&files), filter::categories(&files));
+        assert!(Rc::ptr_eq(&first, &again), "the same diff, the same answer");
+        let other = Rc::new(quick_files());
+        assert!(!Rc::ptr_eq(&first, &filter::categories(&other)), "a new diff is read again");
+        assert_eq!(first.len(), 4);
+    }
+
+    /// The first thread of the fixtures, moved to line 2 of `path`, as the only thread.
+    fn thread_on(app: &mut App, item: &MergeRequest, path: &str, head_sha: Option<&str>) {
+        let mut thread = app.store.discussions.get(&item.id).and_then(Loadable::value).and_then(|t| t.first().cloned()).expect("a thread");
+        for note in &mut thread.notes {
+            note.position = Some(crate::data::models::Position {
+                new_path: Some(path.into()),
+                old_path: Some(path.into()),
+                new_line: Some(2),
+                old_line: None,
+                head_sha: head_sha.map(String::from),
+            });
+        }
+        app.store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(vec![thread])));
+    }
+
+    #[test]
+    fn n_and_p_in_commits_mode_see_the_threads_on_hidden_files() {
+        let (mut files_mode, mut hidden_in_files, mut in_commits) = (None, None, None);
+        let _rt = changes(quick_files(), |app, item| {
+            thread_on(app, item, "src/export.test.ts", None);
+            prefs::set_ephemeral(Some(quick_prefs(true, &["tests"])));
+            hidden_in_files = Some(thread_places(app, &item.id, Tab::Changes).1.len());
+            prefs::set_ephemeral(Some(quick_prefs(false, &["tests"])));
+            files_mode = Some(thread_places(app, &item.id, Tab::Changes).1.len());
+            prefs::set_ephemeral(Some(prefs::Prefs { commits_mode: true, ..quick_prefs(true, &["tests"]) }));
+            in_commits = Some(thread_places(app, &item.id, Tab::Changes).1.len());
+            let files = app.store.diffs.get(&item.id).and_then(Loadable::value).cloned().unwrap();
+            filter::reveal(app, &item.id, &files, 1);
+            assert!(app.revealed.of(&item.id).is_none(), "Commits mode has no filter to reveal a file from");
+        });
+        assert_eq!(files_mode, Some(1));
+        assert_eq!(hidden_in_files, Some(0), "on the Changes tab as filtered, it's in the conversation");
+        assert_eq!(in_commits, Some(1), "the filter has no say in commits mode");
+    }
+
+    #[test]
+    fn the_hidden_threads_are_counted_by_their_file_outdated_or_not() {
+        let rt = changes(quick_files(), |app, item| {
+            // Left on an older commit of the test file: no line of today's diff, still a thread on it.
+            thread_on(app, item, "src/export.test.ts", Some("0ld5ha"));
+            app.store
+                .diff_refs
+                .insert(item.id.clone(), crate::data::models::DiffRefs { base_sha: "b".into(), start_sha: "s".into(), head_sha: "n3wh3ad".into() });
+            prefs::set_ephemeral(Some(quick_prefs(true, &["tests"])));
+        });
+        assert!(says(&rt, "1 thread in them"));
     }
 
     #[test]
