@@ -1,0 +1,417 @@
+//! The experimental Shape tab: a request read as projections instead of lines.
+//!
+//! One projection extracts an aspect of the change (its files, its imports), a comparator says
+//! what was added, changed or removed, and this file draws that as a ledger the reviewer runs
+//! down with j/k. The extraction and comparison live in `data::shape`; nothing here decides what
+//! changed, it only says it.
+//!
+//! Behind Settings → Experimental → Shape, so the tab bar only grows for someone who asked for it.
+
+use std::rc::Rc;
+
+use rune::{El, ScrollSpec, Tx, col, row, text};
+
+use crate::app::App;
+use crate::data::diff::LineKind;
+use crate::data::models::FileDiff;
+use crate::data::shape::{self, Change, Kind, Projection};
+use crate::ui::detail::{self, Tab};
+use crate::ui::theme::{MEDIUM, Pal, mono, ui};
+
+/// What the reviewer is looking at in the Shape tab. One surface at a time, so it isn't keyed by
+/// request; a selection that no longer exists falls back to the first row.
+#[derive(Default)]
+pub struct State {
+    /// Which projection of the request is showing.
+    pub projection: usize,
+    /// The row the keyboard is on.
+    pub row: Option<String>,
+    /// The row whose source is open.
+    pub open: Option<String>,
+}
+
+/// The page, in the card's pages column. Hidden but built for every other tab, so its scroll
+/// position waits where it was left.
+pub fn page(s: &App, id: &str, files: &Rc<Vec<FileDiff>>, loaded: bool, open: Tab, p: &Pal) -> El {
+    let mut view = col().key(detail::scroll_key(id, Tab::Shape)).w_full().min_h(0.0).grow(1.0).scroll(ScrollSpec { stick_bottom: false });
+    if open != Tab::Shape {
+        // Mounted but invisible, like the other tabs: it keeps its place for when it is back.
+        return view.h(0.0).inert().a11y_hidden();
+    }
+
+    if !loaded {
+        return view.child(quiet(p, "The changes haven't arrived yet.", "Shape reads the request's files and hunks, so it waits for them."));
+    }
+
+    let projections = shape::of(files);
+    let index = s.shape.projection.min(projections.len().saturating_sub(1));
+    let projection = &projections[index];
+
+    view = view.child(chooser(p, &projections, index)).child(meta(p, projection));
+
+    if projection.is_quiet() {
+        view = view.child(quiet(p, "Nothing in this projection moved.", "The request changes nothing this extractor reads."));
+    } else {
+        let mut list = col().key("shape-rows").role("list").label(format!("{} changes", projection.name)).w_full().pb(8.0);
+        let mut kind: Option<Kind> = None;
+        for change in projection.grouped() {
+            if kind != Some(change.kind) {
+                kind = Some(change.kind);
+                list = list.child(section(p, projection, change.kind));
+            }
+            let selected = s.shape.row.as_deref() == Some(change.id.as_str());
+            let opened = s.shape.open.as_deref() == Some(change.id.as_str());
+            let target = change.id.clone();
+            let mut item = col()
+                .w_full()
+                .key(change.id.clone())
+                .role("button")
+                .label(format!("{} {}", change.kind.name(), change.title))
+                .help(change.title.clone())
+                .expanded(opened)
+                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    s.shape.row = Some(target.clone());
+                    s.shape.open = if s.shape.open.as_deref() == Some(target.as_str()) { None } else { Some(target.clone()) };
+                })
+                .child(row_of(p, change, selected, opened));
+            if let Some(source) = change.source.as_ref().filter(|_| opened) {
+                item = item.child(source_of(p, &change.id, source));
+            }
+            list = list.child(item);
+        }
+        view = view.child(list);
+    }
+
+    view.child(colophon(p, projection)).child(keys_line(p, !projection.is_quiet()))
+}
+
+fn keys_line(p: &Pal, rows: bool) -> El {
+    let hint = if rows { "j k move · return opens a row · esc closes it" } else { "j k move" };
+    row().key("shape-keys").w_full().px(16.0).pb(16.0).child(text(hint).font(mono(11.0, 400.0)).color(p.tertiary).single_line())
+}
+
+// MARK: The chooser
+
+fn chooser(p: &Pal, projections: &[Projection], index: usize) -> El {
+    let mut bar = row().key("shape-projections").role("group").label("Projections").w_full().gap(6.0).px(16.0).pt(12.0).pb(4.0).center_y();
+    for (i, projection) in projections.iter().enumerate() {
+        let (added, changed, removed) = projection.counts();
+        let on = i == index;
+        let mut chip = row()
+            .key(format!("shape-projection-{i}"))
+            .role("button")
+            .label(if on { format!("{} projection, showing", projection.name) } else { format!("{} projection", projection.name) })
+            .h(28.0)
+            .px(10.0)
+            .gap(7.0)
+            .center_y()
+            .radius(6.0)
+            .help(projection.blurb.to_string())
+            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                if s.shape.projection != i {
+                    s.shape.projection = i;
+                    s.shape.row = None;
+                    s.shape.open = None;
+                }
+            });
+        chip = if on { chip.fill(p.selected).border(1.0, p.strong_line) } else { chip.border(1.0, p.line).hover(p.hover) };
+        let ink = if on { p.text } else { p.secondary };
+        let mut label = row().gap(6.0).center_y().child(text(projection.name).font(ui(12.0, MEDIUM)).color(ink).single_line());
+        let counts = counts_text(added, changed, removed);
+        if !counts.is_empty() {
+            label = label.child(text(counts).font(mono(11.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line());
+        }
+        bar = bar.child(chip.child(label));
+    }
+    bar
+}
+
+fn counts_text(added: usize, changed: usize, removed: usize) -> String {
+    let mut parts = Vec::new();
+    if added > 0 {
+        parts.push(format!("+{added}"));
+    }
+    if changed > 0 {
+        parts.push(format!("~{changed}"));
+    }
+    if removed > 0 {
+        parts.push(format!("−{removed}"));
+    }
+    parts.join(" ")
+}
+
+fn meta(p: &Pal, projection: &Projection) -> El {
+    let (added, changed, removed) = projection.counts();
+    let mut bits = vec![format!("{} changes", projection.changes.len())];
+    if !projection.changes.is_empty() {
+        if added > 0 {
+            bits.push(format!("{added} added"));
+        }
+        if changed > 0 {
+            bits.push(format!("{changed} changed"));
+        }
+        if removed > 0 {
+            bits.push(format!("{removed} removed"));
+        }
+        let noun = if projection.compared == 1 { projection.entity } else { "entities" };
+        bits.push(format!("{} {noun} compared", projection.compared));
+    }
+    row()
+        .key("shape-meta")
+        .w_full()
+        .px(16.0)
+        .pt(8.0)
+        .pb(6.0)
+        .gap(10.0)
+        .center_y()
+        .child(text(projection.blurb).font(ui(12.0, 400.0)).color(p.secondary).single_line().truncate().grow(1.0).min_w(0.0))
+        .child(text(bits.join(" · ")).font(mono(11.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line().shrink())
+}
+
+// MARK: Rows
+
+fn section(p: &Pal, projection: &Projection, kind: Kind) -> El {
+    let (added, changed, removed) = projection.counts();
+    let count = match kind {
+        Kind::Added => added,
+        Kind::Changed => changed,
+        Kind::Removed => removed,
+    };
+    col().key(format!("shape-section-{}", kind.name())).w_full().child(rune::rule(1.0, p.strong_line)).child(
+        row()
+            .w_full()
+            .h(28.0)
+            .px(16.0)
+            .gap(7.0)
+            .center_y()
+            .child(text(kind.name()).font(ui(11.0, MEDIUM)).color(p.tertiary).single_line())
+            .child(text(count.to_string()).font(mono(11.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())
+            .child(rune::rule(1.0, p.line).grow(1.0)),
+    )
+}
+
+fn row_of(p: &Pal, change: &Change, selected: bool, opened: bool) -> El {
+    let mut line = row().key(format!("shape-row-{}", change.id)).w_full().h(32.0).pl(12.0).pr(16.0).gap(8.0).center_y();
+    line = if selected { line.fill(p.selected) } else { line.hover(p.hover) };
+
+    let (sigil, ink) = match change.kind {
+        Kind::Added => ("+", p.green),
+        Kind::Changed => ("~", p.amber),
+        Kind::Removed => ("−", p.removed),
+    };
+
+    line = line
+        .child(text(if opened { "⌄" } else { "›" }).font(mono(11.0, 400.0)).color(p.tertiary).w(9.0).shrink())
+        .child(text(sigil).font(mono(12.0, MEDIUM)).color(ink).w(9.0).shrink())
+        .child(
+            text(change.title.clone())
+                .font(if change.mono { mono(12.0, 400.0) } else { ui(12.5, 400.0) })
+                .color(p.text)
+                .single_line()
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+
+    for field in &change.fields {
+        line = line.child(field_of(p, field));
+    }
+
+    if let Some(numbers) = numbers_line(p, change) {
+        line = line.child(numbers);
+    }
+
+    if let Some(source) = &change.source {
+        // The title is the path on the repository map, so only the line is news there.
+        let path = short_path(&source.file);
+        let at = if change.title == source.file { String::new() } else { path };
+        let at = match source.line {
+            Some(n) if at.is_empty() => format!("L{n}"),
+            Some(n) => format!("{at}:{n}"),
+            None => at,
+        };
+        line = line.child(text(at).font(mono(11.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line().shrink().max_w(200.0));
+    }
+
+    line
+}
+
+fn field_of(p: &Pal, field: &shape::Field) -> El {
+    let mut line = row().gap(4.0).center_y().shrink();
+    line = line.child(text(field.name).font(mono(11.0, 400.0)).color(p.tertiary).single_line());
+    let face = if field.mono { mono(11.0, 400.0) } else { ui(11.5, 400.0) };
+    match (&field.before, &field.after) {
+        (Some(before), Some(after)) if before != after => {
+            line = line
+                .child(text(before.clone()).font(face).color(p.tertiary).single_line().truncate().max_w(110.0))
+                .child(text("→").font(mono(11.0, 400.0)).color(p.tertiary))
+                .child(text(after.clone()).font(face).color(p.secondary).single_line().truncate().max_w(150.0));
+        }
+        (None, Some(after)) | (Some(after), None) => {
+            line = line.child(text(after.clone()).font(face).color(p.secondary).single_line().truncate().max_w(160.0));
+        }
+        _ => {}
+    }
+    line
+}
+
+/// A row's edge numbers: `+120 L  −8 L`, in the diff's own greens and reds.
+fn numbers_line(p: &Pal, change: &Change) -> Option<El> {
+    if change.numbers.is_empty() {
+        return None;
+    }
+    let mut line = row().key(format!("shape-numbers-{}", change.id)).gap(7.0).center_y().shrink();
+    for n in &change.numbers {
+        let ink = match n.sign {
+            Some(true) => p.green,
+            Some(false) => p.removed,
+            None => p.tertiary,
+        };
+        line = line.child(text(n.text()).font(mono(11.0, 400.0).features("'tnum' 1")).color(ink).single_line());
+    }
+    Some(line)
+}
+
+fn source_of(p: &Pal, id: &str, source: &shape::Source) -> El {
+    let mut block = col().key(format!("shape-source-{id}")).w_full().fill(p.well).px(12.0).py(7.0).gap(1.0);
+    for (i, line) in source.lines.iter().enumerate() {
+        let (sign, ink) = match line.kind {
+            LineKind::Added => ("+", p.green),
+            LineKind::Removed => ("−", p.removed),
+            _ => (" ", p.secondary),
+        };
+        block = block.child(
+            row()
+                .key(format!("shape-line-{id}-{i}"))
+                .w_full()
+                .h(17.0)
+                .gap(7.0)
+                .center_y()
+                .child(text(sign).font(mono(11.0, 400.0)).color(ink).w(8.0).shrink())
+                .child(
+                    text(line.number.map(|n| n.to_string()).unwrap_or_default())
+                        .font(mono(11.0, 400.0).features("'tnum' 1"))
+                        .color(p.tertiary)
+                        .w(40.0)
+                        .shrink(),
+                )
+                .child(text(line.text.clone()).font(mono(11.5, 400.0)).color(p.text).single_line().truncate().grow(1.0).min_w(0.0)),
+        );
+    }
+    block
+}
+
+// MARK: Ends
+
+fn quiet(p: &Pal, title: &str, body: &str) -> El {
+    col()
+        .key("shape-quiet")
+        .w_full()
+        .px(16.0)
+        .py(22.0)
+        .gap(6.0)
+        .child(text(title.to_string()).font(ui(13.0, MEDIUM)).color(p.text))
+        .child(text(body.to_string()).font(ui(12.5, 400.0)).color(p.secondary).wrap().max_w(560.0))
+}
+
+/// What this projection can and cannot see. Context, set as a colophon, not a warning.
+fn colophon(p: &Pal, projection: &Projection) -> El {
+    col()
+        .key("shape-colophon")
+        .w_full()
+        .px(16.0)
+        .pt(10.0)
+        .pb(18.0)
+        .gap(3.0)
+        .child(rune::rule(1.0, p.line))
+        .child(text("What this projection cannot see").font(ui(10.0, MEDIUM)).color(p.tertiary).single_line())
+        .child(text(projection.blind).font(ui(11.5, 400.0)).color(p.secondary).wrap().max_w(660.0))
+}
+
+fn short_path(path: &str) -> String {
+    let mut parts = path.rsplit('/');
+    match (parts.next(), parts.next()) {
+        (Some(name), Some(dir)) => format!("{dir}/{name}"),
+        _ => path.to_string(),
+    }
+}
+
+// MARK: Keys
+
+/// j/k down the ledger, Return to open a row, Escape to close it. False unless the Shape tab is
+/// the one in front, so the review keys keep their meaning everywhere else.
+pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let Some(item) = s.store.selected() else { return false };
+    if s.tab(&item.id) != Tab::Shape {
+        return false;
+    }
+    let Some(files) = s.store.diffs.get(&item.id).and_then(|d| d.value()) else { return false };
+    let projections = shape::of(files);
+    let Some(projection) = projections.get(s.shape.projection.min(projections.len().saturating_sub(1))) else { return false };
+    let rows: Vec<&Change> = projection.grouped();
+    if rows.is_empty() {
+        return false;
+    }
+    let at = |s: &App| rows.iter().position(|c| Some(c.id.as_str()) == s.shape.row.as_deref());
+    let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
+
+    match &ev.key {
+        rune::Key::Text(t) if plain && t == "j" => {
+            let next = at(s).map_or(0, |i| (i + 1).min(rows.len() - 1));
+            reveal(s, tx, &rows, next);
+            true
+        }
+        rune::Key::Text(t) if plain && t == "k" => {
+            let next = at(s).map_or(0, |i| i.saturating_sub(1));
+            reveal(s, tx, &rows, next);
+            true
+        }
+        rune::Key::Down => {
+            let next = at(s).map_or(0, |i| (i + 1).min(rows.len() - 1));
+            reveal(s, tx, &rows, next);
+            true
+        }
+        rune::Key::Up => {
+            let next = at(s).map_or(0, |i| i.saturating_sub(1));
+            reveal(s, tx, &rows, next);
+            true
+        }
+        rune::Key::Text(t) if plain && t == "g" => {
+            reveal(s, tx, &rows, 0);
+            true
+        }
+        rune::Key::Text(t) if plain && t == "G" => {
+            reveal(s, tx, &rows, rows.len() - 1);
+            true
+        }
+        rune::Key::Enter => {
+            open_or_close(s, &rows, at(s));
+            true
+        }
+        rune::Key::Text(t) if t == " " => {
+            open_or_close(s, &rows, at(s));
+            true
+        }
+        rune::Key::Escape if s.shape.open.is_some() => {
+            s.shape.open = None;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Return on the row the keyboard is on: open its source, or close it again.
+fn open_or_close(s: &mut App, rows: &[&Change], index: Option<usize>) {
+    let Some(i) = index else { return };
+    let id = rows[i].id.clone();
+    s.shape.open = if s.shape.open.as_deref() == Some(id.as_str()) { None } else { Some(id) };
+}
+
+fn reveal(s: &mut App, tx: &mut Tx, rows: &[&Change], index: usize) {
+    let id = rows[index].id.clone();
+    tx.instant();
+    s.shape.row = Some(id.clone());
+    tx.scroll_into_view_in("shape-rows", id);
+}

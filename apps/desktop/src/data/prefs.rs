@@ -56,6 +56,8 @@ pub struct Prefs {
     pub done_days: i64,
     pub refresh_minutes: i64,
     pub show_drafts: bool,
+    /// The experimental Shape tab: a request read as projections of what changed.
+    pub experimental_shape: bool,
     /// How the Changes tab lays out a diff.
     pub diff_mode: DiffMode,
     pub oldest_first: bool,
@@ -152,6 +154,7 @@ impl Default for Prefs {
             done_days: 14,
             refresh_minutes: 5,
             show_drafts: true,
+            experimental_shape: false,
             diff_mode: DiffMode::Unified,
             oldest_first: false,
             notify: true,

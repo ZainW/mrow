@@ -63,6 +63,8 @@ pub struct App {
     pub store: Store,
     pub sidebar_visible: bool,
     pub settings_open: bool,
+    /// Where the experimental Shape tab's keyboard is.
+    pub shape: crate::ui::shape::State,
     /// The settings tab showing.
     pub settings_tab: crate::ui::settings::Tab,
     /// The inbox's popover, under the bell.
@@ -226,6 +228,7 @@ impl Default for App {
             sidebar_visible: p.sidebar_visible,
             settings_open: false,
             settings_tab: Default::default(),
+            shape: Default::default(),
             inbox_open: false,
             filter: TextEdit::new(""),
             detail_tabs: HashMap::new(),

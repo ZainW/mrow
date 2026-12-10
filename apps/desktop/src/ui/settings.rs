@@ -626,15 +626,28 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     vec![group(
         p,
         None,
-        vec![check(
-            p,
-            k,
-            "Hide tests, stories and generated files",
-            Some("Adds chips to a review’s Changes tab that hide those files from its list and its diffs."),
-            prefs.experimental_quick_filter,
-            |p| p.experimental_quick_filter = !p.experimental_quick_filter,
-            false,
-        )],
+        vec![
+            check(
+                p,
+                k,
+                "Hide tests, stories and generated files",
+                Some("Adds chips to a review\u{2019}s Changes tab that hide those files from its list and its diffs."),
+                prefs.experimental_quick_filter,
+                |p| p.experimental_quick_filter = !p.experimental_quick_filter,
+                false,
+            ),
+            check(
+                p,
+                k,
+                "Shape",
+                Some(
+                    "A fourth tab on a request: its change read as projections \u{2014} the files it touches, the imports it adds \u{2014} instead of lines. It only sees the request's diff, and it may change shape.",
+                ),
+                prefs.experimental_shape,
+                |p| p.experimental_shape = !p.experimental_shape,
+                false,
+            ),
+        ],
     )]
 }
 

@@ -20,6 +20,7 @@ pub mod paths;
 pub mod prefs;
 pub mod releases;
 pub mod reviewers;
+pub mod shape;
 pub mod snooze;
 pub mod store;
 pub mod styler;
