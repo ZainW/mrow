@@ -106,15 +106,22 @@ fn absolute_links(source: String, base: Option<&str>) -> String {
     // Where each destination is written: after the link's `](`, or its definition's `]:`.
     let mut written = Vec::new();
     let mut used = Vec::new();
+    // Definitions a picture uses keep their destination: it loads through the forge's CLI.
+    let mut pictured = std::collections::HashSet::new();
     for (event, range) in links.by_ref() {
-        let Event::Start(Tag::Link { link_type, dest_url, id, .. }) = event else { continue };
-        match link_type {
-            LinkType::Inline => written.extend(source[range.clone()].rfind("](").map(|at| (range.start + at + 2..range.end, dest_url.to_string()))),
-            LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut => used.push(id.to_string()),
+        match event {
+            Event::Start(Tag::Link { link_type, dest_url, id, .. }) => match link_type {
+                LinkType::Inline => written.extend(source[range.clone()].rfind("](").map(|at| (range.start + at + 2..range.end, dest_url.to_string()))),
+                LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut => used.push(id.to_string()),
+                _ => {}
+            },
+            Event::Start(Tag::Image { id, .. }) if !id.is_empty() => {
+                pictured.insert(id.to_lowercase());
+            }
             _ => {}
         }
     }
-    for id in used {
+    for id in used.into_iter().filter(|id| !pictured.contains(&id.to_lowercase())) {
         let Some(def) = links.reference_definitions().get(&id) else { continue };
         let span = def.span.clone();
         written.extend(source[span.clone()].find("]:").map(|at| (span.start + at + 2..span.end, def.dest.to_string())));
@@ -188,5 +195,9 @@ mod tests {
             assert_eq!(whole(kept), kept);
         }
         assert_eq!(absolute_links("[a](b.md)".into(), None), "[a](b.md)");
+        // A definition a picture shares keeps its address, so the picture still loads through
+        // the forge's CLI rather than as a plain web address.
+        let shared = "![preview][asset]\n\n[download][asset]\n\n[asset]: /uploads/abc/shot.png\n";
+        assert_eq!(whole(shared), shared);
     }
 }
