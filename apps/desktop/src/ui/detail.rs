@@ -69,16 +69,19 @@ pub enum Tab {
     Overview,
     Changes,
     Conversation,
+    /// Experimental (Settings → Experimental → Shape): the request as projections of what changed.
+    Shape,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::Overview, Tab::Changes, Tab::Conversation];
+    pub const ALL: [Tab; 4] = [Tab::Overview, Tab::Changes, Tab::Conversation, Tab::Shape];
 
     pub fn title(self) -> &'static str {
         match self {
             Tab::Overview => "Overview",
             Tab::Changes => "Changes",
             Tab::Conversation => "Conversation",
+            Tab::Shape => "Shape",
         }
     }
 
@@ -88,6 +91,7 @@ impl Tab {
             Tab::Overview => "⌥⌘1",
             Tab::Changes => "⌥⌘2",
             Tab::Conversation => "⌥⌘3",
+            Tab::Shape => "⌥⌘4",
         }
     }
 
@@ -97,6 +101,7 @@ impl Tab {
             Tab::Overview => "overview-rows",
             Tab::Changes => "changes-rows",
             Tab::Conversation => "conversation-rows",
+            Tab::Shape => "shape-rows",
         }
     }
 }
@@ -474,7 +479,12 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         Some(Loadable::Loaded(set)) => Rc::new(page.with_commits(set)),
         _ => page.clone(),
     };
-    let open = s.tab(&item.id);
+    // The Shape tab exists only for someone who turned the experiment on; a tab left open when
+    // it was turned off falls back rather than showing a page nothing builds.
+    let mut open = s.tab(&item.id);
+    if open == Tab::Shape && !prefs::read(|p| p.experimental_shape) {
+        open = Tab::Overview;
+    }
     let mut overview = vec![Row::Header, Row::Description, Row::Standing];
     if crate::ui::pipeline::shows(s, item) {
         overview.push(Row::Pipeline);
@@ -488,7 +498,8 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         .min_h(0.0)
         .child(tab_page(s, &page, Tab::Overview, (overview_keys, overview, None), open))
         .child(tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open))
-        .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open));
+        .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open))
+        .child(crate::ui::shape::page(s, &item.id, &page.files, page.changes, open, &page.look.p));
     col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room)).child(pages)
 }
 
@@ -613,9 +624,13 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         .shrink()
         .min_w(0.0)
         .clip_rounded(0.0);
+    let shape = prefs::read(|p| p.experimental_shape);
     for (index, tab) in Tab::ALL.into_iter().enumerate() {
+        if tab == Tab::Shape && !shape {
+            continue;
+        }
         let count = match tab {
-            Tab::Overview => 0,
+            Tab::Overview | Tab::Shape => 0,
             Tab::Changes if page.changes => page.files.len(),
             Tab::Changes => item.file_count.max(0) as usize,
             Tab::Conversation => page.threads.len(),

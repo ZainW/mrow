@@ -370,6 +370,7 @@ const COMMANDS: &[Command] = &[
     cmd(V, "go-overview", "Overview", Some("cmd+alt+1"), |s, tx| detail_tab(s, tx, Tab::Overview)),
     cmd(V, "go-changes", "Changes", Some("cmd+alt+2"), |s, tx| detail_tab(s, tx, Tab::Changes)),
     cmd(V, "go-conversation", "Conversation", Some("cmd+alt+3"), |s, tx| detail_tab(s, tx, Tab::Conversation)),
+    cmd(V, "go-shape", "Shape", Some("cmd+alt+4"), |s, tx| detail_tab(s, tx, Tab::Shape)),
     // The keys through a review, all plain letters matched in `on_key` on every platform (see
     // `LETTERS`): a menu key equivalent would take the letter from text fields.
     cmd(V, "next-file", "Next File", None, next_file),
@@ -447,7 +448,7 @@ fn title(s: &App, c: &Command) -> String {
         // Friday's morning after is Monday's.
         "snooze-morning" => return format!("Snooze Until {}", crate::data::snooze::morning_word(&chrono::Local::now())),
         "mode-0" | "mode-1" | "mode-2" | "mode-3" => return format!("Show {}", c.title),
-        "go-overview" | "go-changes" | "go-conversation" => return format!("Show {}", c.title),
+        "go-overview" | "go-changes" | "go-conversation" | "go-shape" => return format!("Show {}", c.title),
         "inbox" => return "Show Inbox".into(),
         "filter" => return "Filter the List".into(),
         "find" => return "Find in the List".into(),
@@ -501,6 +502,9 @@ fn not_now(s: &App, id: &str) -> Option<String> {
     let noun = store.forge.noun();
     let idle = store.busy.is_none();
     let wait = || "Wait for the last change to land.".to_string();
+    if id == "go-shape" && !crate::data::prefs::read(|p| p.experimental_shape) {
+        return Some("Turn on Shape in Settings → Experimental.".into());
+    }
     // Commands that need nothing selected.
     match id {
         "account-0" | "account-1" => {
@@ -528,6 +532,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         | "go-overview"
         | "go-changes"
         | "go-conversation"
+        | "go-shape"
         | "next-file"
         | "previous-file"
         | "next-commit"
@@ -677,6 +682,10 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.whats_new.is_some() {
         return crate::ui::whats_new::on_key(s, ev, tx);
+    }
+    // The Shape tab's ledger owns j/k and Return while it is in front.
+    if crate::ui::shape::on_key(s, ev, tx) {
+        return true;
     }
     let letter = if s.settings_open || s.inbox_open { None } else { LETTERS.iter().find(|(chord, _)| chord.matches_tx(ev, tx)).map(|(_, run)| *run) };
     match &ev.key {

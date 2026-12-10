@@ -235,6 +235,15 @@ fn scene_changes(s: &mut App) {
     s.pending_jump = Some(Jump::Tab(Tab::Changes));
 }
 
+/// The experimental Shape tab, on a request whose diff the fixture already has.
+fn scene_shape(s: &mut App) {
+    fixture(s);
+    let mut p = prefs::get();
+    p.experimental_shape = true;
+    prefs::set_ephemeral(Some(p));
+    s.pending_jump = Some(Jump::Tab(Tab::Shape));
+}
+
 /// The changes with the diffs in `mode`. It sets ephemeral prefs, so a live `--scene` window
 /// never writes the person's settings.
 fn scene_diff_mode(s: &mut App, mode: data::diff::DiffMode) {
@@ -947,6 +956,7 @@ fn scene_whats_new_commits(s: &mut App) {
 const SCENES: &[(&str, fn(&mut App))] = &[
     ("to-review", scene_to_review),
     ("changes", scene_changes),
+    ("shape", scene_shape),
     ("diff-inline", scene_diff_inline),
     ("diff-split", scene_diff_split),
     ("discussion", scene_discussion),

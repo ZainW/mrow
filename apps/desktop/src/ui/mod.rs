@@ -17,6 +17,7 @@ pub mod pipeline;
 pub mod popup;
 mod rex_themes;
 pub mod settings;
+pub mod shape;
 pub mod sidebar;
 pub mod smooth_scroll;
 pub mod theme;
