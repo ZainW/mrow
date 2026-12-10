@@ -1,6 +1,24 @@
 # Changelog
 
 What changed in each release of the Mrow app.
+## 0.5.0 (2026-12-10)
+
+### New
+
+- Favourite and default reviewers (#48)
+- Hide tests, stories and generated files in Changes (experimental) (#51)
+- An experimental Shape tab that reads a request as projections (#52)
+- Reference links, streamed answers and rune-notify banners
+
+### Fixed
+
+- Select and copy across lines in the Changes view (#49)
+- Open pop-up menus on Linux (#50)
+- Reach the new controls by keyboard, and read them in the light theme
+- The Shape tab's own states, and the page it leaves behind
+- The Shape ledger draws at most a screenful, not a monorepo
+- Shape's states, favourites across hosts, and light-theme contrast
+
 ## 0.4.1 (2026-12-06)
 
 ### New
