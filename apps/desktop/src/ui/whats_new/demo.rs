@@ -226,11 +226,11 @@ fn row_view(p: &Pal, k: &Kit, f: &FileDiff, item: Item, mode: DiffMode) -> El {
     let line = |l: usize| diff::line_view(p, &f.lines[l], diff::line_spans(p, k, f, l), None);
     let content = match item {
         Item::Line(l) if mode == DiffMode::Split && f.lines[l].kind == LineKind::Context => {
-            diff::split_context(p, &f.lines[l], diff::line_spans(p, k, f, l), None)
+            diff::split_context(p, &f.lines[l], diff::line_spans(p, k, f, l), None, None)
         }
         Item::Line(l) => line(l),
         Item::Merged { old, new } => diff::merged_view(p, k, f, old, new, None),
-        Item::Pair(old, new) => diff::split_view(p, k, f, old.map(|l| (l, None)), new.map(|l| (l, None))),
+        Item::Pair(old, new) => diff::split_view(p, k, f, old.map(|l| (l, None)), new.map(|l| (l, None)), None),
     };
     el().w_full().child(content.key(format!("{mode:?}")).transition(Transition::opacity().springs(SWAP)))
 }
