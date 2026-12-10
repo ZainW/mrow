@@ -50,6 +50,23 @@ pub fn problem(menu: &PopupMenu) -> Option<String> {
     walk(menu, &mut Default::default())
 }
 
+/// Picks the item whose shortcut `ev` is, as a native menu does while it's open: the drawn
+/// menu has the keyboard, so the keys it shows must work through it. True when one did.
+pub fn pick_by_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let Some(open) = &s.popup else { return false };
+    let picked = open.request.menu().entries().iter().find_map(|entry| match entry {
+        rune::PopupEntry::Item(item) if item.is_enabled() => {
+            let chord = rune::Chord::parse(&item.key_equivalent_shortcut()?.to_string()).ok()?;
+            chord.matches_tx(ev, tx).then(|| item.id().to_string())
+        }
+        _ => None,
+    });
+    let Some(id) = picked else { return false };
+    s.popup = None;
+    tx.resolve_popup_menu(Some(&id));
+    true
+}
+
 /// Takes the drawn menu down without a pick. Rune's own menus (Copy, links, text fields) have
 /// no callback of ours, so leaving the window comes here too.
 pub fn dismiss(s: &mut App, tx: &mut Tx) {
@@ -358,6 +375,21 @@ mod tests {
         let first = rt.state.store.forges()[0].raw();
         let keys = menu.find(first).and_then(|item| item.key_equivalent_shortcut()).expect("a hint");
         assert_eq!(keys.menu_keycaps().join("+"), "Alt+1");
+    }
+
+    #[test]
+    fn a_key_the_menu_shows_picks_it() {
+        let mut rt = window(crate::scene_to_review);
+        let forges = rt.state.store.forges();
+        assert!(forges.len() > 1, "the scene has two accounts");
+        let other = forges.iter().copied().find(|f| *f != rt.state.store.forge).unwrap();
+        let index = forges.iter().position(|f| *f == other).unwrap();
+        click(&mut rt, "account");
+        let digit = char::from(b'1' + index as u8);
+        rt.key(KeyEvent { key: Key::Text(digit.to_string()), mods: rune::Mods { alt: true, ..Default::default() } });
+        frames(&mut rt);
+        assert!(closed(&rt), "the pick takes the menu down");
+        assert_eq!(rt.state.store.forge, other);
     }
 
     #[test]

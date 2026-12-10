@@ -670,9 +670,10 @@ const LETTERS: &[Letter] = &[
 /// Keys the menu bar doesn't carry: ⌃Tab between tabs, Escape out of the settings sheet, the
 /// letters through a review, and off macOS every command's keys.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    // An open menu has the keyboard: nothing behind it, Escape included, hears a key.
+    // An open menu has the keyboard: nothing behind it, Escape included, hears a key. Only the
+    // shortcuts its own items show work, picking them.
     if s.popup.is_some() {
-        return false;
+        return crate::ui::popup::pick_by_key(s, ev, tx);
     }
     if s.whats_new.is_some() {
         return crate::ui::whats_new::on_key(s, ev, tx);
