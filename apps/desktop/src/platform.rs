@@ -44,13 +44,25 @@ pub fn apply_appearance() {
     }
 }
 
-/// Listens for clicks on Mrow's notifications; `wake` runs the frame loop to show the request.
-pub fn listen(wake: rune::Waker) {
+/// Names Mrow to the notification server: rune-notify reads the identity's desktop entry
+/// (`com.zain.mrow.desktop`, which `packaging/linux` installs) for the app's icon.
+pub fn register() {
+    let identity = rune_notify::Identity::new("com.zain.mrow", "Mrow").icon_name("com.zain.mrow");
+    if let Err(why) = rune_notify::register(&identity) {
+        eprintln!("notifications: {why}");
+    }
+    // Linux answers on its own thread, which starts on the first call; start it now so a banner
+    // posted before any of those isn't dropped for a backend that hasn't answered yet.
+    rune_notify::prepare();
+}
+
+/// Listens for clicks on Mrow's notifications. `activate` brings the window forward with the
+/// click's activation token, which Wayland needs before a window may take focus.
+pub fn listen(activate: impl Fn(String) + Send + Sync + 'static) {
     rune_notify::on_click(move |click| {
-        if let Some(id) = click.get("id") {
-            *CLICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
-            wake();
-        }
+        let Some(id) = click.get("id") else { return };
+        *CLICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
+        activate(click.activation_token().unwrap_or_default().to_string());
     });
 }
 
@@ -60,107 +72,91 @@ pub fn take_clicked() -> Option<String> {
 
 /// One banner per notice. A later one for the same merge request replaces it; a click opens it.
 pub fn notify(notices: &[Notice]) {
-    #[cfg(not(target_os = "linux"))]
-    if !rune_notify::available() {
-        return;
-    }
-    #[cfg(target_os = "linux")]
-    linux::post(notices.to_vec());
-    #[cfg(not(target_os = "linux"))]
     for notice in notices {
         let n = rune_notify::Notification::new(notice.request.clone(), notice.title.clone()).body(notice.body.clone()).info("id", notice.request.clone());
-        rune_notify::post(&n);
+        // Every daemon on Linux shows a default action's button; the other platforms' banners
+        // stay as they are.
+        #[cfg(target_os = "linux")]
+        let n = n.action("open", "Open");
+        // Elsewhere a post that doesn't go through can't be made to: the app can't notify at all.
+        if !rune_notify::post(&n) && cfg!(target_os = "linux") {
+            wait_to_post(n);
+        }
     }
 }
 
-/// On Linux, starts listening for clicks on Mrow's banners. `raise` shows and focuses the
-/// window with the activation token the click came with (empty when the desktop sent none).
-#[cfg(target_os = "linux")]
-pub fn watch_banners(raise: impl Fn(String) + Send + 'static) {
-    linux::watch(Box::new(raise));
+/// Posts once Linux's notifier answers: it connects on a thread of its own and drops banners that
+/// arrive before it does, and a refresh that finds new reviews can land first.
+fn wait_to_post(n: rune_notify::Notification) {
+    std::thread::spawn(move || {
+        for _ in 0..120 {
+            if rune_notify::post(&n) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    });
 }
 
-/// Banners over `org.freedesktop.Notifications` on the session bus, which every Linux
-/// notification daemon speaks. rune-notify has no Linux side yet.
-#[cfg(target_os = "linux")]
-mod linux {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
+/// Rune's account of what it had to give up: a GPU backend downgraded, a device lost, a surface
+/// it couldn't replace. A window app's stderr goes nowhere once it's launched from the dock, so
+/// the last few lines are kept in `rune.log` in the cache as well.
+pub fn log_rune_diagnostics() {
+    rune::on_diagnostic(|d| {
+        let window = d.window().map(|w| format!(" [{w}]")).unwrap_or_default();
+        let line = format!("{} {} {}: {}{window}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), d.severity().as_str(), d.code().as_str(), d.message());
+        eprintln!("rune: {line}");
+        write_log(&line);
+    });
+}
 
-    use zbus::MatchRule;
-    use zbus::blocking::{Connection, MessageIterator, Proxy};
-    use zbus::message::Type;
-    use zbus::zvariant::Value;
+/// Keeps `line` in `rune.log` in the cache, starting the file over past `LOG_LIMIT` so it can't
+/// grow forever.
+fn write_log(line: &str) {
+    append(&crate::data::paths::cache_dir(), line);
+}
 
-    use super::{CLICKED, Notice};
+const LOG_LIMIT: u64 = 64 * 1024;
 
-    const NAME: &str = "org.freedesktop.Notifications";
-    const PATH: &str = "/org/freedesktop/Notifications";
-    /// The desktop file's name, so the daemon shows Mrow's name and icon.
-    const APP: &str = "com.zain.mrow";
+fn append(dir: &std::path::Path, line: &str) {
+    use std::io::Write as _;
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let path = dir.join("rune.log");
+    let full = std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_LIMIT);
+    let file = if full { std::fs::File::create(&path) } else { std::fs::OpenOptions::new().create(true).append(true).open(&path) };
+    if let Ok(mut file) = file {
+        let _ = writeln!(file, "{line}");
+    }
+}
 
-    /// The banners on screen: each daemon id and the merge request it opens.
-    static SHOWN: Mutex<Vec<(u32, String)>> = Mutex::new(Vec::new());
+#[cfg(test)]
+mod tests {
+    use super::{LOG_LIMIT, append};
 
-    fn bus() -> Option<&'static Connection> {
-        static BUS: OnceLock<Option<Connection>> = OnceLock::new();
-        BUS.get_or_init(|| Connection::session().ok()).as_ref()
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("mrow-platform-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
     }
 
-    fn shown() -> std::sync::MutexGuard<'static, Vec<(u32, String)>> {
-        SHOWN.lock().unwrap_or_else(|e| e.into_inner())
+    #[test]
+    fn a_diagnostic_is_added_to_the_log() {
+        let dir = scratch("append");
+        append(&dir, "one");
+        append(&dir, "two");
+        assert_eq!(std::fs::read_to_string(dir.join("rune.log")).unwrap(), "one\ntwo\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Posts off the main thread: a daemon that is slow to answer must not hold up a frame.
-    pub fn post(notices: Vec<Notice>) {
-        std::thread::spawn(move || {
-            let Some(proxy) = bus().and_then(|bus| Proxy::new(bus, NAME, PATH, NAME).ok()) else { return };
-            // Daemons that draw markup read the body as markup; the rest show it as written.
-            let markup = proxy.call::<_, _, Vec<String>>("GetCapabilities", &()).is_ok_and(|caps| caps.iter().any(|c| c == "body-markup"));
-            for notice in notices {
-                let replaces = shown().iter().find(|(_, request)| *request == notice.request).map_or(0, |(id, _)| *id);
-                let body = if markup { escape(&notice.body) } else { notice.body.clone() };
-                let hints = HashMap::from([("desktop-entry", Value::from(APP))]);
-                let args = ("Mrow", replaces, APP, notice.title.as_str(), body.as_str(), vec!["default", "Open"], hints, -1i32);
-                if let Ok(id) = proxy.call::<_, _, u32>("Notify", &args) {
-                    let mut shown = shown();
-                    shown.retain(|(old, _)| *old != id && *old != replaces);
-                    shown.push((id, notice.request));
-                }
-            }
-        });
-    }
-
-    fn escape(text: &str) -> String {
-        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-    }
-
-    pub fn watch(raise: Box<dyn Fn(String) + Send>) {
-        std::thread::spawn(move || {
-            let Some(bus) = bus() else { return };
-            let rule = MatchRule::builder().msg_type(Type::Signal).interface(NAME).and_then(|rule| rule.path(PATH)).map(|rule| rule.build());
-            let Ok(signals) = rule.and_then(|rule| MessageIterator::for_match_rule(rule, bus, None)) else { return };
-            // A daemon sends the token just before the click it belongs to.
-            let mut token: Option<(u32, String)> = None;
-            for message in signals.flatten() {
-                let header = message.header();
-                let body = message.body();
-                match header.member().map(|m| m.as_str()) {
-                    Some("ActivationToken") => token = body.deserialize::<(u32, String)>().ok(),
-                    Some("ActionInvoked") => {
-                        let Ok((id, _action)) = body.deserialize::<(u32, String)>() else { continue };
-                        let Some(request) = shown().iter().find(|(shown, _)| *shown == id).map(|(_, request)| request.clone()) else { continue };
-                        *CLICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(request);
-                        raise(token.take().filter(|(for_id, _)| *for_id == id).map(|(_, token)| token).unwrap_or_default());
-                    }
-                    Some("NotificationClosed") => {
-                        if let Ok((id, _reason)) = body.deserialize::<(u32, u32)>() {
-                            shown().retain(|(shown, _)| *shown != id);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        });
+    #[test]
+    fn a_full_log_starts_over_rather_than_growing() {
+        let dir = scratch("full");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rune.log"), "x".repeat(LOG_LIMIT as usize + 1)).unwrap();
+        append(&dir, "the newest line");
+        assert_eq!(std::fs::read_to_string(dir.join("rune.log")).unwrap(), "the newest line\n");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

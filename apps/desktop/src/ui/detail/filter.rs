@@ -272,7 +272,7 @@ fn show_all_button(p: &Pal, key: &'static str) -> El {
         .hover(p.hover)
         .press(p.selected)
         .child(text("Show all").font(ui(12.0, MEDIUM)).color(p.text).single_line())
-        .on_press_tx(show_all)
+        .on_press(show_all)
 }
 
 /// A toggle button: pressed means the category is hidden. The box in it reads as a checkbox
@@ -301,7 +301,7 @@ fn chip(p: &Pal, c: Category, n: usize, on: bool) -> El {
         .child(mark)
         .child(text(c.name()).font(ui(12.0, MEDIUM)).color(if on { p.text } else { p.secondary }).single_line())
         .child(text(n.to_string()).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| change(s, tx, |hide| hide.toggled(c)));
+        .on_press(move |s: &mut App, tx: &mut Tx| change(s, tx, |hide| hide.toggled(c)));
     if on { chip.fill(p.paper) } else { chip }
 }
 
@@ -321,6 +321,6 @@ pub(super) fn all_hidden(p: &Pal, page: &Page) -> El {
         body = body.child(threads);
     }
     let button =
-        action_button(p, "quick-filter-show-all-empty", None, "Show all", false, true).focusable(true).tab_always(true).press_on_return().on_press_tx(show_all);
+        action_button(p, "quick-filter-show-all-empty", None, "Show all", false, true).focusable(true).tab_always(true).press_on_return().on_press(show_all);
     list_edge(p, false).child(body.child(el().pt(8.0).child(button)))
 }

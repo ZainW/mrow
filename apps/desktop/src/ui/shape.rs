@@ -69,7 +69,7 @@ pub fn page(s: &App, id: &str, files: &Rc<Vec<FileDiff>>, loaded: bool, open: Ta
                 .label(format!("{} {}", change.kind.name(), change.title))
                 .help(change.title.clone())
                 .expanded(opened)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
                     s.shape.row = Some(target.clone());
                     s.shape.open = if s.shape.open.as_deref() == Some(target.as_str()) { None } else { Some(target.clone()) };
@@ -108,7 +108,7 @@ fn chooser(p: &Pal, projections: &[Projection], index: usize) -> El {
             .center_y()
             .radius(6.0)
             .help(projection.blurb.to_string())
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 if s.shape.projection != i {
                     s.shape.projection = i;

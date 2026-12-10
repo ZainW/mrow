@@ -113,7 +113,7 @@ fn header(s: &App, p: &Pal, item: &MergeRequest, empty: bool) -> El {
                 .hint(crate::ui::components::keys("⇧⌘L"))
                 .enabled(has_entries)
                 .build(p)
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     s.ask.new_chat(&id);
                     focus_composer(tx);
                 }),
@@ -148,7 +148,7 @@ fn agent_chip(s: &App, p: &Pal, item: &MergeRequest) -> El {
         .child(icon(&I::BUBBLE_TEXT, 13.0).color(p.accent))
         .child(text(format!("Ask {}", agent.name())).font(ui(13.0, SEMIBOLD)).color(p.text).single_line())
         .child(icon(&I::CHEVRON_DOWN, 8.0).color(p.tertiary))
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| open_agent_menu(s, tx, &id))
+        .on_press(move |s: &mut App, tx: &mut Tx| open_agent_menu(s, tx, &id))
 }
 
 pub fn open_agent_menu(s: &mut App, tx: &mut Tx, chat: &str) {
@@ -234,7 +234,7 @@ fn chips(p: &Pal, item: &MergeRequest, edits: bool) -> El {
                 .press_scale(0.97)
                 .child(icon(glyph, 11.0).color(p.tertiary).group_color(p.accent))
                 .child(text(label).font(ui(12.0, 400.0)).color(p.secondary).single_line())
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| send(s, tx, &id, prompt)),
+                .on_press(move |s: &mut App, tx: &mut Tx| send(s, tx, &id, prompt)),
         );
     }
     r
@@ -426,7 +426,12 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
             Segment::Text(text) => {
                 let source = expanded(&text, chat.folder());
                 let key = format!("ask-{}-{}-{index}", item.id, e.id);
-                markdown::markdown(s, p, k, Doc { key: &key, source: &source, base: item.project_url(), size: 14.0, serif: true })
+                markdown::markdown(
+                    s,
+                    p,
+                    k,
+                    Doc { key: &key, source: &source, base: item.project_url(), forge: item.kind(), size: 14.0, serif: true, streaming: live },
+                )
             }
             Segment::Comment(proposal) => proposal_card(s, p, k, item, &proposal.key(&item.id), proposal),
         });
@@ -450,7 +455,7 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
             .hover(p.hover)
             .child(icon(&I::BUBBLE_TEXT, 11.0).color(p.tertiary))
             .child(text("Comment").font(ui(12.0, 400.0)).color(p.tertiary))
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| draft_comment(s, tx, &id, &body));
+            .on_press(move |s: &mut App, tx: &mut Tx| draft_comment(s, tx, &id, &body));
         let buttons = row()
             .gap(4.0)
             .center_y()
@@ -536,7 +541,7 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
             s,
             p,
             k,
-            Doc { key: &doc_key, source: &body_text, base: item.project_url(), size: 14.0, serif: false },
+            Doc { key: &doc_key, source: &body_text, base: item.project_url(), forge: item.kind(), size: 14.0, serif: false, streaming: false },
         ))
     };
     let mut card = col()
@@ -995,7 +1000,7 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
     } else if stops {
         send_button.press_scale(0.97).on_press(move |s: &mut App| s.ask.stop(&stop_id))
     } else {
-        send_button.press_scale(0.97).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        send_button.press_scale(0.97).on_press(move |s: &mut App, tx: &mut Tx| {
             let draft = s.ask.chat_mut(&send_id).draft.text.clone();
             send(s, tx, &send_id, &draft);
         })
@@ -1008,14 +1013,7 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
         .border(1.0, if edit.focused { p.accent.alpha(0.45) } else { p.strong_line })
         .shadow(2.0, 8.0, crate::ui::theme::shade(0.05))
         .child(
-            el().key("ask-field")
-                .w_full()
-                .px(14.0)
-                .pt(12.0)
-                .pb(8.0)
-                .cursor(Cursor::Text)
-                .on_press_tx(|_: &mut App, tx: &mut Tx| focus_composer(tx))
-                .child(field),
+            el().key("ask-field").w_full().px(14.0).pt(12.0).pb(8.0).cursor(Cursor::Text).on_press(|_: &mut App, tx: &mut Tx| focus_composer(tx)).child(field),
         )
         .child(
             row()
@@ -1091,7 +1089,7 @@ fn clone_chip(p: &Pal, item: &MergeRequest, chat: Option<&Chat>, agent: AgentKin
     let tint = if folder.is_none() && looked { p.amber } else { p.secondary };
     let (project, id, directory) = (item.project_path.clone(), item.id.clone(), checkout.clone());
     let glyph: &'static rune::Icon = if edits { &I::PENCIL_SQUARE } else { &I::FOLDER };
-    composer_chip(p, "ask-clone", Some(glyph), title, None, tint).help(help).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+    composer_chip(p, "ask-clone", Some(glyph), title, None, tint).help(help).on_press(move |s: &mut App, tx: &mut Tx| {
         let home = std::env::var("HOME").map(PathBuf::from).ok();
         let options = FileDialogOptions {
             title: format!("Choose your local clone of {project}{}", if started { ". This starts a new chat." } else { "" }),
@@ -1123,7 +1121,7 @@ fn model_chip(s: &App, p: &Pal, item: &MergeRequest) -> El {
     composer_chip(p, "ask-model", None, title, effort, p.secondary)
         .help(crate::ui::components::keys("Choose the model and effort  ⌥⌘L"))
         .label("Model")
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| open_model_menu(s, tx, &id))
+        .on_press(move |s: &mut App, tx: &mut Tx| open_model_menu(s, tx, &id))
 }
 
 /// Opens the model menu for the chat's agent, asking the agent for what it is still missing.

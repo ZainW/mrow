@@ -9,7 +9,7 @@ use std::rc::Rc;
 use rune::text::Span;
 use rune::{Color, El, PointerButton, PointerEvent, Tx, VirtualDocumentCopyRange, VirtualDocumentEndpoint, col, el, icon, rich, row, text};
 use rune_kit::Kit;
-use rune_kit::syntax::{self, Paint, SyntaxTheme};
+use rune_kit::syntax::{self, Highlighter, Paint, SyntaxTheme};
 
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Item, LineKind};
@@ -92,7 +92,7 @@ pub fn style_file(file: &FileDiff) -> Vec<LineStyle<Paint>> {
     let lang = syntax::lang_for_path(&file.new_path);
     let lex = |code: &str| -> Vec<(Range<usize>, Paint)> {
         match lang {
-            Some(l) => syntax::highlight(Some(l), code).iter().cloned().collect(),
+            Some(l) => Highlighter::builtin().highlight(Some(l), code).iter().cloned().collect(),
             None => Vec::new(),
         }
     };
@@ -161,7 +161,7 @@ fn gutter(p: &Pal, numbers: String, sign: &str, sign_color: rune::Color, number_
                 .group_opacity(0.0, 1.0)
                 .help("Comment on this line")
                 .child(icon(&I::PLUS, 11.0).color(p.paper))
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| crate::ui::detail::comment_on_line(s, tx, key.clone())),
+                .on_press(move |s: &mut App, tx: &mut Tx| crate::ui::detail::comment_on_line(s, tx, key.clone())),
         );
     }
     gutter
@@ -546,7 +546,7 @@ pub fn text_spans(p: &Pal, k: &Kit, key: &str, path: &str, lines: &[String], i: 
         let lang = syntax::lang_for_path(path);
         let lex = |code: &str| -> Vec<(Range<usize>, Paint)> {
             match lang {
-                Some(l) => syntax::highlight(Some(l), code).iter().cloned().collect(),
+                Some(l) => Highlighter::builtin().highlight(Some(l), code).iter().cloned().collect(),
                 None => Vec::new(),
             }
         };

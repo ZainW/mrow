@@ -245,7 +245,7 @@ fn entry_row(p: &Pal, entry: &Entry, index: usize, on: bool) -> El {
         // The panel's 12 less the list's 6 inset, so the corners run parallel.
         .radius(6.0)
         .child(body)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| run(s, tx, index));
+        .on_press(move |s: &mut App, tx: &mut Tx| run(s, tx, index));
     r = if on { r.fill(p.selected) } else { r.hover(p.hover).press(p.hover) };
     r
 }

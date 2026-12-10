@@ -356,7 +356,7 @@ fn pill(s: &App, p: &Pal, tour: &Tour, i: usize, chapter: &Chapter, reduced: boo
         .press_scale(0.97)
         .child(fill)
         .child(text(chapter.name).font(ui(12.0, MEDIUM)).color(if current { p.text } else { p.secondary }).single_line())
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| pick(s, tx, i))
+        .on_press(move |s: &mut App, tx: &mut Tx| pick(s, tx, i))
 }
 
 // MARK: Features
@@ -450,8 +450,8 @@ fn footer(p: &Pal, release: &Release) -> El {
     row().w_full().px(PAD).pt(14.0).pb(20.0).gap(24.0).center_y().child(also).child(
         row()
             .gap(8.0)
-            .child(action_button(p, "whats-new-changelog", Some(&I::ARROW_UP_RIGHT), "Full Changelog", false, true).on_press_tx(open_changelog))
-            .child(action_button(p, "whats-new-continue", None, "Continue", true, true).default_button().on_press_tx(close)),
+            .child(action_button(p, "whats-new-changelog", Some(&I::ARROW_UP_RIGHT), "Full Changelog", false, true).on_press(open_changelog))
+            .child(action_button(p, "whats-new-continue", None, "Continue", true, true).default_button().on_press(close)),
     )
 }
 

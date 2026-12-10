@@ -2,10 +2,11 @@
 //! `<details>` sections that fold and pictures loaded through the forge's CLI.
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
-use rune::{El, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, Markdown, MarkdownStyle};
+use rune::{El, InlineAlign, InlineBox, Tx, col, el, icon, row, text};
+use rune_kit::{InlineDecorations, InlineTextCtx, Kit, Markdown, MarkdownStyle};
 
 use crate::app::App;
+use crate::data::forge::Forge;
 use crate::data::markup::{self, Section};
 use crate::ui::icons as I;
 use crate::ui::images;
@@ -18,8 +19,12 @@ pub struct Doc<'a> {
     pub source: &'a str,
     /// The project's web URL, for relative links and uploads.
     pub base: Option<String>,
+    /// Whose `#12` and `!12` are links to the forge's pages.
+    pub forge: Forge,
     pub size: f32,
     pub serif: bool,
+    /// The text is still arriving (an answer streaming in), so only its tail is parsed again.
+    pub streaming: bool,
 }
 
 pub fn style(p: &Pal, k: &Kit, size: f32, reading: bool) -> MarkdownStyle {
@@ -69,10 +74,16 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, source: &str) -> El {
     let base = doc.base.clone();
     let base_for_images = doc.base.clone();
     let loaded = images::lookup(s);
+    let (pal, mark, refs, size) = (*p, doc.forge, doc.base.clone(), doc.size);
     Markdown::new(source)
         .style(style(p, k, doc.size, doc.serif))
         .selectable(true)
         .scroll_wide(true)
+        .streaming(doc.streaming)
+        // Answers arrive a word at a time; the structure streams, the words don't animate.
+        .streaming_motion(false)
+        .on_inline_text_key((pal.dark, doc.base.clone(), doc.forge))
+        .on_inline_text(move |ctx, content| references(ctx, content, &pal, mark, refs.as_deref(), size))
         .images(move |src| loaded(src, base_for_images.as_deref()))
         .on_link_tx(move |_: &mut App, url: &str, tx: &mut Tx| {
             let _ = tx.open_url(&resolve_link(url, base.as_deref()));
@@ -164,8 +175,10 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
             s.details.insert(toggle_key.clone(), now);
         });
     let mut c = col().w_full().gap(size * 0.6).child(head);
+    // Built only while open: folded, it has no scroll or field of its own to keep, and Rune keeps
+    // the parse by content, so opening it again costs a layout rather than a parse.
     if expanded {
-        let inner = Doc { key: &key, source: body, base: doc.base.clone(), size, serif: doc.serif };
+        let inner = Doc { key: &key, source: body, base: doc.base.clone(), forge: doc.forge, size, serif: doc.serif, streaming: false };
         c = c.child(
             row()
                 .w_full()
@@ -176,6 +189,67 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
         );
     }
     c
+}
+
+/// `#12` and `!12` in prose become the forge's issue and merge request links, which is what they
+/// are on the web. Only what's certain is linked: a cross-project `group/project#12` and marks
+/// outside the plain text (code, links, maths) are left as written.
+fn references(ctx: &InlineTextCtx<'_>, content: &str, p: &Pal, forge: Forge, base: Option<&str>, size: f32) -> InlineDecorations {
+    let mut out = InlineDecorations::new();
+    let Some(base) = base.map(|b| b.trim_end_matches('/')) else { return out };
+    let font = mono((size * 0.86).round().max(11.0), 600.0);
+    for run in ctx.plain_runs() {
+        for (at, mark, number) in marks(&content[run.clone()]) {
+            let range = run.start + at..run.start + at + number.len() + 1;
+            let url = match (forge, mark) {
+                (Forge::Gitlab, '#') => format!("{base}/-/issues/{number}"),
+                (Forge::Gitlab, '!') => format!("{base}/-/merge_requests/{number}"),
+                (Forge::Github, '#') => format!("{base}/issues/{number}"),
+                // GitHub has no `!12`, and neither forge has a third mark.
+                _ => continue,
+            };
+            let label = &content[range.clone()];
+            let width = rune::text::measure(label, &[], font, None).0 + 9.0;
+            let slot = InlineBox::new(width, size * 1.15).align(InlineAlign::TextCenter);
+            let pill = row()
+                .key(format!("ref-{}-{number}", range.start))
+                .center()
+                .radius(5.0)
+                .fill(p.accent_soft)
+                .help(format!("Open in {}", forge.name()))
+                .child(text(label.to_string()).font(font).color(p.accent))
+                .on_press(move |_: &mut App, tx: &mut Tx| {
+                    let _ = tx.open_url(&url);
+                });
+            out.push_box_replacing(range, slot, pill);
+        }
+    }
+    out
+}
+
+/// Every `#12` or `!12` in `prose` as its byte offset, mark and number, skipping ones that carry
+/// on from a word or path (`abc#12`, `group/project#12`) or read as something else (`#12a`).
+fn marks(prose: &str) -> Vec<(usize, char, &str)> {
+    let bytes = prose.as_bytes();
+    let joins = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'/' | b'.' | b'-' | b':');
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let mark = bytes[i];
+        if (mark == b'#' || mark == b'!') && (i == 0 || !joins(bytes[i - 1])) {
+            let mut end = i + 1;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end > i + 1 && (end == bytes.len() || !joins(bytes[end])) {
+                found.push((i, mark as char, &prose[i + 1..end]));
+            }
+            i = end.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -199,5 +273,38 @@ mod tests {
         // the forge's CLI rather than as a plain web address.
         let shared = "![preview][asset]\n\n[download][asset]\n\n[asset]: /uploads/abc/shot.png\n";
         assert_eq!(whole(shared), shared);
+    }
+
+    fn found(prose: &str) -> Vec<(usize, char, &str)> {
+        marks(prose)
+    }
+
+    #[test]
+    fn a_reference_is_its_mark_and_number() {
+        assert_eq!(found("#12 and !7"), vec![(0, '#', "12"), (8, '!', "7")]);
+        assert_eq!(found("see (#3)."), vec![(5, '#', "3")]);
+        assert_eq!(found("#1"), vec![(0, '#', "1")]);
+    }
+
+    #[test]
+    fn a_reference_inside_a_word_or_path_is_left_as_written() {
+        assert!(found("abc#12").is_empty());
+        assert!(found("group/project#12").is_empty());
+        assert!(found("file.rs:12:4#3").is_empty());
+    }
+
+    #[test]
+    fn a_mark_that_isnt_a_reference_is_left_alone() {
+        assert!(found("#12a").is_empty());
+        assert!(found("# 12").is_empty());
+        assert!(found("#").is_empty());
+        assert!(found("!important").is_empty());
+    }
+
+    #[test]
+    fn a_reference_may_begin_after_punctuation() {
+        assert_eq!(found("(#12"), vec![(1, '#', "12")]);
+        assert_eq!(found("word #12"), vec![(5, '#', "12")]);
+        assert_eq!(found("\"#12\""), vec![(1, '#', "12")]);
     }
 }

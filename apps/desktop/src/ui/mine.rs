@@ -53,7 +53,7 @@ pub fn filters(store: &Store, p: &Pal) -> El {
     let ink = |on: bool| if on { p.text } else { p.secondary };
     let all = store.mine_filter.is_none();
     let mut r = row().key("mine-filters").gap(4.0).center_y().child(
-        chip("standing-all", all, "Everything of yours").px(11.0).child(text("All").font(ui(12.0, MEDIUM)).color(ink(all)).single_line()).on_press_tx(
+        chip("standing-all", all, "Everything of yours").px(11.0).child(text("All").font(ui(12.0, MEDIUM)).color(ink(all)).single_line()).on_press(
             |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.store.mine_filter = None;
@@ -69,7 +69,7 @@ pub fn filters(store: &Store, p: &Pal) -> El {
                 .pr(10.0)
                 .child(standing_mark(p, standing, 12.0, if on { p.elevated } else { p.chrome }))
                 .child(text(count.to_string()).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(ink(on)).single_line())
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+                .on_press(move |s: &mut App, tx: &mut Tx| {
                     // A filter is flipped often while triaging: the list changes at once.
                     tx.instant();
                     s.store.mine_filter = if on { None } else { Some(standing) };
@@ -220,7 +220,7 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
     }
     outer
         .child(card)
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if tx.mods().cmd {
                 s.store.open_tab(&id, false);
@@ -229,7 +229,7 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
             }
             tx.focus("queue", false);
         })
-        .on_double_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_double_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.store.open_tab(&id2, true);
         })
@@ -276,7 +276,7 @@ fn stack_head(p: &Pal, key: &str, name: &str, count: usize, open: bool, merging:
                     .color(if merging { p.accent } else { p.tertiary })
                     .single_line(),
             )
-            .on_press_tx(toggle(key)),
+            .on_press(toggle(key)),
     )
 }
 
@@ -306,7 +306,7 @@ fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
     for line in rail_lines(p, rail, NODE) {
         outer = outer.child(line);
     }
-    outer.child(card).on_press_tx(toggle(key))
+    outer.child(card).on_press(toggle(key))
 }
 
 /// A stack with nothing on me, as a single row. A press unfolds it.
@@ -334,7 +334,7 @@ fn whole(p: &Pal, key: &str, name: &str, summary: &str) -> El {
         .help("Show its parts")
         .child(el().size(10.0, 17.0).center().child(chevron(p, false)))
         .child(body);
-    el().key(format!("whole-{key}")).w_full().px(8.0).pb(1.0).child(card).on_press_tx(toggle(key))
+    el().key(format!("whole-{key}")).w_full().px(8.0).pb(1.0).child(card).on_press(toggle(key))
 }
 
 // MARK: The request
@@ -366,7 +366,7 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
     // A button that does something to this merge request, looked up fresh when pressed.
     let act = move |b: El, run: fn(&mut App, &MergeRequest)| {
         let id = id.clone();
-        b.on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        b.on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if s.store.busy.is_none()
                 && let Some(item) = s.store.item(&id).cloned()
@@ -420,14 +420,14 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
                 },
             },
         ));
-        actions.push(action_button(p, "cancel-merge", None, "Cancel", false, true).on_press_tx(|s: &mut App, tx: &mut Tx| {
+        actions.push(action_button(p, "cancel-merge", None, "Cancel", false, true).on_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.confirm = None;
         }));
     } else {
         let ask = |b: El, kind: Confirm| {
             let id = item.id.clone();
-            b.on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            b.on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.confirm = Some((id.clone(), kind));
             })
@@ -441,15 +441,14 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
                 }
                 if item.unresolved_threads.unwrap_or(0) > 0 {
                     actions.push(
-                        action_button(p, "threads", Some(&I::BUBBLE_TEXT), "Go to the Threads", false, true)
-                            .on_press_tx(crate::ui::detail::jump_to_open_thread),
+                        action_button(p, "threads", Some(&I::BUBBLE_TEXT), "Go to the Threads", false, true).on_press(crate::ui::detail::jump_to_open_thread),
                     );
                 }
             }
             Standing::Held => {
                 if let Some(b) = below {
                     let id = b.id.clone();
-                    actions.push(action_button(p, "go-below", None, &format!("Go to {}", b.reference()), false, true).on_press_tx(
+                    actions.push(action_button(p, "go-below", None, &format!("Go to {}", b.reference()), false, true).on_press(
                         move |s: &mut App, tx: &mut Tx| {
                             tx.instant();
                             s.store.select(Some(id.clone()));
@@ -463,23 +462,22 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
                 let retry = store.failed_job(item).cloned();
                 if let Some(job) = &retry {
                     let (it, j) = (item.clone(), job.clone());
-                    actions.push(action_button(p, "retry-failed", Some(&I::REFRESH), &format!("Retry {}", job.name), true, true).on_press_tx(
+                    actions.push(action_button(p, "retry-failed", Some(&I::REFRESH), &format!("Retry {}", job.name), true, true).on_press(
                         move |s: &mut App, tx: &mut Tx| {
                             tx.instant();
                             s.store.retry_job(&it, &j);
                         },
                     ));
                 }
-                actions.push(action_button(p, "pipeline", Some(&I::ARROW_UP_RIGHT), "Open the Pipeline", retry.is_none(), true).on_press_tx(
+                actions.push(action_button(p, "pipeline", Some(&I::ARROW_UP_RIGHT), "Open the Pipeline", retry.is_none(), true).on_press(
                     move |_: &mut App, tx: &mut Tx| {
                         let _ = tx.open_url(&url);
                     },
                 ));
             }
             Standing::NeedsYou if item.unresolved_threads.unwrap_or(0) > 0 => {
-                actions.push(
-                    action_button(p, "threads", Some(&I::BUBBLE_TEXT), "Go to the Threads", true, true).on_press_tx(crate::ui::detail::jump_to_open_thread),
-                );
+                actions
+                    .push(action_button(p, "threads", Some(&I::BUBBLE_TEXT), "Go to the Threads", true, true).on_press(crate::ui::detail::jump_to_open_thread));
             }
             Standing::Waiting | Standing::Quiet if item.auto_merge => {
                 actions.push(act(action_button(p, "auto-merge-off", None, "Turn Auto-Merge Off", false, idle), |s, item| s.store.set_auto_merge(item, false)));
@@ -541,7 +539,7 @@ pub fn stack_section(s: &App, p: &Pal, item: &MergeRequest) -> Option<El> {
             line = line.fill(p.selected);
         } else {
             let id = part.id.clone();
-            line = line.role("button").label(format!("Go to {}", part.title)).hover(p.hover).press(p.hover).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            line = line.role("button").label(format!("Go to {}", part.title)).hover(p.hover).press(p.hover).on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.store.select(Some(id.clone()));
             });
@@ -640,7 +638,7 @@ pub fn checklist(s: &App, p: &Pal, item: &MergeRequest) -> El {
                 .label(format!("{title}: {detail}"))
                 .hover_group()
                 .child(icon(&I::CHEVRON_RIGHT, 10.0).color(p.tertiary).group_color(p.text))
-                .on_press_tx(move |s: &mut App, tx: &mut Tx| match &go {
+                .on_press(move |s: &mut App, tx: &mut Tx| match &go {
                     Go::Pipeline(url) => {
                         let _ = tx.open_url(url);
                     }

@@ -148,7 +148,7 @@ pub fn more_button(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let title = format!("More for this {}", item.kind().noun());
     let id = item.id.clone();
     let idle = s.store.busy.is_none();
-    ChromeButton::new(MORE_BUTTON, title).icon(&I::ELLIPSIS, 14.0).build(p).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+    ChromeButton::new(MORE_BUTTON, title).icon(&I::ELLIPSIS, 14.0).build(p).on_press(move |s: &mut App, tx: &mut Tx| {
         let Some(item) = s.store.item(&id).cloned() else { return };
         let id = id.clone();
         let shown = crate::ui::menus::snooze_shown(s, &item);
@@ -204,7 +204,7 @@ pub fn ask_again_chip(p: &Pal, item: &MergeRequest, status: &mine::Status) -> Op
             .help(title)
             .child(icon(&I::BELL, 11.0).color(p.accent))
             .child(text("Ask again").font(ui(12.0, MEDIUM)).color(p.accent).single_line())
-            .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+            .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 let Some(item) = s.store.item(&id).cloned() else { return };
                 let waiting = mine::ask_again(&item, &s.store.status_of(&item));
@@ -224,7 +224,7 @@ pub fn reviewers_button(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let id = item.id.clone();
     let mut b = ChromeButton::new(REVIEWERS_BUTTON, title).style(crate::ui::components::Chrome::Text).icon(&I::PERSON, 13.0).pad(8.0).on(open).build(p);
     b = b.label("Edit Reviewers").expanded(open).help("Edit Reviewers");
-    b.on_press_tx(move |s: &mut App, tx: &mut Tx| {
+    b.on_press(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
         if s.reviewer_picker.take().is_none() {
             s.pick_reviewers(&id);
@@ -279,7 +279,7 @@ fn star_button(p: &Pal, person: &Person, starred: bool) -> El {
     let title = if starred { format!("Remove {} from favourites", person.name) } else { format!("Add {} to favourites", person.name) };
     let who = person.clone();
     let button = ChromeButton::new(format!("star-{}", person.username), title).icon(if starred { &I::STAR_FILL } else { &I::STAR }, 13.0).build(p);
-    button.preserve_focus_on_press(true).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+    button.preserve_focus_on_press(true).on_press(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
         toggle_favourite(s, &who);
     })
@@ -316,7 +316,7 @@ fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, star: Option<
     let idle = !s.store.is_readying(item);
     let known = reviewer.kind != ReviewerKind::Unknown;
     let (id, who) = (item.id.clone(), reviewer.clone());
-    let again = ChromeButton::new(format!("again-{name}"), format!("Ask {first} Again")).icon(&I::BELL, 13.0).enabled(known && idle).build(p).on_press_tx(
+    let again = ChromeButton::new(format!("again-{name}"), format!("Ask {first} Again")).icon(&I::BELL, 13.0).enabled(known && idle).build(p).on_press(
         move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if let Some(item) = s.store.item(&id).cloned() {
@@ -328,7 +328,7 @@ fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, star: Option<
     let (id, who) = (item.id.clone(), reviewer.clone());
     let remove_title =
         if removable || !known { format!("Remove {first}") } else { format!("{first} reviewed it, so {} keeps them listed", item.kind().name()) };
-    let remove = ChromeButton::new(format!("remove-{name}"), remove_title).icon(&I::CLOSE, 12.0).enabled(removable && idle).build(p).on_press_tx(
+    let remove = ChromeButton::new(format!("remove-{name}"), remove_title).icon(&I::CLOSE, 12.0).enabled(removable && idle).build(p).on_press(
         move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if let Some(item) = s.store.item(&id).cloned() {
@@ -407,7 +407,7 @@ fn person_row(s: &App, p: &Pal, item: &MergeRequest, person: &Person, on: bool, 
                 .child(text(format!("@{}", person.username)).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate()),
         )
         .child(icon(&I::PLUS, 12.0).color(if on { p.text } else { p.tertiary }).group_color(p.text))
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if let Some(item) = s.store.item(&id).cloned() {
                 s.store.add_reviewer(&item, &who);
@@ -599,7 +599,7 @@ pub fn edit_button(p: &Pal, item: &MergeRequest) -> El {
         .build(p)
         .label("Edit Title and Description")
         .help("Edit Title and Description")
-        .on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.edit_request(&id);
             tx.focus(TITLE_FIELD, true);
@@ -690,7 +690,7 @@ pub fn description_editor(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> Opt
         .center_y()
         .child(text(keys("⌘↩ to save   esc to cancel")).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate().shrink().min_w(0.0))
         .child(el().grow(1.0))
-        .child(action_button(p, "cancel-edit", None, "Cancel", false, true).on_press_tx(cancel))
+        .child(action_button(p, "cancel-edit", None, "Cancel", false, true).on_press(cancel))
         .child(action_button(p, "save-edit", None, "Save", true, can_save).on_press(|s: &mut App| s.save_request_edit()));
     Some(col().key("edit-description").w_full().max_w(READING_WIDTH).pt(30.0).gap(10.0).child(field).child(buttons))
 }
@@ -705,7 +705,7 @@ pub fn next_step_actions(s: &App, p: &Pal, item: &MergeRequest, standing: Standi
     let waiting = mine::ask_again(item, &s.store.status_of(item));
     if standing == Standing::Quiet && !waiting.is_empty() {
         let id = item.id.clone();
-        actions.push(action_button(p, "ask-again", Some(&I::BELL), &ask_again_title(&waiting), true, idle).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        actions.push(action_button(p, "ask-again", Some(&I::BELL), &ask_again_title(&waiting), true, idle).on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             let Some(item) = s.store.item(&id).cloned() else { return };
             let waiting = mine::ask_again(&item, &s.store.status_of(&item));
@@ -721,7 +721,7 @@ pub fn next_step_actions(s: &App, p: &Pal, item: &MergeRequest, standing: Standi
         let id = item.id.clone();
         let title = format!("Ask {} to Review", first_name(&person));
         let primary = standing == Standing::Waiting;
-        actions.push(action_button(p, "ask-default", Some(&I::STAR_FILL), &title, primary, idle).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        actions.push(action_button(p, "ask-default", Some(&I::STAR_FILL), &title, primary, idle).on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             if s.store.busy.is_none()
                 && let Some(item) = s.store.item(&id).cloned()
@@ -732,7 +732,7 @@ pub fn next_step_actions(s: &App, p: &Pal, item: &MergeRequest, standing: Standi
     }
     if standing == Standing::NeedsYou && mine::needs_update(item) {
         let id = item.id.clone();
-        actions.push(action_button(p, "update-branch", Some(&I::BRANCH), item.kind().update_branch_title(), true, idle).on_press_tx(
+        actions.push(action_button(p, "update-branch", Some(&I::BRANCH), item.kind().update_branch_title(), true, idle).on_press(
             move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 if let Some(item) = s.store.item(&id).cloned()
@@ -752,7 +752,7 @@ pub fn ready_confirm(s: &App, p: &Pal, item: &MergeRequest, person: &Person) -> 
     let idle = s.store.busy.is_none();
     let answer = |b: El, reviewer: Option<Person>| {
         let id = item.id.clone();
-        b.on_press_tx(move |s: &mut App, tx: &mut Tx| {
+        b.on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.confirm = None;
             if s.store.busy.is_none()
@@ -764,7 +764,7 @@ pub fn ready_confirm(s: &App, p: &Pal, item: &MergeRequest, person: &Person) -> 
     };
     let both = answer(action_button(p, "ready-and-ask", Some(&I::CHECK), "Mark Ready and Ask", true, idle), Some(person.clone()));
     let only = answer(action_button(p, "ready-only", None, "Mark Ready Only", false, idle), None);
-    let cancel = action_button(p, "cancel-ready", None, "Cancel", false, true).on_press_tx(|s: &mut App, tx: &mut Tx| {
+    let cancel = action_button(p, "cancel-ready", None, "Cancel", false, true).on_press(|s: &mut App, tx: &mut Tx| {
         tx.instant();
         s.confirm = None;
     });
@@ -775,7 +775,7 @@ pub fn ready_confirm(s: &App, p: &Pal, item: &MergeRequest, person: &Person) -> 
 pub fn close_confirm(s: &App, p: &Pal, item: &MergeRequest) -> (String, Vec<El>) {
     let question = format!("Close {} without merging? Its branch stays, and you can reopen it from {}.", item.reference(), item.kind().name());
     let id = item.id.clone();
-    let close = action_button(p, "confirm-close", Some(&I::CLOSE), "Close", true, s.store.busy.is_none()).on_press_tx(move |s: &mut App, tx: &mut Tx| {
+    let close = action_button(p, "confirm-close", Some(&I::CLOSE), "Close", true, s.store.busy.is_none()).on_press(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
         s.confirm = None;
         if let Some(item) = s.store.item(&id).cloned()
@@ -784,7 +784,7 @@ pub fn close_confirm(s: &App, p: &Pal, item: &MergeRequest) -> (String, Vec<El>)
             s.store.set_open(&item, false);
         }
     });
-    let cancel = action_button(p, "cancel-close", None, "Cancel", false, true).on_press_tx(|s: &mut App, tx: &mut Tx| {
+    let cancel = action_button(p, "cancel-close", None, "Cancel", false, true).on_press(|s: &mut App, tx: &mut Tx| {
         tx.instant();
         s.confirm = None;
     });
@@ -796,7 +796,7 @@ pub fn reopen_button(s: &App, p: &Pal, item: &MergeRequest) -> Option<El> {
     if item.state != "closed" || !s.store.is_mine(item) {
         return None;
     }
-    Some(action_button(p, "reopen", Some(&I::UNDO), "Reopen", false, s.store.busy.is_none()).on_press_tx(reopen))
+    Some(action_button(p, "reopen", Some(&I::UNDO), "Reopen", false, s.store.busy.is_none()).on_press(reopen))
 }
 
 #[cfg(test)]
