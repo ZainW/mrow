@@ -612,6 +612,13 @@ pub fn menu_items() -> Vec<MenuItem<App>> {
         .collect()
 }
 
+/// The command's keys on this platform, for a menu to show beside it.
+pub fn shortcut(id: &str) -> Option<rune::Shortcut> {
+    let command = COMMANDS.iter().find(|c| c.id == id)?;
+    let keys = if cfg!(target_os = "macos") { command.keys } else { command.other.or(command.keys) };
+    keys?.parse().ok()
+}
+
 /// The keys each command answers to where there's no native menu bar to carry them.
 fn chords() -> &'static [(rune::Chord, fn(&mut App, &mut Tx))] {
     static CHORDS: std::sync::OnceLock<Vec<(rune::Chord, fn(&mut App, &mut Tx))>> = std::sync::OnceLock::new();
@@ -663,6 +670,11 @@ const LETTERS: &[Letter] = &[
 /// Keys the menu bar doesn't carry: ⌃Tab between tabs, Escape out of the settings sheet, the
 /// letters through a review, and off macOS every command's keys.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    // An open menu has the keyboard: nothing behind it, Escape included, hears a key. Only the
+    // shortcuts its own items show work, picking them.
+    if s.popup.is_some() {
+        return crate::ui::popup::pick_by_key(s, ev, tx);
+    }
     if s.whats_new.is_some() {
         return crate::ui::whats_new::on_key(s, ev, tx);
     }

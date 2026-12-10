@@ -18,7 +18,7 @@ use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, serif, shade, ui};
 /// The button the reviewer picker hangs from, and hands focus back to.
 pub const REVIEWERS_BUTTON: &str = "edit-reviewers";
 /// The bar's button with the rest of what can be done to a request of mine.
-const MORE_BUTTON: &str = "manage-more";
+pub const MORE_BUTTON: &str = "manage-more";
 /// Stars the person the keyboard is on, from the picker's search.
 const FAVOURITE: rune::Chord = rune::Chord::new(rune::ChordKey::Char('d')).with(rune::ChordMod::Primary);
 /// A star button's width, kept in a row that has none.
@@ -160,7 +160,7 @@ pub fn more_button(s: &App, p: &Pal, item: &MergeRequest) -> El {
         if crate::ui::menus::snoozes(s, &item) {
             menu = crate::ui::menus::mute_item(s, if shown || mine { menu.separator() } else { menu }, &item);
         }
-        tx.popup_menu(menu, MORE_BUTTON, move |s: &mut App, picked, tx| {
+        crate::ui::popup::menu(tx, menu, MORE_BUTTON, move |s: &mut App, picked, tx| {
             if let Some(picked) = picked {
                 if !crate::ui::menus::run_snooze(s, tx, &id, picked) {
                     run_pick(s, tx, &id, picked);

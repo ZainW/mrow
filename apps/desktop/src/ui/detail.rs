@@ -1956,11 +1956,16 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
         row().key(format!("file-{f}")).w_full().center_y().fill(p.paper).child(name).child(viewed_toggle(p, page, f, state).mr(7.0)).on_secondary_press(
             move |_: &mut App, at: PointerPress, tx: &mut Tx| {
                 let path = path.clone();
-                tx.popup_menu(PopupMenu::new().item(PopupItem::new("copy", "Copy Path")), PopupAnchor::Point(at.x, at.y), move |s: &mut App, picked, tx| {
-                    if picked == Some("copy") {
-                        actions::copy(s, tx, path.clone());
-                    }
-                });
+                crate::ui::popup::menu(
+                    tx,
+                    PopupMenu::new().item(PopupItem::new("copy", "Copy Path")),
+                    PopupAnchor::Point(at.x, at.y),
+                    move |s: &mut App, picked, tx| {
+                        if picked == Some("copy") {
+                            actions::copy(s, tx, path.clone());
+                        }
+                    },
+                );
             },
         );
     box_ = if open {
