@@ -1455,3 +1455,68 @@ pub fn commits() -> Vec<Commit> {
         ),
     ]
 }
+
+/// A thread with two screenshots and a diagram, for the lightbox's scenes. The pictures are
+/// `SCREENSHOTS`, put in as if fetched: scenes stay offline.
+pub fn screenshots_thread() -> Discussion {
+    Discussion {
+        id: "t-shots".into(),
+        individual_note: false,
+        notes: vec![
+            note(
+                31,
+                ("dev.k", "Devika Rao"),
+                "Here's the dashboard during a 1.4M-row export on staging. No stalls this time:\n\n![The ledger dashboard while an export runs](/uploads/5f2c9a/dashboard.png)",
+                3,
+                None,
+            ),
+            note(
+                32,
+                ("maya.lind", "Maya Lindqvist"),
+                "And the export's own progress, batch by batch:\n\n![Export progress, batch by batch](/uploads/8b41d0/progress.png)\n\n```mermaid\nsequenceDiagram\n    API->>Queue: ExportJob\n    Queue->>Replica: read batch\n    Replica-->>Queue: 5,000 rows\n    Queue->>Bucket: write CSV\n```",
+                2,
+                None,
+            ),
+        ],
+        node_id: None,
+    }
+}
+
+/// Made-up screenshots as SVG, by the address their comment gives them.
+pub const SCREENSHOTS: &[(&str, &str)] = &[
+    (
+        "/uploads/5f2c9a/dashboard.png",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="960" height="560" viewBox="0 0 960 560">
+<rect width="960" height="560" rx="10" fill="#f6f5f2"/>
+<rect width="960" height="44" rx="10" fill="#e9e6df"/><rect y="34" width="960" height="10" fill="#e9e6df"/>
+<circle cx="22" cy="22" r="6" fill="#e0685c"/><circle cx="42" cy="22" r="6" fill="#e3b448"/><circle cx="62" cy="22" r="6" fill="#62b35b"/>
+<rect x="300" y="14" width="360" height="16" rx="8" fill="#d8d4cb"/>
+<rect x="0" y="44" width="190" height="516" fill="#efece6"/>
+<rect x="22" y="72" width="120" height="10" rx="5" fill="#c9c3b7"/><rect x="22" y="100" width="140" height="10" rx="5" fill="#2f6fde"/>
+<rect x="22" y="128" width="100" height="10" rx="5" fill="#c9c3b7"/><rect x="22" y="156" width="130" height="10" rx="5" fill="#c9c3b7"/>
+<rect x="222" y="72" width="220" height="16" rx="8" fill="#3b3a36"/>
+<rect x="222" y="108" width="216" height="92" rx="10" fill="#fff" stroke="#e2ded5"/><rect x="240" y="126" width="90" height="9" rx="4.5" fill="#b9b3a7"/><rect x="240" y="150" width="130" height="26" rx="6" fill="#2f6fde"/>
+<rect x="454" y="108" width="216" height="92" rx="10" fill="#fff" stroke="#e2ded5"/><rect x="472" y="126" width="80" height="9" rx="4.5" fill="#b9b3a7"/><rect x="472" y="150" width="104" height="26" rx="6" fill="#3a9a5b"/>
+<rect x="686" y="108" width="248" height="92" rx="10" fill="#fff" stroke="#e2ded5"/><rect x="704" y="126" width="100" height="9" rx="4.5" fill="#b9b3a7"/><rect x="704" y="150" width="70" height="26" rx="6" fill="#d9822b"/>
+<rect x="222" y="220" width="712" height="312" rx="10" fill="#fff" stroke="#e2ded5"/>
+<path d="M250 480 H906" stroke="#e7e3db"/><path d="M250 420 H906" stroke="#f0ede7"/><path d="M250 360 H906" stroke="#f0ede7"/><path d="M250 300 H906" stroke="#f0ede7"/>
+<path d="M250 452 L320 440 L390 446 L460 410 L530 418 L600 372 L670 380 L740 338 L810 344 L880 300 L906 296" fill="none" stroke="#2f6fde" stroke-width="3" stroke-linejoin="round"/>
+<path d="M250 470 L320 466 L390 468 L460 462 L530 464 L600 458 L670 460 L740 452 L810 456 L880 448 L906 446" fill="none" stroke="#d9822b" stroke-width="3" stroke-linejoin="round" stroke-dasharray="7 6"/>
+<rect x="250" y="244" width="160" height="12" rx="6" fill="#3b3a36"/>
+</svg>"##,
+    ),
+    (
+        "/uploads/8b41d0/progress.png",
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="720" height="400" viewBox="0 0 720 400">
+<rect width="720" height="400" rx="10" fill="#1f2228"/>
+<rect x="32" y="32" width="220" height="16" rx="8" fill="#e8e6e1"/>
+<rect x="32" y="60" width="150" height="10" rx="5" fill="#7d838e"/>
+<g fill="#2b2f37"><rect x="32" y="100" width="656" height="34" rx="8"/><rect x="32" y="146" width="656" height="34" rx="8"/><rect x="32" y="192" width="656" height="34" rx="8"/><rect x="32" y="238" width="656" height="34" rx="8"/><rect x="32" y="284" width="656" height="34" rx="8"/></g>
+<g fill="#4fb477"><rect x="32" y="100" width="656" height="34" rx="8"/><rect x="32" y="146" width="656" height="34" rx="8"/><rect x="32" y="192" width="656" height="34" rx="8"/></g>
+<rect x="32" y="238" width="402" height="34" rx="8" fill="#5b8def"/>
+<g fill="#f5f4f0" opacity="0.9"><rect x="48" y="112" width="70" height="10" rx="5"/><rect x="48" y="158" width="70" height="10" rx="5"/><rect x="48" y="204" width="70" height="10" rx="5"/><rect x="48" y="250" width="70" height="10" rx="5"/></g>
+<rect x="48" y="296" width="70" height="10" rx="5" fill="#7d838e"/>
+<rect x="32" y="342" width="120" height="26" rx="13" fill="#3a3f49"/><rect x="48" y="351" width="88" height="8" rx="4" fill="#c3c7cf"/>
+</svg>"##,
+    ),
+];

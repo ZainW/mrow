@@ -8,6 +8,7 @@ pub mod diff;
 pub mod icons;
 pub mod images;
 pub mod inbox;
+pub mod lightbox;
 pub mod manage;
 pub mod markdown;
 pub mod menus;
@@ -137,6 +138,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         for layer in whats_new::sheet(s, p, k, tour, cx.is_reduced_motion()) {
             root = root.child(layer);
         }
+    }
+    // Over the sheets, under the palette and menus.
+    let (w, h) = cx.window_size();
+    for layer in lightbox::layers(s, p, k, [w, h], reduced) {
+        root = root.child(layer);
     }
     // Over everything: it can open from anywhere, the settings sheet included.
     if let Some(palette) = palette::panel(s, p, k) {

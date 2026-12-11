@@ -170,6 +170,8 @@ pub struct App {
     pub popup: Option<crate::ui::popup::Open>,
     /// The "What's new" sheet, while it's open.
     pub whats_new: Option<crate::ui::whats_new::Tour>,
+    /// Pictures and diagrams opened large.
+    pub lightbox: crate::ui::lightbox::Lightbox,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -291,6 +293,7 @@ impl Default for App {
             discarded_request_edit: RequestEdit::blank(),
             palette: crate::ui::palette::Palette { query: TextEdit::new(""), pick: 0, open: false },
             whats_new: None,
+            lightbox: Default::default(),
             popup: None,
         }
     }

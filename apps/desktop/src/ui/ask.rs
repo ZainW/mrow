@@ -437,7 +437,16 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
                     s,
                     p,
                     k,
-                    Doc { key: &key, source: &source, base: item.project_url(), forge: item.kind(), size: 14.0, serif: true, streaming: live },
+                    Doc {
+                        key: &key,
+                        source: &source,
+                        base: item.project_url(),
+                        forge: item.kind(),
+                        size: 14.0,
+                        serif: true,
+                        streaming: live,
+                        in_thread: false,
+                    },
                 )
             }
             Segment::Comment(proposal) => proposal_card(s, p, k, item, &proposal.key(&item.id), proposal),
@@ -548,7 +557,16 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
             s,
             p,
             k,
-            Doc { key: &doc_key, source: &body_text, base: item.project_url(), forge: item.kind(), size: 14.0, serif: false, streaming: false },
+            Doc {
+                key: &doc_key,
+                source: &body_text,
+                base: item.project_url(),
+                forge: item.kind(),
+                size: 14.0,
+                serif: false,
+                streaming: false,
+                in_thread: false,
+            },
         ))
     };
     let mut card = col()
