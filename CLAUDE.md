@@ -24,7 +24,8 @@ Start site, pnpm).
     `commits`, `commits-fresh` (review by commit), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter),
     `settings-experimental`, `shape` (the experimental projections tab), `whats-new-latest` (the
-    sheet as an update shows it, hero or not)). `MROW_SCENE_THEME=<rex theme id>` draws one in
+    sheet as an update shows it, hero or not), `lightbox-thread` (a thread with screenshots and a
+    diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer)). `MROW_SCENE_THEME=<rex theme id>` draws one in
     that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
   - Frame timings: `cargo build --profile perf --features profile`, then run with

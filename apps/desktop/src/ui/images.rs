@@ -36,12 +36,14 @@ pub struct Images {
     active: usize,
     /// Snapshots and benchmarks never touch the network.
     pub offline: bool,
+    /// Pictures a scene put in before the cache was there to decode them.
+    preloaded: Vec<(String, Vec<u8>)>,
 }
 
 impl Default for Images {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Images { shared: Rc::default(), cache: None, waker: None, tx, rx, active: 0, offline: false }
+        Images { shared: Rc::default(), cache: None, waker: None, tx, rx, active: 0, offline: false, preloaded: Vec::new() }
     }
 }
 
@@ -50,6 +52,23 @@ impl Images {
         self.cache = Some(ImageCache::new(waker.clone()));
         self.shared.borrow_mut().waker = Some(waker.clone());
         self.waker = Some(waker);
+        for (key, bytes) in std::mem::take(&mut self.preloaded) {
+            self.land(key, bytes);
+        }
+    }
+
+    /// `bytes` as `source`'s picture, as if it had been fetched: scenes stay offline.
+    pub fn preload(&mut self, source: &ImageSource, bytes: Vec<u8>) {
+        match &self.cache {
+            Some(_) => self.land(source.key(), bytes),
+            None => self.preloaded.push((source.key(), bytes)),
+        }
+    }
+
+    fn land(&mut self, key: String, bytes: Vec<u8>) {
+        if let Some(cache) = &self.cache {
+            self.shared.borrow_mut().loaded.insert(key, cache.load(bytes));
+        }
     }
 
     /// Lands finished downloads and starts the next ones. True when a picture arrived.
@@ -99,12 +118,47 @@ pub fn lookup(s: &App) -> impl Fn(&str, Option<&str>) -> Option<Image> + 'static
         if let Some(image) = shared.loaded.get(&key) {
             return Some(image.clone());
         }
-        if !shared.failed.contains(&key) && shared.queued.insert(key) {
-            shared.wanted.push_back(source);
-            if let Some(w) = &shared.waker {
+        shared.ask(source, key);
+        None
+    }
+}
+
+/// Asks for `src` ahead of its markdown being drawn, as the viewer does for a gallery's pictures
+/// in comments not scrolled to yet.
+pub fn want(s: &App, src: &str, base: Option<&str>) {
+    let Some(source) = ImageSource::resolve(src, base) else { return };
+    let key = source.key();
+    let mut shared = s.images.shared.borrow_mut();
+    if !shared.loaded.contains_key(&key) {
+        shared.ask(source, key);
+    }
+}
+
+impl Shared {
+    fn ask(&mut self, source: ImageSource, key: String) {
+        if !self.failed.contains(&key) && self.queued.insert(key) {
+            self.wanted.push_back(source);
+            if let Some(w) = &self.waker {
                 w();
             }
         }
-        None
+    }
+}
+
+/// The picture for `src` when it has arrived and decoded, without asking for it.
+pub fn ready(s: &App, src: &str, base: Option<&str>) -> Option<Image> {
+    let key = ImageSource::resolve(src, base)?.key();
+    s.images.shared.borrow().loaded.get(&key).filter(|image| image.is_ready() && image.error().is_none() && image.size().is_some()).cloned()
+}
+
+/// Whether `src` has no picture to show and won't get one: it failed to fetch or decode, or it was
+/// never fetched and can't be (offline). A picture still on its way isn't lost.
+pub fn lost(s: &App, src: &str, base: Option<&str>) -> bool {
+    let Some(source) = ImageSource::resolve(src, base) else { return true };
+    let key = source.key();
+    let shared = s.images.shared.borrow();
+    match shared.loaded.get(&key) {
+        Some(image) => image.error().is_some(),
+        None => s.images.offline || shared.failed.contains(&key),
     }
 }

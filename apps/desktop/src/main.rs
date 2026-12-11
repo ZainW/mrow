@@ -79,6 +79,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= ui::whats_new::tick(s, clock, tx);
     let (landed, effects) = s.store.poll(clock);
     changed |= landed;
+    changed |= ui::lightbox::poll(s, clock, tx);
     let review_was_open = s.review_panel.is_some();
     changed |= s.settle_posts();
     if !snapped && review_was_open && s.review_panel.is_none() {
@@ -183,6 +184,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_at(s.next_refresh);
     }
     // Last, after everything that can move the selection.
+    changed |= ui::lightbox::follow(s, landed);
     changed |= ui::popup::follow(s, tx);
     changed
 }
@@ -972,6 +974,42 @@ fn scene_whats_new_commits(s: &mut App) {
     scene_whats_new_at(s, 3);
 }
 
+/// The selected review with a thread of made-up screenshots and a diagram, its pictures put in
+/// as if fetched.
+fn add_screenshots(s: &mut App) {
+    let Some(item) = s.store.selected().cloned() else { return };
+    if let Some(data::store::Loadable::Loaded(threads)) = s.store.discussions.get_mut(&item.id) {
+        std::rc::Rc::make_mut(threads).push(fixtures::screenshots_thread());
+    }
+    let base = item.project_url();
+    for (src, svg) in fixtures::SCREENSHOTS {
+        if let Some(source) = data::images::ImageSource::resolve(src, base.as_deref()) {
+            s.images.preload(&source, svg.as_bytes().to_vec());
+        }
+    }
+}
+
+/// The conversation with screenshots in a thread, at its end.
+fn scene_lightbox_thread(s: &mut App) {
+    fixture(s);
+    add_screenshots(s);
+    s.pending_jump = Some(Jump::Thread("t-shots".into()));
+}
+
+/// The first screenshot open in the lightbox, the thread's others a step away.
+fn scene_lightbox(s: &mut App) {
+    scene_lightbox_thread(s);
+    ui::lightbox::show(s, |e| matches!(e.shot, ui::lightbox::Shot::Picture { .. }));
+}
+
+/// A review's one diagram open in the lightbox.
+fn scene_lightbox_diagram(s: &mut App) {
+    fixture(s);
+    let id = s.store.visible_items().iter().find(|m| m.iid == "88").map(|m| m.id.clone());
+    s.store.select(id);
+    ui::lightbox::show(s, |e| matches!(e.shot, ui::lightbox::Shot::Diagram { .. }));
+}
+
 const SCENES: &[(&str, fn(&mut App))] = &[
     ("to-review", scene_to_review),
     ("changes", scene_changes),
@@ -1054,6 +1092,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("whats-new-inline", scene_whats_new_inline),
     ("whats-new-split", scene_whats_new_split),
     ("whats-new-commits", scene_whats_new_commits),
+    ("lightbox", scene_lightbox),
+    ("lightbox-thread", scene_lightbox_thread),
+    ("lightbox-diagram", scene_lightbox_diagram),
 ];
 
 /// `--queue gitlab|github`: a live, read-only look at what a forge's mapping makes of your queue.

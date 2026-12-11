@@ -1452,7 +1452,16 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
                     s,
                     p,
                     k,
-                    Doc { key: &item.id, source: &item.description, base: item.project_url(), forge: item.kind(), size: 16.0, serif: true, streaming: false },
+                    Doc {
+                        key: &item.id,
+                        source: &item.description,
+                        base: item.project_url(),
+                        forge: item.kind(),
+                        size: 16.0,
+                        serif: true,
+                        streaming: false,
+                        in_thread: true,
+                    },
                 )
             };
             el().w_full().max_w(READING_WIDTH).pt(30.0).child(body)
@@ -2545,6 +2554,7 @@ fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion
                 size: 14.0,
                 serif: false,
                 streaming: false,
+                in_thread: true,
             },
         )
     };

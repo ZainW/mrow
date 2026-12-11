@@ -12,6 +12,7 @@ use crate::data::forge::Forge;
 use crate::data::markup::{self, Section};
 use crate::ui::icons as I;
 use crate::ui::images;
+use crate::ui::lightbox;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, serif, ui};
 
@@ -27,6 +28,9 @@ pub struct Doc<'a> {
     pub serif: bool,
     /// The text is still arriving (an answer streaming in), so only its tail is parsed again.
     pub streaming: bool,
+    /// Part of the selected review's thread (its description or a comment): its pictures and
+    /// diagrams open in the lightbox with the thread's others. Otherwise each opens alone.
+    pub in_thread: bool,
 }
 
 pub fn style(p: &Pal, k: &Kit, size: f32, reading: bool) -> MarkdownStyle {
@@ -77,6 +81,12 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, source: &str) -> El {
     let base_for_images = doc.base.clone();
     let loaded = images::lookup(s);
     let (pal, mark, refs, size) = (*p, doc.forge, doc.base.clone(), doc.size);
+    let frames = std::rc::Rc::new(lightbox::Frames::new(s, doc.key, doc.base.clone(), doc.in_thread));
+    let diagrams = frames.clone();
+    let diagram_key = {
+        let (key, in_thread, showing) = frames.diagram_key();
+        (key.to_string(), in_thread, showing.map(str::to_string), pal.dark)
+    };
     Markdown::new(source)
         .style(style(p, k, doc.size, doc.serif))
         .selectable(true)
@@ -87,6 +97,9 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, source: &str) -> El {
         .on_inline_text_key((pal.dark, doc.base.clone(), doc.forge))
         .on_inline_text(move |ctx, content| references(ctx, content, &pal, mark, refs.as_deref(), size))
         .images(move |src| loaded(src, base_for_images.as_deref()))
+        .image_frame(move |e, frame| frames.picture(e, frame))
+        .diagram_frame(move |card, frame| diagrams.diagram(card, frame))
+        .diagram_frame_key(diagram_key)
         .on_link_tx(move |_: &mut App, url: &str, tx: &mut Tx| {
             let _ = tx.open_url(&resolve_link(url, base.as_deref()));
         })
@@ -206,7 +219,8 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
     // Built only while open: folded, it has no scroll or field of its own to keep, and Rune keeps
     // the parse by content, so opening it again costs a layout rather than a parse.
     if expanded {
-        let inner = Doc { key: &key, source: body, base: doc.base.clone(), forge: doc.forge, size, serif: doc.serif, streaming: false };
+        let inner =
+            Doc { key: &key, source: body, base: doc.base.clone(), forge: doc.forge, size, serif: doc.serif, streaming: false, in_thread: doc.in_thread };
         c = c.child(
             row()
                 .w_full()
