@@ -162,7 +162,7 @@ fn run(s: &mut App, tx: &mut Tx, index: usize) {
         Entry::Command(c) => (c.run)(s, tx),
         Entry::Request { id, .. } => {
             // Picked over a sheet, it shows rather than opening behind it.
-            s.settings_open = false;
+            crate::ui::settings::close(s, tx);
             s.inbox_open = false;
             s.store.select(Some(id.clone()));
             tx.scroll_into_view(format!("rows/{id}"));

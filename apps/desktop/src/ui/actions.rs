@@ -72,7 +72,7 @@ pub fn focus_filter(s: &mut App, tx: &mut Tx) {
     if !s.sidebar_visible {
         s.set_sidebar_visible(true);
     }
-    s.settings_open = false;
+    crate::ui::settings::close(s, tx);
     // Once shown: from the palette, its closing would otherwise hand focus back where it was.
     tx.focus_when_shown("filter", true);
     s.filter.set_selection(0, s.filter.text.len());
@@ -152,7 +152,7 @@ pub fn keep_in_tab(s: &mut App, tx: &mut Tx) {
 pub fn close_tab(s: &mut App, tx: &mut Tx) {
     if s.settings_open {
         tx.animated();
-        s.settings_open = false;
+        crate::ui::settings::close(s, tx);
     } else if let Some(id) = s.store.selected_id.clone() {
         tx.instant();
         s.store.close_tab(&id);
@@ -717,7 +717,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         rune::Key::Escape if s.settings_open => {
-            s.settings_open = false;
+            crate::ui::settings::close(s, tx);
             true
         }
         rune::Key::Escape if s.review_panel.is_some() => {

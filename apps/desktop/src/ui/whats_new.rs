@@ -159,7 +159,7 @@ pub fn open_at_launch(s: &mut App, clock: f64) -> bool {
 /// "What's New…": the newest notes, whatever this version is.
 pub fn show(s: &mut App, tx: &mut Tx) {
     let Some(release) = RELEASES.first() else { return };
-    s.settings_open = false;
+    crate::ui::settings::close(s, tx);
     s.whats_new = Some(Tour::new(release, tx.clock()));
     tx.focus_when_shown("whats-new-continue", false);
 }
