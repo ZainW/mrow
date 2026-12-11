@@ -224,8 +224,7 @@ pub fn reviewers_button(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let id = item.id.clone();
     let mut b = ChromeButton::new(REVIEWERS_BUTTON, title).style(crate::ui::components::Chrome::Text).icon(&I::PERSON, 13.0).pad(8.0).on(open).build(p);
     b = b.label("Edit Reviewers").expanded(open).help("Edit Reviewers");
-    b.on_press(move |s: &mut App, tx: &mut Tx| {
-        tx.instant();
+    b.on_press(move |s: &mut App| {
         if s.reviewer_picker.take().is_none() {
             s.pick_reviewers(&id);
         }
@@ -618,6 +617,9 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .fill(p.elevated)
         .border(1.0, p.line)
         .shadow(8.0, 28.0, shade(if p.dark { 0.45 } else { 0.14 }))
+        .transition(super::motion::popover(0.0))
+        // Edit Reviewers… opens it from the overview it jumps to, a commit that lands at once.
+        .enter_in_instant()
         .instant_changes()
         .child(head)
         .child(rule(p))
@@ -625,8 +627,7 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .child(rule(p))
         .child(el().w_full().px(12.0).py(9.0).child(hint))
         .focus_return(REVIEWERS_BUTTON)
-        .modal_tx(true, |s: &mut App, tx: &mut Tx| {
-            tx.instant();
+        .modal(true, |s: &mut App| {
             s.reviewer_picker = None;
             s.reviewer_removing = None;
         })

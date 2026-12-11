@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use rune::text::Span;
-use rune::{Cursor, Drag, El, FileDialogOptions, Phase as DragPhase, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
+use rune::{Cursor, Drag, El, FileDialogOptions, Phase as DragPhase, PopupItem, PopupMenu, ScrollSpec, Transition, Tx, col, el, icon, rich, row, text};
 use rune_kit::{Kit, TextArea};
 
 use crate::app::{App, DraftKey, ProposalState, ProposalTarget};
@@ -25,6 +25,7 @@ use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{CARD_RADIUS, MEDIUM, Pal, SEMIBOLD, mono, serif, ui};
 
 pub const COMPOSER: &str = "ask-composer";
+const COMPOSER_INPUT: &str = "ask-composer-input";
 
 const SUGGESTIONS: [(&str, &rune::Icon, &str); 4] = [
     ("Summarize", &I::LIST, "Summarize what this changes and why"),
@@ -55,7 +56,7 @@ fn spark(p: &Pal, s: &App, animating: bool, size: f32) -> El {
     el().size(size + 2.0, size + 2.0).center().a11y_hidden().child(text(glyph).font(ui(size, SEMIBOLD)).color(p.accent))
 }
 
-/// The panel, with its resize handle on the left edge.
+/// The panel, at the full width of its dock.
 pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, reduced: bool) -> El {
     REDUCED.with(|r| r.set(reduced));
     let chat = s.ask.chat(&item.id);
@@ -83,20 +84,26 @@ pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, reduced: bool) -> E
         let chat = chat.unwrap();
         c = c.child(transcript(s, p, k, item, chat)).child(el().w_full().px(12.0).pb(12.0).child(composer(s, p, k, item, Some(chat))));
     }
-    row().key("ask-wrap").h_full().child(resize_handle()).child(c)
+    row().key("ask-wrap").h_full().child(c)
 }
 
-fn resize_handle() -> El {
-    el().key("ask-resize").w(8.0).h_full().absolute(-6.0, 0.0).cursor(Cursor::ResizeColumn).help("Drag to resize").on_drag(
-        |s: &mut App, d: &mut Drag, _: &mut Tx| match d.phase {
+pub fn resize_handle() -> El {
+    // The drag target extends into the gutter outside the clipped Ask column.
+    el().key("ask-resize")
+        .w(6.0)
+        .h_full()
+        .pin(None, Some(0.0), Some(0.0), None)
+        .transition(Transition::none())
+        .cursor(Cursor::ResizeColumn)
+        .help("Drag to resize")
+        .on_drag(|s: &mut App, d: &mut Drag, _: &mut Tx| match d.phase {
             DragPhase::Down => s.ask_drag_from = s.ask_width,
             DragPhase::Move => s.ask_width = (s.ask_drag_from - d.dx).clamp(320.0, 680.0),
             DragPhase::Up => {
                 let w = s.ask_width as f64;
                 prefs::update(|p| p.ask_width = w);
             }
-        },
-    )
+        })
 }
 
 fn header(s: &App, p: &Pal, item: &MergeRequest, empty: bool) -> El {
@@ -166,7 +173,7 @@ pub fn open_agent_menu(s: &mut App, tx: &mut Tx, chat: &str) {
 }
 
 pub fn focus_composer(tx: &mut Tx) {
-    tx.focus_when_shown(format!("{COMPOSER}/input"), false);
+    tx.focus_when_shown(COMPOSER_INPUT, false);
 }
 
 fn greeting(s: &App, p: &Pal, item: &MergeRequest) -> El {
@@ -948,7 +955,7 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
     let (edit_id, key_id) = (item.id.clone(), item.id.clone());
     // A bare editor: the composer is the field's frame.
     let field = rune::text_input(edit, ui(14.0, 400.0).lines(1.4))
-        .key("input")
+        .key(COMPOSER_INPUT)
         .w_full()
         .color(p.text)
         .placeholder(placeholder.clone(), p.tertiary)

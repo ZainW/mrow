@@ -28,7 +28,7 @@ pub fn toggle(s: &mut App, tx: &mut Tx) {
     if !s.sidebar_visible {
         s.set_sidebar_visible(true);
     }
-    s.settings_open = false;
+    crate::ui::settings::close(s, tx);
     s.inbox_open = !s.inbox_open;
 }
 

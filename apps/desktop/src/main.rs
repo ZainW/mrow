@@ -48,6 +48,7 @@ fn setup(s: &mut App, waker: Waker) {
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     s.now = clock;
     let mut changed = false;
+    let had_toast = s.store.toast.is_some();
     if let Some(mut driver) = s.bench.take() {
         changed |= driver.tick(s, clock, tx);
         s.bench = Some(driver);
@@ -65,8 +66,11 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    // Set where this poll asks to land at once, which a toast's own motion mustn't undo.
+    let mut snapped = false;
     if let Some(id) = platform::take_clicked() {
         tx.instant();
+        snapped = true;
         if let Some(url) = s.store.open_request(&id) {
             let _ = tx.open_url(&url);
         }
@@ -75,12 +79,17 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= ui::whats_new::tick(s, clock, tx);
     let (landed, effects) = s.store.poll(clock);
     changed |= landed;
+    let review_was_open = s.review_panel.is_some();
     changed |= s.settle_posts();
+    if !snapped && review_was_open && s.review_panel.is_none() {
+        tx.animated();
+    }
     changed |= s.images.poll();
     changed |= fold_viewed(s);
     changed |= load_commits(s);
     changed |= s.store.find_default_reviewer();
     if let Some(jump) = s.pending_jump.take() {
+        snapped = true;
         ui::detail::go(s, tx, jump);
         changed = true;
     }
@@ -130,6 +139,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     if let Some(at) = check_at {
         tx.wake_at(at);
+    }
+    // A toast coming or going plays its transition, unless this poll asked to land at once.
+    if !snapped && had_toast != s.store.toast.is_some() {
+        tx.animated();
     }
     if matches!(&s.copied, Some((_, until)) if *until <= clock) {
         s.copied = None;

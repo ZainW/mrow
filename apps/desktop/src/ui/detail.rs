@@ -752,9 +752,8 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .on_edit(move |s: &mut App| s.draft_mut(&edit_key))
         .on_key({
             let id = id.clone();
-            move |s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| match ev.key {
+            move |s: &mut App, ev: &rune::KeyEvent, _: &mut Tx| match ev.key {
                 rune::Key::Escape => {
-                    tx.instant();
                     s.review_panel = None;
                     true
                 }
@@ -805,15 +804,13 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .fill(p.elevated)
         .border(1.0, p.line)
         .shadow(8.0, 28.0, shade(if p.dark { 0.45 } else { 0.14 }))
+        .transition(super::motion::popover(1.0))
         .instant_changes()
         .child(body)
         .child(rule(p))
         .child(row().w_full().padding(12.0).child(verdicts))
         .focus_return(REVIEW_BUTTON)
-        .modal_tx(true, |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            s.review_panel = None;
-        })
+        .modal(true, |s: &mut App| s.review_panel = None)
         .anchored_fit(REVIEW_BUTTON, Side::Bottom, Align::End, 6.0);
     Some(panel)
 }

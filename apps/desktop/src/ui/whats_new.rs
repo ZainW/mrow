@@ -11,17 +11,15 @@ mod demo;
 
 use std::cell::Cell;
 
-use rune::{Anim, Curve, Easing, El, LiveRegion, Spring, SpringPair, Transition, Tx, col, el, icon, rich, row, text};
+use rune::{Anim, Curve, Easing, El, LiveRegion, Transition, Tx, col, el, icon, rich, row, text};
 use rune_kit::Kit;
 
 use crate::app::App;
 use crate::data::releases::{self, Chapter, Demo, Feature, RELEASES, Release, Visual};
 use crate::ui::components::{action_button, filled_mark};
 use crate::ui::icons as I;
+use crate::ui::motion::PRESENCE;
 use crate::ui::theme::{self, LineHeight as _, MEDIUM, Pal, SEMIBOLD, mono, serif, shade, ui};
-
-/// The sheet in, at a quarter second, and out a little faster.
-const PRESENCE: SpringPair = SpringPair::new(Spring::new(0.25, 0.0), Spring::new(0.18, 0.0));
 
 const WIDTH: f32 = 760.0;
 const PAD: f32 = 28.0;
@@ -161,7 +159,7 @@ pub fn open_at_launch(s: &mut App, clock: f64) -> bool {
 /// "What's New…": the newest notes, whatever this version is.
 pub fn show(s: &mut App, tx: &mut Tx) {
     let Some(release) = RELEASES.first() else { return };
-    s.settings_open = false;
+    crate::ui::settings::close(s, tx);
     s.whats_new = Some(Tour::new(release, tx.clock()));
     tx.focus_when_shown("whats-new-continue", false);
 }
