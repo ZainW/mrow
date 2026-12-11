@@ -12,6 +12,7 @@ pub mod manage;
 pub mod markdown;
 pub mod menus;
 pub mod mine;
+mod motion;
 pub mod palette;
 pub mod pipeline;
 pub mod popup;
@@ -27,7 +28,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use rune::text::Span;
-use rune::{Cursor, Cx, Drag, El, Phase, PointerPress, Tx, col, el, icon, rich, row, text};
+use rune::{Cursor, Cx, Drag, El, Phase, PointerPress, Spring, SpringPair, Transition, Tx, col, el, icon, rich, row, text};
 use rune_kit::Kit;
 
 use crate::app::App;
@@ -35,6 +36,7 @@ use crate::data::models::MergeRequest;
 use crate::data::prefs::{self, Appearance};
 use crate::ui::components::{Chrome, ChromeButton};
 use crate::ui::icons as I;
+use crate::ui::motion::DISCLOSURE;
 use crate::ui::theme::{CARD_RADIUS, GUTTER, HEADER_HEIGHT, MEDIUM, Pal, SEMIBOLD, TRAFFIC_LIGHTS_WIDTH, serif, ui};
 
 /// The palette and rune-kit theme for one appearance, built once.
@@ -81,23 +83,29 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let look = look(dark);
     let (p, k) = (&look.p, &*look.k);
     let reduced = cx.is_reduced_motion();
-    let mut body = row().key("body").w_full().grow(1.0).min_h(0.0);
-    if s.sidebar_visible {
-        body = body.child(sidebar::sidebar(s, p, k, dark));
-    }
+    let sidebar = motion::dock("sidebar-slot", s.sidebar_width, false, s.sidebar_visible.then(|| sidebar::sidebar(s, p, k, dark)));
     let card = card(s, p, k, cx);
-    let mut card_wrap = row().key("card-wrap").grow(1.0).shrink().min_w(0.0).h_full().pr(GUTTER).pb(GUTTER).child(card);
-    if !s.sidebar_visible {
-        card_wrap = card_wrap.pl(GUTTER);
-    } else {
-        card_wrap = card_wrap.child(resize_handle(s));
+    let mut card_wrap = row()
+        .key("card-wrap")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h_full()
+        .pl(if s.sidebar_visible { 0.0 } else { GUTTER })
+        .pr(GUTTER)
+        .pb(GUTTER)
+        .motion(DISCLOSURE)
+        .child(card);
+    if s.sidebar_visible {
+        card_wrap = card_wrap.child(resize_handle());
     }
-    body = body.child(card_wrap);
-    if s.ask_visible {
-        if let Some(item) = s.store.selected() {
-            body = body.child(row().key("ask-column").h_full().pr(GUTTER).pb(GUTTER).child(ask::panel(s, p, k, item, reduced)));
-        }
+    let ask = s.store.selected().filter(|_| s.ask_visible);
+    if ask.is_some() {
+        card_wrap = card_wrap.child(ask::resize_handle());
     }
+    let ask_column =
+        motion::dock("ask-column", s.ask_width + GUTTER, true, ask.map(|item| row().h_full().pr(GUTTER).pb(GUTTER).child(ask::panel(s, p, k, item, reduced))));
+    let body = row().key("body").w_full().grow(1.0).min_h(0.0).child(sidebar).child(card_wrap).child(ask_column);
     let mut root = col().key("root").w_full().h_full().fill(p.chrome).child(header(s, p)).child(body).on_window_focus(|s: &mut App, focused, tx: &mut Tx| {
         // Rune has already answered an in-window menu with nothing; take it off the screen.
         if !focused {
@@ -172,7 +180,7 @@ fn header(s: &App, p: &Pal) -> El {
                 .build(p)
                 .on_press(actions::refresh),
         )
-        .child(tab_strip(s, p).pl((card_start - buttons_end).max(10.0)).grow(1.0).shrink().min_w(0.0).pr(12.0))
+        .child(tab_strip(s, p).ml((card_start - buttons_end).max(10.0)).motion(DISCLOSURE).grow(1.0).shrink().min_w(0.0).pr(12.0))
         .child(
             ChromeButton::new("find", "Filter")
                 .icon(&I::SEARCH, 12.0)
@@ -206,7 +214,7 @@ fn header(s: &App, p: &Pal) -> El {
 /// The kept tabs, then the previewed merge request (selected, not kept) in a dashed outline.
 fn tab_strip(s: &App, p: &Pal) -> El {
     let store = &s.store;
-    let mut r = row().key("tabs").instant_changes().gap(3.0).center_y().clip_rounded(0.0);
+    let mut r = row().instant_changes().gap(3.0).center_y().shrink().min_w(0.0);
     for item in store.tab_items() {
         let active = store.selected_id.as_deref() == Some(item.id.as_str());
         r = r.child(tab_chip(p, &item, active, false, store.unread(&item)));
@@ -216,7 +224,7 @@ fn tab_strip(s: &App, p: &Pal) -> El {
             r = r.child(tab_chip(p, item, true, true, false));
         }
     }
-    r
+    row().key("tabs").clip_rounded(0.0).child(r)
 }
 
 fn tab_chip(p: &Pal, item: &MergeRequest, active: bool, preview: bool, unread: bool) -> El {
@@ -302,9 +310,7 @@ fn card(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {
     };
     col()
         .key("card")
-        // Switching reviews and tabs happens all day: the page changes at once, with no
-        // cross-fade or rows growing in (the Ask panel beside it keeps its streaming motion).
-        .instant_changes()
+        .motion(DISCLOSURE)
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -314,7 +320,10 @@ fn card(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {
         .fill(p.paper)
         .border(1.0, p.line)
         .clip_rounded(CARD_RADIUS)
-        .child(inner)
+        // Switching reviews and tabs happens all day: the page changes at once, with no
+        // cross-fade or rows growing in. Only while a pane beside it opens or closes do its
+        // contents follow the card's edge, so its right-hand buttons aren't cut off mid-slide.
+        .child(if s.now < s.panes_moving_until { inner } else { inner.instant_changes() }.transition(Transition::none()))
 }
 
 fn placeholder(s: &App, p: &Pal) -> El {
@@ -346,30 +355,43 @@ fn placeholder(s: &App, p: &Pal) -> El {
 }
 
 /// The sidebar's right edge, in the gutter beside the card.
-fn resize_handle(_: &App) -> El {
-    el().key("sidebar-resize").w(8.0).h_full().absolute(-4.0, 0.0).cursor(Cursor::ResizeColumn).on_drag(|s: &mut App, d: &mut Drag, _: &mut Tx| match d.phase {
-        Phase::Down => s.drag_from = s.sidebar_width,
-        Phase::Move => s.sidebar_width = (s.drag_from + d.dx).clamp(240.0, 520.0),
-        Phase::Up => {
-            let w = s.sidebar_width as f64;
-            prefs::update(|p| p.sidebar_width = w);
-        }
-    })
+fn resize_handle() -> El {
+    el().key("sidebar-resize").w(8.0).h_full().absolute(-4.0, 0.0).transition(Transition::none()).cursor(Cursor::ResizeColumn).on_drag(
+        |s: &mut App, d: &mut Drag, _: &mut Tx| match d.phase {
+            Phase::Down => s.drag_from = s.sidebar_width,
+            Phase::Move => s.sidebar_width = (s.drag_from + d.dx).clamp(240.0, 520.0),
+            Phase::Up => {
+                let w = s.sidebar_width as f64;
+                prefs::update(|p| p.sidebar_width = w);
+            }
+        },
+    )
 }
 
 fn toast(p: &Pal, message: &str) -> El {
-    row().key("toast-layer").pin(Some(0.0), None, Some(0.0), Some(GUTTER + 20.0)).px(16.0).justify_center().inert().child(
-        row()
-            .key("toast")
-            .role("status")
-            .h(30.0)
-            .max_w(480.0)
-            .px(14.0)
-            .radius(15.0)
-            .center_y()
-            .fill(p.elevated)
-            .border(1.0, p.line)
-            .shadow(4.0, 14.0, crate::ui::theme::shade(if p.dark { 0.4 } else { 0.1 }))
-            .child(text(message.to_string()).font(ui(13.0, MEDIUM)).color(p.text).single_line().truncate()),
-    )
+    let rise = Transition::offset(0.0, 8.0).combined(Transition::opacity());
+    let presence = Transition::asymmetric(rise, Transition::opacity()).springs(SpringPair::new(Spring::new(0.22, 0.0), Spring::new(0.15, 0.0)));
+    row()
+        .key("toast-layer")
+        .pin(Some(0.0), None, Some(0.0), Some(GUTTER + 20.0))
+        .px(16.0)
+        .justify_center()
+        .inert()
+        .instant_changes()
+        .transition(presence)
+        .enter_in_instant()
+        .child(
+            row()
+                .key("toast")
+                .role("status")
+                .h(30.0)
+                .max_w(480.0)
+                .px(14.0)
+                .radius(15.0)
+                .center_y()
+                .fill(p.elevated)
+                .border(1.0, p.line)
+                .shadow(4.0, 14.0, crate::ui::theme::shade(if p.dark { 0.4 } else { 0.1 }))
+                .child(text(message.to_string()).font(ui(13.0, MEDIUM)).color(p.text).single_line().truncate()),
+        )
 }

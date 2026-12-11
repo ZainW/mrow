@@ -13,6 +13,7 @@ pub fn refresh(s: &mut App, _: &mut Tx) {
 }
 
 pub fn show_settings(s: &mut App, tx: &mut Tx) {
+    tx.animated();
     s.settings = crate::app::SettingsDraft::load();
     s.settings_open = true;
     tx.focus_when_shown(s.settings_tab.key(), false);
@@ -23,7 +24,7 @@ pub fn toggle_ask(s: &mut App, tx: &mut Tx) {
     if s.store.selected().is_none() {
         return;
     }
-    tx.instant();
+    tx.animated();
     let visible = !s.ask_visible;
     s.set_ask_visible(visible);
     if visible {
@@ -34,7 +35,11 @@ pub fn toggle_ask(s: &mut App, tx: &mut Tx) {
 /// ⇧⌘L: a fresh chat about the selected merge request.
 pub fn new_chat(s: &mut App, tx: &mut Tx) {
     let Some(id) = s.store.selected_id.clone() else { return };
-    tx.instant();
+    if s.ask_visible {
+        tx.instant();
+    } else {
+        tx.animated();
+    }
     s.ask.new_chat(&id);
     s.set_ask_visible(true);
     crate::ui::ask::focus_composer(tx);
@@ -43,13 +48,15 @@ pub fn new_chat(s: &mut App, tx: &mut Tx) {
 /// ⌥⌘L: the model menu, from the composer's model button.
 pub fn choose_model(s: &mut App, tx: &mut Tx) {
     let Some(id) = s.store.selected_id.clone() else { return };
+    // The menu opens at once from the composer's model button, so the panel can't slide in
+    // under it.
     tx.instant();
     s.set_ask_visible(true);
     crate::ui::ask::open_model_menu(s, tx, &id);
 }
 
 pub fn toggle_sidebar(s: &mut App, tx: &mut Tx) {
-    tx.instant();
+    tx.animated();
     let v = !s.sidebar_visible;
     s.set_sidebar_visible(v);
     s.inbox_open &= v;
@@ -57,14 +64,18 @@ pub fn toggle_sidebar(s: &mut App, tx: &mut Tx) {
 
 /// Shows the sidebar and puts the caret in its filter.
 pub fn focus_filter(s: &mut App, tx: &mut Tx) {
-    tx.instant();
+    if !s.sidebar_visible || s.settings_open {
+        tx.animated();
+    } else {
+        tx.instant();
+    }
     if !s.sidebar_visible {
         s.set_sidebar_visible(true);
     }
     s.settings_open = false;
     // Once shown: from the palette, its closing would otherwise hand focus back where it was.
-    tx.focus_when_shown("filter/input", true);
-    tx.select_all_text("filter/input");
+    tx.focus_when_shown("filter", true);
+    s.filter.set_selection(0, s.filter.text.len());
 }
 
 pub fn open_in_browser(s: &mut App, tx: &mut Tx) {
@@ -100,12 +111,12 @@ pub fn approve(s: &mut App, tx: &mut Tx) {
 /// Opens the panel that finishes the review, with the caret in its summary, or closes it.
 pub fn review(s: &mut App, tx: &mut Tx) {
     let Some(item) = s.store.selected().cloned() else { return };
-    tx.instant();
+    tx.animated();
     if s.review_panel.take().is_some() || !crate::ui::detail::offers_review(s, &item) {
         return;
     }
     s.review_panel = Some(item.id);
-    tx.focus_when_shown("review-summary/input", false);
+    tx.focus_when_shown("review-summary", false);
 }
 
 pub fn mark_all_read(s: &mut App, _: &mut Tx) {
@@ -140,6 +151,7 @@ pub fn keep_in_tab(s: &mut App, tx: &mut Tx) {
 /// Closes the merge request's tab; with nothing open, the window.
 pub fn close_tab(s: &mut App, tx: &mut Tx) {
     if s.settings_open {
+        tx.animated();
         s.settings_open = false;
     } else if let Some(id) = s.store.selected_id.clone() {
         tx.instant();
@@ -709,7 +721,6 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         rune::Key::Escape if s.review_panel.is_some() => {
-            tx.instant();
             s.review_panel = None;
             true
         }

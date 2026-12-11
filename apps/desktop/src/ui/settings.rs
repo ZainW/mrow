@@ -2,7 +2,7 @@
 //! experiments. Changes apply as they're made;
 //! the queue refreshes when the sheet closes if an account changed.
 
-use rune::{El, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{El, PopupMenu, ScrollSpec, Transition, Tx, col, el, icon, row, text};
 use rune_kit::{Checkbox, Kit, SegmentedControl, TextInput};
 
 use crate::app::App;
@@ -15,6 +15,7 @@ use crate::data::update::{self, Phase};
 use crate::ui::actions;
 use crate::ui::components::{Chrome, ChromeButton, action_button};
 use crate::ui::icons as I;
+use crate::ui::motion::PRESENCE;
 use crate::ui::theme::{self, Pal, SEMIBOLD, mono, serif, ui};
 
 /// The sheet's tabs, down its left edge.
@@ -149,10 +150,24 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         .child(el().w(1.0).h_full().fill(p.line))
         .child(pane)
         .child(el().absolute(0.0, 0.0).w_full().h_full().radius(12.0).border(1.0, p.line).inert().a11y_hidden())
-        .modal_tx(true, |s: &mut App, tx: &mut Tx| close(s, tx));
+        .modal_tx(true, close);
     vec![
-        el().key("settings-scrim").absolute(0.0, 0.0).w_full().h_full().fill(crate::ui::theme::shade(0.25)).a11y_hidden(),
-        col().key("settings-layer").absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(body),
+        el().key("settings-scrim")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .fill(theme::shade(0.25))
+            .a11y_hidden()
+            .transition(Transition::opacity().springs(PRESENCE)),
+        col()
+            .key("settings-layer")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .padding(16.0)
+            .center()
+            .transition(Transition::scale(0.96).springs(PRESENCE))
+            .child(body),
     ]
 }
 
@@ -171,10 +186,18 @@ fn nav_item(p: &Pal, tab: Tab, active: bool) -> El {
         .radius(6.0)
         .child(icon(tab.icon(), 14.0).color(tint))
         .child(text(tab.name()).font(ui(13.0, 500.0)).color(tint).single_line());
-    if active { item.fill(p.selected) } else { item.hover(p.hover).on_press(move |s: &mut App| s.settings_tab = tab) }
+    if active {
+        item.fill(p.selected)
+    } else {
+        item.hover(p.hover).on_press(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            s.settings_tab = tab;
+        })
+    }
 }
 
-fn close(s: &mut App, _: &mut Tx) {
+/// Closes the sheet, every way it can close: a changed account refreshes the queue.
+pub fn close(s: &mut App, _: &mut Tx) {
     s.settings_open = false;
     if s.settings_dirty {
         s.settings_dirty = false;

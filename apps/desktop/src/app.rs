@@ -11,6 +11,10 @@ use crate::data::models::{Discussion, FileDiff, MergeRequest, Note, Verdict};
 use crate::data::prefs;
 use crate::data::store::{Loadable, Store};
 
+/// How long, in seconds, a pane takes to open or close (`ui::motion::DISCLOSURE`, with room
+/// for the spring to settle).
+const PANE_MOTION: f64 = 0.4;
+
 /// A merge (or a close) the next step asks about before doing it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirm {
@@ -110,6 +114,9 @@ pub struct App {
     /// When the queue next refreshes on its own, on the frame clock.
     pub next_refresh: f64,
     pub now: f64,
+    /// Until when, on the frame clock, the card's contents follow a pane opening or closing
+    /// beside them instead of landing at their new width at once.
+    pub panes_moving_until: f64,
     /// The last badge put on the Dock icon.
     pub badge: Option<usize>,
     pub settings: SettingsDraft,
@@ -253,6 +260,7 @@ impl Default for App {
             bench: None,
             next_refresh: 0.0,
             now: 0.0,
+            panes_moving_until: 0.0,
             badge: None,
             settings: SettingsDraft::load(),
             settings_dirty: false,
@@ -326,11 +334,17 @@ impl App {
     }
 
     pub fn set_ask_visible(&mut self, visible: bool) {
+        if self.ask_visible != visible {
+            self.panes_moving_until = self.now + PANE_MOTION;
+        }
         self.ask_visible = visible;
         prefs::update(|p| p.ask_visible = visible);
     }
 
     pub fn set_sidebar_visible(&mut self, visible: bool) {
+        if self.sidebar_visible != visible {
+            self.panes_moving_until = self.now + PANE_MOTION;
+        }
         self.sidebar_visible = visible;
         prefs::update(|p| p.sidebar_visible = visible);
     }
