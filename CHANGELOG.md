@@ -1,6 +1,16 @@
 # Changelog
 
 What changed in each release of the Mrow app.
+## 0.6.0 (2026-12-11)
+
+### New
+
+- Panes, sheets and popovers move instead of snapping
+
+### Fixed
+
+- A changed account refreshes the queue however Settings closes
+
 ## 0.5.0 (2026-12-10)
 
 ### New
