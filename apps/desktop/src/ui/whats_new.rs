@@ -387,6 +387,7 @@ fn visual(p: &Pal, v: Visual) -> El {
         Visual::Themes => theme_row(p),
         Visual::Reviewers => reviewer_picks(p),
         Visual::Shape => shape_rows(p),
+        Visual::Panes => panes(p),
     }
 }
 
@@ -493,6 +494,39 @@ fn shape_rows(p: &Pal) -> El {
         "+6",
         "−2",
     ))
+}
+
+/// The window in small: the sidebar, the card, and the Ask panel caught halfway in from the
+/// right, its slot narrower than the panel so its far side is still out of view.
+fn panes(p: &Pal) -> El {
+    let bar = |w: f32, color| el().w(w).h(3.0).radius(1.5).fill(color);
+    let sidebar = col().w(34.0).h_full().gap(5.0).pt(4.0).child(bar(26.0, p.secondary)).child(bar(20.0, p.tertiary)).child(bar(24.0, p.tertiary));
+    let card = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .padding(7.0)
+        .gap(5.0)
+        .radius(4.0)
+        .fill(p.paper)
+        .border(1.0, p.line)
+        .child(bar(40.0, p.text))
+        .child(bar(64.0, p.secondary))
+        .child(bar(52.0, p.secondary));
+    let ask = col()
+        .w(64.0)
+        .h_full()
+        .padding(6.0)
+        .gap(5.0)
+        .radius(4.0)
+        .fill(p.paper)
+        .border(1.0, p.line)
+        .child(el().w(6.0).h(6.0).radius(3.0).fill(p.accent))
+        .child(bar(40.0, p.secondary))
+        .child(el().grow(1.0))
+        .child(el().w_full().h(8.0).radius(3.0).border(1.0, p.line));
+    let slot = el().w(40.0).h_full().clip_rounded(0.0).child(ask);
+    row().w_full().h_full().padding(10.0).gap(6.0).fill(p.chrome).child(sidebar).child(card).child(slot)
 }
 
 // MARK: Footer

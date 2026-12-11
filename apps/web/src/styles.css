@@ -4010,6 +4010,62 @@ button.thread-where {
 .rel-shape-del {
   color: var(--red);
 }
+/* The window in small: sidebar, card, and the Ask panel caught halfway in from the right. */
+.rel-panes {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  max-width: 260px;
+  aspect-ratio: 2.6;
+  padding: 10px;
+  overflow: hidden;
+  border-radius: 7px;
+  background: var(--chrome);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.rel-panes-side {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  width: 34px;
+  padding-top: 4px;
+}
+.rel-panes-card,
+.rel-panes-ask {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  border-radius: 4px;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.rel-panes-card {
+  flex: 1;
+  min-width: 0;
+  padding: 7px;
+}
+.rel-panes-slot {
+  flex: none;
+  width: 40px;
+  overflow: hidden;
+}
+.rel-panes-ask {
+  width: 64px;
+  height: 100%;
+  padding: 6px;
+}
+.rel-panes-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.rel-panes-composer {
+  height: 8px;
+  margin-top: auto;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
 /* The reading column narrows to 720px here: too tight for the demo or the lists side by side. */
 @media (max-width: 1060px) {
   .led-hero,

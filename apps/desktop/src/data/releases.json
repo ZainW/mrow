@@ -1,5 +1,20 @@
 [
   {
+    "version": "0.6.0",
+    "headline": "Everything slides into place",
+    "hero": null,
+    "features": [
+      {
+        "title": "Panes that move",
+        "body": "The sidebar and the Ask panel slide open and closed, and the review beside them follows their edge. Settings grows in like What’s New, the inbox, review panel and reviewer picker grow from their buttons, and toasts rise in. Switching reviews, tabs and lists stays instant, and Reduce Motion skips the movement.",
+        "visual": "panes"
+      }
+    ],
+    "also": [
+      "A changed account refreshes the queue however Settings closes: ⌘W, Escape, the palette or the inbox, not only its close button."
+    ]
+  },
+  {
     "version": "0.5.0",
     "headline": "Ask the right reviewer",
     "hero": null,

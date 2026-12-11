@@ -272,6 +272,31 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
       </Art>
     )
   }
+  if (visual === 'panes') {
+    return (
+      <Art label="The window in small: the sidebar on the left, the review card in the middle, and the Ask panel halfway through sliding in from the right.">
+        <div className="rel-panes">
+          <span className="rel-panes-side">
+            <span className="rel-bar" style={{ width: '76%', background: 'var(--text-2)' }} />
+            <span className="rel-bar" style={{ width: '58%', background: 'var(--text-3)' }} />
+            <span className="rel-bar" style={{ width: '70%', background: 'var(--text-3)' }} />
+          </span>
+          <span className="rel-panes-card">
+            <span className="rel-bar" style={{ width: '40%', background: 'var(--text)' }} />
+            <span className="rel-bar" style={{ width: '72%', background: 'var(--text-2)' }} />
+            <span className="rel-bar" style={{ width: '58%', background: 'var(--text-2)' }} />
+          </span>
+          <span className="rel-panes-slot">
+            <span className="rel-panes-ask">
+              <span className="rel-panes-dot" />
+              <span className="rel-bar" style={{ width: '62%', background: 'var(--text-2)' }} />
+              <span className="rel-panes-composer" />
+            </span>
+          </span>
+        </div>
+      </Art>
+    )
+  }
   if (visual === 'shape') {
     return (
       <Art label="The Shape tab's Repository map, open on src/feeder.rs with 18 lines added and 4 removed, and its Imports projection closed below it.">

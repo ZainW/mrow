@@ -75,6 +75,8 @@ pub enum Visual {
     Reviewers,
     /// The Shape tab's ledger: a projection open on one file, another below it.
     Shape,
+    /// The window in small: the sidebar, the card, and the Ask panel halfway in from the right.
+    Panes,
 }
 
 /// Every entry, parsed once from `releases.json`, which the site's /changelog reads too.
