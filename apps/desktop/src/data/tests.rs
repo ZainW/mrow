@@ -1509,6 +1509,25 @@ mod shown_on_success {
     }
 
     #[test]
+    fn guided_review_checkpoints_only_the_successfully_approved_revision() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        prefs::update(|p| p.experimental_guided_review = true);
+        store
+            .diff_refs
+            .insert(item.id.clone(), crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) });
+        let saved = || prefs::read(|p| p.review_checkpoints.get(&item.web_url).cloned());
+        approve(&mut store, &item, Err("declined".into()));
+        settle(&mut store);
+        assert_eq!(saved(), None);
+        approve(&mut store, &item, Ok(()));
+        assert_eq!(saved(), None);
+        store.diff_refs.get_mut(&item.id).unwrap().head_sha = "b".repeat(40);
+        settle(&mut store);
+        assert_eq!(saved(), Some("a".repeat(40)));
+    }
+
+    #[test]
     fn an_approval_shows_as_soon_as_it_goes_through() {
         let _serial = crate::test_support::serial();
         let (mut store, item) = store();

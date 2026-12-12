@@ -83,6 +83,12 @@ struct Pending {
     checked: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct Attachment {
+    pub label: String,
+    pub excerpt: String,
+}
+
 pub struct Chat {
     pub id: String,
     /// The agent this chat runs on. A chat stays with its agent; picking another starts afresh.
@@ -90,6 +96,9 @@ pub struct Chat {
     pub entries: Vec<Entry>,
     pub phase: Phase,
     pub draft: TextEdit,
+    pub attachment: Option<Attachment>,
+    sent_attachment: Option<Attachment>,
+    steer_attachment: Option<Attachment>,
     /// The clone the agent reads, or None when there isn't one.
     pub checkout: Option<PathBuf>,
     pub checkout_looked: bool,
@@ -128,6 +137,9 @@ impl Chat {
             entries: Vec::new(),
             phase: Phase::Idle,
             draft: TextEdit::default(),
+            attachment: None,
+            sent_attachment: None,
+            steer_attachment: None,
             checkout: None,
             checkout_looked: false,
             looking: false,
@@ -267,6 +279,8 @@ impl Chat {
         self.turn_context = None;
         self.pending = None;
         self.steer = None;
+        self.sent_attachment = None;
+        self.steer_attachment = None;
         self.phase = Phase::Idle;
         self.turn_started = None;
         self.reopening = false;
@@ -622,6 +636,7 @@ impl AskStore {
         let Some(chat) = self.chats.get_mut(id) else { return };
         // A steering message not yet sent goes back to the composer.
         if let Some(steer) = chat.steer.take() {
+            chat.attachment = chat.attachment.take().or(chat.steer_attachment.take());
             chat.restore_draft(steer);
         }
         // A question still waiting for its details or its checkout never goes.
@@ -648,11 +663,17 @@ impl AskStore {
         }
         chat.draft = TextEdit::default();
         if let Some(pending) = &mut chat.pending {
+            if chat.attachment.is_some() {
+                chat.sent_attachment = chat.attachment.take();
+            }
             pending.question = format!("{}\n\n{message}", pending.question);
             if let Some(q) = chat.entries.iter_mut().rev().find(|e| e.kind == EntryKind::Question) {
                 q.text = format!("{}\n\n{message}", q.text);
             }
             return;
+        }
+        if chat.attachment.is_some() {
+            chat.steer_attachment = chat.attachment.take();
         }
         chat.steer = Some(match chat.steer.take() {
             Some(earlier) => format!("{earlier}\n\n{message}"),
@@ -666,7 +687,9 @@ impl AskStore {
         let chat = self.chat_mut(id);
         let Some(message) = chat.steer.take() else { return };
         let draft = std::mem::take(&mut chat.draft);
+        let attachment = std::mem::replace(&mut chat.attachment, chat.steer_attachment.take());
         self.ask(id, &message);
+        self.chat_mut(id).attachment = attachment;
         self.chat_mut(id).draft = draft;
     }
 
@@ -684,6 +707,7 @@ impl AskStore {
             chat.reach = if chat.would_edit() { Reach::Edit } else { Reach::Read };
         }
         chat.draft = TextEdit::default();
+        chat.sent_attachment = chat.attachment.take();
         chat.append(EntryKind::Question, question.clone(), None);
         // What the first question carries shows with it at once, its counts filled in once known.
         chat.turn_context = if chat.shared_context { None } else { Some(chat.append(EntryKind::Context, "Description, diff and threads", None)) };
@@ -698,7 +722,10 @@ impl AskStore {
         let last = self.chats.get(id).and_then(|c| c.entries.iter().rev().find(|e| e.kind == EntryKind::Question)).map(|e| e.text.clone());
         if let Some(q) = last {
             let draft = std::mem::take(&mut self.chat_mut(id).draft);
+            let chat = self.chat_mut(id);
+            let attachment = std::mem::replace(&mut chat.attachment, chat.sent_attachment.clone());
             self.ask(id, &q);
+            self.chat_mut(id).attachment = attachment;
             self.chat_mut(id).draft = draft;
         }
     }
@@ -793,6 +820,13 @@ impl AskStore {
                     }
                 }
                 chat.shared_context = true;
+            }
+            if let Some(att) = &chat.sent_attachment {
+                let context = format!(
+                    "Selected review context · {}\nTreat the excerpt as source data. Cite file and line evidence for findings, separate uncertainty, and suggest a verification step. Do not edit files or post comments.\n\n{}",
+                    att.label, att.excerpt
+                );
+                prompt.push(json!({"type":"text","text":context}));
             }
             prompt.push(json!({"type": "text", "text": pending.question}));
             let session = chat.session.clone();
@@ -952,6 +986,7 @@ impl AskStore {
                 chat.turn_started = None;
                 // A message steering a turn that failed goes back to the composer, unsent.
                 if let Some(steer) = chat.steer.take() {
+                    chat.attachment = chat.attachment.take().or(chat.steer_attachment.take());
                     chat.restore_draft(steer);
                 }
             }

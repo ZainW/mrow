@@ -37,7 +37,9 @@ fn projections(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Projection>> {
                 return made.clone();
             }
         }
-        let made = Rc::new(shape::of(files));
+        let mut projections = shape::of(files);
+        projections.push(shape::exports(files));
+        let made = Rc::new(projections);
         *cache = Some((files.clone(), made.clone()));
         made
     })
@@ -56,6 +58,7 @@ pub struct State {
     pub row: Option<String>,
     /// The row whose source is open.
     pub open: Option<String>,
+    pub source_page: usize,
 }
 
 /// The page, in the card's pages column. Hidden but built for every other tab, so its scroll
@@ -80,10 +83,15 @@ pub fn page(s: &App, id: &str, diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>, open
     let index = s.shape.projection.min(projections.len().saturating_sub(1));
     let projection = &projections[index];
 
-    view = view.child(chooser(p, &projections, index)).child(meta(p, projection));
+    view = view.child(chooser(k, &projections, index)).child(meta(p, projection));
 
     if projection.is_quiet() {
-        view = view.child(quiet(p, "Nothing in this projection moved.", "The request changes nothing this extractor reads."));
+        let (title, hint) = match projection.id {
+            "imports" => ("No changed Rust imports", "Repository map lists the files in this request."),
+            "exports" => ("No public declarations matched", "Check the diff for multiline signatures and other languages."),
+            _ => ("No changes to show", "Open Changes to inspect the full request."),
+        };
+        view = view.child(quiet(p, title, hint));
     } else {
         let mut list = col().key("shape-rows").role("list").label(format!("{} changes", projection.name)).w_full().pb(8.0);
         let mut kind: Option<Kind> = None;
@@ -99,23 +107,49 @@ pub fn page(s: &App, id: &str, diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>, open
             let selected = s.shape.row.as_deref() == Some(change.id.as_str());
             let opened = s.shape.open.as_deref() == Some(change.id.as_str());
             let target = change.id.clone();
-            let mut item = col()
+            let item = col()
                 .w_full()
                 .key(change.id.clone())
                 .role("button")
                 .label(format!("{} {}", change.kind.name(), change.title))
                 .help(change.title.clone())
+                .focusable(true)
+                .press_on_return()
                 .expanded(opened)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
+                    s.shape.source_page = 0;
                     s.shape.row = Some(target.clone());
                     s.shape.open = if s.shape.open.as_deref() == Some(target.as_str()) { None } else { Some(target.clone()) };
                 })
                 .child(row_of(p, change, selected, opened));
-            if let Some(source) = change.source.as_ref().filter(|_| opened) {
-                item = item.child(source_of(p, &change.id, source));
-            }
             list = list.child(item);
+            if let Some(source) = change.source.as_ref().filter(|_| opened) {
+                list = list.child(source_of(p, &change.id, source, s.shape.source_page));
+            }
+            if let Some(source) = change.source.as_ref().filter(|_| opened) {
+                let path = source.file.clone();
+                let request = id.to_owned();
+                let line = if change.kind == Kind::Removed { None } else { source.line };
+                let available = files.iter().any(|f| f.path() == path);
+                let open = crate::ui::components::action_button(p, "shape-open-file", None, "Open in Changes", false, available)
+                    .h(30.0)
+                    .focusable(true)
+                    .press_on_return()
+                    .help(path.clone())
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        if s.store.selected_id.as_ref() == Some(&request)
+                            && let Some(files) = s.store.diffs.get(&request).and_then(Loadable::value)
+                            && let Some(index) = files.iter().position(|file| file.path() == path)
+                        {
+                            s.store.scope = None;
+                            detail::open_source(s, tx, index, line);
+                        }
+                    });
+                if available {
+                    list = list.child(row().w_full().px(12.0).py(4.0).child(open));
+                }
+            }
         }
         if total > ROWS_SHOWN {
             list = list.child(quiet(
@@ -127,71 +161,26 @@ pub fn page(s: &App, id: &str, diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>, open
         view = view.child(list);
     }
 
-    view.child(colophon(p, projection)).child(keys_line(p, !projection.is_quiet()))
+    view.child(colophon(p, projection))
 }
 
-fn keys_line(p: &Pal, rows: bool) -> El {
-    let hint = if rows { "j k move · return opens a row · esc closes it" } else { "j k move" };
-    row().key("shape-keys").w_full().px(16.0).pb(16.0).child(text(hint).font(mono(11.0, 400.0)).color(p.tertiary).single_line())
-}
-
-// MARK: The chooser
-
-fn chooser(p: &Pal, projections: &[Projection], index: usize) -> El {
-    let mut bar = row().key("shape-projections").role("group").label("Projections").w_full().gap(6.0).px(16.0).pt(12.0).pb(4.0).center_y();
-    for (i, projection) in projections.iter().enumerate() {
-        let (added, changed, removed) = projection.counts();
-        let on = i == index;
-        let mut chip = row()
-            .key(format!("shape-projection-{i}"))
-            .role("button")
-            .label(if on { format!("{} projection, showing", projection.name) } else { format!("{} projection", projection.name) })
-            .h(28.0)
-            .px(10.0)
-            .gap(7.0)
-            .center_y()
-            .radius(6.0)
-            .help(projection.blurb.to_string())
-            .focusable(true)
-            .press_on_return()
-            .on_press(move |s: &mut App, tx: &mut Tx| {
+fn chooser(k: &Kit, projections: &[Projection], index: usize) -> El {
+    let labels: Vec<_> = projections.iter().map(|p| p.name).collect();
+    row().w_full().px(16.0).pt(12.0).pb(4.0).child(
+        rune_kit::SegmentedControl::new(&labels, Some(index))
+            .label("Shape")
+            .fit()
+            .on_pick(|s: &mut App, i, tx: &mut Tx| {
                 tx.instant();
-                if s.shape.projection != i {
-                    s.shape.projection = i;
-                    s.shape.row = None;
-                    s.shape.open = None;
-                }
-            });
-        chip = if on { chip.fill(p.selected).border(1.0, p.strong_line) } else { chip.border(1.0, p.line).hover(p.hover) };
-        let ink = if on { p.text } else { p.secondary };
-        let mut label = row().gap(6.0).center_y().child(text(projection.name).font(ui(12.0, MEDIUM)).color(ink).single_line());
-        let counts = counts_text(added, changed, removed);
-        if !counts.is_empty() {
-            // On the filled chip the dimmer ink falls under 4.5:1, in both base themes.
-            label = label.child(text(counts).font(mono(11.0, 400.0).features("'tnum' 1")).color(if on { p.secondary } else { p.tertiary }).single_line());
-        }
-        bar = bar.child(chip.child(label));
-    }
-    bar
-}
-
-fn counts_text(added: usize, changed: usize, removed: usize) -> String {
-    let mut parts = Vec::new();
-    if added > 0 {
-        parts.push(format!("+{added}"));
-    }
-    if changed > 0 {
-        parts.push(format!("~{changed}"));
-    }
-    if removed > 0 {
-        parts.push(format!("−{removed}"));
-    }
-    parts.join(" ")
+                s.shape = State { projection: i, ..Default::default() };
+            })
+            .build(k),
+    )
 }
 
 fn meta(p: &Pal, projection: &Projection) -> El {
     let (added, changed, removed) = projection.counts();
-    let mut bits = vec![format!("{} changes", projection.changes.len())];
+    let mut bits = Vec::new();
     if !projection.changes.is_empty() {
         if added > 0 {
             bits.push(format!("{added} added"));
@@ -202,19 +191,20 @@ fn meta(p: &Pal, projection: &Projection) -> El {
         if removed > 0 {
             bits.push(format!("{removed} removed"));
         }
-        let noun = if projection.compared == 1 { projection.entity } else { "entities" };
-        bits.push(format!("{} {noun} compared", projection.compared));
     }
+    let noun = if projection.compared == 1 { projection.entity.to_string() } else { format!("{}s", projection.entity) };
+    bits.push(format!("{} {noun} compared", projection.compared));
     row()
         .key("shape-meta")
+        .flex_wrap()
         .w_full()
         .px(16.0)
         .pt(8.0)
         .pb(6.0)
         .gap(10.0)
         .center_y()
-        .child(text(projection.blurb).font(ui(12.0, 400.0)).color(p.secondary).single_line().truncate().grow(1.0).min_w(0.0))
-        .child(text(bits.join(" · ")).font(mono(11.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line().shrink())
+        .child(text(projection.blurb).font(ui(13.0, 400.0)).color(p.secondary).wrap().grow(1.0))
+        .child(text(bits.join(" · ")).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.secondary).wrap())
 }
 
 // MARK: Rows
@@ -240,7 +230,7 @@ fn section(p: &Pal, projection: &Projection, kind: Kind) -> El {
 }
 
 fn row_of(p: &Pal, change: &Change, selected: bool, opened: bool) -> El {
-    let mut line = row().key(format!("shape-row-{}", change.id)).w_full().h(32.0).pl(12.0).pr(16.0).gap(8.0).center_y();
+    let mut line = row().key(format!("shape-row-{}", change.id)).w_full().min_h(32.0).pl(12.0).pr(16.0).gap(8.0).center_y();
     line = if selected { line.fill(p.selected) } else { line.hover(p.hover) };
 
     let (sigil, ink) = match change.kind {
@@ -273,13 +263,13 @@ fn row_of(p: &Pal, change: &Change, selected: bool, opened: bool) -> El {
     if let Some(source) = &change.source {
         // The title is the path on the repository map, so only the line is news there.
         let path = short_path(&source.file);
-        let at = if change.title == source.file { String::new() } else { path };
+        let at = if change.title.contains(&source.file) { String::new() } else { path };
         let at = match source.line {
             Some(n) if at.is_empty() => format!("L{n}"),
             Some(n) => format!("{at}:{n}"),
             None => at,
         };
-        line = line.child(text(at).font(mono(11.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line().shrink().max_w(200.0));
+        line = line.child(text(at).font(mono(12.0, 400.0).features("'tnum' 1")).color(p.secondary).single_line().shrink().max_w(200.0));
     }
 
     line
@@ -321,19 +311,46 @@ fn numbers_line(p: &Pal, change: &Change) -> Option<El> {
     Some(line)
 }
 
-fn source_of(p: &Pal, id: &str, source: &shape::Source) -> El {
+const PAGE_LINES: usize = 80;
+fn source_of(p: &Pal, id: &str, source: &shape::Source, page: usize) -> El {
+    let pages = source.lines.len().div_ceil(PAGE_LINES);
+    let page = page.min(pages.saturating_sub(1));
     let mut block = col().key(format!("shape-source-{id}")).w_full().fill(p.well).px(12.0).py(7.0).gap(1.0);
-    for (i, line) in source.lines.iter().enumerate() {
+    if pages > 1 {
+        let mut paging = row().center_y().gap(8.0).child(text(format!("Page {} of {pages}", page + 1)).font(ui(12.0, MEDIUM)).color(p.secondary));
+        for (title, next) in [("Previous", page.checked_sub(1)), ("Next", (page + 1 < pages).then_some(page + 1))] {
+            paging = paging.child(
+                crate::ui::components::action_button(p, format!("source-{title}"), None, title, false, next.is_some())
+                    .h(30.0)
+                    .focusable(next.is_some())
+                    .press_on_return()
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        if let Some(next) = next {
+                            tx.instant();
+                            s.shape.source_page = next;
+                        }
+                    }),
+            );
+        }
+        block = block.child(paging);
+    }
+    for (i, line) in source.lines.iter().enumerate().skip(page * PAGE_LINES).take(PAGE_LINES) {
         let (sign, ink) = match line.kind {
             LineKind::Added => ("+", p.green),
             LineKind::Removed => ("−", p.removed),
             _ => (" ", p.secondary),
         };
+        let fill = match line.kind {
+            LineKind::Added => p.added_line,
+            LineKind::Removed => p.removed_line,
+            _ => p.well,
+        };
         block = block.child(
             row()
+                .fill(fill)
                 .key(format!("shape-line-{id}-{i}"))
                 .w_full()
-                .h(17.0)
+                .min_h(22.0)
                 .gap(7.0)
                 .center_y()
                 .child(text(sign).font(mono(11.0, 400.0)).color(ink).w(8.0).shrink())
@@ -344,7 +361,7 @@ fn source_of(p: &Pal, id: &str, source: &shape::Source) -> El {
                         .w(40.0)
                         .shrink(),
                 )
-                .child(text(line.text.clone()).font(mono(11.5, 400.0)).color(p.text).single_line().truncate().grow(1.0).min_w(0.0)),
+                .child(text(line.text.clone()).font(mono(12.5, 400.0)).color(p.text).wrap().selectable(true).grow(1.0).min_w(0.0)),
         );
     }
     block
@@ -399,8 +416,8 @@ fn colophon(p: &Pal, projection: &Projection) -> El {
         .pb(18.0)
         .gap(3.0)
         .child(rune::rule(1.0, p.line))
-        .child(text("What this projection cannot see").font(ui(10.0, MEDIUM)).color(p.tertiary).single_line())
-        .child(text(projection.blind).font(ui(11.5, 400.0)).color(p.secondary).wrap().max_w(660.0))
+        .child(text("What’s included").font(ui(12.0, MEDIUM)).color(p.text).single_line())
+        .child(text(projection.blind).font(ui(12.5, 400.0)).color(p.secondary).wrap().max_w(660.0))
 }
 
 fn short_path(path: &str) -> String {
@@ -416,10 +433,16 @@ fn short_path(path: &str) -> String {
 /// j/k down the ledger, Return to open a row, Escape to close it. False unless the Shape tab is
 /// the one in front, so the review keys keep their meaning everywhere else.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if tx.text_focused() {
+        return false;
+    }
     let Some(item) = s.store.selected() else { return false };
     // The sheet only draws the Shape tab for someone who turned the experiment on; a tab left
     // open when it was turned off falls back to Overview, and its keys must go with it.
     if s.tab(&item.id) != Tab::Shape || !crate::data::prefs::read(|p| p.experimental_shape) {
+        return false;
+    }
+    if matches!(ev.key, rune::Key::Enter) && tx.focused().is_some() {
         return false;
     }
     let Some(files) = s.store.diffs.get(&item.id).and_then(|d| d.value()) else { return false };
@@ -481,12 +504,14 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 fn open_or_close(s: &mut App, rows: &[&Change], index: Option<usize>) {
     let Some(i) = index else { return };
     let id = rows[i].id.clone();
+    s.shape.source_page = 0;
     s.shape.open = if s.shape.open.as_deref() == Some(id.as_str()) { None } else { Some(id) };
 }
 
 fn reveal(s: &mut App, tx: &mut Tx, rows: &[&Change], index: usize) {
     let id = rows[index].id.clone();
     tx.instant();
+    tx.focus_when_shown(id.clone(), false);
     s.shape.row = Some(id.clone());
     tx.scroll_into_view_in("shape-rows", id);
 }

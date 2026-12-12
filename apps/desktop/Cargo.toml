@@ -7,6 +7,10 @@ publish = false
 description = "Mrow: a review queue for GitLab and GitHub, drawn with Rune."
 
 [dependencies]
+tree-sitter = "0.27.2"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-javascript = "0.25.0"
 rune = { git = "https://github.com/anomalyco/rune", rev = "a78d36c799025b4a9dc657ac706c174cd42b26b7" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "a78d36c799025b4a9dc657ac706c174cd42b26b7", features = ["markdown", "mermaid"] }
 pulldown-cmark = { version = "0.13", default-features = false }

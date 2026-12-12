@@ -78,7 +78,7 @@ pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, reduced: bool) -> E
             .child(el().grow(1.0).min_h(12.0))
             .child(greeting(s, p, item))
             .child(el().w_full().px(12.0).child(composer(s, p, k, item, chat)))
-            .child(chips(p, item, chat.is_some_and(Chat::edits)))
+            .child(if chat.is_some_and(|c| c.attachment.is_some() || !c.draft.text.is_empty()) { el() } else { chips(p, item, chat.is_some_and(Chat::edits)) })
             .child(el().grow(1.0).min_h(12.0));
     } else {
         let chat = chat.unwrap();
@@ -966,6 +966,7 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
     let stops = working && !typed;
     let can_send = (idle || steers) && typed;
     let placeholder = match chat {
+        Some(c) if c.attachment.is_some() => "Ask about this change…".to_string(),
         Some(c) if !idle && !c.reopening => format!("Steer {}…", c.agent.name()),
         Some(c) if c.has_question() => "Reply…".to_string(),
         _ => format!("How can I help with {}?", item.reference()),
@@ -1030,6 +1031,34 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
             send(s, tx, &send_id, &draft);
         })
     };
+    let mut attachment = el();
+    if let Some(att) = chat.and_then(|chat| chat.attachment.as_ref()) {
+        let id = item.id.clone();
+        attachment = row().w_full().px(12.0).pt(10.0).child(
+            row()
+                .key("ask-attachment")
+                .h(28.0)
+                .px(8.0)
+                .gap(6.0)
+                .radius(6.0)
+                .fill(p.selected)
+                .center_y()
+                .shrink()
+                .min_w(0.0)
+                .role("button")
+                .focusable(true)
+                .press_on_return()
+                .label(format!("Remove context {}", att.label))
+                .help(format!("Remove {} from this question", att.label))
+                .hover(p.hover)
+                .child(text(att.label.clone()).font(mono(12.0, 400.0)).color(p.text).single_line().truncate_head().shrink().min_w(0.0))
+                .child(icon(&I::CLOSE, 12.0).color(p.secondary))
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    s.ask.chat_mut(&id).attachment = None;
+                    focus_composer(tx);
+                }),
+        );
+    }
     col()
         .key(COMPOSER)
         .w_full()
@@ -1037,6 +1066,7 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
         .fill(p.elevated)
         .border(1.0, if edit.focused { p.accent.alpha(0.45) } else { p.strong_line })
         .shadow(2.0, 8.0, crate::ui::theme::shade(0.05))
+        .child(attachment)
         .child(
             el().key("ask-field").w_full().px(14.0).pt(12.0).pb(8.0).cursor(Cursor::Text).on_press(|_: &mut App, tx: &mut Tx| focus_composer(tx)).child(field),
         )

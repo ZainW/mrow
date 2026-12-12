@@ -166,7 +166,57 @@ fn weight(c: &Change) -> i64 {
     c.numbers.iter().map(|n| n.n).sum()
 }
 
-/// Every projection this build can draw for `files`.
+/// Changed declaration lines, not an API compatibility analysis. Keep the guide and
+/// the optional Shape projection on the same definition.
+fn declarations(file: &FileDiff) -> impl Iterator<Item = &super::diff::DiffLine> {
+    let prefix = match file.path().rsplit_once('.').map(|(_, ext)| ext) {
+        Some("rs") => Some("pub "),
+        Some("ts" | "tsx" | "js" | "jsx" | "mts" | "mjs") => Some("export "),
+        _ => None,
+    };
+    file.lines
+        .iter()
+        .filter(move |line| matches!(line.kind, LineKind::Added | LineKind::Removed) && prefix.is_some_and(|prefix| line.text.trim_start().starts_with(prefix)))
+}
+
+pub fn changes_declaration(file: &FileDiff) -> bool {
+    declarations(file).next().is_some()
+}
+
+pub fn exports(files: &[FileDiff]) -> Projection {
+    let mut changes = Vec::new();
+    for file in files {
+        for line in declarations(file) {
+            let kind = if line.kind == LineKind::Added { Kind::Added } else { Kind::Removed };
+            let number = line.new_number.or(line.old_number);
+            let path = file.path();
+            changes.push(Change {
+                id: format!("export:{path}:{}:{number:?}", kind.rank()),
+                kind,
+                title: line.text.trim().to_owned(),
+                mono: true,
+                fields: vec![],
+                numbers: vec![],
+                source: Some(Source {
+                    file: path.to_owned(),
+                    line: line.new_number,
+                    lines: vec![SourceLine { kind: line.kind, number, text: line.text.clone() }],
+                }),
+            });
+        }
+    }
+    Projection {
+        id: "exports",
+        name: "Exports",
+        blurb: "Public declarations in changed lines.",
+        entity: "file",
+        compared: files.len(),
+        blind: "Matches lines starting with pub in Rust or export in JavaScript and TypeScript. Edits appear as a removal and an addition. Multiline declarations and actual visibility need a closer look.",
+        changes,
+    }
+}
+
+/// The standard projections for `files`.
 pub fn of(files: &[FileDiff]) -> Vec<Projection> {
     vec![repository_map(files), imports(files)]
 }
@@ -356,6 +406,19 @@ mod tests {
             digest: 0,
         }
         .prepared()
+    }
+
+    #[test]
+    fn exports_follow_changed_lines_in_supported_files() {
+        let rust = file("src/lib.rs", "@@ -1,2 +1,2 @@\n-pub fn before() {}\n+pub fn after() {}\n pub fn same() {}\n");
+        let ts = file("web/view.tsx", "@@ -0,0 +1,1 @@\n+export interface View {}\n");
+        let docs = file("README.md", "@@ -0,0 +1,1 @@\n+pub fn example() {}\n");
+        assert!(changes_declaration(&rust));
+        assert!(!changes_declaration(&docs));
+        let projection = exports(&[rust, ts, docs]);
+        assert_eq!(projection.counts(), (2, 0, 1));
+        assert_ne!(projection.changes[0].id, projection.changes[1].id);
+        assert_eq!(projection.changes[2].source.as_ref().unwrap().file, "web/view.tsx");
     }
 
     #[test]

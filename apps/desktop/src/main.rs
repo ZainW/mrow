@@ -239,6 +239,60 @@ fn fixture(s: &mut App) {
     }
 }
 
+fn scene_guide(s: &mut App) {
+    fixture(s);
+    let item = s.store.selected().cloned().unwrap();
+    let id = item.id.clone();
+    let mut p = prefs::get();
+    p.experimental_guided_review = true;
+    p.experimental_shape = true;
+    p.review_checkpoints.insert(item.web_url.clone(), "a8b3741d15492c59b33704e76549ea14f3d65593".into());
+    prefs::set_ephemeral(Some(p));
+    let request = s.store.accounts.get_mut(&Forge::Gitlab).unwrap().open.iter_mut().find(|m| m.id == id).unwrap();
+    request.file_count = 5;
+    request.description = "Stream one batch at a time and keep the export cursor on the replica.\n\n## Review guide\n- `src/export/cursor.rs` — Check how the cursor advances\n- `tests/export_paging.rs` — Verify the empty batch case".into();
+    let mut files = data::analysis::sample().files;
+    files.extend(fixtures::filter_files(&["web/src/exports.ts", "README.md"]));
+    let mut was = files[0].clone();
+    was.diff.push_str("+previous\n");
+    s.store.set_viewed(true, &was.prepared(), &item);
+    s.store.diffs.insert(id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(files)));
+    s.store.diff_refs.insert(
+        id,
+        data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "5e1f0a9c2b7db84372a1520bd84e2ba9a29f0491".into() },
+    );
+    let range = s.store.comparison_range(s.store.selected_id.as_deref().unwrap()).unwrap();
+    let mut result = data::analysis::sample();
+    s.store.scoped_files = Some(data::store::Loadable::Loaded(std::rc::Rc::new(std::mem::take(&mut result.files))));
+    s.store.comparison = Some((range, data::store::Loadable::Loaded(std::rc::Rc::new(result))));
+}
+fn scene_comparison(s: &mut App) {
+    scene_guide(s);
+    s.store.compare(true);
+    s.pending_jump = Some(Jump::Tab(Tab::Changes));
+}
+
+fn scene_guide_ask(s: &mut App) {
+    scene_comparison(s);
+    let id = s.store.selected_id.clone().unwrap();
+    let files = s.store.review_files(&id).unwrap().value().unwrap();
+    let attachment = ui::detail::guide::attachment(&files[0], 0, Some(&s.store.scope.as_ref().unwrap().from));
+    s.ask_visible = true;
+    s.ask.insert_fixture(&id, Some("/Users/robin/code/ledger".into()), vec![], ask::Phase::Idle);
+    s.ask.chat_mut(&id).attachment = Some(attachment);
+}
+
+fn scene_functions(s: &mut App) {
+    scene_comparison(s);
+    let id = s.store.selected_id.clone().unwrap();
+    s.store.expanded_notes.insert(format!("{id}|src/export/job.rs"));
+}
+
+fn scene_impact(s: &mut App) {
+    scene_functions(s);
+    s.pending_jump = Some(Jump::File(Some(0)));
+}
+
 fn scene_to_review(s: &mut App) {
     fixture(s);
 }
@@ -1014,6 +1068,11 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("to-review", scene_to_review),
     ("changes", scene_changes),
     ("shape", scene_shape),
+    ("guide", scene_guide),
+    ("comparison", scene_comparison),
+    ("functions", scene_functions),
+    ("guide-ask", scene_guide_ask),
+    ("impact", scene_impact),
     ("diff-inline", scene_diff_inline),
     ("diff-split", scene_diff_split),
     ("discussion", scene_discussion),

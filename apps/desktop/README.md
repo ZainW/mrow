@@ -100,6 +100,54 @@ badge is macOS-only for now.
 GitHub keeps no per-reviewer state, so yours is pieced together from review requests and your
 latest review. Revoking an approval dismisses your review, which needs maintainer rights there.
 
+## Guided review (experimental)
+
+Turn on **Guided review** in Settings → Experimental. On an open request you review,
+start or continue from Overview. Changes lists the files in reading order. Press **V**
+in Files to mark the current file viewed and advance. After the last visible file you
+return to Overview. Filters still apply. Mrow tracks paths and patch digests, so renames
+can appear as new files and rebases can bring files back.
+
+Authors can use **Edit description** on their own request to add a Markdown walkthrough.
+Use exact repository paths in backticks. For example,
+
+```md
+## Review guide
+- `src/export/cursor.rs` — Check how the cursor advances
+- `tests/export_paging.rs` — Verify the empty batch case
+```
+
+Mrow reads up to 24 unique steps. The author’s notes appear above the matching diffs.
+Files changed since you viewed them come first, followed by the walkthrough and then
+other outstanding files. A path outside the diff never opens a local file.
+
+### Compare two revisions
+
+Mrow saves a checkpoint on this device after a successful approval, posted comment,
+review submission, or marking every file in the current scope viewed. Use **⋯** in
+Changes to save or clear it manually. After another push, **Continue review** opens
+**Since checkpoint**. Switch to **All changes** to comment on lines in the forge diff.
+Viewing a partial patch leaves the full file unviewed unless the patches match.
+
+Comparison reads both commits from the clone configured in Ask. It never checks out
+a branch or fetches. A rebase can include upstream changes. Without a checkpoint,
+**Analyze functions** compares the request base and head.
+
+Expand the function count under a file to see changed functions and possible callers.
+Tree-sitter recognizes named Rust, JavaScript and TypeScript functions. A unique
+identical body suggests a move or rename. Matching calls by name in changed files can
+miss macros, dynamic dispatch and unchanged callers or include unrelated matches.
+Comparisons are limited to 100 files, 200 hunks and a combined 12 MB budget. Source
+blobs over 1 MB or beyond the remaining budget are skipped for syntax analysis.
+
+**Ask** on a hunk attaches a short excerpt to your draft. Remove the attachment or
+type a question and send it to your configured agent. Attaching code sends nothing.
+
+**Shape** is a separate experiment. Its projections include **Exports**, which finds
+changed lines starting with `pub` in Rust or `export` in JavaScript and TypeScript
+without a local clone. Each projection displays up to 200 results. Both experiments
+are off by default.
+
 ## Keys
 
 On Linux, Ctrl stands in for ⌘, and the account switch is Alt+1 / Alt+2.

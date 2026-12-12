@@ -58,6 +58,8 @@ pub struct Prefs {
     pub show_drafts: bool,
     /// The experimental Shape tab: a request read as projections of what changed.
     pub experimental_shape: bool,
+    pub experimental_guided_review: bool,
+    pub review_checkpoints: BTreeMap<String, String>,
     /// How the Changes tab lays out a diff.
     pub diff_mode: DiffMode,
     pub oldest_first: bool,
@@ -155,6 +157,8 @@ impl Default for Prefs {
             refresh_minutes: 5,
             show_drafts: true,
             experimental_shape: false,
+            experimental_guided_review: false,
+            review_checkpoints: BTreeMap::new(),
             diff_mode: DiffMode::Unified,
             oldest_first: false,
             notify: true,
