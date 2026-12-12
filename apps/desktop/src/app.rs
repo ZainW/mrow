@@ -317,12 +317,19 @@ impl App {
         self.drafts.get(key).map(|e| e.text.trim().to_string()).unwrap_or_default()
     }
 
+    pub fn fold_key(&self, id: &str, file: &str) -> String {
+        if let Some(range) = self.store.scope.as_ref().filter(|_| self.store.scoped(id)) {
+            return format!("{id}|{}..{}|{file}", range.from, range.to);
+        }
+        format!("{id}|{file}")
+    }
+
     pub fn is_collapsed(&self, item: &MergeRequest, file: &str) -> bool {
-        self.collapsed.contains(&format!("{}|{file}", item.id))
+        self.collapsed.contains(&self.fold_key(&item.id, file))
     }
 
     pub fn toggle_collapsed(&mut self, item_id: &str, file: &str) {
-        let key = format!("{item_id}|{file}");
+        let key = self.fold_key(item_id, file);
         if !self.collapsed.remove(&key) {
             self.collapsed.insert(key);
         }

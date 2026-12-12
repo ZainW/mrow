@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::{Local, Utc};
 
+use super::analysis;
 use super::bg::Bg;
 use super::cache::{self, Detail, Disk, SavedAccount, SavedQueue};
 use super::diff::{self, DiffLine, Gap, Reveal, Shown};
@@ -137,6 +138,7 @@ type Undo = Box<dyn Fn(&mut MergeRequest, &MergeRequest) + Send>;
 /// threads say so. Nothing of it shows when the action fails.
 #[derive(Default)]
 struct Outcome {
+    checkpoint: Option<(String, String)>,
     /// The request it changes, and how.
     item: Option<(RequestKey, Rc<dyn Fn(&mut MergeRequest)>)>,
     /// How the request's loaded threads change; the reload that follows has the last word.
@@ -206,6 +208,7 @@ pub enum Viewed {
 
 /// What comes back from the background.
 pub enum Msg {
+    Comparison(analysis::Range, Result<analysis::Comparison, String>),
     /// Every account's queue, from the fetch numbered so (see `Store::refresh_gen`).
     Queue(u64, Vec<(Forge, Result<QueueResult, String>)>),
     Diffs {
@@ -349,6 +352,12 @@ pub struct Store {
     pub discussions: HashMap<String, Loadable<Rc<Vec<Discussion>>>>,
     /// The commits the loaded diffs were taken between; a comment on a line needs them.
     pub diff_refs: HashMap<String, DiffRefs>,
+    pub comparison: Option<(analysis::Range, Loadable<Rc<analysis::Comparison>>)>,
+    pub scope: Option<analysis::Range>,
+    pub scoped_marks: HashSet<String>,
+    pub viewed_revision: u64,
+    pub scoped_files: Option<Loadable<Rc<Vec<FileDiff>>>>,
+    pub expanded_notes: HashSet<String>,
     /// The action running on the selected merge request, e.g. "Approving…".
     pub busy: Option<String>,
     /// A short message under the header, e.g. "Approved".
@@ -436,6 +445,12 @@ impl Default for Store {
             diffs: HashMap::new(),
             discussions: HashMap::new(),
             diff_refs: HashMap::new(),
+            comparison: None,
+            scope: None,
+            scoped_marks: HashSet::new(),
+            viewed_revision: 0,
+            scoped_files: None,
+            expanded_notes: HashSet::new(),
             busy: None,
             toast: None,
             toast_until: 0.0,
@@ -539,6 +554,60 @@ impl Store {
 
     pub fn selected(&self) -> Option<&MergeRequest> {
         self.item(self.selected_id.as_deref()?)
+    }
+
+    pub fn comparison_range(&self, id: &str) -> Option<analysis::Range> {
+        let refs = self.diff_refs.get(id)?;
+        let item = self.item(id)?;
+        let from = prefs::read(|p| p.review_checkpoints.get(&item.web_url).cloned()).unwrap_or_else(|| refs.base_sha.clone());
+        Some(analysis::Range { id: id.into(), from, to: refs.head_sha.clone() })
+    }
+
+    pub fn scoped(&self, id: &str) -> bool {
+        let Some(range) = self.scope.as_ref().filter(|r| r.id == id) else { return false };
+        self.scoped_files.is_some()
+            && self.diff_refs.get(id).is_some_and(|r| r.head_sha == range.to)
+            && self.item(id).is_some_and(|m| {
+                m.is_open()
+                    && !self.is_mine(m)
+                    && prefs::read(|p| p.experimental_guided_review && !p.commits_mode && p.review_checkpoints.get(&m.web_url) == Some(&range.from))
+            })
+    }
+
+    pub fn review_files(&self, id: &str) -> Option<&Loadable<Rc<Vec<FileDiff>>>> {
+        if self.scoped(id)
+            && let Some(files) = &self.scoped_files
+        {
+            return Some(files);
+        }
+        self.diffs.get(id)
+    }
+
+    pub fn compare(&mut self, scoped: bool) {
+        let Some(item) = self.selected() else { return };
+        let Some(range) = self.comparison_range(&item.id) else { return };
+        if !prefs::read(|p| p.experimental_guided_review) {
+            return;
+        }
+        let project = item.project_path.clone();
+        self.scope = scoped.then(|| range.clone());
+        if self.comparison.as_ref().is_some_and(|(r, v)| *r == range && matches!(v, Loadable::Loaded(_) | Loadable::Loading)) {
+            return;
+        }
+        if self.offline {
+            self.scope = None;
+            return;
+        }
+        self.expanded_notes.clear();
+        self.scoped_files = None;
+        self.scoped_marks.clear();
+        self.comparison = Some((range.clone(), Loadable::Loading));
+        self.bg.spawn(move || {
+            let result = super::ask::checkouts::find(&project)
+                .ok_or_else(|| "No local clone found. Choose the project folder in Ask and retry.".to_string())
+                .and_then(|dir| analysis::compare(&dir, &range));
+            Msg::Comparison(range, result)
+        });
     }
 
     // MARK: Lists
@@ -1027,6 +1096,7 @@ impl Store {
     }
 
     pub fn set_viewed(&mut self, on: bool, file: &FileDiff, item: &MergeRequest) {
+        self.viewed_revision += 1;
         let files = self.viewed_files.entry(item.id.clone()).or_default();
         if on {
             files.insert(file.id(), file.digest);
@@ -1294,10 +1364,22 @@ impl Store {
 
     // MARK: Actions
 
+    fn checkpoint_after(&self, item: &MergeRequest, mut shown: Outcome) -> Outcome {
+        if prefs::read(|p| p.experimental_guided_review)
+            && !self.is_mine(item)
+            && let Some(refs) = self.diff_refs.get(&item.id)
+        {
+            shown.checkpoint = Some((item.web_url.clone(), refs.head_sha.clone()));
+        }
+        shown
+    }
+
     pub fn approve(&mut self, item: &MergeRequest) {
         let it = item.clone();
         let shown = Outcome::item(item, reviewed(self.me_on(item.forge), ReviewState::Approved));
-        self.perform("Approving…", format!("Approved {}", item.short_reference()), true, None, shown, move || it.kind().approve(&it));
+        self.perform("Approving…", format!("Approved {}", item.short_reference()), true, None, self.checkpoint_after(item, shown), move || {
+            it.kind().approve(&it)
+        });
     }
 
     /// Merges one of my merge requests, if nothing blocks it.
@@ -1497,7 +1579,9 @@ impl Store {
             }
             None => Outcome::default(),
         };
-        self.perform("Posting comment…", "Comment posted".into(), true, Some(item.clone()), shown, move || it.kind().comment(&it, &body))
+        self.perform("Posting comment…", "Comment posted".into(), true, Some(item.clone()), self.checkpoint_after(item, shown), move || {
+            it.kind().comment(&it, &body)
+        })
     }
 
     /// Starts a thread on one line of a file's diff, against the commits that diff was taken
@@ -1510,7 +1594,7 @@ impl Store {
             return t;
         };
         let (it, file, line) = (item.clone(), file.clone(), line.clone());
-        self.perform("Posting comment…", "Comment posted".into(), false, Some(item.clone()), Outcome::default(), move || {
+        self.perform("Posting comment…", "Comment posted".into(), false, Some(item.clone()), self.checkpoint_after(item, Outcome::default()), move || {
             it.kind().comment_on_line(&it, &file, &line, &refs, &body)
         })
     }
@@ -1627,7 +1711,9 @@ impl Store {
             threads.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
         });
         let it = item.clone();
-        self.perform("Submitting your review…", done, true, Some(item.clone()), shown, move || it.kind().submit_review(&it, verdict, &body))
+        self.perform("Submitting your review…", done, true, Some(item.clone()), self.checkpoint_after(item, shown), move || {
+            it.kind().submit_review(&it, verdict, &body)
+        })
     }
 
     // MARK: My comments
@@ -1819,6 +1905,19 @@ impl Store {
         for msg in self.bg.drain() {
             changed = true;
             match msg {
+                Msg::Comparison(range, result) => {
+                    if let Some((wanted, state)) = &mut self.comparison
+                        && *wanted == range
+                    {
+                        *state = match result {
+                            Ok(mut data) => {
+                                self.scoped_files = Some(Loadable::Loaded(Rc::new(std::mem::take(&mut data.files))));
+                                Loadable::Loaded(Rc::new(data))
+                            }
+                            Err(message) => Loadable::Failed(message),
+                        };
+                    }
+                }
                 Msg::Queue(fetch, results) => effects.merge(self.landed_queue(fetch, results)),
                 Msg::Diffs { id, request, result } => {
                     if self.requests.get(&format!("diffs {id}")) != Some(&request) {
@@ -1889,6 +1988,13 @@ impl Store {
                             let mut readied = None;
                             // Before `refresh`, so a fetch already on its way counts as stale.
                             if let Some(mut outcome) = outcome {
+                                if let Some((url, sha)) = outcome.checkpoint.take()
+                                    && prefs::read(|p| p.experimental_guided_review)
+                                {
+                                    prefs::update(|p| {
+                                        p.review_checkpoints.insert(url, sha);
+                                    });
+                                }
                                 readied = outcome.readies.take();
                                 self.show_outcome(outcome);
                                 effects.badge = Some(self.badge());

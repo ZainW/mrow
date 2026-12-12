@@ -664,10 +664,17 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
             check(
                 p,
                 k,
+                "Guided review",
+                Some("Review changed files first, follow the author’s reading order and compare checkpoints in Changes. Local comparisons use your clone."),
+                prefs.experimental_guided_review,
+                |p| p.experimental_guided_review = !p.experimental_guided_review,
+                false,
+            ),
+            check(
+                p,
+                k,
                 "Shape",
-                Some(
-                    "A fourth tab on a request: its change read as projections \u{2014} the files it touches, the imports it adds \u{2014} instead of lines. It only sees the request's diff, and it may change shape.",
-                ),
+                Some("Explore files, imports and exports in a fourth tab using the request’s diff."),
                 prefs.experimental_shape,
                 |p| p.experimental_shape = !p.experimental_shape,
                 false,
