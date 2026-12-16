@@ -3741,22 +3741,10 @@ button.thread-where {
   height: 100%;
   object-fit: cover;
 }
-.demo-poster-dark {
-  display: none;
-}
 @media (prefers-color-scheme: dark) {
   .demo {
     background: var(--paper);
   }
-  .demo-poster-light {
-    display: none;
-  }
-  .demo-poster-dark {
-    display: block;
-  }
-}
-.demo[data-started] .demo-poster {
-  display: none;
 }
 .demo-btn {
   position: absolute;
@@ -3789,10 +3777,10 @@ button.thread-where {
   height: 64px;
 }
 .demo-toggle {
-  right: 12px;
-  bottom: 12px;
-  width: 40px;
-  height: 40px;
+  right: 10px;
+  bottom: 10px;
+  width: 44px;
+  height: 44px;
 }
 .demo-toggle .demo-btn-face {
   width: 40px;
