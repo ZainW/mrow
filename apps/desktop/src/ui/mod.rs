@@ -21,7 +21,6 @@ mod rex_themes;
 pub mod settings;
 pub mod shape;
 pub mod sidebar;
-pub mod smooth_scroll;
 pub mod theme;
 pub mod whats_new;
 

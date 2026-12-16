@@ -1341,6 +1341,9 @@ fn window_app() -> rune::App<App> {
         ..AppSpec::new("Mrow", size, App::default, ui::view)
     };
     let mut app = rune::App::new(spec)
+        // Let Rune accumulate wheel notches without rebuilding the view. Precise input
+        // follows the fingers and Reduce Motion bypasses the glide.
+        .wheel_curve(rune::WheelCurve::Spring(rune::Spring::new(0.2, 0.0)))
         .chrome(Chrome { full_size_content: true, traffic_lights: Some((13.0, 13.0)), drag_regions: true })
         .standard_menus()
         .on_popup_menu(ui::popup::open)

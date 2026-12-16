@@ -85,7 +85,7 @@ impl Plan {
 }
 
 /// A plain Markdown list stays useful in the forge. Only paths already in the diff can be visited.
-pub(super) fn walkthrough(description: &str) -> Vec<(&str, &str)> {
+fn walkthrough(description: &str) -> Vec<(&str, &str)> {
     let mut inside = false;
     let mut fence = None;
     let mut steps = Vec::new();
@@ -119,8 +119,27 @@ pub(super) fn walkthrough(description: &str) -> Vec<(&str, &str)> {
     steps
 }
 
-pub(super) fn note<'a>(item: &'a MergeRequest, file: &FileDiff) -> Option<&'a str> {
-    walkthrough(&item.description).into_iter().find_map(|(path, note)| (path == file.path() && !note.is_empty()).then_some(note))
+/// The 1-based step number and optional note for each path in the author's guide.
+pub(super) type Steps = HashMap<String, (usize, String)>;
+
+thread_local! {
+    static STEPS: RefCell<Option<(String, Rc<Steps>)>> = const { RefCell::new(None) };
+}
+
+/// The plan, file list and headers share one parse, even as viewed marks change.
+pub(super) fn steps(item: &MergeRequest) -> Rc<Steps> {
+    STEPS.with(|slot| {
+        let mut cache = slot.borrow_mut();
+        if let Some((description, steps)) = &*cache
+            && description == &item.description
+        {
+            return steps.clone();
+        }
+        let steps: Rc<Steps> =
+            Rc::new(walkthrough(&item.description).into_iter().enumerate().map(|(i, (path, note))| (path.to_owned(), (i + 1, note.to_owned()))).collect());
+        *cache = Some((item.description.clone(), steps.clone()));
+        steps
+    })
 }
 
 pub(super) fn order(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Vec<usize> {
@@ -153,7 +172,7 @@ pub(super) fn plan(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filt
     let scoped = s.store.scoped(&item.id) && s.store.scoped_files.as_ref().and_then(Loadable::value).is_some_and(|active| Rc::ptr_eq(active, files));
     let mut plan = Plan::default();
     let chapters = chapters(files);
-    let steps = walkthrough(&item.description);
+    let steps = steps(item);
     for (f, file) in files.iter().enumerate() {
         if filter.is_hidden(f) {
             continue;
@@ -161,7 +180,7 @@ pub(super) fn plan(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filt
         let chapter = match viewed_in(s, file, item, scoped) {
             Viewed::Yes => continue,
             Viewed::Changed => Chapter::Revisit,
-            Viewed::No => steps.iter().position(|(path, _)| *path == file.path()).map(Chapter::Author).unwrap_or(chapters[f]),
+            Viewed::No => steps.get(file.path()).map(|(number, _)| Chapter::Author(*number)).unwrap_or(chapters[f]),
         };
         plan.0.entry(chapter).or_default().push(f);
     }

@@ -305,7 +305,7 @@ fn list(s: &App, p: &Pal) -> El {
 
 /// The scrolling list around a mode's rows, with the keys that move through it.
 fn queue(rows: El) -> El {
-    let queue = col()
+    col()
         .key("queue")
         // Refreshes and filtering change the list in place, without rows growing or fading.
         .instant_changes()
@@ -351,8 +351,7 @@ fn queue(rows: El) -> El {
             true
         })
         .child(rows)
-        .scroll(ScrollSpec { stick_bottom: false });
-    crate::ui::smooth_scroll::smooth_wheel(queue, "queue")
+        .scroll(ScrollSpec { stick_bottom: false })
 }
 
 pub fn section_header(p: &Pal, title: &str) -> El {

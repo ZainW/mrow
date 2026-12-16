@@ -17,7 +17,6 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::ui::smooth_scroll::{smooth_wheel, smooth_wheel_watching};
 use rune::text::Span;
 use rune::{Align, El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Side, Tx, col, el, icon, rich, row, text};
 use rune_kit::{Kit, SegmentedControl, Spinner, TextArea};
@@ -377,6 +376,7 @@ struct Page {
     talk: bool,
     threads: Rc<Vec<Discussion>>,
     placed: Rc<Placed>,
+    steps: Rc<guide::Steps>,
     /// A thread has a note written since I last looked.
     fresh: bool,
     look: Rc<Look>,
@@ -410,6 +410,7 @@ impl Page {
             talk: self.talk,
             threads: Rc::default(),
             placed: Rc::default(),
+            steps: Rc::default(),
             fresh: self.fresh,
             look: self.look.clone(),
             mine: self.mine,
@@ -463,17 +464,18 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     let commits = commits::on().then(|| store.commits.get(&item.id).cloned().unwrap_or(Loadable::Loading));
     let active = store.review_files(&item.id);
     let scoped = store.scoped(&item.id);
-    let lists = page_rows(s, item, active, talk, head.clone(), commits.as_ref());
+    let lists = page_rows(s, item, active, talk, head, commits.as_ref());
     let mine = store.is_mine(item);
     let page = Rc::new(Page {
         room,
         item: item.clone(),
-        files: files.clone(),
+        files,
         tree: lists.tree.clone(),
         changes: matches!(diffs, Some(Loadable::Loaded(_))),
         talk: matches!(talk, Some(Loadable::Loaded(_))),
-        threads: threads.clone(),
-        placed: if scoped { Rc::new(Placed::new(&threads, head.as_deref(), &files)) } else { lists.placed.clone() },
+        threads,
+        placed: lists.conversation.clone(),
+        steps: lists.steps.clone(),
         fresh: lists.fresh,
         look,
         mine,
@@ -549,8 +551,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         let revision = page.copying.revision;
         list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
     }
-    let key = scroll_key(&id, tab);
-    let view = col().key(key.clone()).w_full().min_h(0.0);
+    let view = col().key(scroll_key(&id, tab)).w_full().min_h(0.0);
     if tab != open {
         return view.hidden(true).child(list).scroll(ScrollSpec { stick_bottom: false });
     }
@@ -611,10 +612,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
             false
         });
     }
-    match &s.bench {
-        Some(_) => smooth_wheel_watching(view, &key, crate::bench::note_scroll),
-        None => smooth_wheel(view, &key),
-    }
+    if s.bench.is_some() { view.on_scroll_offset(crate::bench::note_scroll) } else { view }
 }
 
 /// The bar over the page: the tabs, then what's under way, the way out to the forge and Approve.
@@ -848,6 +846,8 @@ struct PageRows {
     talk_rows: Rc<Vec<Row>>,
     talk_keys: Rc<Vec<String>>,
     placed: Rc<Placed>,
+    conversation: Rc<Placed>,
+    steps: Rc<guide::Steps>,
     tree: Rc<FileTree>,
     fresh: bool,
     /// Counts the times the rows were worked out, so the list re-reads its keys only then.
@@ -862,6 +862,8 @@ struct Inputs {
     /// When I last looked at it before this visit, which decides what's new.
     seen: Option<f64>,
     diffs: Option<Loadable<Rc<Vec<FileDiff>>>>,
+    /// During a checkpoint comparison the Conversation tab still links to the full diff.
+    full: Option<Loadable<Rc<Vec<FileDiff>>>>,
     talk: Option<Loadable<Rc<Vec<Discussion>>>>,
     head: Option<String>,
     /// How each file is folded: 0 open, 1 collapsed, 2 a large file expanded.
@@ -879,7 +881,7 @@ struct Inputs {
     /// The files it hides that a jump asked for.
     revealed: Vec<usize>,
     // Reorder only when the walkthrough or viewed marks change.
-    guided: Option<(String, u64)>,
+    guided: Option<(Rc<guide::Steps>, u64)>,
     scoped: bool,
 }
 
@@ -896,6 +898,7 @@ impl Inputs {
         self.item == other.item
             && self.seen == other.seen
             && same(&self.diffs, &other.diffs)
+            && same(&self.full, &other.full)
             && same(&self.talk, &other.talk)
             && self.head == other.head
             && self.folds == other.folds
@@ -957,10 +960,12 @@ fn page_rows(
     let prefix = format!("{}|", item.id);
     let mut folders: Vec<(String, bool)> = s.folders.iter().filter_map(|(key, &open)| key.strip_prefix(&prefix).map(|path| (path.to_string(), open))).collect();
     folders.sort();
+    let scoped = s.store.scoped(&item.id);
     let inputs = Inputs {
         item: item.id.clone(),
         seen: s.store.seen_before.get(&item.id).copied(),
         diffs: diffs.cloned(),
+        full: if scoped { s.store.diffs.get(&item.id).cloned() } else { None },
         talk: talk.cloned(),
         head,
         folds,
@@ -970,8 +975,8 @@ fn page_rows(
         commits: commits.cloned(),
         commit_view: commits.and_then(Loadable::value).map_or_else(Vec::new, |set| commits::view_state(s, item, set)),
         quick,
-        guided: (commits.is_none() && guide::enabled(s, item)).then(|| (item.description.clone(), s.store.viewed_revision)),
-        scoped: s.store.scoped(&item.id),
+        guided: (commits.is_none() && guide::enabled(s, item)).then(|| (guide::steps(item), s.store.viewed_revision)),
+        scoped,
         revealed,
     };
     let cached = PAGE_ROWS.with(|c| c.borrow().as_ref().and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
@@ -1062,12 +1067,21 @@ fn page_rows(
         v.set(v.get() + 1);
         v.get()
     });
+    let placed = Rc::new(placed);
+    let conversation = if scoped {
+        let full = inputs.full.as_ref().and_then(Loadable::value).map_or(&[][..], |f| f.as_slice());
+        Rc::new(Placed::new(threads, inputs.head.as_deref(), full))
+    } else {
+        placed.clone()
+    };
     let made = PageRows {
         rows: Rc::new(rows),
         keys: Rc::new(keys),
         talk_rows: Rc::new(talk_rows),
         talk_keys: Rc::new(talk_keys),
-        placed: Rc::new(placed),
+        placed,
+        conversation,
+        steps: inputs.guided.as_ref().map(|(steps, _)| steps.clone()).unwrap_or_default(),
         tree: Rc::new(tree),
         fresh,
         version,
@@ -2129,7 +2143,7 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize) -> El {
     let hint = if guided && state == Viewed::Changed {
         Some("Changed".to_string())
     } else if guided && state == Viewed::No {
-        guide::walkthrough(&page.item.description).iter().position(|(p, _)| *p == path).map(|i| format!("Step {}", i + 1))
+        page.steps.get(path).map(|(number, _)| format!("Step {number}"))
     } else {
         None
     };
@@ -2270,7 +2284,7 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
     }
     if open && guide::enabled(s, item) {
         let mut content = col().w_full().child(box_);
-        if let Some(note) = guide::note(item, file) {
+        if let Some((_, note)) = page.steps.get(file.path()).filter(|(_, note)| !note.is_empty()) {
             content = content.child(
                 col()
                     .w_full()
@@ -3064,6 +3078,38 @@ mod tests {
 
     fn code_lines(files: &[FileDiff]) -> Vec<&str> {
         files.iter().flat_map(|f| &f.lines).filter(|l| !matches!(l.kind, LineKind::Hunk | LineKind::Note)).map(|l| l.text.as_str()).collect()
+    }
+
+    #[test]
+    fn wheel_notches_accumulate_but_precise_input_and_reduced_motion_move_directly() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_big_diff(s));
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        let key = scroll_key(rt.state.store.selected_id.as_deref().unwrap(), Tab::Changes);
+        let offset = |rt: &rune::Runtime<App>| rt.scroll_offset_f64(&key).unwrap().1;
+        let notch = rune::WheelEvent::new(0.0, -72.0).at(800.0, 500.0).notch(true);
+        rt.wheel_event(notch);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(offset(&rt) > 0.0 && offset(&rt) < 72.0);
+        rt.wheel_event(notch);
+        for _ in 0..35 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!((offset(&rt) - 144.0).abs() < 0.5);
+        rt.wheel_event(rune::WheelEvent::new(0.0, 12.0).at(800.0, 500.0).precise(true));
+        rt.frame(1.0 / 60.0);
+        assert!((offset(&rt) - 132.0).abs() < 0.5);
+        rt.set_system_reduced_motion(true);
+        rt.frame(1.0 / 60.0);
+        rt.wheel_event(notch);
+        rt.frame(1.0 / 60.0);
+        assert!((offset(&rt) - 204.0).abs() < 0.5);
     }
 
     #[test]

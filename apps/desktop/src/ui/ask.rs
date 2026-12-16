@@ -349,9 +349,7 @@ fn transcript(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat) -> El
     if let Some(steer) = &chat.steer {
         c = c.child(steering(p, chat, steer));
     }
-    let key = format!("ask-transcript-{}", item.id);
-    let view = col().key(key.clone()).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(c);
-    crate::ui::smooth_scroll::smooth_wheel(view, &key)
+    col().key(format!("ask-transcript-{}", item.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(c)
 }
 
 /// Whether this answer is the turn's last: nothing but its steps comes before the next question.
