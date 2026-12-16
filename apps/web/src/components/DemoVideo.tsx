@@ -23,6 +23,7 @@ export function DemoVideo({ version, size, label }: { version: string; size: { w
       if (document.hidden) video.pause()
     }
     document.addEventListener('visibilitychange', pauseWhenHidden)
+    pauseWhenHidden()
     return () => {
       observer.disconnect()
       document.removeEventListener('visibilitychange', pauseWhenHidden)
