@@ -8,9 +8,10 @@
 //! Behind Settings → Experimental → Shape, so the tab bar only grows for someone who asked for it.
 
 use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{El, ScrollSpec, Tx, col, icon, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, icon, row, text};
 use rune_kit::{Kit, Spinner};
 
 use crate::app::App;
@@ -22,14 +23,34 @@ use crate::ui::detail::{self, Tab};
 use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, mono, ui};
 
+/// The keyboard and the virtual list use the same order, computed once per diff.
+struct Ledger {
+    projection: Projection,
+    counts: (usize, usize, usize),
+    version: u64,
+}
+
+impl Ledger {
+    fn new(mut projection: Projection) -> Self {
+        projection.group();
+        let counts = projection.counts();
+        let mut keys = DefaultHasher::new();
+        projection.id.hash(&mut keys);
+        for change in &projection.changes {
+            change.id.hash(&mut keys);
+        }
+        Self { projection, counts, version: keys.finish() }
+    }
+}
+
 thread_local! {
     /// The projections of one diff, kept until the store hands out another: reading a big change
     /// is not free, and the tab rebuilds on every frame and every j or k.
-    static CACHE: RefCell<Option<(Rc<Vec<FileDiff>>, Rc<Vec<Projection>>)>> = const { RefCell::new(None) };
+    static CACHE: RefCell<Option<(Rc<Vec<FileDiff>>, Rc<Vec<Ledger>>)>> = const { RefCell::new(None) };
 }
 
 /// `files` as projections, worked out once per diff.
-fn projections(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Projection>> {
+fn projections(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Ledger>> {
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some((cached, made)) = cache.as_ref() {
@@ -39,14 +60,11 @@ fn projections(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Projection>> {
         }
         let mut projections = shape::of(files);
         projections.push(shape::exports(files));
-        let made = Rc::new(projections);
+        let made = Rc::new(projections.into_iter().map(Ledger::new).collect::<Vec<_>>());
         *cache = Some((files.clone(), made.clone()));
         made
     })
 }
-
-/// The most rows the ledger draws at once: it is built row by row, not virtualized.
-const ROWS_SHOWN: usize = 200;
 
 /// What the reviewer is looking at in the Shape tab. One surface at a time, so it isn't keyed by
 /// request; a selection that no longer exists falls back to the first row.
@@ -81,9 +99,10 @@ pub fn page(s: &App, id: &str, diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>, open
 
     let projections = projections(files);
     let index = s.shape.projection.min(projections.len().saturating_sub(1));
-    let projection = &projections[index];
+    let ledger = &projections[index];
+    let projection = &ledger.projection;
 
-    view = view.child(chooser(k, &projections, index)).child(meta(p, projection));
+    view = view.child(chooser(k, &projections, index)).child(meta(p, ledger));
 
     if projection.is_quiet() {
         let (title, hint) = match projection.id {
@@ -91,81 +110,93 @@ pub fn page(s: &App, id: &str, diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>, open
             "exports" => ("No public declarations matched", "Check the diff for multiline signatures and other languages."),
             _ => ("No changes to show", "Open Changes to inspect the full request."),
         };
-        view = view.child(quiet(p, title, hint));
-    } else {
-        let mut list = col().key("shape-rows").role("list").label(format!("{} changes", projection.name)).w_full().pb(8.0);
-        let mut kind: Option<Kind> = None;
-        let grouped = projection.grouped();
-        let total = grouped.len();
-        // The ledger is built row by row rather than virtualized, so a monorepo-sized request
-        // stops at a screenful of rows and says where the rest are.
-        for change in grouped.into_iter().take(ROWS_SHOWN) {
-            if kind != Some(change.kind) {
-                kind = Some(change.kind);
-                list = list.child(section(p, projection, change.kind));
-            }
-            let selected = s.shape.row.as_deref() == Some(change.id.as_str());
-            let opened = s.shape.open.as_deref() == Some(change.id.as_str());
-            let target = change.id.clone();
-            let item = col()
-                .w_full()
-                .key(change.id.clone())
-                .role("button")
-                .label(format!("{} {}", change.kind.name(), change.title))
-                .help(change.title.clone())
-                .focusable(true)
-                .press_on_return()
-                .expanded(opened)
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
-                    s.shape.source_page = 0;
-                    s.shape.row = Some(target.clone());
-                    s.shape.open = if s.shape.open.as_deref() == Some(target.as_str()) { None } else { Some(target.clone()) };
-                })
-                .child(row_of(p, change, selected, opened));
-            list = list.child(item);
-            if let Some(source) = change.source.as_ref().filter(|_| opened) {
-                list = list.child(source_of(p, &change.id, source, s.shape.source_page));
-            }
-            if let Some(source) = change.source.as_ref().filter(|_| opened) {
-                let path = source.file.clone();
-                let request = id.to_owned();
-                let line = if change.kind == Kind::Removed { None } else { source.line };
-                let available = files.iter().any(|f| f.path() == path);
-                let open = crate::ui::components::action_button(p, "shape-open-file", None, "Open in Changes", false, available)
-                    .h(30.0)
-                    .focusable(true)
-                    .press_on_return()
-                    .help(path.clone())
-                    .on_press(move |s: &mut App, tx: &mut Tx| {
-                        if s.store.selected_id.as_ref() == Some(&request)
-                            && let Some(files) = s.store.diffs.get(&request).and_then(Loadable::value)
-                            && let Some(index) = files.iter().position(|file| file.path() == path)
-                        {
-                            s.store.scope = None;
-                            detail::open_source(s, tx, index, line);
-                        }
-                    });
-                if available {
-                    list = list.child(row().w_full().px(12.0).py(4.0).child(open));
-                }
-            }
-        }
-        if total > ROWS_SHOWN {
-            list = list.child(quiet(
-                p,
-                &format!("{} more not shown.", total - ROWS_SHOWN),
-                "This projection is longer than the ledger draws; Changes lists every file.",
-            ));
-        }
-        view = view.child(list);
+        return view.child(quiet(p, title, hint)).child(colophon(p, projection));
     }
-
-    view.child(colophon(p, projection))
+    // The growth stack must end the scroll view, so its last row is the colophon.
+    let keys = projections.clone();
+    let rows = projections.clone();
+    let request = id.to_owned();
+    let pal = *p;
+    let count = projection.changes.len();
+    let list = col()
+        .key("shape-rows")
+        .role("list")
+        .label(format!("{} changes", projection.name))
+        .w_full()
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(ledger.version)
+        .virtual_rows(
+            count + 1,
+            32.0,
+            move |_: &App, i| {
+                if i == count { "shape-colophon".into() } else { format!("shape-entry-{}", keys[index].projection.changes[i].id).into() }
+            },
+            move |s: &App, i| {
+                if i == count { colophon(&pal, &rows[index].projection) } else { ledger_row(s, &pal, &request, &rows[index], i) }
+            },
+        );
+    view.child(list)
 }
 
-fn chooser(k: &Kit, projections: &[Projection], index: usize) -> El {
-    let labels: Vec<_> = projections.iter().map(|p| p.name).collect();
+/// Keep the heading with its first entry and the source with its trigger as rows remount.
+fn ledger_row(s: &App, p: &Pal, request: &str, ledger: &Ledger, i: usize) -> El {
+    let changes = &ledger.projection.changes;
+    let change = &changes[i];
+    let mut entry = col().w_full();
+    if i == 0 || changes[i - 1].kind != change.kind {
+        entry = entry.child(section(p, ledger, change.kind));
+    }
+    let selected = s.shape.row.as_deref() == Some(&change.id);
+    let opened = s.shape.open.as_deref() == Some(&change.id);
+    let target = change.id.clone();
+    let button = col()
+        .w_full()
+        .key(format!("shape-toggle-{}", change.id))
+        .role("button")
+        .label(format!("{} {}", change.kind.name(), change.title))
+        .help(change.title.clone())
+        .focusable(true)
+        .press_on_return()
+        .expanded(opened)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            s.shape.row = Some(target.clone());
+            toggle(s, &target);
+        })
+        .child(row_of(p, change, selected, opened));
+    entry = entry.child(button);
+    if !opened {
+        return entry;
+    }
+
+    // A rename or binary file may have no source lines, but still has a file in Changes.
+    let (path, line) = match &change.source {
+        Some(source) => {
+            entry = entry.child(source_of(p, &change.id, source, s.shape.source_page));
+            (source.file.clone(), if change.kind == Kind::Removed { None } else { source.line })
+        }
+        None => (change.title.clone(), None),
+    };
+    let request = request.to_owned();
+    let open = crate::ui::components::action_button(p, "shape-open-file", None, "Open in Changes", false, true)
+        .h(30.0)
+        .focusable(true)
+        .press_on_return()
+        .help(path.clone())
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if s.store.selected_id.as_ref() == Some(&request)
+                && let Some(files) = s.store.diffs.get(&request).and_then(Loadable::value)
+                && let Some(index) = files.iter().position(|file| file.path() == path)
+            {
+                s.store.scope = None;
+                detail::open_source(s, tx, index, line);
+            }
+        });
+    entry.child(row().w_full().px(12.0).py(4.0).child(open))
+}
+
+fn chooser(k: &Kit, projections: &[Ledger], index: usize) -> El {
+    let labels: Vec<_> = projections.iter().map(|p| p.projection.name).collect();
     row().w_full().px(16.0).pt(12.0).pb(4.0).child(
         rune_kit::SegmentedControl::new(&labels, Some(index))
             .label("Shape")
@@ -178,8 +209,9 @@ fn chooser(k: &Kit, projections: &[Projection], index: usize) -> El {
     )
 }
 
-fn meta(p: &Pal, projection: &Projection) -> El {
-    let (added, changed, removed) = projection.counts();
+fn meta(p: &Pal, ledger: &Ledger) -> El {
+    let projection = &ledger.projection;
+    let (added, changed, removed) = ledger.counts;
     let mut bits = Vec::new();
     if !projection.changes.is_empty() {
         if added > 0 {
@@ -209,8 +241,8 @@ fn meta(p: &Pal, projection: &Projection) -> El {
 
 // MARK: Rows
 
-fn section(p: &Pal, projection: &Projection, kind: Kind) -> El {
-    let (added, changed, removed) = projection.counts();
+fn section(p: &Pal, ledger: &Ledger, kind: Kind) -> El {
+    let (added, changed, removed) = ledger.counts;
     let count = match kind {
         Kind::Added => added,
         Kind::Changed => changed,
@@ -240,7 +272,7 @@ fn row_of(p: &Pal, change: &Change, selected: bool, opened: bool) -> El {
     };
 
     line = line
-        .child(text(if opened { "⌄" } else { "›" }).font(mono(11.0, 400.0)).color(p.tertiary).w(9.0).shrink())
+        .child(icon(if opened { &I::CHEVRON_DOWN } else { &I::CHEVRON_RIGHT }, 11.0).color(p.tertiary))
         .child(text(sigil).font(mono(12.0, MEDIUM)).color(ink).w(9.0).shrink())
         .child(
             text(change.title.clone())
@@ -447,71 +479,85 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
     let Some(files) = s.store.diffs.get(&item.id).and_then(|d| d.value()) else { return false };
     let projections = projections(files);
-    let Some(projection) = projections.get(s.shape.projection.min(projections.len().saturating_sub(1))) else { return false };
-    let rows: Vec<&Change> = projection.grouped().into_iter().take(ROWS_SHOWN).collect();
+    let Some(ledger) = projections.get(s.shape.projection.min(projections.len().saturating_sub(1))) else { return false };
+    let rows = &ledger.projection.changes;
     if rows.is_empty() {
         return false;
     }
-    let at = |s: &App| rows.iter().position(|c| Some(c.id.as_str()) == s.shape.row.as_deref());
+    let at = || rows.iter().position(|c| Some(c.id.as_str()) == s.shape.row.as_deref());
     let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt;
-
-    match &ev.key {
-        rune::Key::Text(t) if plain && t == "j" => {
-            let next = at(s).map_or(0, |i| (i + 1).min(rows.len() - 1));
-            reveal(s, tx, &rows, next);
-            true
-        }
-        rune::Key::Text(t) if plain && t == "k" => {
-            let next = at(s).map_or(0, |i| i.saturating_sub(1));
-            reveal(s, tx, &rows, next);
-            true
-        }
-        rune::Key::Down => {
-            let next = at(s).map_or(0, |i| (i + 1).min(rows.len() - 1));
-            reveal(s, tx, &rows, next);
-            true
-        }
-        rune::Key::Up => {
-            let next = at(s).map_or(0, |i| i.saturating_sub(1));
-            reveal(s, tx, &rows, next);
-            true
-        }
-        rune::Key::Text(t) if plain && t == "g" => {
-            reveal(s, tx, &rows, 0);
-            true
-        }
-        rune::Key::Text(t) if plain && t == "G" => {
-            reveal(s, tx, &rows, rows.len() - 1);
-            true
-        }
-        rune::Key::Enter => {
-            open_or_close(s, &rows, at(s));
-            true
-        }
-        rune::Key::Text(t) if t == " " => {
-            open_or_close(s, &rows, at(s));
-            true
+    let next = match &ev.key {
+        rune::Key::Down => at().map_or(0, |i| (i + 1).min(rows.len() - 1)),
+        rune::Key::Up => at().map_or(0, |i| i.saturating_sub(1)),
+        rune::Key::Text(t) if plain && t == "j" => at().map_or(0, |i| (i + 1).min(rows.len() - 1)),
+        rune::Key::Text(t) if plain && t == "k" => at().map_or(0, |i| i.saturating_sub(1)),
+        rune::Key::Text(t) if plain && t == "g" => 0,
+        rune::Key::Text(t) if plain && t == "G" => rows.len() - 1,
+        key if matches!(key, rune::Key::Enter) || matches!(key, rune::Key::Text(t) if t == " ") => {
+            let Some(i) = at() else { return false };
+            toggle(s, &rows[i].id);
+            return true;
         }
         rune::Key::Escape if s.shape.open.is_some() => {
             s.shape.open = None;
-            true
+            return true;
         }
-        _ => false,
-    }
+        _ => return false,
+    };
+    let id = &rows[next].id;
+    tx.instant();
+    tx.focus_when_shown(format!("shape-toggle-{id}"), false);
+    tx.scroll_into_view_in(detail::scroll_key(&item.id, Tab::Shape), format!("shape-entry-{id}"));
+    s.shape.row = Some(id.clone());
+    true
 }
 
 /// Return on the row the keyboard is on: open its source, or close it again.
-fn open_or_close(s: &mut App, rows: &[&Change], index: Option<usize>) {
-    let Some(i) = index else { return };
-    let id = rows[i].id.clone();
+fn toggle(s: &mut App, id: &str) {
     s.shape.source_page = 0;
-    s.shape.open = if s.shape.open.as_deref() == Some(id.as_str()) { None } else { Some(id) };
+    s.shape.open = if s.shape.open.as_deref() == Some(id) { None } else { Some(id.to_owned()) };
 }
 
-fn reveal(s: &mut App, tx: &mut Tx, rows: &[&Change], index: usize) {
-    let id = rows[index].id.clone();
-    tx.instant();
-    tx.focus_when_shown(id.clone(), false);
-    s.shape.row = Some(id.clone());
-    tx.scroll_into_view_in("shape-rows", id);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::prefs::{self, Prefs};
+    use rune::{Env, Key, KeyEvent, Runtime};
+    use std::sync::atomic::Ordering;
+
+    fn settle(rt: &mut Runtime<App>) {
+        for _ in 0..20 {
+            if !rt.frame(1.0 / 60.0) {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn jump_to_an_unmounted_change_and_open_its_source() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, Ordering::Relaxed);
+        prefs::set_ephemeral(Some(Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1000.0, 600.0), Env::new(true, 1.0));
+        let files = Rc::new(crate::fixtures::big_diff(350, 6));
+        let last = projections(&files)[0].projection.changes.last().unwrap().id.clone();
+        let button = format!("shape-toggle-{last}");
+        rt.update(|s, _| {
+            crate::scene_shape(s);
+            s.store.diffs.insert(s.store.selected_id.clone().unwrap(), Loadable::Loaded(files));
+        });
+        settle(&mut rt);
+        assert!(rt.find(&button).is_none());
+        rt.key(KeyEvent::from(Key::Text("G".into())));
+        settle(&mut rt);
+        assert_eq!(rt.state.shape.row.as_ref(), Some(&last));
+        let (_, y) = rt.find(&button).expect("the last change mounted");
+        assert!((0.0..600.0).contains(&y), "last row at {y}");
+        rt.key(KeyEvent::from(Key::Enter));
+        settle(&mut rt);
+        assert!(rt.find("shape-open-file").is_some());
+        rt.key(KeyEvent::from(Key::Escape));
+        settle(&mut rt);
+        assert!(rt.state.shape.open.is_none());
+    }
 }

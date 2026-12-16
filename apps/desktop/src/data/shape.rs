@@ -151,10 +151,8 @@ impl Projection {
     }
 
     /// The changes in the ledger's order: added, changed, removed, biggest first inside a group.
-    pub fn grouped(&self) -> Vec<&Change> {
-        let mut rows: Vec<&Change> = self.changes.iter().collect();
-        rows.sort_by(|a, b| a.kind.rank().cmp(&b.kind.rank()).then_with(|| weight(b).cmp(&weight(a))).then_with(|| a.title.cmp(&b.title)));
-        rows
+    pub fn group(&mut self) {
+        self.changes.sort_by(|a, b| a.kind.rank().cmp(&b.kind.rank()).then_with(|| weight(b).cmp(&weight(a))).then_with(|| a.title.cmp(&b.title)));
     }
 
     pub fn is_quiet(&self) -> bool {
@@ -269,7 +267,9 @@ pub fn repository_map(files: &[FileDiff]) -> Projection {
 
 /// `use crate::…` lines the request adds or removes, as edges between modules.
 pub fn imports(files: &[FileDiff]) -> Projection {
-    let mut edges: Vec<(Kind, String, String, Source)> = Vec::new();
+    // A moved import can occur in both directions. Count repeats within each direction,
+    // keeping the first source line without scanning all earlier edges.
+    let mut edges = std::collections::BTreeMap::new();
     let mut compared = 0;
     for file in files.iter().filter(|f| !f.too_large) {
         let mut looked = false;
@@ -284,37 +284,31 @@ pub fn imports(files: &[FileDiff]) -> Projection {
                 continue;
             }
             let kind = if line.kind == LineKind::Added { Kind::Added } else { Kind::Removed };
-            let source = Source {
-                file: file.path().to_string(),
-                line: line.new_number,
-                lines: vec![SourceLine { kind: line.kind, number: line.new_number.or(line.old_number), text: line.text.clone() }],
-            };
-            edges.push((kind, from, target, source));
+            let edge = edges.entry((kind.rank(), from, target)).or_insert_with(|| {
+                let source = Source {
+                    file: file.path().to_string(),
+                    line: line.new_number,
+                    lines: vec![SourceLine { kind: line.kind, number: line.new_number.or(line.old_number), text: line.text.clone() }],
+                };
+                (kind, 0, source)
+            });
+            edge.1 += 1;
         }
         if looked {
             compared += 1;
         }
     }
 
-    // One row per edge and direction, with the number of uses it took.
-    let mut merged: Vec<(Kind, String, usize, Source)> = Vec::new();
-    for (kind, from, to, source) in edges {
-        let id = format!("{from}→{to}");
-        if let Some(found) = merged.iter_mut().find(|(k, i, _, _)| *k == kind && *i == id) {
-            found.2 += 1;
-        } else {
-            merged.push((kind, id, 1, source));
-        }
-    }
-
-    let changes = merged
+    let changes = edges
         .into_iter()
-        .map(|(kind, id, uses, source)| {
-            let title = match id.split_once('→') {
-                Some((from, to)) => format!("{from} → {to}"),
-                None => id.clone(),
-            };
-            Change { id, kind, title, mono: true, fields: vec![], numbers: vec![Num::size(uses as i64, "×")], source: Some(source) }
+        .map(|((rank, from, to), (kind, uses, source))| Change {
+            id: format!("import:{rank}:{from}→{to}"),
+            kind,
+            title: format!("{from} → {to}"),
+            mono: true,
+            fields: vec![],
+            numbers: vec![Num::size(uses, "×")],
+            source: Some(source),
         })
         .collect();
 
@@ -468,6 +462,17 @@ mod tests {
     }
 
     #[test]
+    fn replaced_imports_keep_separate_rows_and_count_repeats() {
+        let f = file("ui/detail.rs", "@@ -1,1 +1,2 @@\n-use crate::data::store::Old;\n+use crate::data::store::New;\n+use crate::data::store::More;\n");
+        let projection = imports(&[f]);
+        assert_eq!(projection.counts(), (1, 0, 1));
+        let added = projection.changes.iter().find(|c| c.kind == Kind::Added).unwrap();
+        assert_eq!(added.numbers[0].n, 2);
+        assert_eq!(added.source.as_ref().unwrap().line, Some(1));
+        assert_ne!(projection.changes[0].id, projection.changes[1].id);
+    }
+
+    #[test]
     fn a_removed_import_is_a_removed_edge() {
         let f = file("ui/detail.rs", "@@ -1,1 +0,0 @@\n-use crate::data::store::Store;\n");
         assert_eq!(imports(&[f]).changes[0].kind, Kind::Removed);
@@ -486,8 +491,9 @@ mod tests {
         let changed = file("b.rs", "@@ -1,1 +1,1 @@\n-a\n+b\n");
         let mut gone = file("c.rs", "@@ -1,1 +0,0 @@\n-a\n");
         gone.deleted_file = true;
-        let map = repository_map(&[gone, changed, new]);
-        let order: Vec<&str> = map.grouped().iter().map(|c| c.kind.name()).collect();
+        let mut map = repository_map(&[gone, changed, new]);
+        map.group();
+        let order: Vec<&str> = map.changes.iter().map(|c| c.kind.name()).collect();
         assert_eq!(order, vec!["Added", "Changed", "Removed"]);
     }
 
