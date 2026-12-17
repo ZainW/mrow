@@ -3,9 +3,9 @@
 
 use std::cell::RefCell;
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 use rune::{El, InlineAlign, InlineBox, Tx, col, el, icon, row, text};
 use rune_kit::{InlineDecorations, InlineTextCtx, Kit, Markdown, MarkdownStyle};
+use rune_markdown::{Event, LinkType, Options, Parser, Tag};
 
 use crate::app::App;
 use crate::data::forge::Forge;
@@ -154,13 +154,14 @@ fn absolute_links(source: String, base: Option<&str>) -> String {
         return source;
     }
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
-    let mut links = Parser::new_ext(&source, options).into_offset_iter();
+    let parser = Parser::new_ext(&source, options);
+    let definitions = parser.reference_definitions().clone();
     // Where each destination is written: after the link's `](`, or its definition's `]:`.
     let mut written = Vec::new();
     let mut used = Vec::new();
     // Definitions a picture uses keep their destination: it loads through the forge's CLI.
     let mut pictured = std::collections::HashSet::new();
-    for (event, range) in links.by_ref() {
+    for (event, range) in parser.into_offset_iter() {
         match event {
             Event::Start(Tag::Link { link_type, dest_url, id, .. }) => match link_type {
                 LinkType::Inline => written.extend(source[range.clone()].rfind("](").map(|at| (range.start + at + 2..range.end, dest_url.to_string()))),
@@ -174,7 +175,7 @@ fn absolute_links(source: String, base: Option<&str>) -> String {
         }
     }
     for id in used.into_iter().filter(|id| !pictured.contains(&id.to_lowercase())) {
-        let Some(def) = links.reference_definitions().get(&id) else { continue };
+        let Some(def) = definitions.get(&id) else { continue };
         let span = def.span.clone();
         written.extend(source[span.clone()].find("]:").map(|at| (span.start + at + 2..span.end, def.dest.to_string())));
     }
