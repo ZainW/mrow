@@ -1,47 +1,39 @@
 //! What reaches outside the window: the Dock badge, the app's appearance (so native menus and
 //! the title bar match the chosen theme), and notifications.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
+use rune::{AppHandle, ColorScheme};
+
+use crate::app::App;
 use crate::data::inbox::Notice;
 
 /// The merge request a clicked notification asked to show, picked up by the next poll.
 static CLICKED: Mutex<Option<String>> = Mutex::new(None);
 
-/// The waiting count on the Dock icon, or none.
-pub fn set_badge(count: usize) {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::MainThreadMarker;
-        use objc2_app_kit::NSApplication;
-        use objc2_foundation::NSString;
-        let Some(mtm) = MainThreadMarker::new() else { return };
-        let app = NSApplication::sharedApplication(mtm);
-        let tile = app.dockTile();
-        let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
-        tile.setBadgeLabel(label.as_deref());
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = count;
+/// The running app, for the appearance. Unset in headless runs.
+static HANDLE: OnceLock<AppHandle<App>> = OnceLock::new();
+
+pub fn set_handle(handle: AppHandle<App>) {
+    let _ = HANDLE.set(handle);
 }
 
-/// Sets NSApp's appearance from the preference: System follows macOS, the others force it.
+/// The waiting count on the Dock icon, or none.
+pub fn set_badge(count: usize) {
+    // Off macOS Rune has no app-wide badge and says so; nothing to do about it.
+    let _ = rune::taskbar::set_app_badge(Some(u32::try_from(count).unwrap_or(u32::MAX)));
+}
+
+/// Sets the app's appearance from the preference: System follows the OS, the others force it.
+/// On macOS that's NSApp's appearance, so native menus and the title bar match the theme.
 pub fn apply_appearance() {
-    #[cfg(target_os = "macos")]
-    {
-        use crate::data::prefs::{self, Appearance};
-        use objc2::MainThreadMarker;
-        use objc2_app_kit::{NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication};
-        let Some(mtm) = MainThreadMarker::new() else { return };
-        let app = NSApplication::sharedApplication(mtm);
-        let name = match prefs::read(|p| p.appearance) {
-            Appearance::System => None,
-            Appearance::Light => Some(unsafe { NSAppearanceNameAqua }),
-            Appearance::Dark => Some(unsafe { NSAppearanceNameDarkAqua }),
-        };
-        let appearance = name.and_then(NSAppearance::appearanceNamed);
-        app.setAppearance(appearance.as_deref());
-    }
+    use crate::data::prefs::{self, Appearance};
+    let Some(handle) = HANDLE.get() else { return };
+    handle.set_color_scheme(match prefs::read(|p| p.appearance) {
+        Appearance::System => ColorScheme::System,
+        Appearance::Light => ColorScheme::Light,
+        Appearance::Dark => ColorScheme::Dark,
+    });
 }
 
 /// Names Mrow to the notification server: rune-notify reads the identity's desktop entry
