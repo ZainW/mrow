@@ -3,9 +3,9 @@
 //! `Preview`), and ← and → step through every picture and diagram in the review's description
 //! and comments in reading order. Closing flies it back. Under Reduce Motion it fades instead.
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use rune::{Color, Cursor, El, Key, KeyEvent, SurfaceFit, Transition, Tx, col, el, row, text};
 use rune_kit::{DiagramFrame, IconButton, IconButtonVariant, ImageFrame, ImageZoom, Kit, Preview, Spinner, image_zoom, mermaid};
+use rune_markdown::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::app::App;
 use crate::data::markup::{self, Section};
