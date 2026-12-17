@@ -159,7 +159,8 @@ fn absolute_links(source: String, base: Option<&str>) -> String {
     // Where each destination is written: after the link's `](`, or its definition's `]:`.
     let mut written = Vec::new();
     let mut used = Vec::new();
-    // Definitions a picture uses keep their destination: it loads through the forge's CLI.
+    // Definitions a picture uses keep their destination: it loads through the forge's CLI. Known
+    // by where they're written, since labels match however they're spaced or cased.
     let mut pictured = std::collections::HashSet::new();
     for (event, range) in parser.into_offset_iter() {
         match event {
@@ -168,14 +169,11 @@ fn absolute_links(source: String, base: Option<&str>) -> String {
                 LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut => used.push(id.to_string()),
                 _ => {}
             },
-            Event::Start(Tag::Image { id, .. }) if !id.is_empty() => {
-                pictured.insert(id.to_lowercase());
-            }
+            Event::Start(Tag::Image { id, .. }) => pictured.extend(definitions.get(&id).map(|def| def.span.start)),
             _ => {}
         }
     }
-    for id in used.into_iter().filter(|id| !pictured.contains(&id.to_lowercase())) {
-        let Some(def) = definitions.get(&id) else { continue };
+    for def in used.iter().filter_map(|id| definitions.get(id)).filter(|def| !pictured.contains(&def.span.start)) {
         let span = def.span.clone();
         written.extend(source[span.clone()].find("]:").map(|at| (span.start + at + 2..span.end, def.dest.to_string())));
     }
@@ -319,6 +317,9 @@ mod tests {
         // the forge's CLI rather than as a plain web address.
         let shared = "![preview][asset]\n\n[download][asset]\n\n[asset]: /uploads/abc/shot.png\n";
         assert_eq!(whole(shared), shared);
+        // Labels match however they're spaced or cased.
+        let spaced = "![preview][Asset  one]\n\n[download][asset one]\n\n[asset one]: /uploads/abc/shot.png\n";
+        assert_eq!(whole(spaced), spaced);
     }
 
     fn found(prose: &str) -> Vec<(usize, char, &str)> {

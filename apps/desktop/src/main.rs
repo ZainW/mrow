@@ -1438,9 +1438,9 @@ fn main() {
     data::update::remember_exe();
     let app = window_app();
     if !headless && !rune::is_headless() {
-        platform::set_handle(app.handle());
-        platform::register();
         let handle = app.handle();
+        platform::set_handle(handle.clone());
+        platform::register();
         platform::listen(move |token| handle.activate(token));
     }
     app.run();
