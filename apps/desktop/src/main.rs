@@ -68,14 +68,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     // Set where this poll asks to land at once, which a toast's own motion mustn't undo.
     let mut snapped = false;
-    if let Some(id) = platform::take_clicked() {
-        tx.instant();
-        snapped = true;
-        if let Some(url) = s.store.open_request(&id) {
-            let _ = tx.open_url(&url);
-        }
-        changed = true;
-    }
     changed |= ui::whats_new::tick(s, clock, tx);
     let (landed, effects) = s.store.poll(clock);
     changed |= landed;
@@ -187,6 +179,15 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= ui::lightbox::follow(s, landed);
     changed |= ui::popup::follow(s, tx);
     changed
+}
+
+/// A banner clicked: its request shows at once in the list it's in, or opens on the forge once it
+/// has left them all.
+fn open_clicked(s: &mut App, tx: &mut Tx, id: &str) {
+    tx.instant();
+    if let Some(url) = s.store.open_request(id) {
+        let _ = tx.open_url(&url);
+    }
 }
 
 /// Starts reading the selected request's commits the first time its Changes tab lists them.
@@ -1238,7 +1239,12 @@ fn dump_queue(name: &str) -> i32 {
 fn banner_check() {
     use data::inbox::Notice;
     platform::register();
-    platform::listen(|token| println!("clicked, activation token: {}", if token.is_empty() { "none" } else { "given" }));
+    let clicked = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let seen = clicked.clone();
+    platform::listen(move |id, token| {
+        println!("clicked, activation token: {}", if token.is_empty() { "none" } else { "given" });
+        *seen.lock().unwrap() = Some(id);
+    });
     platform::notify(&[Notice {
         request: "example".into(),
         title: "Approved by Maya".into(),
@@ -1246,7 +1252,7 @@ fn banner_check() {
     }]);
     println!("posted; click it within 15 seconds to check the click");
     std::thread::sleep(std::time::Duration::from_secs(15));
-    println!("clicked request: {:?}", platform::take_clicked());
+    println!("clicked request: {:?}", clicked.lock().unwrap().take());
 }
 
 /// `--ask-models [question] [--agent cursor|claude|opencode|pi]`: a live check of an agent client
@@ -1441,7 +1447,42 @@ fn main() {
         let handle = app.handle();
         platform::set_handle(handle.clone());
         platform::register();
-        platform::listen(move |token| handle.activate(token));
+        platform::listen(move |id, token| {
+            // On the UI thread, in order: the request is chosen before the window comes forward.
+            handle.update(move |s, tx| open_clicked(s, tx, &id));
+            handle.activate(token);
+        });
     }
     app.run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A banner's click arrives as an update, between frames: the request it names is on screen
+    /// by the next one, in the list it belongs to.
+    #[test]
+    fn a_clicked_banner_shows_its_request() {
+        let _serial = test_support::serial();
+        HEADLESS.store(true, Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut rt = window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| scene_to_review(s));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.store.mode, QueueMode::ToReview);
+        let mine = rt.state.store.items(QueueMode::Mine).first().expect("the fixture has a request of mine").id.clone();
+        assert_ne!(rt.state.store.selected_id.as_deref(), Some(mine.as_str()));
+
+        let id = mine.clone();
+        rt.update(move |s, tx| open_clicked(s, tx, &id));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.store.mode, QueueMode::Mine);
+        assert_eq!(rt.state.store.selected_id.as_deref(), Some(mine.as_str()));
+
+        // One that has left every list changes nothing here: it opens on the forge instead.
+        rt.update(|s, tx| open_clicked(s, tx, "gone"));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.store.selected_id.as_deref(), Some(mine.as_str()));
+    }
 }

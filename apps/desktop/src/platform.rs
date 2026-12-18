@@ -1,17 +1,15 @@
 //! What reaches outside the window: the Dock badge, the app's appearance (so native menus and
 //! the title bar match the chosen theme), and notifications.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
 use rune::{AppHandle, ColorScheme};
 
 use crate::app::App;
 use crate::data::inbox::Notice;
 
-/// The merge request a clicked notification asked to show, picked up by the next poll.
-static CLICKED: Mutex<Option<String>> = Mutex::new(None);
-
-/// The running app, for the appearance. Unset in headless runs.
+/// The running app, for the appearance. Unset in headless runs. (A handler's `Tx` can only set
+/// its own window's appearance; the app's is what the menu bar's menus follow on macOS.)
 static HANDLE: OnceLock<AppHandle<App>> = OnceLock::new();
 
 pub fn set_handle(handle: AppHandle<App>) {
@@ -48,18 +46,14 @@ pub fn register() {
     rune_notify::prepare();
 }
 
-/// Listens for clicks on Mrow's notifications. `activate` brings the window forward with the
-/// click's activation token, which Wayland needs before a window may take focus.
-pub fn listen(activate: impl Fn(String) + Send + Sync + 'static) {
+/// Listens for clicks on Mrow's notifications. `clicked` gets the merge request the banner was
+/// about and the click's activation token, which Wayland needs before a window may take focus.
+/// It runs on the notifier's thread.
+pub fn listen(clicked: impl Fn(String, String) + Send + Sync + 'static) {
     rune_notify::on_click(move |click| {
         let Some(id) = click.get("id") else { return };
-        *CLICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
-        activate(click.activation_token().unwrap_or_default().to_string());
+        clicked(id.to_string(), click.activation_token().unwrap_or_default().to_string());
     });
-}
-
-pub fn take_clicked() -> Option<String> {
-    CLICKED.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// One banner per notice. A later one for the same merge request replaces it; a click opens it.
