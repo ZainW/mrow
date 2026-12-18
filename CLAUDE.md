@@ -117,6 +117,20 @@ Start site, pnpm).
   → Experimental → Filter changed files, `prefs.experimental_file_filter`), which narrows the list
   to the paths typed and never the diffs. Scenes: `changes-tree-cursor` (the keyboard on a row),
   `changes-file-filter` (the filter narrowing the list).
+- Every control is a Tab stop through `components::reach`, rune-kit's buttons and the ones drawn
+  by hand alike: focus from the keyboard only, Return as Space, the accent ring (`reach_within`
+  draws it inside a control that fills its row of a clipped card). In a review that's a file's
+  fold head and Viewed, a thread's place, Reply and Resolve, a long file's "Show the diff", a
+  failed load's Try again, the branch chip, a job that opens on the forge and, while hover cards
+  are on, the people at its head (`hover::person_stop`). A diff's lines and the faces down its
+  threads stay out: C, N, P, R and E (resolve the thread the keys are on) reach those. A page is
+  one virtual list and Rune's Tab walks only the rows that are built, so `src/ui/detail/walk.rs`
+  sends a Tab that left the page on to the next row with a stop (a new kind of row with a control
+  needs a line in `Drawn::stops`), and hands the keyboard to a file's head when its rows fold from
+  under it. A stop every file or thread has (Viewed, a thread's place) keeps its tip for the
+  pointer (`detail::down_the_page`), so Tab down a long page opens no card at each; one-off stops
+  show theirs on focus. A comment box takes the caret through `detail::focus_draft`: a thread on a line has a
+  card on both tabs, and only the open tab's builds its box.
 - A list moved through from the search field over it (the command palette, the reviewer picker)
   goes through `src/ui/listnav.rs`: rune-kit's headless `list_nav` says which keys are the list's
   (↑ ↓, ⌃N ⌃P, Page Up and Down; Home and End while nothing is typed), a press goes round the

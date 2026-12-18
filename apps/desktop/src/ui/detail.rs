@@ -1066,7 +1066,7 @@ fn page_rows(
         Some(commits) => {
             rows.push(Row::ModeBar);
             rows.push(match commits {
-                Loadable::Failed(e) => Row::Failed(format!("{}. Switch to Files and back to try again.", e.trim_end_matches('.'))),
+                Loadable::Failed(e) => Row::Failed(e.clone()),
                 _ => Row::Loading,
             });
             rows.iter().map(|r| r.key(files, threads)).collect()
@@ -1672,7 +1672,7 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
             .center_y()
             .child(Spinner::new().size(14.0).build(k))
             .child(text(format!("Loading the {what}…")).font(ui(13.0, 400.0)).color(p.secondary)),
-        Row::Failed(message) => Callout::danger().role("alert").description(format!("Couldn’t load the {what}: {message}")).build(k).max_w(READING_WIDTH),
+        Row::Failed(message) => load_failed(p, k, item, tab, what, message),
         Row::Empty(message) => el().child(text(*message).font(ui(13.0, 400.0)).color(p.tertiary)),
         Row::ListHead => list_head(s, p, page),
         Row::ModeBar => commits::mode_bar(page),
@@ -1717,6 +1717,22 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
         Row::Pipeline => crate::ui::pipeline::section(s, p, k, item),
     };
     frame(tab, rows.len(), i, content)
+}
+
+/// A tab whose load failed: what the forge said, and the way to ask it again. The key is one
+/// the whole page has once, so the keyboard stays on it while the load runs and fails again.
+fn load_failed(p: &Pal, k: &Kit, item: &MergeRequest, tab: Tab, what: &str, message: &str) -> El {
+    let it = item.clone();
+    let again = action_button(p, "load-again", Some(&I::REFRESH), "Try again", false, true).label(format!("Try loading the {what} again")).on_press(
+        move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            match tab {
+                Tab::Changes if commits::on() => s.store.reload_commits(&it),
+                _ => s.store.reload_details(&it),
+            }
+        },
+    );
+    Callout::danger().role("alert").description(format!("Couldn’t load the {what}: {message}")).action(again).build(k).max_w(READING_WIDTH)
 }
 
 /// A part's title over a rule.

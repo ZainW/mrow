@@ -102,10 +102,11 @@ impl Drawn {
 
     /// Whether Tab is sure of somewhere to stop in row `i`: a file's head (its fold and Viewed), a
     /// long file's "Show the diff", a thread (its Reply, or its comment box), a comment being
-    /// written, the end's comment box, the head of the file list or of a commit.
+    /// written, the end's comment box, the head of the file list or of a commit, a failed load's
+    /// Try again.
     fn stops(&self, i: usize) -> bool {
         match &self.rows[i] {
-            Row::ListHead | Row::ModeBar | Row::CommitSection(_) | Row::FileHeader(_) | Row::Composer => true,
+            Row::ListHead | Row::ModeBar | Row::CommitSection(_) | Row::Failed(_) | Row::FileHeader(_) | Row::Composer => true,
             Row::Notice(_, _, expands) => *expands,
             Row::Thread(t) => self.threads.get(*t).is_some_and(takes_replies),
             Row::Line(..) | Row::Merged(..) | Row::Split(..) => self.written(i) || self.under(i).into_iter().any(takes_replies),
@@ -550,6 +551,21 @@ mod tests {
         focus(&mut rt, "file-39", "viewed");
         tab(&mut rt);
         assert_eq!(at(&rt).key.as_deref(), Some("toggle-sidebar"));
+    }
+
+    #[test]
+    fn a_failed_load_offers_another_try_from_the_keyboard() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(crate::scene_load_failed);
+        let again = find(&rt, "conversation-rows", "load-again");
+        assert_eq!((again.role, again.focusable, again.accessible_name.as_deref()), ("button", true, Some("Try loading the conversation again")));
+        focus(&mut rt, "conversation-rows", "load-again");
+        enter(&mut rt);
+        // Offline, as a headless run is, nothing is asked; the keyboard stays on the button.
+        assert_eq!(on(&rt, "conversation-rows").as_deref(), Some("load-again"));
+
+        let id = rt.state.store.selected_id.clone().unwrap();
+        assert!(matches!(rt.state.store.discussions.get(&id), Some(Loadable::Failed(_))));
     }
 
     #[test]

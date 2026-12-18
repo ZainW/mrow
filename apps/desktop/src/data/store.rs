@@ -1398,6 +1398,16 @@ impl Store {
         }
     }
 
+    /// Asks the forge again for whichever of `item`'s changes and threads failed to load.
+    pub fn reload_details(&mut self, item: &MergeRequest) {
+        if matches!(self.diffs.get(&item.id), Some(Loadable::Failed(_))) {
+            self.load_diffs(item);
+        }
+        if matches!(self.discussions.get(&item.id), Some(Loadable::Failed(_))) {
+            self.load_discussions(item);
+        }
+    }
+
     fn start_request(&mut self, key: String) -> u64 {
         let n = self.requests.entry(key).or_insert(0);
         *n += 1;
