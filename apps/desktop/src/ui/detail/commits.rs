@@ -10,6 +10,7 @@
 use super::*;
 use crate::data::models::{Commit, CommitMark, CommitSet, Cut, FilesRead};
 use crate::data::prefs;
+use rune_kit::Link;
 
 /// Whether the Changes tab lists commits.
 pub fn on() -> bool {
@@ -336,29 +337,20 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
         if fold && n > 0 {
             said.push(format!("{} folded", files_said(n)));
         }
-        let mut line = row().gap(10.0).center_y();
+        let mut line = row().min_h(22.0).gap(10.0).center_y();
         if !said.is_empty() {
             line = line.child(text(said.join(" · ")).font(ui(12.0, 400.0)).color(p.secondary).single_line());
         }
         if n > 0 {
-            line = line.child(
-                row()
-                    .key("fold")
-                    .role("button")
-                    .label(if fold { "Show files" } else { "Hide files" })
-                    .expanded(!fold)
-                    .h(22.0)
-                    .px(4.0)
-                    .center_y()
-                    .radius(6.0)
-                    .hover(p.hover)
-                    .child(text(if fold { "Show files" } else { "Hide files" }).font(ui(12.0, MEDIUM)).color(p.accent).single_line())
-                    .on_press(move |s: &mut App| {
-                        if !s.commits_open.remove(&open_key) {
-                            s.commits_open.insert(open_key.clone());
-                        }
-                    }),
-            );
+            // A commit's files are rows of the list under this card, so this says whether they're
+            // there rather than holding them.
+            let files = Link::new(if fold { "Show files" } else { "Hide files" }).font(ui(12.0, MEDIUM)).on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                if !s.commits_open.remove(&open_key) {
+                    s.commits_open.insert(open_key.clone());
+                }
+            });
+            line = line.child(files.build(&page.look.k).key("fold").role("button").expanded(!fold));
         }
         if !said.is_empty() || n > 0 {
             card = card.child(line);

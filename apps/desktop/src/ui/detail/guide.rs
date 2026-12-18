@@ -1,6 +1,7 @@
 //! A reading order for the outstanding files. The list and the diff share the same order.
 use super::*;
 use crate::data::file_category::{self, Category};
+use rune_kit::{Collapsible, ControlSize};
 use std::collections::BTreeMap;
 
 pub(super) fn enabled(s: &App, item: &MergeRequest) -> bool {
@@ -429,26 +430,23 @@ pub(super) fn annotations(s: &App, p: &Pal, page: &Page, f: usize) -> Option<El>
     if data.skipped > 0 {
         label += "  ·  Partial analysis";
     }
-    let mut block = col().w_full().fill(p.well).px(12.0).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(
-        row()
-            .key(format!("notes-{f}"))
-            .h(28.0)
-            .center_y()
-            .gap(6.0)
-            .role("button")
-            .label(label.clone())
-            .expanded(expanded)
-            .focusable(true)
-            .press_on_return()
-            .help("Matches names in changed Rust, JavaScript and TypeScript files. Macros and dynamic calls can hide callers.")
-            .child(icon(if expanded { &I::CHEVRON_DOWN } else { &I::CHEVRON_RIGHT }, 11.0).color(p.secondary))
-            .child(text(label).font(ui(12.0, MEDIUM)).color(p.secondary))
-            .on_press(move |s: &mut App| {
-                if !s.store.expanded_notes.remove(&key) {
-                    s.store.expanded_notes.insert(key.clone());
-                }
-            }),
-    );
+    let (words, ink) = (label.clone(), p.secondary);
+    let mut fold = Collapsible::new(label, expanded)
+        .key(format!("notes-{f}"))
+        .control_size(ControlSize::Small)
+        .arrow_start()
+        .arrow_always()
+        .arrow_glyph(&I::CHEVRON_RIGHT)
+        .arrow_size(11.0)
+        .arrow_color(p.secondary)
+        .focus_ring_inset()
+        .title_with(move |_, _| text(words).font(ui(12.0, MEDIUM)).color(ink).single_line())
+        .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            if !s.store.expanded_notes.remove(&key) {
+                s.store.expanded_notes.insert(key.clone());
+            }
+        });
     if expanded {
         for (i, note) in notes.iter().take(50).enumerate() {
             let target = page.files.iter().position(|file| file.path() == note.path);
@@ -474,12 +472,17 @@ pub(super) fn annotations(s: &App, p: &Pal, page: &Page, f: usize) -> Option<El>
                     .hover(p.hover)
                     .on_press(move |s: &mut App, tx: &mut Tx| open_source(s, tx, target, line));
             }
-            block = block.child(link);
+            fold = fold.child(link);
         }
         if notes.len() > 50 {
-            block = block.child(text(format!("{} more matches", notes.len() - 50)).font(ui(12.0, 400.0)).color(p.secondary));
+            fold = fold.child(text(format!("{} more matches", notes.len() - 50)).font(ui(12.0, 400.0)).color(p.secondary));
         }
     }
+    let (head, list) = fold.build_parts(&page.look.k);
+    // The row's own height, and its chevron under the file header's: the kit centres a chevron in
+    // a 16 point box, 2.5 points right of where this one sits.
+    let head = head.h(28.0).ml(-2.5).help("Matches names in changed Rust, JavaScript and TypeScript files. Macros and dynamic calls can hide callers.");
+    let block = col().role("group").w_full().fill(p.well).px(12.0).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(head).children(list);
     Some(block)
 }
 

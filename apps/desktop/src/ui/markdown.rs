@@ -3,8 +3,8 @@
 
 use std::cell::RefCell;
 
-use rune::{El, InlineAlign, InlineBox, Tx, col, el, icon, row, text};
-use rune_kit::{InlineDecorations, InlineTextCtx, Kit, Markdown, MarkdownStyle};
+use rune::{El, InlineAlign, InlineBox, Tx, col, el, row, text};
+use rune_kit::{Collapsible, ControlSize, InlineDecorations, InlineTextCtx, Kit, Markdown, MarkdownStyle};
 use rune_markdown::{Event, LinkType, Options, Parser, Tag};
 
 use crate::app::App;
@@ -201,35 +201,40 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
     let size = doc.size;
     let face = if doc.serif { serif(size, MEDIUM) } else { ui(size, MEDIUM) };
     let toggle_key = key.clone();
-    let head = row()
+    let (words, ink) = (summary.to_string(), p.text);
+    let mut fold = Collapsible::new(summary, expanded)
         .key(format!("details-{key}"))
-        .role("button")
-        .label(summary.to_string())
-        .gap(7.0)
-        .items_center()
-        .w_full()
-        .child(el().w(size * 0.7).center().child(icon(if expanded { &I::CHEVRON_DOWN } else { &I::CHEVRON_RIGHT }, size * 0.7).color(p.tertiary)))
-        .child(text(summary.to_string()).font(face).color(p.text).wrap().grow(1.0).shrink().min_w(0.0))
-        .on_press(move |s: &mut App| {
-            let now = !expanded;
-            s.details.insert(toggle_key.clone(), now);
+        .control_size(ControlSize::Small)
+        .arrow_start()
+        .arrow_always()
+        .arrow_glyph(&I::CHEVRON_RIGHT)
+        .arrow_size(size * 0.7)
+        .arrow_color(p.tertiary)
+        .grow_header()
+        .title_with(move |_, _| text(words).font(face).color(ink).wrap().shrink().min_w(0.0))
+        .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
+            // Folding a section is a frequent click: it lands at once, chevron and all.
+            tx.instant();
+            s.details.insert(toggle_key.clone(), !expanded);
         });
-    let mut c = col().w_full().gap(size * 0.6).child(head);
     // Built only while open: folded, it has no scroll or field of its own to keep, and Rune keeps
     // the parse by content, so opening it again costs a layout rather than a parse.
     if expanded {
         let inner =
             Doc { key: &key, source: body, base: doc.base.clone(), forge: doc.forge, size, serif: doc.serif, streaming: false, in_thread: doc.in_thread };
-        c = c.child(
+        // The rule hangs under the chevron and the text under the summary's: the header's chevron
+        // box is 16 points and its gap 6.
+        fold = fold.child(
             row()
                 .w_full()
-                .pl(size * 0.3)
-                .gap(size * 0.75)
+                .pt(size * 0.6)
+                .pl(7.0)
+                .gap(13.0)
                 .child(el().w(2.0).self_stretch().radius(1.0).fill(p.line))
                 .child(markdown(s, p, k, inner).grow(1.0).shrink().min_w(0.0)),
         );
     }
-    c
+    fold.build(k)
 }
 
 /// `#12` and `!12` in prose become the forge's issue and merge request links, which is what they
@@ -320,6 +325,43 @@ mod tests {
         // Labels match however they're spaced or cased.
         let spaced = "![preview][Asset  one]\n\n[download][asset one]\n\n[asset one]: /uploads/abc/shot.png\n";
         assert_eq!(whole(spaced), spaced);
+    }
+
+    #[test]
+    fn a_details_section_opens_from_the_keyboard_and_says_it_is_open() {
+        use rune::{Env, Key, KeyEvent};
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_to_review(s));
+        let settle = |rt: &mut rune::Runtime<App>| {
+            for _ in 0..30 {
+                if !rt.frame(1.0 / 60.0) {
+                    break;
+                }
+            }
+        };
+        settle(&mut rt);
+        let fold = |rt: &rune::Runtime<App>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("details-") && k.ends_with("-trigger")))
+                .expect("the description's section")
+        };
+        let head = fold(&rt);
+        assert_eq!((head.role, head.expanded, head.focusable, head.label.as_deref()), ("button", Some(false), true, Some("How I tested it")));
+        let key = head.key.clone().unwrap();
+        for (with, open) in [(Key::Enter, true), (Key::Text(" ".into()), false)] {
+            let focus = key.clone();
+            rt.update(move |_, tx| tx.focus(focus.clone(), true));
+            settle(&mut rt);
+            rt.key(KeyEvent::from(with));
+            settle(&mut rt);
+            assert_eq!(fold(&rt).expanded, Some(open));
+            assert_eq!(rt.state.details.values().copied().collect::<Vec<_>>(), [open], "the app still holds which are open");
+            assert_eq!(rt.elements().iter().any(|e| e.role == "region" && e.label.as_deref() == Some("How I tested it")), open);
+        }
     }
 
     fn found(prose: &str) -> Vec<(usize, char, &str)> {

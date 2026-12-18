@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rune::text::Span;
 use rune::{Cursor, Drag, El, FileDialogOptions, Phase as DragPhase, PopupItem, PopupMenu, ScrollSpec, Transition, Tx, col, el, icon, rich, row, text};
-use rune_kit::{Kit, TextArea};
+use rune_kit::{Collapsible, ControlSize, Kit, Link, TextArea};
 
 use crate::app::{App, DraftKey, ProposalState, ProposalTarget};
 use crate::data::ask::agents::{AgentKind, Reach};
@@ -323,7 +323,7 @@ fn transcript(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat) -> El
         let last = index + 1 == count;
         c = c.child(match it {
             Item::Question(e, context) => question(p, item, e, *context),
-            Item::Activity(steps) => activity(s, p, chat, steps, working && last),
+            Item::Activity(steps) => activity(s, p, k, chat, steps, working && last),
             Item::Answer(e) => {
                 let copy = ends_turn(&items, index, working).then(|| turn_answer(&items, index, chat));
                 answer(s, p, k, item, chat, e, working && last, copy, last && !working)
@@ -813,44 +813,48 @@ pub fn summary(steps: &[&Entry]) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-fn activity(s: &App, p: &Pal, chat: &Chat, steps: &[&Entry], live: bool) -> El {
+/// A turn's steps behind one line that says what they came to (or, live, what the agent is
+/// doing): the line opens them.
+fn activity(s: &App, p: &Pal, k: &Kit, chat: &Chat, steps: &[&Entry], live: bool) -> El {
     let key = format!("{}|{}", chat.id, steps[0].id);
     let open = s.ask_open.contains(&key);
     let label = if live { live_label(steps) } else { summary(steps) };
-    let mut head = row().key(format!("act-{}", steps[0].id)).role("button").label(label.clone()).w_full().gap(6.0).center_y().help(if open {
-        "Hide the steps"
-    } else {
-        "Show the steps"
-    });
-    if live {
-        head = head.child(spark(p, s, true, 12.0));
-    }
-    head = head.child(text(label).font(ui(13.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0));
-    if live {
-        if let Some(since) = chat.turn_started {
-            head = head.child(elapsed(p, since, true));
-        }
-    }
+    let said = text(label.clone()).font(ui(13.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0);
+    let since = chat.turn_started.filter(|_| live).map(|since| elapsed(p, since, true));
     let toggle = key.clone();
-    head =
-        head.child(icon(if open { &I::CHEVRON_DOWN } else { &I::CHEVRON_RIGHT }, 9.0).color(p.tertiary)).child(el().grow(1.0)).on_press(move |s: &mut App| {
+    // As tall as its words, so the transcript keeps its rhythm.
+    let mut fold = Collapsible::new(label, open)
+        .key(format!("act-{}", steps[0].id))
+        .control_size(ControlSize::Mini)
+        .grow_header()
+        .arrow_always()
+        .arrow_glyph(&I::CHEVRON_RIGHT)
+        .arrow_size(9.0)
+        .arrow_color(p.tertiary)
+        .title_with(move |_, _| row().gap(6.0).center_y().shrink().min_w(0.0).child(said).children(since))
+        .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
+            // Looked at often, mid-answer: it opens and closes at once.
+            tx.instant();
             if !s.ask_open.remove(&toggle) {
                 s.ask_open.insert(toggle.clone());
             }
         });
-    let mut c = col().w_full().child(head);
+    if live {
+        fold = fold.leading(spark(p, s, true, 12.0));
+    }
     if open {
         let mut list = col().w_full().pt(10.0);
         for (i, step) in steps.iter().enumerate() {
             let last = i + 1 == steps.len();
-            list = list.child(step_row(s, p, chat, step, live && last, last));
+            list = list.child(step_row(s, p, k, chat, step, live && last, last));
         }
-        c = c.child(list);
+        fold = fold.child(list);
     }
-    c
+    let (head, list) = fold.build_parts(k);
+    col().role("group").w_full().child(head.help(if open { "Hide the steps" } else { "Show the steps" })).children(list)
 }
 
-fn step_row(s: &App, p: &Pal, chat: &Chat, step: &Entry, live: bool, last: bool) -> El {
+fn step_row(s: &App, p: &Pal, k: &Kit, chat: &Chat, step: &Entry, live: bool, last: bool) -> El {
     let failed = matches!(step.kind, EntryKind::Tool { done: Some(false), .. } | EntryKind::Declined);
     let glyph: &rune::Icon = match &step.kind {
         EntryKind::Thought => &I::BRAIN,
@@ -889,12 +893,15 @@ fn step_row(s: &App, p: &Pal, chat: &Chat, step: &Entry, live: bool, last: bool)
                 let t = text(body).font(ui(12.0, 400.0).lines(1.45)).color(p.tertiary).wrap().selectable(true);
                 if whole { t } else { t.max_lines(4) }
             });
-            if long && !whole {
-                c = c.child(text("Show all").key(format!("show-{}", step.id)).role("button").font(ui(12.0, MEDIUM)).color(p.accent).on_press(
-                    move |s: &mut App| {
+            if long {
+                // It stays where it is and turns into the way back, so the keyboard keeps its place.
+                let more = Link::new(if whole { "Show less" } else { "Show all" }).font(ui(12.0, MEDIUM)).on_press(move |s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    if !s.ask_open.remove(&key) {
                         s.ask_open.insert(key.clone());
-                    },
-                ));
+                    }
+                });
+                c = c.child(more.build(k).key(format!("show-{}", step.id)).role("button").expanded(whole).self_start());
             }
             c
         }
@@ -910,7 +917,7 @@ fn step_row(s: &App, p: &Pal, chat: &Chat, step: &Entry, live: bool, last: bool)
                 .help(step.text.clone())
                 .child(rich(line, spans).font(ui(12.0, 400.0)).max_lines(2).truncate().grow(1.0).shrink().min_w(0.0));
             if done.is_none() {
-                r = r.child(rune_kit::Spinner::new().size(10.0).build(&crate::ui::look(p.dark).k));
+                r = r.child(rune_kit::Spinner::new().size(10.0).build(k));
             }
             col().w_full().child(r)
         }
@@ -1301,6 +1308,80 @@ mod tests {
             assert!(menu.find(id).is_some_and(|item| item.is_checked()), "{id}");
             assert_eq!(picked_model(id), Some("claude-sonnet-3"));
         }
+    }
+
+    use crate::data::prefs::{self, Prefs};
+    use rune::{ElementInfo, Env, Key, KeyEvent, Runtime};
+
+    fn window(scene: fn(&mut App)) -> Runtime<App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        rt.update(|s, _| scene(s));
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut Runtime<App>) {
+        for _ in 0..30 {
+            if !rt.frame(1.0 / 60.0) {
+                break;
+            }
+        }
+    }
+
+    /// The first element whose key starts and ends so.
+    fn keyed(rt: &Runtime<App>, starts: &str, ends: &str) -> Option<ElementInfo> {
+        rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(starts) && k.ends_with(ends)))
+    }
+
+    /// Focuses the element keyed `key` and presses `with` on it.
+    fn key_on(rt: &mut Runtime<App>, key: &str, with: Key) {
+        let key = key.to_string();
+        rt.update(move |_, tx| tx.focus(key.clone(), true));
+        settle(rt);
+        rt.key(KeyEvent::from(with));
+        settle(rt);
+    }
+
+    #[test]
+    fn a_turns_steps_open_and_close_from_the_keyboard_and_say_which() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_chat);
+        let head = keyed(&rt, "act-", "-trigger").expect("the first turn's steps");
+        assert_eq!((head.role, head.expanded, head.focusable), ("button", Some(false), true));
+        assert_eq!(head.label.as_deref(), Some("Thought for 52s, read job.rs, and searched the code"));
+        let key = head.key.unwrap();
+        key_on(&mut rt, &key, Key::Enter);
+        assert_eq!(keyed(&rt, &key, "").and_then(|e| e.expanded), Some(true), "Return opens them");
+        assert_eq!(rt.state.ask_open.len(), 1);
+        assert!(rt.elements().iter().any(|e| e.role == "region" && e.label.as_deref() == head.label.as_deref()), "and they're the region it names");
+        key_on(&mut rt, &key, Key::Text(" ".into()));
+        assert_eq!(keyed(&rt, &key, "").and_then(|e| e.expanded), Some(false), "Space closes them");
+        assert!(rt.state.ask_open.is_empty());
+    }
+
+    #[test]
+    fn a_long_thought_shows_whole_and_folds_again_with_the_keyboard_kept_in_place() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_chat);
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let long = "The job now holds a cursor across batches. ".repeat(12);
+            s.ask.insert_fixture(&id, None, vec![(EntryKind::Thought, &long, 3.0)], Phase::Working);
+            let chat = s.ask.chat(&id).unwrap();
+            let open: Vec<String> = chat.entries.iter().map(|e| format!("{}|{}", chat.id, e.id)).collect();
+            s.ask_open.extend(open);
+        });
+        settle(&mut rt);
+        let more = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("Show all")).expect("a long thought offers the rest");
+        assert_eq!((more.role, more.expanded, more.focusable, more.label.as_deref()), ("button", Some(false), true, Some("Show all")));
+        let key = more.key.unwrap();
+        key_on(&mut rt, &key, Key::Enter);
+        let less = keyed(&rt, &key, "").expect("it stays where it was");
+        assert_eq!((less.expanded, less.focused, less.label.as_deref()), (Some(true), true, Some("Show less")));
+        key_on(&mut rt, &key, Key::Enter);
+        assert_eq!(keyed(&rt, &key, "").and_then(|e| e.expanded), Some(false));
     }
 
     fn step(kind: &str, text: &str) -> Entry {

@@ -12,6 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, icon, row, text};
+use rune_kit::headless::Disclosure;
 use rune_kit::{Kit, Spinner};
 
 use crate::app::App;
@@ -149,50 +150,46 @@ fn ledger_row(s: &App, p: &Pal, request: &str, ledger: &Ledger, i: usize) -> El 
     let selected = s.shape.row.as_deref() == Some(&change.id);
     let opened = s.shape.open.as_deref() == Some(&change.id);
     let target = change.id.clone();
-    let button = col()
-        .w_full()
-        .key(format!("shape-toggle-{}", change.id))
-        .role("button")
+    // The row is the kit's disclosure with the ledger's own face: it says whether its source is
+    // open and names the region it opens, and the keys that press a button press it.
+    let mut fold = Disclosure::new(format!("shape-{}", change.id), opened)
+        .trigger_key(format!("shape-toggle-{}", change.id))
         .label(format!("{} {}", change.kind.name(), change.title))
-        .help(change.title.clone())
-        .focusable(true)
-        .press_on_return()
-        .expanded(opened)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
+        .trigger(col().w_full().help(change.title.clone()).child(row_of(p, change, selected, opened)))
+        .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.shape.row = Some(target.clone());
             toggle(s, &target);
-        })
-        .child(row_of(p, change, selected, opened));
-    entry = entry.child(button);
-    if !opened {
-        return entry;
-    }
-
-    // A rename or binary file may have no source lines, but still has a file in Changes.
-    let (path, line) = match &change.source {
-        Some(source) => {
-            entry = entry.child(source_of(p, &change.id, source, s.shape.source_page));
-            (source.file.clone(), if change.kind == Kind::Removed { None } else { source.line })
-        }
-        None => (change.title.clone(), None),
-    };
-    let request = request.to_owned();
-    let open = crate::ui::components::action_button(p, "shape-open-file", None, "Open in Changes", false, true)
-        .h(30.0)
-        .focusable(true)
-        .press_on_return()
-        .help(path.clone())
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            if s.store.selected_id.as_ref() == Some(&request)
-                && let Some(files) = s.store.diffs.get(&request).and_then(Loadable::value)
-                && let Some(index) = files.iter().position(|file| file.path() == path)
-            {
-                s.store.scope = None;
-                detail::open_source(s, tx, index, line);
-            }
         });
-    entry.child(row().w_full().px(12.0).py(4.0).child(open))
+    if opened {
+        // A rename or binary file may have no source lines, but still has a file in Changes.
+        let mut inside = col().w_full();
+        let (path, line) = match &change.source {
+            Some(source) => {
+                inside = inside.child(source_of(p, &change.id, source, s.shape.source_page));
+                (source.file.clone(), if change.kind == Kind::Removed { None } else { source.line })
+            }
+            None => (change.title.clone(), None),
+        };
+        let request = request.to_owned();
+        let open = crate::ui::components::action_button(p, "shape-open-file", None, "Open in Changes", false, true)
+            .h(30.0)
+            .focusable(true)
+            .press_on_return()
+            .help(path.clone())
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if s.store.selected_id.as_ref() == Some(&request)
+                    && let Some(files) = s.store.diffs.get(&request).and_then(Loadable::value)
+                    && let Some(index) = files.iter().position(|file| file.path() == path)
+                {
+                    s.store.scope = None;
+                    detail::open_source(s, tx, index, line);
+                }
+            });
+        fold = fold.content(inside.child(row().w_full().px(12.0).py(4.0).child(open)));
+    }
+    let (button, inside) = fold.build_parts();
+    entry.child(button).children(inside)
 }
 
 fn chooser(k: &Kit, projections: &[Ledger], index: usize) -> El {
@@ -556,6 +553,9 @@ mod tests {
         rt.key(KeyEvent::from(Key::Enter));
         settle(&mut rt);
         assert!(rt.find("shape-open-file").is_some());
+        let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(button.as_str())).unwrap();
+        assert_eq!((row.role, row.expanded, row.focusable), ("button", Some(true), true));
+        assert!(rt.elements().iter().any(|e| e.role == "region" && e.label == row.label), "its source is the region it names");
         rt.key(KeyEvent::from(Key::Escape));
         settle(&mut rt);
         assert!(rt.state.shape.open.is_none());

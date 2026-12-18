@@ -3312,7 +3312,11 @@ mod tests {
         let item = rt.state.store.selected().unwrap().clone();
         assert!(rt.state.store.scoped(&id));
         assert_eq!(rt.state.store.review_files(&id).unwrap().value().unwrap().len(), 3);
-        press(&mut rt, "notes-0");
+        press(&mut rt, "notes-0-trigger");
+        assert_eq!(
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some("notes-0-trigger")).map(|e| (e.role, e.expanded, e.focusable)),
+            Some(("button", Some(true), true))
+        );
         assert!(says(&rt, "batch_size called from tests/export_paging.rs:2"));
         press(&mut rt, "ask-hunk-0-0");
         let chat = rt.state.ask.chat(&id).unwrap();
@@ -3698,6 +3702,25 @@ mod tests {
         assert_eq!(room([0.0, 0.0, 600.0, 600.0]), Room::Narrow);
         // The Ask panel open beside the default sidebar in an 1100pt window.
         assert_eq!(room([0.0, 0.0, 384.0, 600.0]), Room::Tight);
+    }
+
+    #[test]
+    fn a_marked_commits_files_show_and_hide_from_a_button_that_says_which() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_commits(s));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let fold = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("fold")).expect("a viewed commit folds its files");
+        let shut = fold(&rt);
+        assert_eq!((shut.role, shut.expanded, shut.focusable, shut.label.as_deref()), ("button", Some(false), true, Some("Show files")));
+        press(&mut rt, "fold");
+        let open = fold(&rt);
+        assert_eq!((open.expanded, open.label.as_deref()), (Some(true), Some("Hide files")));
+        assert_eq!(rt.state.commits_open.len(), 1);
     }
 
     #[test]
