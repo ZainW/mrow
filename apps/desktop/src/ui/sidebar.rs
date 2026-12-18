@@ -135,13 +135,20 @@ fn mode_bar(store: &Store, p: &Pal) -> El {
     r
 }
 
+/// Empties the filter and the list's own copy of it.
+fn clear_filter(s: &mut App) {
+    s.filter.clear();
+    s.store.filter.clear();
+}
+
 fn filter_box(s: &App, p: &Pal, k: &Kit) -> El {
     let noun = s.store.forge.plural_noun();
-    let input = TextInput::new(&s.filter)
-        .plain()
+    let mut input = TextInput::new(&s.filter)
         .width(None)
         .height(28.0)
         .text_style(ui(13.0, 400.0))
+        .leading_icon(&I::FILTER)
+        .leading_icon_size(12.0)
         .placeholder(format!("Filter {noun}"))
         .on_edit(|s: &mut App| &mut s.filter)
         .on_change(|s: &mut App, _: &mut Tx| {
@@ -149,8 +156,7 @@ fn filter_box(s: &App, p: &Pal, k: &Kit) -> El {
         })
         .on_key(|s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| match ev.key {
             rune::Key::Escape => {
-                s.filter.clear();
-                s.store.filter.clear();
+                clear_filter(s);
                 tx.focus("queue", false);
                 true
             }
@@ -161,35 +167,28 @@ fn filter_box(s: &App, p: &Pal, k: &Kit) -> El {
             }
             _ => false,
         })
-        .on_submit(|_: &mut App, tx: &mut Tx| tx.focus("queue", false))
-        .build(k);
-    let mut b = row()
+        .on_submit(|_: &mut App, tx: &mut Tx| tx.focus("queue", false));
+    if !s.filter.text.is_empty() {
+        // Clearing leaves the caret in the field, ready for the next filter.
+        input = input.clear_button().clear_button_label("Clear the filter").on_action(|s: &mut App, tx: &mut Tx| {
+            clear_filter(s);
+            tx.focus("filter", false);
+        });
+    }
+    // The sidebar's quiet well rather than the kit's box, which is a card with an edge: the field
+    // draws plain inside it, icon and clear button included, and the well takes the ring the
+    // kit's boxed fields show while they hold the caret.
+    input
+        .plain()
+        .build(k)
         .key("filter")
-        .h(28.0)
+        .fill(p.hover)
+        .radius(7.0)
+        .focus_within_ring(1.0, -1.0, k.c.border_focus)
+        .focus_within_ring_except("action")
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .pl(9.0)
-        .pr(4.0)
-        .gap(3.0)
-        .center_y()
-        .radius(7.0)
-        .fill(p.hover)
-        .child(icon(&I::FILTER, 12.0).color(p.tertiary))
-        .child(input.grow(1.0).shrink().min_w(0.0));
-    if !s.filter.text.is_empty() {
-        b = b.child(el().key("clear").role("button").label("Clear the filter").size(20.0, 28.0).center().help("Clear the filter").child(filled_x(p)).on_press(
-            |s: &mut App| {
-                s.filter.clear();
-                s.store.filter.clear();
-            },
-        ));
-    }
-    b
-}
-
-fn filled_x(p: &Pal) -> El {
-    crate::ui::components::filled_mark(&I::DISC, &I::SMALL_X, p.tertiary, p.chrome, 13.0)
 }
 
 fn selected_author(store: &Store) -> Option<String> {
@@ -773,4 +772,69 @@ fn update_button(p: &Pal, version: &str) -> El {
         .child(text("Restart to Update").font(ui(12.0, SEMIBOLD)).color(p.accent).single_line())
         .help(format!("Mrow {version} is downloaded. Restarting puts it in place."))
         .on_press(actions::restart_to_update)
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Key, KeyEvent, Runtime};
+
+    use super::*;
+
+    fn frames(rt: &mut Runtime<App>) {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn click_at(rt: &mut Runtime<App>, (x, y): (f32, f32)) {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(rt);
+    }
+
+    fn press(rt: &mut Runtime<App>, key: Key) {
+        rt.key(KeyEvent::from(key));
+        frames(rt);
+    }
+
+    fn filtering(rt: &Runtime<App>) -> bool {
+        rt.find_by_role("textbox", "Filter merge requests").is_ok_and(|field| field.focused)
+    }
+
+    #[test]
+    fn the_filter_clears_and_hands_the_keyboard_to_the_list() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_to_review(s));
+        frames(&mut rt);
+        let field = rt.find("filter").expect("the filter");
+        assert!(rt.find_by_role("button", "Clear the filter").is_err(), "nothing to clear yet");
+
+        // Its button clears it and leaves the caret there for the next filter.
+        click_at(&mut rt, field);
+        press(&mut rt, Key::Text("ledger".into()));
+        assert_eq!(rt.state.store.filter, "ledger");
+        let clear = rt.find_by_role("button", "Clear the filter").expect("a clear button once there's text").rect;
+        click_at(&mut rt, (clear[0] + clear[2] / 2.0, clear[1] + clear[3] / 2.0));
+        assert_eq!((rt.state.filter.text.as_str(), rt.state.store.filter.as_str()), ("", ""));
+        assert!(filtering(&rt));
+        press(&mut rt, Key::Text("hooks".into()));
+        assert_eq!(rt.state.store.filter, "hooks", "typing still goes to the field");
+
+        // Escape clears it too, and goes back to the list.
+        press(&mut rt, Key::Escape);
+        assert_eq!((rt.state.filter.text.as_str(), rt.state.store.filter.as_str()), ("", ""));
+        assert!(!filtering(&rt));
+
+        // Down moves into the list, a row on, and keeps the filter.
+        let before = rt.state.store.selected_id.clone();
+        click_at(&mut rt, field);
+        press(&mut rt, Key::Text("e".into()));
+        press(&mut rt, Key::Down);
+        assert!(!filtering(&rt));
+        assert_eq!(rt.state.store.filter, "e");
+        assert_ne!(rt.state.store.selected_id, before, "the selection moved a row");
+    }
 }
