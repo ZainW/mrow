@@ -3,12 +3,12 @@
 //! title or number. It opens and closes at once: it's opened many times a day.
 
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, TextInput};
+use rune_kit::{Keybind, Kit, TextInput};
 
 use crate::app::App;
 use crate::data::models::MergeRequest;
 use crate::ui::actions::{self, Listed};
-use crate::ui::components::{keys, rule};
+use crate::ui::components::rule;
 use crate::ui::icons as I;
 use crate::ui::theme::{HEADER_HEIGHT, MEDIUM, Pal, mono, shade, ui};
 
@@ -18,6 +18,13 @@ const FIELD: &str = "palette-query/input";
 const LIST: &str = "palette-list";
 /// The most requests it lists: enough to find one by a word, few enough to read.
 const MOST_REQUESTS: usize = 20;
+
+/// The keys the palette itself answers to, under its list, as this platform names them.
+const FOOTER: &[(&[&str], &str)] = if cfg!(target_os = "macos") {
+    &[(&["↑", "↓"], "to choose"), (&["↩"], "to run"), (&["esc"], "to close")]
+} else {
+    &[(&["↑", "↓"], "to choose"), (&["Enter"], "to run"), (&["Esc"], "to close")]
+};
 
 /// What's typed, and the row the keyboard is on.
 pub struct Palette {
@@ -200,8 +207,9 @@ fn caption(p: &Pal, title: &str) -> El {
     el().w_full().px(10.0).pt(8.0).pb(4.0).child(text(title.to_string()).font(ui(12.0, MEDIUM)).color(p.tertiary).single_line())
 }
 
-/// A row, filled while the keyboard is on it; the pointer's hover is the lighter fill.
-fn entry_row(p: &Pal, entry: &Entry, index: usize, on: bool) -> El {
+/// A row, filled while the keyboard is on it; the pointer's hover is the lighter fill. A
+/// command's keys are drawn as keycaps; the row's label says them.
+fn entry_row(p: &Pal, k: &Kit, entry: &Entry, index: usize, on: bool) -> El {
     let (label, body) = match entry {
         Entry::Command(c) => {
             let mut r = row()
@@ -211,11 +219,11 @@ fn entry_row(p: &Pal, entry: &Entry, index: usize, on: bool) -> El {
                 .shrink()
                 .min_w(0.0)
                 .child(text(c.title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
-            if let Some(k) = &c.keys {
-                r = r.child(text(k.clone()).font(ui(12.0, 400.0)).color(if on { p.secondary } else { p.tertiary }).single_line());
+            if let Some(keys) = &c.keys {
+                r = r.child(Keybind::new(&keys.menu_keycaps()).build(k).a11y_hidden());
             }
             let label = match &c.keys {
-                Some(k) => format!("{}, {k}", c.title),
+                Some(keys) => format!("{}, {}", c.title, keys.menu_display()),
                 None => c.title.clone(),
             };
             (label, r)
@@ -307,7 +315,7 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         if first_request == Some(i) {
             rows = rows.child(caption(p, "Go to"));
         }
-        rows = rows.child(entry_row(p, entry, i, i == on));
+        rows = rows.child(entry_row(p, k, entry, i, i == on));
     }
     let scroller = col()
         .key("palette-scroll")
@@ -318,12 +326,11 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .scroll_edge_fade(12.0)
         .scroll_margin(12.0)
         .child(rows);
-    let hint =
-        text(keys(if cfg!(target_os = "macos") { "↑↓ to choose   ↩ to run   esc to close" } else { "↑↓ to choose   ↩ to run   Esc to close" }))
-            .font(ui(12.0, 400.0))
-            .color(p.tertiary)
-            .single_line()
-            .truncate();
+    let mut hint = row().gap(14.0).center_y();
+    for (caps, does) in FOOTER {
+        let does = text(*does).font(ui(12.0, 400.0)).color(p.tertiary).single_line();
+        hint = hint.child(row().gap(6.0).center_y().child(Keybind::new(caps).build(k)).child(does));
+    }
     let panel = col()
         .key("palette")
         .role("dialog")

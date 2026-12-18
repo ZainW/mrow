@@ -443,11 +443,11 @@ const COMMANDS: &[Command] = &[
     cmd(W, "previous-tab", "Show Previous Tab", Some("cmd+shift+bracketleft"), previous_tab),
 ];
 
-/// A command as the palette lists it: its title, and its keys as this platform writes them.
+/// A command as the palette lists it: its title, and the keys it answers to here.
 pub struct Listed {
     pub id: &'static str,
     pub title: String,
-    pub keys: Option<String>,
+    pub keys: Option<rune::Shortcut>,
     pub run: fn(&mut App, &mut Tx),
 }
 
@@ -457,7 +457,7 @@ pub fn listed(s: &App) -> Vec<Listed> {
     COMMANDS
         .iter()
         .filter(|c| !c.id.is_empty() && c.id != "palette" && not_now(s, c.id).is_none())
-        .map(|c| Listed { id: c.id, title: title(s, c), keys: hint(c).map(|k| crate::ui::components::keys(&glyphs(k))), run: c.run })
+        .map(|c| Listed { id: c.id, title: title(s, c), keys: hint(c).and_then(here), run: c.run })
         .collect()
 }
 
@@ -498,23 +498,10 @@ fn hint(c: &Command) -> Option<&'static str> {
     }
 }
 
-/// "cmd+shift+a" as the Mac writes it, "⇧⌘A", for `components::keys` to relabel elsewhere.
-fn glyphs(chord: &str) -> String {
-    let parts: Vec<&str> = chord.split('+').collect();
-    let (key, mods) = parts.split_last().expect("a key");
-    let mut out = String::new();
-    for (name, glyph) in [("ctrl", '⌃'), ("alt", '⌥'), ("shift", '⇧'), ("cmd", '⌘')] {
-        if mods.contains(&name) {
-            out.push(glyph);
-        }
-    }
-    match *key {
-        "comma" => out.push(','),
-        "bracketleft" => out.push('['),
-        "bracketright" => out.push(']'),
-        k => out.push_str(&k.to_uppercase()),
-    }
-    out
+/// A chord from the table as the keys it is on this platform: ⌘ where there is one, Ctrl for
+/// it elsewhere. Their keycaps then read as the platform writes them.
+fn here(chord: &str) -> Option<rune::Shortcut> {
+    if cfg!(target_os = "macos") { chord.parse().ok() } else { chord.replace("cmd", "mod").parse().ok() }
 }
 
 /// Why the command `id` would do nothing in this state, or None when it would run. Most act on
@@ -788,15 +775,20 @@ mod tests {
         }
     }
 
+    // The labels are the ones off macOS, where the tests run.
+    #[cfg(not(target_os = "macos"))]
     #[test]
-    fn the_palette_writes_keys_as_the_menu_bar_does() {
-        assert_eq!(glyphs("cmd+shift+a"), "⇧⌘A");
-        assert_eq!(glyphs("cmd+alt+bracketright"), "⌥⌘]");
-        assert_eq!(glyphs("cmd+ctrl+s"), "⌃⌘S");
-        assert_eq!(glyphs("cmd+comma"), "⌘,");
-        assert_eq!(glyphs("j"), "J");
-        let palette = COMMANDS.iter().find(|c| c.id == "palette").expect("the palette is a command");
-        assert_eq!(glyphs(palette.keys.unwrap()), "⇧⌘P");
+    fn the_palette_writes_keys_as_the_platform_does() {
+        let label = |chord: &str| here(chord).expect("a shortcut").menu_display();
+        assert_eq!(label("cmd+shift+a"), "Ctrl+Shift+A");
+        assert_eq!(label("cmd+alt+bracketright"), "Ctrl+Alt+]");
+        assert_eq!(label("cmd+ctrl+s"), "Ctrl+S");
+        assert_eq!(label("cmd+comma"), "Ctrl+,");
+        assert_eq!(label("j"), "J");
+        assert_eq!(label("shift+n"), "Shift+N");
+        for c in COMMANDS.iter().filter(|c| !c.id.is_empty()) {
+            assert_eq!(hint(c).is_some(), hint(c).and_then(here).is_some(), "{}'s keys read as a shortcut", c.id);
+        }
     }
 
     #[test]
