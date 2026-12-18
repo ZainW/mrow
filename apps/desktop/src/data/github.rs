@@ -1076,10 +1076,17 @@ pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Resul
 /// A file's bytes at a commit, as they are: the raw media type skips the JSON and its base64.
 /// The commit can be on a fork's branch: the base repository keeps each pull request's head.
 pub fn file_at(item: &MergeRequest, path: &str, sha: &str) -> Result<Vec<u8>, String> {
+    item.cli().api(&file_args(&item.project_path, path, sha), None)
+}
+
+/// What `gh api` is given for the bytes of `path` as it stands at `rev` (a commit, a branch or a
+/// tag) in `project` ("owner/repo"). The media type is the one without `+json`: asked for the
+/// documented `application/vnd.github.raw+json`, `gh` reads a picture's bytes as text and prints
+/// nothing ("transform: short source buffer").
+pub(super) fn file_args(project: &str, path: &str, rev: &str) -> Vec<String> {
     let path = super::forge::encode_path(path, true);
-    let args: Vec<String> =
-        ["-H", "Accept: application/vnd.github.raw", &format!("repos/{}/contents/{path}?ref={sha}", item.project_path)].into_iter().map(String::from).collect();
-    item.cli().api(&args, None)
+    let rev = super::forge::encode_path(rev, false);
+    ["-H", "Accept: application/vnd.github.raw", &format!("repos/{project}/contents/{path}?ref={rev}")].into_iter().map(String::from).collect()
 }
 
 // MARK: Managing my own

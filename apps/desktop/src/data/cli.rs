@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -96,6 +97,16 @@ impl Cli {
 
     /// `<cli> api …` against `host`, returning the response body.
     pub fn api(&self, args: &[String], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        self.run(&self.api_args(args), input)
+    }
+
+    /// `api` for a body that may be too long to take: none once it passes `cap` bytes, the CLI
+    /// stopped there instead of read to its end.
+    pub fn api_up_to(&self, args: &[String], cap: usize) -> Result<Option<Vec<u8>>, String> {
+        self.run_up_to(&self.api_args(args), None, cap)
+    }
+
+    fn api_args(&self, args: &[String]) -> Vec<String> {
         let mut all = vec!["api".to_string()];
         let host = self.host();
         if !host.is_empty() {
@@ -103,7 +114,7 @@ impl Cli {
             all.push(host);
         }
         all.extend(args.iter().cloned());
-        self.run(&all, input)
+        all
     }
 
     pub fn api_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
@@ -153,6 +164,11 @@ impl Cli {
     }
 
     pub fn run(&self, args: &[String], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        Ok(self.run_up_to(args, input, usize::MAX)?.unwrap_or_default())
+    }
+
+    /// `run`, with none for an output longer than `cap` bytes.
+    fn run_up_to(&self, args: &[String], input: Option<&[u8]>, cap: usize) -> Result<Option<Vec<u8>>, String> {
         let path = self.executable()?;
         let mut cmd = Command::new(&path);
         cmd.args(args);
@@ -162,10 +178,13 @@ impl Cli {
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-        let (status, stdout, stderr) = run_within(&mut cmd, input, TIMEOUT).map_err(|e| format!("Couldn't run {}: {e}", self.name))?;
+        let (status, stdout, stderr, over) = run_capped(&mut cmd, input, TIMEOUT, cap).map_err(|e| format!("Couldn't run {}: {e}", self.name))?;
+        if over {
+            return Ok(None);
+        }
         match status {
             None => Err(format!("{} didn't answer within a minute, so Mrow stopped it.", self.name)),
-            Some(s) if s.success() => Ok(stdout),
+            Some(s) if s.success() => Ok(Some(stdout)),
             Some(s) => {
                 let message = String::from_utf8_lossy(if stderr.is_empty() { &stdout } else { &stderr }).to_string();
                 Err(self.tidy(&message, s.code().unwrap_or(-1)))
@@ -202,6 +221,13 @@ const DRAIN: Duration = Duration::from_secs(2);
 /// both pipes while it runs so a large output can't stall it. The status is None when it ran
 /// past `timeout` and was stopped, along with anything it started.
 pub fn run_within(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) -> std::io::Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>)> {
+    let (status, out, err, _) = run_capped(cmd, input, timeout, usize::MAX)?;
+    Ok((status, out, err))
+}
+
+/// `run_within` for a command whose output may be too long to take: once its stdout passes `cap`
+/// bytes it's stopped, as one that ran past `timeout` is, and the last value says so.
+pub fn run_capped(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration, cap: usize) -> std::io::Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>, bool)> {
     use std::os::unix::process::CommandExt;
     let mut child = cmd.process_group(0).spawn()?;
     if let Some(input) = input {
@@ -211,13 +237,14 @@ pub fn run_within(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) ->
             let _ = stdin.write_all(&input);
         });
     }
-    let out = drain(child.stdout.take().unwrap());
-    let err = drain(child.stderr.take().unwrap());
+    let over = std::sync::Arc::new(AtomicBool::new(false));
+    let out = drain(child.stdout.take().unwrap(), cap, over.clone());
+    let err = drain(child.stderr.take().unwrap(), usize::MAX, Default::default());
     let start = Instant::now();
     let status = loop {
         match child.try_wait()? {
             Some(status) => break Some(status),
-            None if start.elapsed() > timeout => {
+            None if over.load(Ordering::Relaxed) || start.elapsed() > timeout => {
                 let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
                 let _ = child.kill();
                 let _ = child.wait();
@@ -227,12 +254,13 @@ pub fn run_within(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) ->
         }
     };
     let until = Instant::now() + DRAIN;
-    Ok((status, out(until), err(until)))
+    let (out, err) = (out(until), err(until));
+    Ok((status, out, err, over.load(Ordering::Relaxed)))
 }
 
 /// Reads a pipe to its end on a thread of its own. The returned call gives what was read, waiting
-/// until the given time for the end.
-fn drain(mut pipe: impl Read + Send + 'static) -> impl FnOnce(Instant) -> Vec<u8> {
+/// until the given time for the end. Past `cap` bytes it stops reading and sets `over`.
+fn drain(mut pipe: impl Read + Send + 'static, cap: usize, over: std::sync::Arc<AtomicBool>) -> impl FnOnce(Instant) -> Vec<u8> {
     let read = std::sync::Arc::new(Mutex::new(Vec::new()));
     let (done, ended) = std::sync::mpsc::channel::<()>();
     let buffer = read.clone();
@@ -241,7 +269,14 @@ fn drain(mut pipe: impl Read + Send + 'static) -> impl FnOnce(Instant) -> Vec<u8
         loop {
             match pipe.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(n) => buffer.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+                Ok(n) => {
+                    let mut read = buffer.lock().unwrap_or_else(|e| e.into_inner());
+                    read.extend_from_slice(&chunk[..n]);
+                    if read.len() > cap {
+                        over.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
@@ -341,5 +376,21 @@ mod tests {
         assert!(status.is_some_and(|s| s.success()));
         assert_eq!(out, b"hi\n");
         assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn an_output_past_its_cap_stops_the_command_instead_of_being_read_to_its_end() {
+        // Endless output: without the cap this would run to the timeout, holding all of it.
+        let start = Instant::now();
+        let (status, out, _, over) = run_capped(&mut sh("yes picture"), None, Duration::from_secs(30), 64 * 1024).unwrap();
+        assert!(over);
+        assert!(status.is_none_or(|s| !s.success()), "stopped, or ended by the closed pipe");
+        assert!(out.len() < 2 * 1024 * 1024, "{} bytes kept", out.len());
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+
+        // Under the cap it's the output, as `run_within` gives it.
+        let (status, out, _, over) = run_capped(&mut sh("printf abc"), None, Duration::from_secs(10), 3).unwrap();
+        assert!(status.is_some_and(|s| s.success()) && !over);
+        assert_eq!(out, b"abc");
     }
 }

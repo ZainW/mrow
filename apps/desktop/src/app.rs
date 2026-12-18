@@ -203,6 +203,8 @@ pub struct App {
     pub windows: crate::ui::windows::Windows,
     /// The header button whose tip is held open, by key: how a scene shows one.
     pub tip_held: Option<&'static str>,
+    /// Where each changed picture's divider and opacity were left (experimental).
+    pub picture_views: crate::ui::detail::image_diff::Views,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -344,6 +346,7 @@ impl Default for App {
             snooze_date: Default::default(),
             log_finds: Default::default(),
             windows: Default::default(),
+            picture_views: Default::default(),
         }
     }
 }

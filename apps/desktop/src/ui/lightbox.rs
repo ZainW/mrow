@@ -9,6 +9,7 @@ use rune_kit::{DiagramFrame, IconButton, IconButtonVariant, ImageFrame, ImageZoo
 use rune_markdown::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::app::App;
+use crate::data::images::ImageSource;
 use crate::data::markup::{self, Section};
 use crate::data::models::{MergeRequest, fnv1a};
 use crate::data::store::Loadable;
@@ -25,6 +26,8 @@ pub enum Shot {
     Picture { src: String, base: Option<String>, alt: String },
     /// A ```` ```mermaid ```` fence's source.
     Diagram { source: String },
+    /// One side of a changed picture: a file at a commit, and what to call it.
+    File { source: ImageSource, alt: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +43,11 @@ impl Entry {
         Entry { id: id(doc, src), shot: Shot::Picture { src: src.to_string(), base, alt: alt.to_string() } }
     }
 
+    /// A changed picture's side, by where it comes from: the same wherever it's worked out.
+    pub fn file(source: ImageSource, alt: &str) -> Entry {
+        Entry { id: id("changes", &source.key()), shot: Shot::File { source, alt: alt.to_string() } }
+    }
+
     pub fn diagram(doc: &str, source: &str) -> Entry {
         Entry { id: id(doc, &format!("mermaid\u{1f}{}", source.trim())), shot: Shot::Diagram { source: source.to_string() } }
     }
@@ -47,8 +55,8 @@ impl Entry {
     /// What a screen reader calls it in the viewer.
     fn name(&self) -> String {
         match &self.shot {
-            Shot::Picture { alt, .. } if !alt.trim().is_empty() => alt.trim().to_string(),
-            Shot::Picture { .. } => "Image".to_string(),
+            Shot::Picture { alt, .. } | Shot::File { alt, .. } if !alt.trim().is_empty() => alt.trim().to_string(),
+            Shot::Picture { .. } | Shot::File { .. } => "Image".to_string(),
             Shot::Diagram { .. } => "Diagram".to_string(),
         }
     }
@@ -174,7 +182,17 @@ fn thread(s: &App, item: &MergeRequest) -> Vec<Entry> {
 fn can_show(s: &App, entry: &Entry) -> bool {
     match &entry.shot {
         Shot::Picture { src, base, .. } => !images::lost(s, src, base.as_deref()),
+        Shot::File { source, .. } => !images::lost_source(s, source),
         Shot::Diagram { source } => mermaid::supported(source),
+    }
+}
+
+/// The picture a shot shows once it has arrived and decoded; a diagram has none.
+fn picture_of(s: &App, shot: &Shot) -> Option<rune::Image> {
+    match shot {
+        Shot::Picture { src, base, .. } => images::ready(s, src, base.as_deref()),
+        Shot::File { source, .. } => images::ready_source(s, source),
+        Shot::Diagram { .. } => None,
     }
 }
 
@@ -202,6 +220,17 @@ pub fn open(s: &mut App, picked: Entry, in_thread: bool, tx: &mut Tx) {
     s.lightbox.zoom.reset();
     s.lightbox.shown = Some(Shown { item: item.map(|i| i.id), entries, at, thread: in_thread });
     // The thumbnail sits in the page's scroll view, which would cut the flight off at its edge.
+    tx.unclipped_flights();
+    tx.focus(image_zoom::KEY, false);
+}
+
+/// Opens `entries` at `at`, on their own: a changed picture's sides, the old a step from the new.
+pub fn open_set(s: &mut App, entries: Vec<Entry>, at: usize, tx: &mut Tx) {
+    if at >= entries.len() {
+        return;
+    }
+    s.lightbox.zoom.reset();
+    s.lightbox.shown = Some(Shown { item: s.store.selected_id.clone(), entries, at, thread: false });
     tx.unclipped_flights();
     tx.focus(image_zoom::KEY, false);
 }
@@ -263,9 +292,9 @@ impl Copies {
 
 fn copies(s: &App, entry: &Entry) -> Copies {
     match &entry.shot {
-        Shot::Picture { src, base, .. } if images::ready(s, src, base.as_deref()).is_some() => Copies::Image,
-        Shot::Picture { .. } => Copies::NotYet,
         Shot::Diagram { .. } => Copies::Source,
+        shot if picture_of(s, shot).is_some() => Copies::Image,
+        _ => Copies::NotYet,
     }
 }
 
@@ -274,8 +303,8 @@ fn copies(s: &App, entry: &Entry) -> Copies {
 pub fn copy(s: &mut App, tx: &mut Tx) {
     let Some(entry) = s.lightbox.shown.as_ref().and_then(Shown::current).cloned() else { return };
     match &entry.shot {
-        Shot::Picture { src, base, .. } => {
-            let Some(image) = images::ready(s, src, base.as_deref()) else { return };
+        shot @ (Shot::Picture { .. } | Shot::File { .. }) => {
+            let Some(image) = picture_of(s, shot) else { return };
             tx.copy_image_then(&image, |s: &mut App, result, _: &mut Tx| {
                 if let Some(said) = copied(&result) {
                     s.store.show(said);
@@ -330,7 +359,11 @@ fn keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn follow(s: &mut App, refreshed: bool) -> bool {
     let Some(shown) = &s.lightbox.shown else { return false };
     // A picture that failed to decode would leave the viewer empty and its thumbnail hidden.
-    let lost = matches!(shown.current().map(|e| &e.shot), Some(Shot::Picture { src, base, .. }) if images::lost(s, src, base.as_deref()));
+    let lost = match shown.current().map(|e| &e.shot) {
+        Some(Shot::Picture { src, base, .. }) => images::lost(s, src, base.as_deref()),
+        Some(Shot::File { source, .. }) => images::lost_source(s, source),
+        _ => false,
+    };
     let gone = if shown.item != s.store.selected_id || lost {
         true
     } else if refreshed && shown.thread {
@@ -402,6 +435,22 @@ impl Frames {
             .press_on_return()
             .on_press(move |s: &mut App, tx: &mut Tx| open(s, entry.clone(), in_thread, tx))
     }
+}
+
+/// A picture that isn't in a comment (a changed file's side) as a thumbnail: a press opens
+/// `entries` at `at`, and while the viewer shows it, it keeps its room out of sight.
+pub fn thumbnail(s: &App, e: El, entries: &[Entry], at: usize) -> El {
+    let entry = &entries[at];
+    let e = e.role("button").label(format!("Open Image: {}", entry.name())).cursor(Cursor::ZoomIn);
+    if s.lightbox.showing() == Some(entry.id.as_str()) {
+        return e.key(format!("{}-away", entry.id)).opacity(0.0).a11y_hidden();
+    }
+    let entries = entries.to_vec();
+    e.key(entry.id.clone())
+        .matched(entry.id.clone())
+        .focusable(true)
+        .press_on_return()
+        .on_press(move |s: &mut App, tx: &mut Tx| open_set(s, entries.clone(), at, tx))
 }
 
 // MARK: The viewer
@@ -476,8 +525,8 @@ fn arrow(k: &Kit, glyph: &'static rune::Icon, label: &str, by: isize) -> El {
 /// The element the viewer places and sizes, and the size it fits, in points.
 fn content(s: &App, p: &Pal, k: &Kit, entry: &Entry, window: [f32; 2]) -> Option<(El, [f32; 2])> {
     match &entry.shot {
-        Shot::Picture { src, base, alt } => {
-            let Some((image, [w, h])) = images::ready(s, src, base.as_deref()).and_then(|i| Some((i.clone(), i.size()?))) else {
+        shot @ (Shot::Picture { alt, .. } | Shot::File { alt, .. }) => {
+            let Some((image, [w, h])) = picture_of(s, shot).and_then(|i| Some((i.clone(), i.size()?))) else {
                 return Some(loading(k, entry));
             };
             let picture = el()

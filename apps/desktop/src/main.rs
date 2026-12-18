@@ -1365,6 +1365,88 @@ fn scene_lightbox_diagram(s: &mut App) {
     ui::lightbox::show(s, |e| matches!(e.shot, ui::lightbox::Shot::Diagram { .. }));
 }
 
+/// A request that changes pictures on the Changes tab, with comparing them on (experimental) in
+/// `mode`, at its file `at`. Their sides are put in as if fetched: scenes stay offline.
+fn scene_pictures(s: &mut App, mode: prefs::PictureMode, at: usize) -> Option<data::models::MergeRequest> {
+    scene_changes(s);
+    let mut p = prefs::get();
+    p.experimental_image_diff = true;
+    p.picture_mode = mode;
+    prefs::set_ephemeral(Some(p));
+    let item = s.store.selected().cloned()?;
+    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(fixtures::picture_files())));
+    let base = fixtures::PICTURES_BASE.to_string();
+    s.store.diff_refs.insert(item.id.clone(), data::models::DiffRefs { base_sha: base.clone(), start_sha: base, head_sha: fixtures::HEAD.into() });
+    s.pending_jump = Some(Jump::File(Some(at)));
+    Some(item)
+}
+
+/// Every side of that request's pictures, arrived.
+fn put_pictures(s: &mut App, item: &data::models::MergeRequest) {
+    for (path, new, bytes) in fixtures::pictures() {
+        s.images.preload(&picture_side(item, path, new), bytes);
+    }
+}
+
+fn picture_side(item: &data::models::MergeRequest, path: &str, new: bool) -> data::images::ImageSource {
+    data::images::ImageSource::file(item, path, if new { fixtures::HEAD } else { fixtures::PICTURES_BASE })
+}
+
+/// A redrawn logo's two versions side by side, at one scale.
+fn scene_image_diff(s: &mut App) {
+    if let Some(item) = scene_pictures(s, prefs::PictureMode::Side, 0) {
+        put_pictures(s, &item);
+    }
+}
+
+/// The same under the swipe's divider, pulled a third of the way across.
+fn scene_image_diff_swipe(s: &mut App) {
+    let Some(item) = scene_pictures(s, prefs::PictureMode::Swipe, 0) else { return };
+    put_pictures(s, &item);
+    let file = fixtures::picture_files().remove(0);
+    s.picture_views.set(&item, &file, ui::detail::image_diff::View { swipe: 0.36, onion: 0.5 });
+}
+
+/// The new version over the old, most of the way opaque.
+fn scene_image_diff_onion(s: &mut App) {
+    let Some(item) = scene_pictures(s, prefs::PictureMode::Onion, 0) else { return };
+    put_pictures(s, &item);
+    let file = fixtures::picture_files().remove(0);
+    s.picture_views.set(&item, &file, ui::detail::image_diff::View { swipe: 0.5, onion: 0.7 });
+}
+
+/// A picture the request adds, then one it deletes: each has the one version.
+fn scene_image_diff_added(s: &mut App) {
+    if let Some(item) = scene_pictures(s, prefs::PictureMode::Side, 1) {
+        put_pictures(s, &item);
+    }
+}
+
+/// An SVG that changed: its two drawings over the lines that changed.
+fn scene_image_diff_svg(s: &mut App) {
+    if let Some(item) = scene_pictures(s, prefs::PictureMode::Side, 3) {
+        put_pictures(s, &item);
+    }
+}
+
+/// The logo's row while its versions are on their way, in the shape they'll take.
+fn scene_image_diff_loading(s: &mut App) {
+    let Some(item) = scene_pictures(s, prefs::PictureMode::Side, 0) else { return };
+    for new in [false, true] {
+        s.images.settle(&picture_side(&item, "assets/brand/logo.png", new), None);
+    }
+}
+
+/// The logo's row when the forge wouldn't give one version, then a banner too large to read.
+fn scene_image_diff_failed(s: &mut App) {
+    use ui::images::Fetched;
+    let Some(item) = scene_pictures(s, prefs::PictureMode::Side, 0) else { return };
+    put_pictures(s, &item);
+    let refused = "GitLab said 404 Not Found: the file isn\u{2019}t at that commit.".to_string();
+    s.images.settle(&picture_side(&item, "assets/brand/logo.png", false), Some(Fetched::Failed(refused)));
+    s.images.settle(&picture_side(&item, "docs/img/export-banner.png", true), Some(Fetched::TooLarge));
+}
+
 /// Turns the experimental hover cards on. Scenes run on ephemeral settings.
 fn hover_cards_on() {
     let mut p = prefs::get();
@@ -1568,6 +1650,13 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("lightbox", scene_lightbox),
     ("lightbox-thread", scene_lightbox_thread),
     ("lightbox-diagram", scene_lightbox_diagram),
+    ("image-diff", scene_image_diff),
+    ("image-diff-swipe", scene_image_diff_swipe),
+    ("image-diff-onion", scene_image_diff_onion),
+    ("image-diff-added", scene_image_diff_added),
+    ("image-diff-svg", scene_image_diff_svg),
+    ("image-diff-loading", scene_image_diff_loading),
+    ("image-diff-failed", scene_image_diff_failed),
     ("insights", scene_insights),
     ("insights-hover", scene_insights_hover),
     ("insights-empty", scene_insights_empty),

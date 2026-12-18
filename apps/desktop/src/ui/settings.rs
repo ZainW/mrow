@@ -824,6 +824,17 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_line_ranges = !p.experimental_line_ranges,
                 false,
             ),
+            check(
+                p,
+                k,
+                "Compare changed pictures",
+                Some(
+                    "Shows a changed picture\u{2019}s old and new versions in Changes: side by side, under a divider you drag, or one over the other. Both are fetched when the file scrolls into view.",
+                ),
+                prefs.experimental_image_diff,
+                |p| p.experimental_image_diff = !p.experimental_image_diff,
+                false,
+            ),
         ],
     )]
 }

@@ -444,6 +444,21 @@ impl Forge {
         String::from_utf8(raw).map_err(|_| "It isn't text.".into())
     }
 
+    /// What the forge's CLI is given, after `api`, for the bytes of `path` as it stands at `rev`
+    /// in `project` (its path: "group/project", "owner/repo").
+    pub fn file_args(self, project: &str, path: &str, rev: &str) -> Vec<String> {
+        match self {
+            Forge::Gitlab => gitlab::file_args(&super::models::project_id(project), path, rev, true),
+            Forge::Github => github::file_args(project, path, rev),
+        }
+    }
+
+    /// The bytes of `path` at `rev` in `project`, whatever they are: one side of a changed
+    /// picture. None when there are more than `cap` of them, which stops the CLI there.
+    pub fn file_bytes(self, cli: &Cli, project: &str, path: &str, rev: &str, cap: usize) -> Result<Option<Vec<u8>>, String> {
+        cli.api_up_to(&self.file_args(project, path, rev), cap)
+    }
+
     /// Whether a comment can go on a line the diff leaves out, once it's shown. GitHub takes
     /// comments only on lines in the diff's hunks.
     pub fn comments_outside_diff(self) -> bool {

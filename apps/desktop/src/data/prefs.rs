@@ -173,6 +173,36 @@ pub struct Prefs {
     pub window_frame: Option<super::window_frame::WindowFrame>,
     /// Experimental: spelling is checked where comments, summaries and descriptions are written.
     pub experimental_spellcheck: bool,
+    /// Experimental: a changed picture's two versions are compared in the Changes tab (Settings →
+    /// Experimental). Off, a picture says "No changes to show" and nothing is fetched for it.
+    pub experimental_image_diff: bool,
+    /// How those two versions are set against each other, for every picture.
+    pub picture_mode: PictureMode,
+}
+
+/// The ways a changed picture's two versions are compared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PictureMode {
+    /// The old beside the new, at one scale.
+    #[default]
+    Side,
+    /// One frame, the old left of a divider and the new right of it.
+    Swipe,
+    /// The new over the old, as see-through as its slider says.
+    Onion,
+}
+
+impl PictureMode {
+    pub const ALL: [PictureMode; 3] = [PictureMode::Side, PictureMode::Swipe, PictureMode::Onion];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            PictureMode::Side => "Side by Side",
+            PictureMode::Swipe => "Swipe",
+            PictureMode::Onion => "Onion",
+        }
+    }
 }
 
 /// The queue's width until someone drags it: about a quarter of the default window.
@@ -250,6 +280,8 @@ impl Default for Prefs {
             whats_new_seen: String::new(),
             window_frame: None,
             experimental_spellcheck: false,
+            experimental_image_diff: false,
+            picture_mode: PictureMode::Side,
         }
     }
 }
@@ -529,6 +561,19 @@ mod tests {
         let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
         assert!(!p.experimental_snooze_date);
         assert!(!Prefs::default().experimental_snooze_date);
+    }
+
+    #[test]
+    fn comparing_pictures_is_off_and_side_by_side_in_settings_that_never_heard_of_it() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
+        assert!(!p.experimental_image_diff && !Prefs::default().experimental_image_diff);
+        assert_eq!(p.picture_mode, PictureMode::Side);
+        let kept = Prefs { experimental_image_diff: true, picture_mode: PictureMode::Onion, ..Prefs::default() };
+        let json = serde_json::to_string(&kept).unwrap();
+        assert!(json.contains(r#""experimentalImageDiff":true"#) && json.contains(r#""pictureMode":"onion""#), "{json}");
+        let back: Prefs = serde_json::from_str(&json).unwrap();
+        assert!(back.experimental_image_diff);
+        assert_eq!(back.picture_mode, PictureMode::Onion, "one mode, for every picture");
     }
 
     #[test]

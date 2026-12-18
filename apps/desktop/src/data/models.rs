@@ -279,7 +279,7 @@ impl MergeRequest {
 
     /// The project path escaped for REST URLs.
     pub fn project_id(&self) -> String {
-        self.project_path.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+        project_id(&self.project_path)
     }
 
     pub fn merge_status_label(&self) -> Option<&'static str> {
@@ -441,6 +441,11 @@ impl CommitSet {
         set.commits = commits;
         set
     }
+}
+
+/// A project's path ("group/project") escaped for REST URLs.
+pub fn project_id(path: &str) -> String {
+    path.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// FNV-1a over the UTF-8 bytes, as the Swift app stored it (so viewed marks carry over).

@@ -873,8 +873,16 @@ pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Resul
 /// A file's bytes at a commit. The commit can be on a fork's branch: the project keeps a ref to
 /// each merge request's head, so its commits are found here too.
 pub fn file_at(item: &MergeRequest, path: &str, sha: &str) -> Result<Vec<u8>, String> {
+    item.cli().api(&file_args(&item.project_id(), path, sha, false), None)
+}
+
+/// What `glab api` is given for the bytes of `path` as it stands at `rev` (a commit, a branch or
+/// a tag) in the project `id`, its number or its escaped path. With `lfs` a file kept in Git LFS
+/// comes as itself instead of its pointer, which is what a picture needs and a diff's lines don't.
+pub(super) fn file_args(id: &str, path: &str, rev: &str, lfs: bool) -> Vec<String> {
     let path = super::forge::encode_path(path, false);
-    item.cli().api(&[format!("projects/{}/repository/files/{path}/raw?ref={sha}", item.project_id())], None)
+    let rev = super::forge::encode_path(rev, false);
+    vec![format!("projects/{id}/repository/files/{path}/raw?ref={rev}{}", if lfs { "&lfs=true" } else { "" })]
 }
 
 // MARK: Managing my own

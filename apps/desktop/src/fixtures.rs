@@ -1674,3 +1674,151 @@ fn long_answer(turn: usize, file: &str) -> String {
     parts.push("I'd add a check that compares the exported count with the primary's once the job ends, and fail the job when they differ.".into());
     parts.join("\n\n")
 }
+
+// MARK: Changed pictures
+
+/// The commit the changed pictures' old sides are read at.
+pub const PICTURES_BASE: &str = "a07c3e41d2b9";
+
+const DIFF_EXPORT_SVG: &str = "@@ -1,5 +1,6 @@
+ <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"120\" viewBox=\"0 0 120 120\">
+-  <rect x=\"10\" y=\"10\" width=\"100\" height=\"100\" rx=\"18\" fill=\"#2f6fde\"/>
+-  <path d=\"M60 34 V78 M42 62 L60 80 L78 62\" fill=\"none\" stroke=\"#fff\" stroke-width=\"9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>
++  <rect x=\"10\" y=\"10\" width=\"100\" height=\"100\" rx=\"30\" fill=\"#1f8a70\"/>
++  <path d=\"M60 30 V72 M42 56 L60 74 L78 56\" fill=\"none\" stroke=\"#fff\" stroke-width=\"9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>
++  <path d=\"M38 90 H82\" stroke=\"#fff\" stroke-width=\"9\" stroke-linecap=\"round\"/>
+   <text x=\"60\" y=\"116\" font-size=\"9\" text-anchor=\"middle\" fill=\"#888\">export</text>
+ </svg>
+";
+
+/// The SVG icon before and after `DIFF_EXPORT_SVG`.
+const EXPORT_SVG: [&str; 2] = [
+    r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">
+  <rect x="10" y="10" width="100" height="100" rx="18" fill="#2f6fde"/>
+  <path d="M60 34 V78 M42 62 L60 80 L78 62" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="116" font-size="9" text-anchor="middle" fill="#888">export</text>
+</svg>
+"##,
+    r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">
+  <rect x="10" y="10" width="100" height="100" rx="30" fill="#1f8a70"/>
+  <path d="M60 30 V72 M42 56 L60 74 L78 56" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M38 90 H82" stroke="#fff" stroke-width="9" stroke-linecap="round"/>
+  <text x="60" y="116" font-size="9" text-anchor="middle" fill="#888">export</text>
+</svg>
+"##,
+];
+
+/// A request that changes pictures, for the image diff's scenes: a logo redrawn a size larger, a
+/// banner added, a small icon deleted, an SVG whose lines changed, and a file that only says it's
+/// a picture. Their pixels are `pictures`.
+pub fn picture_files() -> Vec<FileDiff> {
+    let binary = |old: &str, new: &str| file(old, new, "", false);
+    let mut added = binary("docs/img/export-banner.png", "docs/img/export-banner.png");
+    added.new_file = true;
+    let mut deleted = binary("assets/icons/legacy-export.png", "assets/icons/legacy-export.png");
+    deleted.deleted_file = true;
+    vec![
+        binary("assets/brand/logo.png", "assets/brand/logo.png"),
+        added,
+        deleted,
+        file("assets/icons/export.svg", "assets/icons/export.svg", DIFF_EXPORT_SVG, false),
+        binary("fixtures/not-a-picture.png", "fixtures/not-a-picture.png"),
+    ]
+}
+
+/// Each side of `picture_files`, as (path, whether it's the new side, the file's bytes): made-up
+/// shapes drawn here and encoded as they're asked for, so no picture is kept in the binary.
+pub fn pictures() -> Vec<(&'static str, bool, Vec<u8>)> {
+    vec![
+        ("assets/brand/logo.png", false, logo(320, 200, [0.18, 0.44, 0.87], false)),
+        ("assets/brand/logo.png", true, logo(400, 240, [0.12, 0.54, 0.44], true)),
+        ("docs/img/export-banner.png", true, banner(560, 180)),
+        ("assets/icons/legacy-export.png", false, icon(16)),
+        ("assets/icons/export.svg", false, EXPORT_SVG[0].as_bytes().to_vec()),
+        ("assets/icons/export.svg", true, EXPORT_SVG[1].as_bytes().to_vec()),
+        ("fixtures/not-a-picture.png", false, b"placeholder\n".to_vec()),
+        ("fixtures/not-a-picture.png", true, b"placeholder, until the art lands\n".to_vec()),
+    ]
+}
+
+type Ink = [f32; 4];
+
+/// `colour` laid over `under` as far as `cover` (0 to 1) says.
+fn over(under: Ink, colour: [f32; 3], cover: f32) -> Ink {
+    let cover = cover.clamp(0.0, 1.0);
+    let alpha = cover + under[3] * (1.0 - cover);
+    if alpha <= 0.0 {
+        return [0.0; 4];
+    }
+    let mix = |c: usize| (colour[c] * cover + under[c] * under[3] * (1.0 - cover)) / alpha;
+    [mix(0), mix(1), mix(2), alpha]
+}
+
+/// How much of the pixel at (x, y) a disc covers, its edge a pixel soft.
+fn disc(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    r - ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() + 0.5
+}
+
+/// The same for a rectangle `[x, y, w, h]` with corners rounded by `r`.
+fn tile(x: f32, y: f32, [left, top, w, h]: [f32; 4], r: f32) -> f32 {
+    let (dx, dy) = ((x - (left + w / 2.0)).abs() - (w / 2.0 - r), (y - (top + h / 2.0)).abs() - (h / 2.0 - r));
+    r - (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() - dx.max(dy).min(0.0) + 0.5
+}
+
+/// A picture `w` by `h` whose every pixel is what `ink` says, as a PNG file.
+fn png(w: u32, h: u32, ink: impl Fn(f32, f32) -> Ink) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            rgba.extend(ink(x as f32 + 0.5, y as f32 + 0.5).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+        }
+    }
+    rune::encode_png_rgba8(w, h, &rgba).unwrap_or_default()
+}
+
+/// A made-up mark on nothing: a tile, a ring in it and two bars of a name; `redrawn` adds a dot
+/// and a third bar.
+fn logo(w: u32, h: u32, tint: [f32; 3], redrawn: bool) -> Vec<u8> {
+    let side = h as f32 * 0.7;
+    let (left, top) = (h as f32 * 0.15, h as f32 * 0.15);
+    let (cx, cy) = (left + side / 2.0, top + side / 2.0);
+    let words = left + side + h as f32 * 0.14;
+    png(w, h, move |x, y| {
+        let mut ink = over([0.0; 4], tint, tile(x, y, [left, top, side, side], side * if redrawn { 0.3 } else { 0.18 }));
+        ink = over(ink, [1.0, 1.0, 1.0], disc(x, y, cx, cy, side * 0.27).min(-disc(x, y, cx, cy, side * 0.14) + 1.0));
+        ink = over(ink, [0.23, 0.23, 0.21], tile(x, y, [words, cy - 26.0, (w as f32 - words) * 0.72, 14.0], 7.0));
+        ink = over(ink, [0.62, 0.61, 0.57], tile(x, y, [words, cy + 2.0, (w as f32 - words) * 0.48, 14.0], 7.0));
+        if redrawn {
+            ink = over(ink, [0.93, 0.55, 0.2], disc(x, y, left + side * 0.82, top + side * 0.18, side * 0.1));
+            ink = over(ink, [0.62, 0.61, 0.57], tile(x, y, [words, cy + 30.0, (w as f32 - words) * 0.3, 14.0], 7.0));
+        }
+        ink
+    })
+}
+
+/// A made-up banner with no see-through parts: a field of colour, three cards and a rising line.
+fn banner(w: u32, h: u32) -> Vec<u8> {
+    png(w, h, move |x, y| {
+        let t = x / w as f32;
+        let mut ink = [0.11 + 0.05 * t, 0.13 + 0.07 * t, 0.2 + 0.12 * t, 1.0];
+        for i in 0..3 {
+            let left = 28.0 + i as f32 * 118.0;
+            ink = over(ink, [0.96, 0.95, 0.93], tile(x, y, [left, 40.0, 100.0, 100.0], 12.0) * 0.92);
+            ink = over(ink, [[0.18, 0.44, 0.87], [0.23, 0.6, 0.36], [0.85, 0.51, 0.17]][i], tile(x, y, [left + 14.0, 96.0, 40.0 + i as f32 * 14.0, 26.0], 6.0));
+            ink = over(ink, [0.72, 0.7, 0.65], tile(x, y, [left + 14.0, 58.0, 56.0, 9.0], 4.5));
+        }
+        let rise = 140.0 - (x - 400.0) * 0.55;
+        if x > 400.0 && x < w as f32 - 28.0 {
+            ink = over(ink, [0.95, 0.72, 0.28], 2.5 - (y - rise).abs());
+        }
+        ink
+    })
+}
+
+/// A made-up icon a few pixels across: a dot on nothing.
+fn icon(side: u32) -> Vec<u8> {
+    let half = side as f32 / 2.0;
+    png(side, side, move |x, y| {
+        over(over([0.0; 4], [0.85, 0.3, 0.26], disc(x, y, half, half, half - 1.0)), [1.0, 1.0, 1.0], disc(x, y, half, half, half * 0.35))
+    })
+}

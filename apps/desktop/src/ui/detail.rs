@@ -47,6 +47,7 @@ pub mod files;
 mod filter;
 pub(crate) mod find;
 pub(crate) mod guide;
+pub(crate) mod image_diff;
 pub(crate) mod ranges;
 
 /// Files longer than this wait for a click before their lines are drawn.
@@ -208,7 +209,7 @@ fn diff_place(rows: &[Row], i: usize) -> (usize, usize) {
             Row::Merged(f, old, new) => return (*f, Item::Merged { old: *old, new: *new }.place()),
             Row::Split(f, old, new) => return (*f, Item::Pair(*old, *new).place()),
             Row::Gap(f, gap) => return (*f, gap.at),
-            Row::FileHeader(f) | Row::Notice(f, ..) | Row::Top(f) => return (*f, 0),
+            Row::FileHeader(f) | Row::Notice(f, ..) | Row::Picture(f) | Row::Top(f) => return (*f, 0),
             Row::Footer(f) => return (*f, usize::MAX),
             Row::Shown(..) => {}
             _ => return (0, 0),
@@ -290,6 +291,9 @@ enum Row {
     ListEnd,
     FileHeader(usize),
     Notice(usize, String, bool),
+    /// A changed picture's two versions compared (experimental), in place of a notice that
+    /// there's nothing to show, or over an SVG's lines.
+    Picture(usize),
     Top(usize),
     Line(usize, usize),
     /// Inline: a removed line and the added line that replaced it, as one row.
@@ -315,6 +319,7 @@ impl Row {
             Row::FileHeader(f)
             | Row::CommitFile(f)
             | Row::Notice(f, ..)
+            | Row::Picture(f)
             | Row::Top(f)
             | Row::Line(f, _)
             | Row::Merged(f, ..)
@@ -347,6 +352,7 @@ impl Row {
             Row::ListEnd => "files-end".into(),
             Row::FileHeader(f) => format!("file:{}", files[*f].id()),
             Row::Notice(f, ..) => format!("notice:{}", files[*f].id()),
+            Row::Picture(f) => format!("picture:{}", files[*f].id()),
             Row::Top(f) => format!("top:{}", files[*f].id()),
             Row::Line(f, l) => format!("line:{f}:{l}"),
             // Keyed by the added line, so a jump to a thread on either lands on the row.
@@ -885,6 +891,8 @@ struct Inputs {
     // Reorder only when the walkthrough or viewed marks change.
     guided: Option<(Rc<guide::Steps>, u64)>,
     scoped: bool,
+    /// Whether changed pictures are compared (experimental).
+    pictures: bool,
 }
 
 impl Inputs {
@@ -916,6 +924,7 @@ impl Inputs {
             && self.find == other.find
             && self.guided == other.guided
             && self.scoped == other.scoped
+            && self.pictures == other.pictures
     }
 }
 
@@ -982,6 +991,7 @@ fn page_rows(
         scoped,
         revealed,
         find: files::narrowing(s, &item.id),
+        pictures: image_diff::enabled(),
     };
     let cached = PAGE_ROWS.with(|c| c.borrow().as_ref().and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
     if let Some(rows) = cached {
@@ -1021,11 +1031,15 @@ fn page_rows(
                 if inputs.folds[f] == 1 {
                     continue;
                 }
-                if file.too_large || (file.diff.is_empty() && file.collapsed) {
-                    rows.push(Row::Notice(f, format!("This diff is too large to show here. Open it in {}.", item.kind().name()), false));
-                } else if file.lines.is_empty() {
-                    let text = if file.renamed_file { "Renamed without changes." } else { "No changes to show (binary or mode change)." };
-                    rows.push(Row::Notice(f, text.into(), false));
+                let picture = inputs.pictures && image_diff::compares(file);
+                if picture {
+                    rows.push(Row::Picture(f));
+                }
+                if let Some(why) = unshown(item, file) {
+                    // A picture's row says this itself when the file turns out not to be one.
+                    if !picture {
+                        rows.push(Row::Notice(f, why, false));
+                    }
                 } else if waits_for_click(file) && inputs.folds[f] != 2 {
                     rows.push(Row::Notice(f, format!("{} lines. Show the diff", file.lines.len()), true));
                 } else {
@@ -1165,6 +1179,17 @@ fn row_for(files: &[FileDiff], f: usize, l: usize) -> (Row, usize) {
     let Some(file) = files.get(f).filter(|file| l < file.lines.len()) else { return (Row::Line(f, l), l) };
     let item = if mode == DiffMode::Unified { Item::Line(l) } else { diff::items(file, mode).iter().copied().find(|i| i.has(l)).unwrap_or(Item::Line(l)) };
     (row_of(f, item, file, mode), item.anchor())
+}
+
+/// What a file says in place of lines it has none of to show; none for a file that shows them.
+fn unshown(item: &MergeRequest, file: &FileDiff) -> Option<String> {
+    if file.too_large || (file.diff.is_empty() && file.collapsed) {
+        Some(format!("This diff is too large to show here. Open it in {}.", item.kind().name()))
+    } else if file.lines.is_empty() {
+        Some(if file.renamed_file { "Renamed without changes." } else { "No changes to show (binary or mode change)." }.into())
+    } else {
+        None
+    }
 }
 
 /// A long or generated file, whose lines wait for a click.
@@ -1658,6 +1683,7 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
         }
         Row::FileHeader(f) => file_header(s, p, page, *f),
         Row::Notice(f, message, expands) => notice(s, p, page, *f, message, *expands),
+        Row::Picture(f) => image_diff::compare(s, p, k, page, *f),
         Row::Top(_) => el().w_full().h(4.0).fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line),
         Row::Line(f, l) => line_row(s, p, k, page, *f, *l),
         Row::Merged(f, old, new) => merged_row(s, p, k, page, *f, *old, *new),

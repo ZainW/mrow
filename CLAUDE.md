@@ -49,6 +49,10 @@ Start site, pnpm).
     request in a second window. Add `--window 'review:gitlab:fieldnotes/ledger!214' --size 1040x780`
     to draw that window (`--list-windows --scene window-review` prints its key); without `--window`
     they draw the main one.
+  - Changed-picture scenes (the experimental Compare changed pictures): `image-diff` (side by
+    side), `image-diff-swipe`, `image-diff-onion`, `image-diff-added` (one added, one deleted),
+    `image-diff-svg` (over its lines), `image-diff-loading` and `image-diff-failed` (one refused,
+    one too large). Their pictures are shapes drawn in `fixtures.rs`, encoded as the scene starts.
   - Frame timings: `cargo build --profile perf --features profile`, then run with
     `RUNE_FRAME_LOG=frames.jsonl` and `--script`/`--frames`. `MROW_ACP_LOG=<file>` logs the agent protocol.
   - Benchmarks: `target/perf/mrow --bench <folder> [label]` (perf profile, `profile` feature) replays
@@ -150,6 +154,14 @@ Start site, pnpm).
 - The Ask chat (`src/ui/ask.rs`) is one virtual list: `rows_of` says which rows the entries make,
   by entry id, and `chat_row` builds a row only while it's in or near the view, so a chunk of an
   answer or a key typed under a long chat costs what's on screen.
+- A changed picture (`src/ui/detail/image_diff.rs`) shows its old and new versions where a binary
+  file says "No changes to show", and over an SVG's lines: side by side at one scale, under a
+  divider that's a slider, or one over the other. Experimental: behind Settings → Experimental →
+  Compare changed pictures (`prefs.experimental_image_diff`); the way of comparing is one setting
+  (`prefs.picture_mode`). Each side is a file at a commit (`ImageSource::File`, read with
+  `Forge::file_bytes` through the CLI, up to `PICTURE_CAP`), asked for once its row has been on
+  screen and never offline; `ui::images` says what it came to (`Side`). The row is one height in
+  every state. It's in file mode only: by commit, a picture keeps its notice.
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.
