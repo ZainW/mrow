@@ -773,8 +773,14 @@ pub fn menu_items() -> Vec<MenuItem<App>> {
 
 /// The command whose keys `ev` is, where there's no native menu bar to carry them.
 fn chorded(ev: &rune::KeyEvent, tx: &Tx) -> Option<&'static Command> {
-    let platform = rune::KeyPlatform::current();
-    prefs::read(|p| COMMANDS.iter().find(|c| bound(c, mine(p), platform).is_some_and(|keys| keys.to_chord().matches_tx(ev, tx))))
+    prefs::read(|p| answering(p, rune::KeyPlatform::current(), |chord| chord.matches_tx(ev, tx)))
+}
+
+/// The command that answers to the chord `pressed` says was pressed. A command of an experiment
+/// that's off answers to nothing: its keys go on to whatever else wants them, as they do on
+/// macOS, where the command isn't in the menu bar to take them.
+fn answering(p: &prefs::Prefs, platform: rune::KeyPlatform, pressed: impl Fn(&rune::Chord) -> bool) -> Option<&'static Command> {
+    COMMANDS.iter().filter(|c| !switched_off(p, c.id)).find(|c| bound(c, mine(p), platform).is_some_and(|keys| pressed(&keys.to_chord())))
 }
 
 /// A command as Settings → Shortcuts lists it.
@@ -1036,6 +1042,36 @@ mod tests {
             assert_eq!(keys("find-previous").as_deref(), Some(if mac { "shift+super+g" } else { "ctrl+shift+g" }));
         }
         assert!(!of("find-next").fixed && !of("find-next").changed(), "they can be given other keys");
+    }
+
+    #[test]
+    fn the_keys_of_an_experiment_that_is_off_are_nobodys() {
+        let platform = rune::KeyPlatform::Linux;
+        let pressed = |keys: &str| {
+            let chord = rune::Shortcut::parse_on(keys, platform).unwrap().to_chord();
+            move |other: &rune::Chord| chord.same_keys(other, platform)
+        };
+        let answers = |p: &prefs::Prefs, keys: &str| answering(p, platform, pressed(keys)).map(|c| c.id);
+        let off = prefs::Prefs::default();
+        // Ctrl+G and Ctrl+Shift+G are Find Next and Find Previous only while Find in a review is on.
+        assert_eq!(answers(&off, "ctrl+g"), None, "off, the press isn't swallowed");
+        assert_eq!(answers(&off, "ctrl+shift+g"), None);
+        assert_eq!(answers(&off, "ctrl+f"), Some("find"), "a command of no experiment still answers");
+        let on = prefs::Prefs { experimental_find: true, ..Default::default() };
+        assert_eq!(answers(&on, "ctrl+g"), Some("find-next"));
+        assert_eq!(answers(&on, "ctrl+shift+g"), Some("find-previous"));
+        // A job log's find is stepped through with the same keys, on its own setting.
+        let log = prefs::Prefs { experimental_log_search: true, ..Default::default() };
+        assert_eq!(answers(&log, "ctrl+g"), Some("find-next"));
+        // Shape's keys are nobody's while Shape is off.
+        assert_eq!(answers(&off, "ctrl+alt+4"), None);
+        assert_eq!(answers(&prefs::Prefs { experimental_shape: true, ..Default::default() }, "ctrl+alt+4"), Some("go-shape"));
+        // Keys of my own on an experiment's command go quiet with the experiment too.
+        let mut mine = prefs::Prefs { experimental_shortcuts: true, ..Default::default() };
+        mine.shortcuts.insert("insights".into(), "ctrl+alt+i".into());
+        assert_eq!(answers(&mine, "ctrl+alt+i"), None);
+        mine.experimental_insights = true;
+        assert_eq!(answers(&mine, "ctrl+alt+i"), Some("insights"));
     }
 
     #[test]
