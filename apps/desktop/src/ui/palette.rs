@@ -10,7 +10,7 @@ use crate::data::models::MergeRequest;
 use crate::ui::actions::{self, Listed};
 use crate::ui::components::rule;
 use crate::ui::icons as I;
-use crate::ui::theme::{HEADER_HEIGHT, MEDIUM, Pal, mono, shade, ui};
+use crate::ui::theme::{HEADER_HEIGHT, MEDIUM, Pal, mono, ui};
 
 /// The query's field, focused when the palette opens.
 const FIELD: &str = "palette-query/input";
@@ -342,8 +342,10 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .max_h(460.0)
         .radius(12.0)
         .fill(p.elevated)
-        .border(1.0, p.line)
-        .shadow(8.0, 28.0, shade(if p.dark { 0.45 } else { 0.14 }))
+        .border(1.0, p.line);
+    // The theme's shadow for what floats.
+    let panel = k
+        .elevate(panel, &k.elevation.md)
         .instant_changes()
         .child(head)
         .child(rule(p))

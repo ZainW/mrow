@@ -1,13 +1,15 @@
 //! The inbox: a bell at the top of the sidebar counting what's new, and the popover it opens
 //! with what changed on your requests and reviews, new first.
 
-use rune::{Align, El, ScrollSpec, Side, Tx, col, el, icon, row, text};
+use rune::{El, ScrollSpec, Tx, col, el, icon, row, text};
+use rune_kit::{Kit, Placement};
 
 use crate::app::App;
 use crate::data::inbox::{Event, Kind};
 use crate::ui::components::{Chrome, ChromeButton, keys, long_date, message, rule, short_time};
 use crate::ui::icons as I;
-use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, shade, ui};
+use crate::ui::overlay::{Arrival, Panel};
+use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, ui};
 
 /// The bell's key, which the popover hangs from and hands focus back to.
 const BELL: &str = "inbox-bell";
@@ -51,8 +53,8 @@ fn caption(p: &Pal, title: &str) -> El {
     el().w_full().px(10.0).pt(10.0).pb(4.0).child(text(title.to_string()).font(ui(12.0, MEDIUM)).color(p.tertiary).single_line())
 }
 
-/// The popover under the bell, as a layer over the window.
-pub fn panel(s: &App, p: &Pal) -> El {
+/// The popover under the bell, as layers over the window.
+pub fn panel(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     let store = &s.store;
     let width = (s.sidebar_width - 16.0).max(360.0);
     let new: Vec<&Event> = store.inbox.iter().filter(|e| !e.done).collect();
@@ -88,27 +90,16 @@ pub fn panel(s: &App, p: &Pal) -> El {
         }
         col().key("inbox-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(16.0).scroll_margin(16.0).child(list)
     };
-    col()
-        .key("inbox")
-        .role("dialog")
-        .label("Inbox")
-        .w(width)
-        .max_h(560.0)
-        .min_h(0.0)
-        .radius(10.0)
-        .fill(p.elevated)
-        .border(1.0, p.line)
-        .shadow(8.0, 28.0, shade(if p.dark { 0.45 } else { 0.14 }))
-        .instant_changes()
-        .child(head)
-        .child(rule(p))
-        .child(body)
-        .focus_return(BELL)
-        .modal_tx(true, |s: &mut App, tx: &mut Tx| {
+    let content = col().w(width).max_h(560.0).min_h(0.0).child(head).child(rule(p)).child(body);
+    // Opened and closed often: it lands at once both ways.
+    Panel { key: "inbox", label: "Inbox", anchor: BELL, placement: Placement::BottomEnd, gap: 4.0, arrival: Arrival::Plain }.layers(
+        k,
+        content,
+        |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.inbox_open = false;
-        })
-        .anchored_fit(BELL, Side::Bottom, Align::End, 4.0)
+        },
+    )
 }
 
 /// One event: what happened, coloured by kind, then the request it happened to. A press opens

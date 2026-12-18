@@ -2,10 +2,10 @@
 //! with one clay accent. Started from the Swift app's `Palette` and `Theme`; tertiary text is
 //! lighter (dark) and darker (light) than there, to read at 12 points.
 
-use rune::Color;
 use rune::color::hex;
 use rune::tok::{Family, TextStyle};
-use rune_kit::{Kit, PaletteSeed};
+use rune::{Color, Shadow};
+use rune_kit::{Kit, PaletteSeed, PopoverMetrics};
 
 use super::rex_themes::{self, RexTheme, Rgba};
 
@@ -126,6 +126,10 @@ impl Pal {
         k.c.warning.fg = self.amber;
         k.c.info.fg = self.blue;
         k.c.border_focus = self.accent.alpha(0.55);
+        // A panel hanging from a button (`ui::overlay`): its surface, hairline and shadow.
+        k.c.surface_raised = self.elevated;
+        k.elevation.md = vec![Shadow { y: 8.0, blur: 28.0, color: shade(if self.dark { 0.45 } else { 0.14 }), ..Shadow::default() }];
+        k.metrics.popover = Some(PopoverMetrics { border_color: Some(self.line), ..PopoverMetrics::kit(&k) });
         k.ty.ui = ui(13.0, 400.0);
         k.ty.ui_medium = ui(13.0, 500.0);
         k.ty.body = ui(13.0, 400.0);

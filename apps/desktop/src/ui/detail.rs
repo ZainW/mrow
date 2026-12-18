@@ -18,8 +18,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::text::Span;
-use rune::{Align, El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Side, Tx, col, el, icon, rich, row, text};
-use rune_kit::{Callout, Kit, SegmentedControl, Skeleton, Spinner, TextArea};
+use rune::{El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
+use rune_kit::{Callout, Kit, Placement, SegmentedControl, Skeleton, Spinner, TextArea};
 
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
@@ -35,8 +35,9 @@ use crate::ui::components::{
 use crate::ui::diff;
 use crate::ui::icons as I;
 use crate::ui::markdown::{self, Doc};
+use crate::ui::overlay::{Arrival, Panel};
 use crate::ui::theme::LineHeight as _;
-use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, serif, shade, ui};
+use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, serif, ui};
 use crate::ui::{Look, actions, look};
 
 mod commits;
@@ -734,7 +735,7 @@ fn review_button(s: &App, p: &Pal, item: &MergeRequest, room: Room, pending: usi
 
 /// The panel under the review button: the summary, and the three ways to end the review.
 /// Approve and Request Changes aren't mine to give on my own request.
-pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
+pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let id = s.review_panel.as_ref()?;
     let item = s.store.selected().filter(|m| &m.id == id && offers_review(s, m))?;
     let pending = s.store.pending_count(item);
@@ -796,24 +797,10 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
     if mine {
         body = body.child(text(format!("This {} is yours, so you can only comment on it.", item.kind().noun())).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
     }
-    let panel = col()
-        .key("review-panel")
-        .role("dialog")
-        .label("Finish your review")
-        .w(400.0)
-        .radius(10.0)
-        .fill(p.elevated)
-        .border(1.0, p.line)
-        .shadow(8.0, 28.0, shade(if p.dark { 0.45 } else { 0.14 }))
-        .transition(super::motion::popover(1.0))
-        .instant_changes()
-        .child(body)
-        .child(rule(p))
-        .child(row().w_full().padding(12.0).child(verdicts))
-        .focus_return(REVIEW_BUTTON)
-        .modal(true, |s: &mut App| s.review_panel = None)
-        .anchored_fit(REVIEW_BUTTON, Side::Bottom, Align::End, 6.0);
-    Some(panel)
+    let content = col().w(400.0).child(body).child(rule(p)).child(row().w_full().padding(12.0).child(verdicts));
+    let panel =
+        Panel { key: "review-panel", label: "Finish your review", anchor: REVIEW_BUTTON, placement: Placement::BottomEnd, gap: 6.0, arrival: Arrival::Grows };
+    Some(panel.layers(k, content, |s: &mut App, _: &mut Tx| s.review_panel = None))
 }
 
 /// The way out to the forge; on a narrow card its icon alone, named in its label and tip.

@@ -15,6 +15,7 @@ pub mod markdown;
 pub mod menus;
 pub mod mine;
 mod motion;
+mod overlay;
 pub mod palette;
 pub mod pipeline;
 pub mod popup;
@@ -120,16 +121,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(toasts);
     }
     // After the card, whose bar holds the button it hangs from.
-    if let Some(panel) = detail::review_panel(s, p, k) {
-        root = root.child(panel);
-    }
+    root = root.children(detail::review_panel(s, p, k).into_iter().flatten());
     // After the card, whose overview holds the reviewers button it hangs from.
-    if let Some(picker) = manage::picker(s, p, k) {
-        root = root.child(picker);
-    }
+    root = root.children(manage::picker(s, p, k).into_iter().flatten());
     // After the sidebar, which holds the bell it hangs from.
     if s.inbox_open && s.sidebar_visible {
-        root = root.child(inbox::panel(s, p));
+        root = root.children(inbox::panel(s, p, k));
     }
     // Under Settings, which can open over it and is where it's switched off.
     if let Some(sheet) = s.insights.as_ref().filter(|_| insights::is_open(s)) {

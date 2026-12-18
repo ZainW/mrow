@@ -2,8 +2,8 @@
 //! reviewers, and asking a quiet one again), bringing its branch up to date, closing it, and its
 //! title and description, edited in place on the overview.
 
-use rune::{Align, El, LiveRegion, PopupItem, PopupMenu, ScrollSpec, Side, Tx, col, el, icon, row, text};
-use rune_kit::{Callout, Field, Kit, Spinner, TextArea, TextInput};
+use rune::{El, LiveRegion, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
+use rune_kit::{Callout, Field, Kit, Placement, Spinner, TextArea, TextInput};
 
 use crate::app::{App, Confirm, RequestEdit};
 use crate::data::mine::{self, Standing};
@@ -13,7 +13,8 @@ use crate::data::store::{Loadable, PEOPLE_PAGE};
 use crate::ui::components::{ChromeButton, action_button, avatar, keys, rule, state_icon};
 use crate::ui::detail::{Jump, Tab, go, scroll_key};
 use crate::ui::icons as I;
-use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, serif, shade, ui};
+use crate::ui::overlay::{Arrival, Panel};
+use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, serif, ui};
 
 /// The button the reviewer picker hangs from, and hands focus back to.
 pub const REVIEWERS_BUTTON: &str = "edit-reviewers";
@@ -464,7 +465,7 @@ fn person_row(s: &App, p: &Pal, item: &MergeRequest, person: &Person, on: bool, 
 
 /// The picker under the reviewers: who's asked (ask again, remove), then a search of the people
 /// who can review in the project, to add. The keyboard moves through the list from the search.
-pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
+pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let id = s.reviewer_picker.as_ref()?;
     let item = s.store.selected().filter(|m| &m.id == id && m.is_open())?;
     let found = candidates(s, item);
@@ -597,33 +598,21 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
     }
     let scroller = col().key("picker-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_margin(8.0).child(body);
     let hint = text(keys("↑↓ choose   ↩ ask   ⌘D favourite   esc close")).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate();
-    let panel = col()
-        .key("reviewer-picker")
-        .role("dialog")
-        .label("Reviewers")
-        .w(360.0)
-        .max_h(480.0)
-        .min_h(0.0)
-        .radius(10.0)
-        .fill(p.elevated)
-        .border(1.0, p.line)
-        .shadow(8.0, 28.0, shade(if p.dark { 0.45 } else { 0.14 }))
-        .transition(super::motion::popover(0.0))
-        // Edit Reviewers… opens it from the overview it jumps to, a commit that lands at once.
-        .enter_in_instant()
-        .instant_changes()
-        .child(head)
-        .child(rule(p))
-        .child(scroller)
-        .child(rule(p))
-        .child(el().w_full().px(12.0).py(9.0).child(hint))
-        .focus_return(REVIEWERS_BUTTON)
-        .modal(true, |s: &mut App| {
-            s.reviewer_picker = None;
-            s.reviewer_removing = None;
-        })
-        .anchored_fit(REVIEWERS_BUTTON, Side::Bottom, Align::Start, 6.0);
-    Some(panel)
+    let content =
+        col().w(360.0).max_h(480.0).min_h(0.0).child(head).child(rule(p)).child(scroller).child(rule(p)).child(el().w_full().px(12.0).py(9.0).child(hint));
+    // Edit Reviewers… opens it from the overview it jumps to, a commit that lands at once.
+    let panel = Panel {
+        key: "reviewer-picker",
+        label: "Reviewers",
+        anchor: REVIEWERS_BUTTON,
+        placement: Placement::BottomStart,
+        gap: 6.0,
+        arrival: Arrival::GrowsAlways,
+    };
+    Some(panel.layers(k, content, |s: &mut App, _: &mut Tx| {
+        s.reviewer_picker = None;
+        s.reviewer_removing = None;
+    }))
 }
 
 // MARK: Title and description
