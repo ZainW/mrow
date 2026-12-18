@@ -11,19 +11,18 @@ mod demo;
 
 use std::cell::Cell;
 
-use rune::{Anim, Curve, Easing, El, LiveRegion, Transition, Tx, col, el, icon, rich, row, text};
-use rune_kit::Kit;
+use rune::{Anim, Curve, Easing, El, LiveRegion, Tx, col, el, icon, rich, row, text};
+use rune_kit::{Dialog, Kit};
 
 use crate::app::App;
 use crate::data::releases::{self, Chapter, Demo, Feature, RELEASES, Release, Visual};
 use crate::ui::components::{action_button, filled_mark};
 use crate::ui::icons as I;
-use crate::ui::motion::PRESENCE;
-use crate::ui::theme::{self, LineHeight as _, MEDIUM, Pal, SEMIBOLD, mono, serif, shade, ui};
+use crate::ui::overlay;
+use crate::ui::theme::{self, LineHeight as _, MEDIUM, Pal, SEMIBOLD, mono, serif, ui};
 
 const WIDTH: f32 = 760.0;
 const PAD: f32 = 28.0;
-const RADIUS: f32 = 14.0;
 const PILL_WIDTH: f32 = 84.0;
 
 /// The sheet while it's open: which release, and where its demo is.
@@ -248,35 +247,16 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, tour: &Tour, reduced: bool) -> Vec<El> {
         }
         content = content.child(cards);
     }
-    let body = col()
-        .key("whats-new")
-        .role("dialog")
-        .label(format!("What’s new in Mrow {}", release.version))
-        .w(WIDTH)
-        // Shrinks to fit the window; everything above the footer scrolls inside.
-        .shrink()
-        .min_h(0.0)
-        .radius(RADIUS)
-        .clip_rounded(RADIUS)
-        .fill(p.elevated)
-        .border(1.0, p.line)
-        .shadow(12.0, 40.0, shade(if p.dark { 0.5 } else { 0.18 }))
-        .child(content.shrink().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }))
-        .child(footer(p, release))
-        .modal_tx(true, close);
-    vec![
-        el().key("whats-new-scrim").absolute(0.0, 0.0).w_full().h_full().fill(shade(0.25)).a11y_hidden().transition(Transition::opacity().springs(PRESENCE)),
-        col()
-            .key("whats-new-layer")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .padding(16.0)
-            .center()
-            // A modal with no trigger to grow from: it scales about the window's centre, where it sits.
-            .transition(Transition::scale(0.96).springs(PRESENCE))
-            .child(body),
-    ]
+    // As tall as what it holds, shrinking to fit the window; everything above the footer scrolls.
+    let dialog = Dialog::new("whats-new", format!("What’s new in Mrow {}", release.version))
+        .content_key("whats-new")
+        .width(WIDTH)
+        .fit()
+        .body_scrollable(true)
+        .child(content)
+        .footer(footer(p, k, release))
+        .on_close_tx(close);
+    overlay::sheet(k, dialog)
 }
 
 /// The version over the headline on the left; the lead feature, said plainly, on the right.
@@ -531,12 +511,14 @@ fn panes(p: &Pal) -> El {
 
 // MARK: Footer
 
-fn footer(p: &Pal, release: &Release) -> El {
+/// What else changed, and the two ways on, in the sheet's footer band: inset to line up with
+/// what scrolls above it.
+fn footer(p: &Pal, k: &Kit, release: &Release) -> El {
     let mut also = col().grow(1.0).min_w(0.0).gap(3.0);
     for line in &release.also {
         also = also.child(text(line.as_str()).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
     }
-    row().w_full().px(PAD).pt(14.0).pb(20.0).gap(24.0).center_y().child(also).child(
+    row().w_full().px(PAD - overlay::footer_padding(k)).gap(24.0).center_y().child(also).child(
         row()
             .gap(8.0)
             .child(action_button(p, "whats-new-changelog", Some(&I::ARROW_UP_RIGHT), "Full Changelog", false, true).on_press(open_changelog))

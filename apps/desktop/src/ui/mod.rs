@@ -135,14 +135,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         }
     }
     if s.settings_open {
-        for layer in settings::sheet(s, p, k) {
-            root = root.child(layer);
-        }
+        root = root.children(settings::sheet(s, p, k));
     }
     if let Some(tour) = &s.whats_new {
-        for layer in whats_new::sheet(s, p, k, tour, cx.is_reduced_motion()) {
-            root = root.child(layer);
-        }
+        root = root.children(whats_new::sheet(s, p, k, tour, cx.is_reduced_motion()));
     }
     // Over the sheets, under the palette and menus.
     let (w, h) = cx.window_size();

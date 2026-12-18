@@ -2,9 +2,9 @@
 //! experiments. Changes apply as they're made;
 //! the queue refreshes when the sheet closes if an account changed.
 
-use rune::{El, Orientation, PopupMenu, ScrollSpec, TextEdit, Transition, Tx, col, el, icon, row, text};
+use rune::{El, Orientation, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::headless::{RadioGroup, RadioItem, TabItem, Tabs};
-use rune_kit::{Checkbox, Kit, NumberField, SegmentedControl, TextInput};
+use rune_kit::{Checkbox, Dialog, Kit, NumberField, SegmentedControl, TextInput};
 
 use crate::app::App;
 use crate::data::diff::DiffMode;
@@ -16,8 +16,8 @@ use crate::data::update::{self, Phase};
 use crate::ui::actions;
 use crate::ui::components::{Chrome, ChromeButton, action_button};
 use crate::ui::icons as I;
-use crate::ui::motion::PRESENCE;
-use crate::ui::theme::{self, Pal, SEMIBOLD, mono, serif, ui};
+use crate::ui::overlay;
+use crate::ui::theme::{self, Pal, SEMIBOLD, SHEET_RADIUS, mono, serif, ui};
 
 pub mod shortcuts;
 
@@ -97,11 +97,16 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     // A tab that's no longer offered (its experiment was switched off) shows the first one.
     let tab = if s.settings_tab.offered(&prefs) { s.settings_tab } else { Tab::default() };
     let nav = nav(p, tab, &prefs);
+    // The sidebar fills the sheet's left side over its hairline, so it has the sheet's corners
+    // and a hairline of its own, whose right edge is the rule between it and the pane.
     let sidebar = col()
-        .w(SIDEBAR_WIDTH)
+        .w(SIDEBAR_WIDTH + 1.0)
         .h_full()
         .fill(p.chrome)
-        .px(12.0)
+        .corners([SHEET_RADIUS, 0.0, 0.0, SHEET_RADIUS])
+        .border(1.0, p.line)
+        .pl(12.0)
+        .pr(13.0)
         .py(20.0)
         .gap(16.0)
         .child(text("Settings").font(serif(20.0, SEMIBOLD)).color(p.text).px(8.0))
@@ -144,43 +149,9 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
                 .child(ChromeButton::new("close-settings", "Close").icon(&I::CLOSE, 13.0).build(p).on_press(close)),
         )
         .child(content);
-    let body = row()
-        .key("settings")
-        .role("dialog")
-        .label("Settings")
-        .w(720.0)
-        .h(560.0)
-        // Shrinks to fit the window; the pane scrolls inside.
-        .shrink()
-        .min_h(0.0)
-        .radius(12.0)
-        .clip_rounded(12.0)
-        .fill(p.elevated)
-        .border(1.0, p.line)
-        .shadow(12.0, 40.0, crate::ui::theme::shade(if p.dark { 0.5 } else { 0.18 }))
-        .child(sidebar)
-        .child(el().w(1.0).h_full().fill(p.line))
-        .child(pane)
-        .child(el().absolute(0.0, 0.0).w_full().h_full().radius(12.0).border(1.0, p.line).inert().a11y_hidden())
-        .modal_tx(true, close);
-    vec![
-        el().key("settings-scrim")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .fill(theme::shade(0.25))
-            .a11y_hidden()
-            .transition(Transition::opacity().springs(PRESENCE)),
-        col()
-            .key("settings-layer")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .padding(16.0)
-            .center()
-            .transition(Transition::scale(0.96).springs(PRESENCE))
-            .child(body),
-    ]
+    let body = row().w_full().grow(1.0).min_h(0.0).child(sidebar).child(pane);
+    // Shrinks to fit the window; the pane scrolls inside.
+    overlay::sheet(k, Dialog::new("settings", "Settings").content_key("settings").width(720.0).height(560.0).child(body).on_close_tx(close))
 }
 
 /// The tabs as a tab list: one Tab stop, with the arrows, Home and End moving among them. The

@@ -1,17 +1,34 @@
-//! A panel hanging from the control that opened it, on rune-kit's popover surface, placement and
-//! modal dismissal. The kit brings the surface, its hairline and shadow, the focus trap, Escape
-//! and a press outside, and hands focus back on the way out; the colours and the shadow are
-//! `Pal::kit`'s. This adds Mrow's motion.
+//! What floats over the window, on rune-kit's overlays: a sheet centred over a scrim (the kit's
+//! `Dialog`) and a panel hanging from the control that opened it (the kit's popover surface,
+//! placement and modal dismissal). The kit brings the surface, its hairline and shadow, the
+//! scrim, the focus trap, Escape and a press outside, and hands focus back on the way out; the
+//! colours and shadows are `Pal::kit`'s. This adds Mrow's motion.
 
-use rune::{Align, El, Side, Tx, Vec2};
+use rune::{Align, El, Side, Transition, Tx, Vec2};
 use rune_kit::headless::{Dismiss, FloatingPlacement};
-use rune_kit::{Kit, Placement, popover};
+use rune_kit::{Dialog, Kit, Placement, popover};
 
 use crate::app::App;
-use crate::ui::motion;
+use crate::ui::motion::{self, PRESENCE};
 
 /// A panel's corners.
 const PANEL_RADIUS: f32 = 10.0;
+
+/// A sheet over the window: `dialog`'s body edge to edge on the kit's surface, under no header
+/// of the kit's, since each sheet draws its own. The scrim fades and the sheet grows about the
+/// window's centre, where it sits, on one pair of springs.
+pub fn sheet(k: &Kit, dialog: Dialog) -> Vec<El> {
+    let mut layers = Vec::new();
+    dialog.open(true).header(false).build(k, &mut layers);
+    // The kit mounts the scrim, then the layer the sheet is centred in.
+    let presence = [Transition::opacity(), Transition::scale(0.96)];
+    layers.into_iter().zip(presence).map(|(layer, t)| layer.transition(t.springs(PRESENCE))).collect()
+}
+
+/// The padding the kit puts around a sheet's footer, for a footer that lines up with the body.
+pub fn footer_padding(k: &Kit) -> f32 {
+    k.metrics.dialog.as_ref().map_or(16.0, |m| m.padding)
+}
 
 /// How a panel arrives and leaves.
 #[derive(Clone, Copy, PartialEq, Eq)]

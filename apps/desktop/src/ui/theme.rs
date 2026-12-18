@@ -5,7 +5,7 @@
 use rune::color::hex;
 use rune::tok::{Family, TextStyle};
 use rune::{Color, Shadow};
-use rune_kit::{Kit, PaletteSeed, PopoverMetrics};
+use rune_kit::{DialogMetrics, Kit, PaletteSeed, PopoverMetrics};
 
 use super::rex_themes::{self, RexTheme, Rgba};
 
@@ -14,6 +14,8 @@ pub const HEADER_HEIGHT: f32 = 40.0;
 /// The margin between the card and the window's edges.
 pub const GUTTER: f32 = 8.0;
 pub const CARD_RADIUS: f32 = 12.0;
+/// A sheet's corners, which what it holds along its edges follows.
+pub const SHEET_RADIUS: f32 = 12.0;
 /// Room for the close, minimise and zoom buttons at the left of the header. Elsewhere the
 /// system draws its own title bar, so the header starts at the gutter.
 pub const TRAFFIC_LIGHTS_WIDTH: f32 = if cfg!(target_os = "macos") { 76.0 } else { 8.0 };
@@ -126,9 +128,15 @@ impl Pal {
         k.c.warning.fg = self.amber;
         k.c.info.fg = self.blue;
         k.c.border_focus = self.accent.alpha(0.55);
-        // A panel hanging from a button (`ui::overlay`): its surface, hairline and shadow.
+        // What floats over the window (`ui::overlay`): a sheet's surface, scrim and shadow, and
+        // those of a panel hanging from a button.
+        let drop = |y: f32, blur: f32, a: f32| vec![Shadow { y, blur, color: shade(a), ..Shadow::default() }];
+        k.c.scrim = shade(0.25);
         k.c.surface_raised = self.elevated;
-        k.elevation.md = vec![Shadow { y: 8.0, blur: 28.0, color: shade(if self.dark { 0.45 } else { 0.14 }), ..Shadow::default() }];
+        // No shadow under a sheet: its scrim sets it apart.
+        k.elevation.overlay = Vec::new();
+        k.elevation.md = drop(8.0, 28.0, if self.dark { 0.45 } else { 0.14 });
+        k.metrics.dialog = Some(DialogMetrics { radius: SHEET_RADIUS, fill: Some(self.elevated), border_width: 1.0, ..DialogMetrics::kit(&k) });
         k.metrics.popover = Some(PopoverMetrics { border_color: Some(self.line), ..PopoverMetrics::kit(&k) });
         k.ty.ui = ui(13.0, 400.0);
         k.ty.ui_medium = ui(13.0, 500.0);
