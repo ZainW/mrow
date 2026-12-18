@@ -25,7 +25,10 @@ Start site, pnpm).
     `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter),
     `settings-experimental`, `shape` (the experimental projections tab), `snooze-date` and
     `snooze-date-command` (the experimental calendar of the snooze menus' Pick a Date…, hung from a
-    row and centred as the menu bar opens it), `whats-new-latest` (the
+    row and centred as the menu bar opens it), `pipeline` and
+    `pipeline-mine` (a request's jobs, a failed job's log open in its colours), `pipeline-log-search`
+    (the experimental search in that log; the jobs sit under the overview, so draw these three at
+    `--size 1240x2300`), `whats-new-latest` (the
     sheet as an update shows it, hero or not), `lightbox-thread` (a thread with screenshots and a
     diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
     `toast-stack` (one toast; three stacked, two offering Undo)). `MROW_SCENE_THEME=<rex theme id>` draws one in

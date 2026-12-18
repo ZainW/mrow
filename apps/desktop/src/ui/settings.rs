@@ -688,6 +688,15 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_snooze_date = !p.experimental_snooze_date,
                 false,
             ),
+            check(
+                p,
+                k,
+                "Search in job logs",
+                Some("Adds a search to a job’s open log that marks each match and steps between them."),
+                prefs.experimental_log_search,
+                |p| p.experimental_log_search = !p.experimental_log_search,
+                false,
+            ),
         ],
     )]
 }

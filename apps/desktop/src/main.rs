@@ -1016,6 +1016,19 @@ fn scene_pipeline(s: &mut App) {
     with_jobs(s, "88", true);
 }
 
+/// The experimental search in the failed job's open log, a query typed and its second match
+/// gone to.
+fn scene_pipeline_log_search(s: &mut App) {
+    scene_pipeline(s);
+    let mut p = prefs::get();
+    p.experimental_log_search = true;
+    prefs::set_ephemeral(Some(p));
+    if let Some(key) = s.store.open_logs.iter().next().cloned() {
+        ui::pipeline::open_find(s, &key, "failed");
+        ui::pipeline::step_find(s, &key, true);
+    }
+}
+
 /// One of my own with a failed pipeline: its next step retries the failed job.
 fn scene_pipeline_mine(s: &mut App) {
     scene_mine(s);
@@ -1179,6 +1192,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("bench", bench::scene),
     ("pipeline", scene_pipeline),
     ("pipeline-mine", scene_pipeline_mine),
+    ("pipeline-log-search", scene_pipeline_log_search),
     ("whats-new", scene_whats_new),
     ("whats-new-latest", scene_whats_new_latest),
     ("whats-new-inline", scene_whats_new_inline),
