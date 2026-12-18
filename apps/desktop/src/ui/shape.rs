@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::headless::Disclosure;
-use rune_kit::{Callout, Kit, Spinner};
+use rune_kit::{Callout, Kit, Skeleton};
 
 use crate::app::App;
 use crate::data::diff::LineKind;
@@ -409,17 +409,25 @@ fn quiet(p: &Pal, title: &str, body: &str) -> El {
         .child(text(body.to_string()).font(ui(12.5, 400.0)).color(p.secondary).wrap().max_w(560.0))
 }
 
-/// The diff is still on its way, said the way the Changes tab says it.
+/// The diff is still on its way: the ledger's outline where the ledger will be, so the chooser,
+/// the heading and the first rows don't push anything aside when they arrive.
 fn loading(p: &Pal, k: &Kit) -> El {
-    row()
+    let bar = |w: f32, h: f32| Skeleton::new().size(w, h).build(k);
+    let line = |w: f32| {
+        row().w_full().h(32.0).pl(12.0).pr(16.0).gap(8.0).center_y().child(bar(11.0, 11.0)).child(bar(w, 11.0)).child(el().grow(1.0)).child(bar(64.0, 11.0))
+    };
+    col()
         .key("shape-loading")
+        .role("status")
+        .label("Loading the changes…")
         .w_full()
-        .px(16.0)
-        .py(22.0)
-        .gap(8.0)
-        .center_y()
-        .child(Spinner::new().size(14.0).build(k))
-        .child(text("Loading the changes…").font(ui(13.0, 400.0)).color(p.secondary))
+        .child(row().w_full().px(16.0).pt(12.0).pb(4.0).child(bar(292.0, 24.0)))
+        .child(row().w_full().px(16.0).pt(8.0).pb(6.0).min_h(31.0).center_y().child(bar(248.0, 12.0)).child(el().grow(1.0)).child(bar(196.0, 12.0)))
+        .child(rune::rule(1.0, p.strong_line))
+        .child(row().w_full().h(28.0).px(16.0).center_y().child(bar(52.0, 10.0)))
+        .child(line(168.0))
+        .child(line(232.0))
+        .child(line(196.0))
 }
 
 /// The diff failed to load. Says what happened and how back, rather than waiting forever.
@@ -555,16 +563,23 @@ mod tests {
     }
 
     #[test]
-    fn a_diff_that_didnt_load_is_said_to_a_screen_reader() {
+    fn a_diff_on_its_way_or_lost_is_said_to_a_screen_reader() {
         let _serial = crate::test_support::serial();
         crate::HEADLESS.store(true, Ordering::Relaxed);
         prefs::set_ephemeral(Some(Prefs::default()));
         let mut rt = crate::window_app().headless_runtime((1000.0, 600.0), Env::new(true, 1.0));
-        rt.update(|s, _| crate::scene_shape(s));
+        rt.update(|s, _| {
+            crate::scene_shape(s);
+            s.store.diffs.insert(s.store.selected_id.clone().unwrap(), Loadable::Loading);
+        });
+        settle(&mut rt);
+        let outline = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("shape-loading")).expect("the ledger's outline");
+        assert_eq!((outline.role, outline.label.as_deref()), ("status", Some("Loading the changes…")));
         rt.update(|s, _| {
             s.store.diffs.insert(s.store.selected_id.clone().unwrap(), Loadable::Failed("no network.".into()));
         });
         settle(&mut rt);
+        assert!(rt.find("shape-loading").is_none());
         assert!(rt.elements().iter().any(|e| e.role == "alert"));
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Couldn’t load the changes: no network. Switch to Files and back to try again.")));
     }

@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use rune::text::Span;
 use rune::{Align, El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Side, Tx, col, el, icon, rich, row, text};
-use rune_kit::{Callout, Kit, SegmentedControl, Spinner, TextArea};
+use rune_kit::{Callout, Kit, SegmentedControl, Skeleton, Spinner, TextArea};
 
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
@@ -1564,6 +1564,23 @@ pub fn first_unviewed(s: &App, item: &MergeRequest) -> Option<usize> {
     files.iter().enumerate().position(|(f, file)| !filter.is_hidden(f) && s.store.viewed(file, item) != Viewed::Yes)
 }
 
+/// The conversation on its way: the outline of two threads, where the threads will be.
+fn threads_loading(p: &Pal, k: &Kit) -> El {
+    let thread = |name: f32, lines: usize| {
+        let words = col()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .gap(11.0)
+            .pt(3.0)
+            .child(Skeleton::new().size(name, 11.0).build(k))
+            .child(Skeleton::new().height(11.0).lines(lines).build(k));
+        let comment = row().w_full().padding(14.0).gap(10.0).items_start().child(Skeleton::new().circle(22.0).build(k)).child(words);
+        col().w_full().radius(10.0).border(1.0, p.line).child(comment)
+    };
+    col().key("threads-loading").role("status").label("Loading the conversation…").w_full().gap(16.0).child(thread(132.0, 2)).child(thread(96.0, 3))
+}
+
 /// Centres a row's content in its tab's column, the reading measure or the changes' wider one,
 /// with the page's margins.
 fn frame(tab: Tab, count: usize, i: usize, content: El) -> El {
@@ -1615,6 +1632,7 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
         Row::Standing if !item.is_open() => how_it_ended_here(s, p, item),
         Row::Standing if page.mine => before_it_merges(s, p, item),
         Row::Standing => standing(s, p, page),
+        Row::Loading if tab == Tab::Conversation => threads_loading(p, k),
         Row::Loading => row()
             .gap(8.0)
             .center_y()
@@ -3705,12 +3723,19 @@ mod tests {
     }
 
     #[test]
-    fn a_conversation_that_didnt_load_is_said_aloud() {
+    fn a_conversation_on_its_way_shows_its_outline_and_a_lost_one_is_said_aloud() {
         let _serial = crate::test_support::serial();
+        let rt = changes(Vec::new(), |app, item| {
+            app.store.discussions.insert(item.id.clone(), Loadable::Loading);
+            app.detail_tabs.insert(item.id.clone(), Tab::Conversation);
+        });
+        let outline = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("threads-loading")).expect("the threads' outline");
+        assert_eq!((outline.role, outline.label.as_deref()), ("status", Some("Loading the conversation…")));
         let rt = changes(Vec::new(), |app, item| {
             app.store.discussions.insert(item.id.clone(), Loadable::Failed("no network.".into()));
             app.detail_tabs.insert(item.id.clone(), Tab::Conversation);
         });
+        assert!(rt.find("threads-loading").is_none());
         assert!(says(&rt, "Couldn’t load the conversation: no network."));
         assert!(rt.elements().iter().any(|e| e.role == "alert"));
     }
