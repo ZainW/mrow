@@ -83,8 +83,8 @@ pub struct App {
     /// A tab, or a place on one, to go to on the next frame, for callers without a `Tx` (scenes).
     pub pending_jump: Option<crate::ui::detail::Jump>,
     pub sidebar_width: f32,
-    /// The width when a resize drag started.
-    pub drag_from: f32,
+    /// The drags on the sidebar's divider and Ask's.
+    pub grips: crate::ui::panes::Grips,
     /// Files folded away, as "merge request id|file id".
     pub collapsed: HashSet<String>,
     /// Folders of the Changes tab's file list opened or closed by hand, as "merge request id|path",
@@ -149,7 +149,6 @@ pub struct App {
     pub ask: crate::data::ask::AskStore,
     pub ask_visible: bool,
     pub ask_width: f32,
-    pub ask_drag_from: f32,
     /// Activity lines opened to their steps, and long thoughts shown whole: "chat|entry id".
     pub ask_open: HashSet<String>,
     /// Comments the agent drafted, by `Proposal::key`: the text as edited in the chat, whether
@@ -278,7 +277,7 @@ impl Default for App {
             spies: HashMap::new(),
             pending_jump: None,
             sidebar_width: p.sidebar_width as f32,
-            drag_from: 0.0,
+            grips: Default::default(),
             collapsed: HashSet::new(),
             folders: HashMap::new(),
             file_list: Default::default(),
@@ -312,7 +311,6 @@ impl Default for App {
             ask: Default::default(),
             ask_visible: p.ask_visible,
             ask_width: p.ask_width as f32,
-            ask_drag_from: 0.0,
             ask_open: HashSet::new(),
             proposal_edits: HashMap::new(),
             proposal_editing: HashSet::new(),
@@ -388,9 +386,14 @@ impl App {
         matches!(&self.copied, Some((w, until)) if w == what && *until > self.now)
     }
 
+    /// A pane is about to move on its spring: the card's contents follow its edge until it lands.
+    pub fn panes_move(&mut self) {
+        self.panes_moving_until = self.now + PANE_MOTION;
+    }
+
     pub fn set_ask_visible(&mut self, visible: bool) {
         if self.ask_visible != visible {
-            self.panes_moving_until = self.now + PANE_MOTION;
+            self.panes_move();
         }
         self.ask_visible = visible;
         prefs::update(|p| p.ask_visible = visible);
@@ -398,7 +401,7 @@ impl App {
 
     pub fn set_sidebar_visible(&mut self, visible: bool) {
         if self.sidebar_visible != visible {
-            self.panes_moving_until = self.now + PANE_MOTION;
+            self.panes_move();
         }
         self.sidebar_visible = visible;
         prefs::update(|p| p.sidebar_visible = visible);

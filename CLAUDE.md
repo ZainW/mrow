@@ -182,6 +182,12 @@ Start site, pnpm).
   kit (`tabs::kit`: Rune's title, dot and separators clear) and `movable_tab` lays Mrow's label, dot
   and close button over each tab, so the two look alike; change a tab's look in both.
   A review's own tabs (`detail::bar`) are Rune's headless `Tabs` around `ChromeButton`s.
+- The sidebar's divider and Ask's are `src/ui/panes.rs`: separators made of the pieces rune-kit's
+  `SplitView` is made of (`PaneState` for a width in its range and its default, the headless
+  `split_drag` machine for the pointer and the arrow keys, `Grip` for a drag whose release is
+  lost), inside Mrow's own shell. The widths stay `App::sidebar_width` and `ask_width`, saved to
+  the same settings on release; `motion::dock` still opens and closes the panes, and a drag stops
+  at a pane's narrowest instead of closing it.
 - High-frequency changes (tab switches, list moves, per-line hover buttons) land instantly; keep
   motion for occasional transitions.
 

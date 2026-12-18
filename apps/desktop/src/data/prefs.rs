@@ -176,7 +176,9 @@ pub struct Prefs {
 }
 
 /// The queue's width until someone drags it: about a quarter of the default window.
-const SIDEBAR_WIDTH: f64 = 300.0;
+pub const SIDEBAR_WIDTH: f64 = 300.0;
+/// The Ask pane's, until someone drags it.
+pub const ASK_WIDTH: f64 = 400.0;
 
 impl Default for Prefs {
     fn default() -> Self {
@@ -210,7 +212,7 @@ impl Default for Prefs {
             moved_back: BTreeMap::new(),
             auto_update: true,
             sidebar_width: SIDEBAR_WIDTH,
-            ask_width: 400.0,
+            ask_width: ASK_WIDTH,
             ask_visible: false,
             sidebar_visible: true,
             appearance: Appearance::System,

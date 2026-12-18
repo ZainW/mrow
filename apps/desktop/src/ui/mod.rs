@@ -19,6 +19,7 @@ pub mod mine;
 mod motion;
 mod overlay;
 pub mod palette;
+pub mod panes;
 pub mod pipeline;
 pub mod popup;
 pub mod rest;
@@ -37,7 +38,7 @@ pub mod windows;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rune::{Cursor, Cx, Drag, El, Phase, Transition, Tx, col, el, row, text};
+use rune::{Cx, El, Transition, Tx, col, row, text};
 use rune_kit::Kit;
 
 use crate::app::App;
@@ -106,13 +107,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .pr(GUTTER)
         .pb(GUTTER)
         .motion(DISCLOSURE)
+        .children(s.sidebar_visible.then(|| panes::grip(s, p, panes::Pane::Sidebar)))
         .child(card);
-    if s.sidebar_visible {
-        card_wrap = card_wrap.child(resize_handle());
-    }
     let ask = s.store.selected().filter(|_| s.ask_visible);
     if ask.is_some() {
-        card_wrap = card_wrap.child(ask::resize_handle());
+        card_wrap = card_wrap.child(panes::grip(s, p, panes::Pane::Ask));
     }
     let ask_column =
         motion::dock("ask-column", s.ask_width + GUTTER, true, ask.map(|item| row().h_full().pr(GUTTER).pb(GUTTER).child(ask::panel(s, p, k, item, reduced))));
@@ -173,7 +172,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     for layer in popup::layers(s, p, k) {
         root = root.child(layer);
     }
-    hover::watch(s, root)
+    panes::watch(s, hover::watch(s, root))
 }
 
 fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
@@ -289,18 +288,4 @@ fn placeholder(s: &App, p: &Pal) -> El {
         c = c.child(text(error).font(ui(12.0, 400.0)).color(p.red).wrap().max_w(420.0).pt(6.0));
     }
     c
-}
-
-/// The sidebar's right edge, in the gutter beside the card.
-fn resize_handle() -> El {
-    el().key("sidebar-resize").w(8.0).h_full().absolute(-4.0, 0.0).transition(Transition::none()).cursor(Cursor::ResizeColumn).on_drag(
-        |s: &mut App, d: &mut Drag, _: &mut Tx| match d.phase {
-            Phase::Down => s.drag_from = s.sidebar_width,
-            Phase::Move => s.sidebar_width = (s.drag_from + d.dx).clamp(240.0, 520.0),
-            Phase::Up => {
-                let w = s.sidebar_width as f64;
-                prefs::update(|p| p.sidebar_width = w);
-            }
-        },
-    )
 }

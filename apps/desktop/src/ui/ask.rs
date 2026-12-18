@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use rune::text::Span;
-use rune::{Cursor, Drag, El, FileDialogOptions, Phase as DragPhase, PopupItem, PopupMenu, ScrollSpec, Transition, Tx, col, el, icon, rich, row, text};
+use rune::{Cursor, El, FileDialogOptions, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
 use rune_kit::{Callout, Collapsible, ControlSize, Kit, Link, TextArea};
 
 use crate::app::{App, DraftKey, ProposalState, ProposalTarget};
@@ -17,7 +17,6 @@ use crate::data::ask::model::{AgentModel, MAKERS, aliases, featured};
 use crate::data::ask::proposals::{self, Proposal, Segment};
 use crate::data::ask::{Chat, Entry, EntryKind, Phase, Roster, wall};
 use crate::data::models::MergeRequest;
-use crate::data::prefs;
 use crate::ui::components::{ChromeButton, action_button, copy_button, rule};
 use crate::ui::icons as I;
 use crate::ui::markdown::{self, Doc};
@@ -85,25 +84,6 @@ pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, reduced: bool) -> E
         c = c.child(transcript(s, p, k, item, chat)).child(el().w_full().px(12.0).pb(12.0).child(composer(s, p, k, item, Some(chat))));
     }
     row().key("ask-wrap").h_full().child(c)
-}
-
-pub fn resize_handle() -> El {
-    // The drag target extends into the gutter outside the clipped Ask column.
-    el().key("ask-resize")
-        .w(6.0)
-        .h_full()
-        .pin(None, Some(0.0), Some(0.0), None)
-        .transition(Transition::none())
-        .cursor(Cursor::ResizeColumn)
-        .help("Drag to resize")
-        .on_drag(|s: &mut App, d: &mut Drag, _: &mut Tx| match d.phase {
-            DragPhase::Down => s.ask_drag_from = s.ask_width,
-            DragPhase::Move => s.ask_width = (s.ask_drag_from - d.dx).clamp(320.0, 680.0),
-            DragPhase::Up => {
-                let w = s.ask_width as f64;
-                prefs::update(|p| p.ask_width = w);
-            }
-        })
 }
 
 fn header(s: &App, p: &Pal, item: &MergeRequest, empty: bool) -> El {
