@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::{Keybind, Kit, TextInput};
+use rune_kit::{Keybind, KeybindMetrics, Kit, TextInput};
 
 use crate::app::App;
 use crate::data::models::MergeRequest;
@@ -212,9 +212,20 @@ fn caption(p: &Pal, title: &str) -> El {
     el().w_full().px(10.0).pt(8.0).pb(4.0).child(text(title.to_string()).font(ui(12.0, MEDIUM)).color(p.tertiary).single_line())
 }
 
+/// The kit as the keys on the selected row read it. A keycap's own fill is the fill of the row
+/// the keyboard is on, so there its caps would be lost in the row: they take the panel's own
+/// surface instead, and the ink of the row's title.
+pub fn picked_kit(k: &Kit) -> Kit {
+    let mut picked = k.clone();
+    picked.metrics.keybind =
+        Some(KeybindMetrics { fill: Some(k.c.surface_float), text_color: Some(k.c.text_base), ..k.metrics.keybind.unwrap_or_else(|| KeybindMetrics::kit(k)) });
+    picked
+}
+
 /// A row, filled while the keyboard is on it; the pointer's hover is the lighter fill. A
 /// command's keys are drawn as keycaps; the row's label says them.
 fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool) -> El {
+    let look = crate::ui::look(p.dark);
     let (label, body) = match entry {
         Entry::Command(c) => {
             let mut r = row()
@@ -225,7 +236,7 @@ fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool) -> El {
                 .min_w(0.0)
                 .child(text(c.title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
             if let Some(keys) = &c.keys {
-                r = r.child(Keybind::new(&keys.menu_keycaps()).build(k).a11y_hidden());
+                r = r.child(Keybind::new(&keys.menu_keycaps()).build(if on { &look.picked } else { k }).a11y_hidden());
             }
             let label = match &c.keys {
                 Some(keys) => format!("{}, {}", c.title, keys.menu_display()),
@@ -400,6 +411,21 @@ mod tests {
 
     fn order<'a>(query: &str, titles: &[&'a str]) -> Vec<&'a str> {
         ranked(titles.to_vec(), |t| fit(query, t))
+    }
+
+    #[test]
+    fn the_keys_on_the_selected_row_stand_out_of_it_in_every_theme() {
+        use crate::ui::rex_themes::THEMES;
+        for p in THEMES.iter().map(Pal::from_rex).chain([Pal::new(false), Pal::new(true)]) {
+            let k = p.kit();
+            let caps = picked_kit(&k).metrics.keybind.expect("its own keycaps");
+            // The row is the panel's surface under the selection's wash; the caps are that surface.
+            assert_eq!(caps.fill, Some(p.elevated));
+            assert!(p.selected.a > 0.0 && p.selected != p.elevated, "a wash the surface shows through");
+            assert_eq!(caps.text_color, Some(p.text), "in the ink of the row's title");
+            let stock = k.metrics.keybind.unwrap_or_else(|| KeybindMetrics::kit(&k));
+            assert_eq!((caps.height, caps.padding_x, caps.radius), (stock.height, stock.padding_x, stock.radius), "the same caps, so the row doesn't move");
+        }
     }
 
     #[test]
