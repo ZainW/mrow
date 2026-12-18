@@ -186,6 +186,8 @@ pub struct App {
     pub window_frame: crate::data::window_frame::Moving,
     /// The request last on screen, to give back what was kept for a large one as it's left.
     pub rest: crate::ui::rest::Watch,
+    /// Find in the open review (experimental), while its bar is open.
+    pub find: Option<crate::ui::detail::find::Find>,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -316,6 +318,7 @@ impl Default for App {
             insights: None,
             window_frame: Default::default(),
             rest: Default::default(),
+            find: None,
             popup: None,
             snooze_date: Default::default(),
             log_finds: Default::default(),

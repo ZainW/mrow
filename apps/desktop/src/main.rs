@@ -86,6 +86,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         ui::detail::go(s, tx, jump);
         changed = true;
     }
+    changed |= ui::detail::find::poll(s, tx);
     if s.ask_visible {
         if let Some(item) = s.store.selected().cloned() {
             let mine = s.store.is_mine(&item);
@@ -480,6 +481,24 @@ fn scene_composer_spellcheck(s: &mut App) {
     if let Some(key) = s.line_comment.clone() {
         s.drafts.insert(key, rune::TextEdit::new(draft));
     }
+}
+
+/// Find in a review (experimental): a query with several matches in the changes, on its third.
+fn scene_find_changes(s: &mut App) {
+    fixture(s);
+    ui::detail::find::scene(s, Tab::Changes, "cursor", 2);
+}
+
+/// Find in a review with a query nothing matches.
+fn scene_find_empty(s: &mut App) {
+    fixture(s);
+    ui::detail::find::scene(s, Tab::Changes, "ledger_v2", 0);
+}
+
+/// Find in a review on the conversation: matches in the comments' Markdown.
+fn scene_find_discussion(s: &mut App) {
+    fixture(s);
+    ui::detail::find::scene(s, Tab::Conversation, "the", 1);
 }
 
 fn scene_big_diff(s: &mut App) {
@@ -1257,6 +1276,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("changes-filtered-empty", scene_changes_filtered_empty),
     ("settings-experimental", scene_settings_experimental),
     ("settings-shortcuts", scene_settings_shortcuts),
+    ("find-changes", scene_find_changes),
+    ("find-empty", scene_find_empty),
+    ("find-discussion", scene_find_discussion),
     ("big-diff", scene_big_diff),
     ("big-diff-viewed", scene_big_diff_viewed),
     ("huge-diff", scene_huge_diff),

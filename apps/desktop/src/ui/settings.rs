@@ -742,6 +742,19 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_spellcheck = !p.experimental_spellcheck,
                 false,
             ),
+            check(
+                p,
+                k,
+                "Find in a review",
+                Some("With a review open, Find searches its changes, comments or description instead of filtering the list."),
+                prefs.experimental_find,
+                |p| {
+                    p.experimental_find = !p.experimental_find;
+                    // Find Next and Find Previous come and go from the menu bar with it.
+                    crate::platform::rebuild_menu();
+                },
+                false,
+            ),
         ],
     )]
 }

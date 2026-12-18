@@ -258,6 +258,8 @@ fn log_scope(job: i64) -> String {
 /// In a log's scope: the button that opens its search, the search's field.
 const SEARCH: &str = "log-search";
 const QUERY: &str = "log-query";
+/// And the search's bar.
+const FIND: &str = "log-find";
 /// And its lines.
 const LINES: &str = "log-lines";
 
@@ -471,6 +473,41 @@ pub fn follow(s: &mut App) -> bool {
     changed
 }
 
+/// The log whose search has the keyboard: its key and its job. The window's own Find commands
+/// (find in a review, when that experiment is on) defer to it.
+fn focused_find(s: &App, tx: &Tx) -> Option<(String, i64)> {
+    let path = tx.focused_path()?;
+    if !path.split('/').any(|part| part == FIND) {
+        return None;
+    }
+    s.log_finds.keys().find_map(|key| {
+        let job: i64 = key.rsplit('|').next()?.parse().ok()?;
+        path.split('/').any(|part| part == log_scope(job)).then(|| (key.clone(), job))
+    })
+}
+
+/// Find Next and Find Previous with the caret in a log's search: steps that search. False
+/// when no log's search has the keyboard.
+pub fn step_focused_find(s: &mut App, tx: &mut Tx, forward: bool) -> bool {
+    let Some((key, job)) = focused_find(s, tx) else { return false };
+    tx.instant();
+    step_find(s, &key, forward);
+    reveal(s, &key, job, tx);
+    true
+}
+
+/// Find with the caret in a log's search: selects its query, ready to type over. False when
+/// no log's search has the keyboard.
+pub fn refocus_find(s: &mut App, tx: &mut Tx) -> bool {
+    let Some((key, job)) = focused_find(s, tx) else { return false };
+    if let Some(find) = s.log_finds.get_mut(&key) {
+        let end = find.query.text.len();
+        find.query.set_selection(0, end);
+    }
+    tx.focus_in(log_scope(job), QUERY, false);
+    true
+}
+
 /// Scrolls the log to the match the reader is on.
 fn reveal(s: &App, key: &str, job: i64, tx: &mut Tx) {
     if let Some(row) = s.log_finds.get(key).and_then(Find::active_row) {
@@ -485,7 +522,7 @@ fn find_bar(k: &Kit, find: &Find, key: &str, job: i64) -> El {
     let (edit, change, step, close) = (key.to_string(), key.to_string(), key.to_string(), key.to_string());
     FindBar::new(&find.query)
         .appearance(FindBarAppearance::Inline)
-        .key("log-find")
+        .key(FIND)
         .input_key(QUERY)
         .autofocus()
         .label("Search in this log")

@@ -130,6 +130,9 @@ pub struct Prefs {
     /// My keys by command id (`actions::COMMANDS`), as `rune::Shortcut` writes them
     /// ("ctrl+shift+a"); blank for a command I took the keys from.
     pub shortcuts: BTreeMap<String, String>,
+    /// Experimental: ⌘F with a review open finds in the review instead of going to the queue's
+    /// filter (Settings → Experimental).
+    pub experimental_find: bool,
     /// Commits viewed or skipped: merge request, then commit sha, then which. A sha never
     /// changes, so there is nothing to notice changing.
     pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
@@ -212,6 +215,7 @@ impl Default for Prefs {
             quick_filter_hidden: Vec::new(),
             experimental_snooze_date: false,
             experimental_log_search: false,
+            experimental_find: false,
             commit_marks: BTreeMap::new(),
             known_requests: BTreeSet::new(),
             known_requests_initialized: false,
@@ -505,6 +509,12 @@ mod tests {
         let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
         assert!(!p.experimental_snooze_date);
         assert!(!Prefs::default().experimental_snooze_date);
+    }
+
+    #[test]
+    fn find_in_a_review_is_off_in_settings_that_never_heard_of_it() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
+        assert!(!p.experimental_find);
     }
 
     #[test]

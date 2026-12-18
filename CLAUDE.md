@@ -21,7 +21,7 @@ Start site, pnpm).
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
     include `to-review`, `changes`, `discussion` (a review's three tabs), `load-failed` (a load that failed, as the card and Ask say it), `start-file` and `thread-line`
     (jumps into the Changes tab), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
-    `commits`, `commits-fresh` (review by commit), `changes-filtered`, `changes-filter-open`,
+    `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter),
     `settings-experimental`, `settings-shortcuts` (the experimental custom shortcuts), `shape` (the experimental projections tab), `snooze-date` and
     `snooze-date-command` (the experimental calendar of the snooze menus' Pick a Date…, hung from a
@@ -102,6 +102,11 @@ Start site, pnpm).
   `LineChart` in a sheet. Experimental: behind Settings → Experimental → Insights
   (`prefs.experimental_insights`), opened by the Insights command. It never asks a forge, and its
   colophon says what the loaded queue can't show.
+- Find in a review (`src/ui/detail/find.rs`, matching in `src/data/find.rs`) is rune-kit's `FindBar`
+  floating over the open tab. Experimental: behind Settings → Experimental → Find in a review
+  (`prefs.experimental_find`); off, ⌘F is the queue's filter. It searches the diff's own lines, so
+  folded and hidden files count and unfold when a match in one is stepped to; its highlights only
+  paint, and `poll` keeps it true to the page.
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.

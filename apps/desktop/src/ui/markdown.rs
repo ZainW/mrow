@@ -62,7 +62,7 @@ pub fn markdown(s: &App, p: &Pal, k: &Kit, doc: Doc<'_>) -> El {
     let mut c = col().w_full().gap(doc.size * 0.75);
     for (index, section) in sections.into_iter().enumerate() {
         match section {
-            Section::Markdown(text) => c = c.child(block(s, p, k, &doc, &text)),
+            Section::Markdown(text) => c = c.child(block(s, p, k, &doc, index, &text)),
             Section::Details { summary, open, body } => {
                 let key = format!("{}#{index}", doc.key);
                 let expanded = s.details.get(&key).copied().unwrap_or(open);
@@ -73,10 +73,55 @@ pub fn markdown(s: &App, p: &Pal, k: &Kit, doc: Doc<'_>) -> El {
     c
 }
 
-fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, source: &str) -> El {
+/// One text `markdown` draws of a document, in the order it draws them: what find reads.
+pub struct Part {
+    /// The part's name: `block_key` of its document and place there, or its section's key.
+    pub key: String,
+    /// A block as the parser is given it, or a section's summary as it's written.
+    pub source: String,
+    /// A folded section's summary line, which is plain text.
+    pub summary: bool,
+    /// The sections it's inside, outermost first: the keys `App::details` opens them with, and
+    /// whether each is written open.
+    pub inside: Vec<(String, bool)>,
+}
+
+/// The name of block `index` of the document `doc` (`Doc::key`).
+pub fn block_key(doc: &str, index: usize) -> String {
+    format!("{doc}@{index}")
+}
+
+/// Every text `markdown` draws of `source`, the document `key`, folded sections' too.
+pub fn parts(key: &str, source: &str, base: Option<&str>) -> Vec<Part> {
+    let mut out = Vec::new();
+    parts_in(key, source, base, &[], &mut out);
+    out
+}
+
+fn parts_in(key: &str, source: &str, base: Option<&str>, inside: &[(String, bool)], out: &mut Vec<Part>) {
+    for (index, section) in markup::parse(source).into_iter().enumerate() {
+        match section {
+            Section::Markdown(text) => out.push(Part { key: block_key(key, index), source: prepared(&text, base), summary: false, inside: inside.to_vec() }),
+            Section::Details { summary, open, body } => {
+                let section = format!("{key}#{index}");
+                out.push(Part { key: section.clone(), source: summary, summary: true, inside: inside.to_vec() });
+                let inside = [inside, &[(section.clone(), open)]].concat();
+                parts_in(&section, &body, base, &inside, out);
+            }
+        }
+    }
+}
+
+/// A block as the parser is given it.
+fn prepared(source: &str, base: Option<&str>) -> String {
     let (source, _sizes) = markup::strip_sizes(source);
     // Rune offers Open Link and Copy Link only on a whole address.
-    let source = absolute_links_cached(source, doc.base.as_deref());
+    absolute_links_cached(source, base)
+}
+
+fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -> El {
+    let source = prepared(source, doc.base.as_deref());
+    let found = crate::ui::detail::find::in_block(s, doc.key, index);
     let base = doc.base.clone();
     let base_for_images = doc.base.clone();
     let loaded = images::lookup(s);
@@ -89,6 +134,7 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, source: &str) -> El {
     };
     Markdown::new(source)
         .style(style(p, k, doc.size, doc.serif))
+        .highlights(found)
         .selectable(true)
         .scroll_wide(true)
         .streaming(doc.streaming)
@@ -207,6 +253,7 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
     let face = if doc.serif { serif(size, MEDIUM) } else { ui(size, MEDIUM) };
     let toggle_key = key.clone();
     let (words, ink) = (summary.to_string(), p.text);
+    let found = crate::ui::detail::find::in_summary(s, k, &key);
     let mut fold = Collapsible::new(summary, expanded)
         .key(format!("details-{key}"))
         .control_size(ControlSize::Small)
@@ -216,7 +263,7 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
         .arrow_size(size * 0.7)
         .arrow_color(p.tertiary)
         .grow_header()
-        .title_with(move |_, _| text(words).font(face).color(ink).wrap().shrink().min_w(0.0))
+        .title_with(move |_, _| text(words).font(face).color(ink).text_highlights(found).wrap().shrink().min_w(0.0))
         .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
             // Folding a section is a frequent click: it lands at once, chevron and all.
             tx.instant();

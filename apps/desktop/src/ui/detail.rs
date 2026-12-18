@@ -42,6 +42,7 @@ use crate::ui::{Look, actions, look};
 
 mod commits;
 mod filter;
+pub(crate) mod find;
 pub(crate) mod guide;
 
 /// Files longer than this wait for a click before their lines are drawn.
@@ -504,7 +505,12 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         .child(tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open))
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open))
         .child(crate::ui::shape::page(s, &item.id, diffs, open, &page.look.p, &page.look.k));
-    col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room)).child(pages)
+    let review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room)).child(pages);
+    // Over the page, out of its flow: opening it moves nothing.
+    match find::bar(s, &page, open, room) {
+        Some(bar) => review.child(bar),
+        None => review,
+    }
 }
 
 /// What row `i` of the changes has to copy.
@@ -593,6 +599,10 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         });
     }
     let mut view = view.grow(1.0).role("tabpanel").label(tab.title()).child(list).scroll(ScrollSpec { stick_bottom: false });
+    if find::open_on(s, &id) {
+        // A match stepped to never lands under the find bar.
+        view = view.scroll_margin(find::ROOM);
+    }
     if tab == Tab::Changes {
         if prefs::read(|p| p.diff_mode) == DiffMode::Split {
             view = diff::clicks_pick_a_column(view);
@@ -2366,7 +2376,13 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
             .fill(p.well)
             .center_y()
             .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
-            .child(el().grow(1.0).shrink().min_w(0.0).clip_rounded(0.0).child(diff::line_view(p, line, styled, None)))
+            .child(el().grow(1.0).shrink().min_w(0.0).clip_rounded(0.0).child(find::marked(
+                s,
+                page,
+                f,
+                &[find::Site::Line(l)],
+                diff::line_view(p, line, styled, None),
+            )))
             .child(guide::ask(s, p, page, f, l).mr(6.0));
     }
     let comment = commentable.then(|| DraftKey::Line(item.id.clone(), file.id(), l));
@@ -2377,7 +2393,13 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
         page,
         f,
         &[l],
-        col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::line_view(p, line, styled, comment)),
+        col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(find::marked(
+            s,
+            page,
+            f,
+            &[find::Site::Line(l)],
+            diff::line_view(p, line, styled, comment),
+        )),
     )
 }
 
@@ -2418,7 +2440,9 @@ fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new:
     let item = &page.item;
     let file = &page.files[f];
     let comment = (item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id)).then(|| DraftKey::Line(item.id.clone(), file.id(), new));
-    let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::merged_view(p, k, file, old, new, comment));
+    let sites = [find::Site::Merged(old, new), find::Site::Line(old), find::Site::Line(new)];
+    let merged = find::marked(s, page, f, &sites, diff::merged_view(p, k, file, old, new, comment));
+    let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(merged);
     under_lines(s, p, k, page, f, &[old, new], card)
 }
 
@@ -2429,16 +2453,11 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
     let side = |l: Option<usize>| {
         l.map(|l| (l, (item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id)).then(|| DraftKey::Line(item.id.clone(), file.id(), l))))
     };
-    let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(diff::split_view(
-        p,
-        k,
-        file,
-        side(old),
-        side(new),
-        Some(s.selecting_old_side),
-    ));
     let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
     lines.dedup();
+    let sites: Vec<find::Site> = lines.iter().map(|&l| find::Site::Line(l)).collect();
+    let halves = find::marked(s, page, f, &sites, diff::split_view(p, k, file, side(old), side(new), Some(s.selecting_old_side)));
+    let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(halves);
     under_lines(s, p, k, page, f, &lines, card)
 }
 
@@ -2539,6 +2558,7 @@ fn shown_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, new: i64, old: i6
     } else {
         diff::line_view(p, &line, spans, comment)
     };
+    let view = find::marked(s, page, f, &[find::Site::Shown(new)], view);
     let mut c = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view);
     if s.line_comment.as_ref() == Some(&key) {
         c = c.child(

@@ -9,6 +9,7 @@ pub mod cli;
 pub mod diff;
 pub mod file_category;
 pub mod file_tree;
+pub mod find;
 pub mod forge;
 pub mod github;
 pub mod gitlab;

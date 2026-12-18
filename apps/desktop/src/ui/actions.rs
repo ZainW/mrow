@@ -80,6 +80,34 @@ pub fn focus_filter(s: &mut App, tx: &mut Tx) {
     s.filter.set_selection(0, s.filter.text.len());
 }
 
+/// ⌘F: finds in the open review where that experiment is on, and otherwise goes to the queue's
+/// filter, as it always has.
+pub fn find(s: &mut App, tx: &mut Tx) {
+    // A job log being searched keeps the keyboard: ⌘F there selects its own query.
+    if crate::ui::detail::find::enabled() && crate::ui::pipeline::refocus_find(s, tx) {
+        return;
+    }
+    if !crate::ui::detail::find::open(s, tx) {
+        focus_filter(s, tx);
+    }
+}
+
+/// ⌘G and ⇧⌘G step through the find the keyboard is in: a job log's own search while the caret
+/// is in its bar, and otherwise the review's.
+fn find_step(s: &mut App, tx: &mut Tx, forward: bool) {
+    if crate::ui::detail::find::enabled() && !crate::ui::pipeline::step_focused_find(s, tx, forward) {
+        crate::ui::detail::find::step(s, tx, forward);
+    }
+}
+
+fn find_next(s: &mut App, tx: &mut Tx) {
+    find_step(s, tx, true);
+}
+
+fn find_previous(s: &mut App, tx: &mut Tx) {
+    find_step(s, tx, false);
+}
+
 pub fn open_in_browser(s: &mut App, tx: &mut Tx) {
     if let Some(item) = s.store.selected() {
         let _ = tx.open_url(&item.web_url);
@@ -373,7 +401,10 @@ const COMMANDS: &[Command] = &[
     cmd(None, "check-updates", "Check for Updates…", None, check_for_updates),
     cmd(None, "whats-new", "What’s New…", None, crate::ui::whats_new::show),
     cmd(F, "filter", "Filter", Some("cmd+k"), focus_filter),
-    cmd(F, "find", "Find", Some("cmd+f"), focus_filter),
+    cmd(F, "find", "Find", Some("cmd+f"), find),
+    // Experimental (Settings → Experimental → Find in a review): they step through an open find.
+    cmd(F, "find-next", "Find Next", Some("cmd+g"), find_next),
+    cmd(F, "find-previous", "Find Previous", Some("cmd+shift+g"), find_previous),
     sep("File"),
     cmd(F, "keep", "Keep Open in Tab", Some("cmd+t"), keep_in_tab),
     cmd(F, "close-tab", "Close Tab", Some("cmd+w"), close_tab),
@@ -446,6 +477,9 @@ const COMMANDS: &[Command] = &[
     cmd(W, "previous-tab", "Show Previous Tab", Some("cmd+shift+bracketleft"), previous_tab),
 ];
 
+/// The commands that step through an open find.
+const FIND_STEPS: [&str; 2] = ["find-next", "find-previous"];
+
 /// A command as the palette lists it: its title, and the keys it answers to here.
 pub struct Listed {
     pub id: &'static str,
@@ -477,6 +511,7 @@ fn title(s: &App, c: &Command) -> String {
         "inbox" => return "Show Inbox".into(),
         "insights" => return "Show Insights".into(),
         "filter" => return "Filter the List".into(),
+        "find" if crate::ui::detail::find::offered(s) => return "Find in Review".into(),
         "find" => return "Find in the List".into(),
         _ => return c.title.to_string(),
     };
@@ -583,6 +618,12 @@ fn not_now(s: &App, id: &str) -> Option<String> {
     }
     // Commands that need nothing selected.
     match id {
+        "find-next" | "find-previous" if !crate::data::prefs::read(|p| p.experimental_find) => {
+            return Some("Turn on Find in a review in Settings → Experimental.".into());
+        }
+        "find-next" | "find-previous" => {
+            return (!crate::ui::detail::find::is_open(s)).then(|| "Open Find in a review first.".into());
+        }
         "account-0" | "account-1" => {
             let index = if id == "account-0" { 0 } else { 1 };
             return match store.forges().get(index) {
@@ -688,13 +729,16 @@ fn menu_keys(c: &Command, mine: Option<&BTreeMap<String, String>>, platform: run
     c.keys.map(|keys| rune::Shortcut::parse_on(keys, platform).expect("shortcut"))
 }
 
-/// The menu bar, built from `COMMANDS` and the keys each answers to now.
+/// The menu bar, built from `COMMANDS` and the keys each answers to now. Find Next and Find
+/// Previous are in it while their experiment is on: switching that rebuilds the menu.
 pub fn menu_items() -> Vec<MenuItem<App>> {
     let platform = rune::KeyPlatform::current();
-    let keys: Vec<Option<rune::Shortcut>> = prefs::read(|p| COMMANDS.iter().map(|c| menu_keys(c, mine(p), platform)).collect());
+    let (keys, find): (Vec<Option<rune::Shortcut>>, bool) =
+        prefs::read(|p| (COMMANDS.iter().map(|c| menu_keys(c, mine(p), platform)).collect(), p.experimental_find));
     COMMANDS
         .iter()
         .zip(keys)
+        .filter(|(c, _)| find || !FIND_STEPS.contains(&c.id))
         .map(|(c, keys)| {
             let item = if c.id.is_empty() {
                 MenuItem::separator()
@@ -749,7 +793,12 @@ pub fn bindings(s: &App) -> Vec<Binding> {
             let fixed = letter_keys(c.id).is_some();
             let own = if fixed { keys_for(c.id) } else { own_keys(c, platform) };
             // The menu's title, less its ellipsis, saying which account, list or tab as the palette does.
-            let title = if c.id == "snooze-morning" { c.title.to_string() } else { title(s, c) };
+            let title = match c.id {
+                "snooze-morning" => c.title.to_string(),
+                // The settings sheet covers the review, but these are the keys that find in it.
+                "find" if crate::ui::detail::find::enabled() => "Find in Review".to_string(),
+                _ => title(s, c),
+            };
             Binding { id: c.id, menu: c.menu, title: title.trim_end_matches('…').to_string(), keys: keys_for(c.id), own, fixed }
         })
         .collect()
@@ -890,6 +939,8 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             s.confirm = None;
             true
         }
+        // Under every sheet and panel above: Escape closes one layer at a time.
+        rune::Key::Escape if crate::ui::detail::find::is_open(s) => crate::ui::detail::find::close(s, tx),
         _ if letter.is_some() => letter.is_some_and(|run| run(s, tx)),
         _ if cfg!(not(target_os = "macos")) => match chorded(ev, tx) {
             Some(run) => {
@@ -936,6 +987,43 @@ mod tests {
                 assert_eq!(kept, None, "{a} has keys Mrow keeps");
             }
         }
+    }
+
+    #[test]
+    fn the_shortcuts_pane_lists_find_and_its_steps_with_their_keys() {
+        let _serial = crate::test_support::serial();
+        prefs::set_ephemeral(Some(prefs::Prefs { experimental_find: true, ..Default::default() }));
+        let app = App::default();
+        let listed = bindings(&app);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let of = |id: &str| listed.iter().find(|b| b.id == id).unwrap_or_else(|| panic!("{id} is listed"));
+        assert_eq!(of("find").title, "Find in Review", "with the experiment on, that is what its keys do");
+        assert_eq!((of("find-next").title.as_str(), of("find-previous").title.as_str()), ("Find Next", "Find Previous"));
+        for platform in [rune::KeyPlatform::Mac, rune::KeyPlatform::Linux] {
+            let keys = |id: &str| table(None, platform).into_iter().find(|(i, _)| *i == id).map(|(_, k)| k.to_string());
+            let mac = platform == rune::KeyPlatform::Mac;
+            assert_eq!(keys("find").as_deref(), Some(if mac { "super+f" } else { "ctrl+f" }));
+            assert_eq!(keys("find-next").as_deref(), Some(if mac { "super+g" } else { "ctrl+g" }));
+            assert_eq!(keys("find-previous").as_deref(), Some(if mac { "shift+super+g" } else { "ctrl+shift+g" }));
+        }
+        assert!(!of("find-next").fixed && !of("find-next").changed(), "they can be given other keys");
+    }
+
+    #[test]
+    fn the_menu_bar_carries_find_next_and_previous_only_with_their_experiment() {
+        let _serial = crate::test_support::serial();
+        let ids = |on: bool| {
+            prefs::set_ephemeral(Some(prefs::Prefs { experimental_find: on, ..Default::default() }));
+            menu_items().iter().map(|item| item.item_id().to_string()).collect::<Vec<_>>()
+        };
+        let (off, on) = (ids(false), ids(true));
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        for id in FIND_STEPS {
+            assert!(!off.iter().any(|i| i == id), "{id} is not in the menu bar with the experiment off");
+            assert!(on.iter().any(|i| i == id), "{id} is there with it on");
+        }
+        assert!(off.iter().any(|i| i == "find"), "⌘F itself is always a command");
+        assert_eq!(on.len(), off.len() + FIND_STEPS.len(), "and nothing else comes or goes");
     }
 
     #[test]
