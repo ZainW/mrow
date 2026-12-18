@@ -70,7 +70,7 @@ pub fn look(dark: bool) -> Rc<Look> {
                 }
             }
             let p = theme::pal_for(dark, id);
-            let look = Rc::new(Look { p, k: Rc::new(p.kit()) });
+            let look = Rc::new(Look { p, k: p.kit() });
             *slot = Some((id.clone(), look.clone()));
             look
         })

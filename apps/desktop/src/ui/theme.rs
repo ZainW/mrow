@@ -2,10 +2,13 @@
 //! with one clay accent. Started from the Swift app's `Palette` and `Theme`; tertiary text is
 //! lighter (dark) and darker (light) than there, to read at 12 points.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use rune::color::hex;
 use rune::tok::{Family, TextStyle};
 use rune::{Color, Shadow};
-use rune_kit::{DialogMetrics, Kit, PaletteSeed, PopoverMetrics};
+use rune_kit::{BadgeMetrics, DialogMetrics, Kit, PaletteSeed, PopoverMetrics, ProgressMetrics, Radius, StateColors};
 
 use super::rex_themes::{self, RexTheme, Rgba};
 
@@ -21,8 +24,18 @@ pub const SHEET_RADIUS: f32 = 12.0;
 pub const TRAFFIC_LIGHTS_WIDTH: f32 = if cfg!(target_os = "macos") { 76.0 } else { 8.0 };
 /// The widest the merge request's text column gets.
 pub const READING_WIDTH: f32 = 640.0;
+/// A progress bar's track.
+pub const BAR_HEIGHT: f32 = 4.0;
 
-#[derive(Clone, Copy, Debug)]
+/// How many palettes keep their kit: light and dark, before and after a change of theme.
+const KITS_KEPT: usize = 4;
+
+thread_local! {
+    /// The kits built so far, newest first.
+    static KITS: RefCell<Vec<(Pal, Rc<Kit>)>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pal {
     pub dark: bool,
     /// The window itself: sidebar, header and the margin around the card.
@@ -106,8 +119,23 @@ impl Pal {
         }
     }
 
-    /// rune-kit's components (menus, inputs, switches) in Mrow's colours.
-    pub fn kit(&self) -> Kit {
+    /// rune-kit's components (buttons, menus, inputs, switches) in Mrow's colours and
+    /// measurements. Built once per palette and shared: a view asks for it as often as it likes.
+    pub fn kit(&self) -> Rc<Kit> {
+        KITS.with(|kits| {
+            let mut kits = kits.borrow_mut();
+            if let Some((_, k)) = kits.iter().find(|(p, _)| p == self) {
+                return k.clone();
+            }
+            let k = Rc::new(self.build_kit());
+            // Light and dark of the theme in use, and the ones before a change of theme.
+            kits.truncate(KITS_KEPT - 1);
+            kits.insert(0, (*self, k.clone()));
+            k
+        })
+    }
+
+    fn build_kit(&self) -> Kit {
         let mut k = Kit::from_palette(PaletteSeed { bg: self.paper, fg: self.text, accent: self.accent });
         k.c.page = self.chrome;
         k.c.bg_base = self.paper;
@@ -123,10 +151,15 @@ impl Pal {
         k.c.text_accent = self.accent;
         k.c.icon_accent = self.accent;
         k.c.bg_accent = self.accent;
-        k.c.success.fg = self.green;
-        k.c.danger.fg = self.red;
-        k.c.warning.fg = self.amber;
-        k.c.info.fg = self.blue;
+        // A held control and a selected row are the same step up from hover.
+        k.c.pressed = self.selected;
+        k.c.bg_deep = self.well;
+        k.c.bg_button_neutral = self.elevated;
+        // A status colour's ink, and its quiet wash and edge on the paper. Its `icon` stays the
+        // kit's own: the syntax colours are drawn from it.
+        for (role, ink) in [(&mut k.c.success, self.green), (&mut k.c.danger, self.red), (&mut k.c.warning, self.amber), (&mut k.c.info, self.blue)] {
+            *role = StateColors { fg: ink, bg: self.paper.mix(ink, 0.12), border: self.paper.mix(ink, 0.35), ..*role };
+        }
         k.c.border_focus = self.accent.alpha(0.55);
         // What floats over the window (`ui::overlay`): a sheet's surface, scrim and shadow, and
         // those of a panel hanging from a button.
@@ -141,6 +174,13 @@ impl Pal {
         k.ty.ui_medium = ui(13.0, 500.0);
         k.ty.body = ui(13.0, 400.0);
         k.ty.mono = mono(12.0, 400.0);
+        // Mrow's corners: 4 for marks, 6 for chips, 8 for buttons, 12 for cards. Sizes stay the
+        // kit's, which its own bars and fields are laid out around; a button here sets its own.
+        k.radius = Radius { xs: 4.0, sm: 6.0, md: 8.0, lg: 10.0, xl: 12.0 };
+        k.motion.disclosure = super::motion::DISCLOSURE;
+        // A count's pill; a chip sets its own, taller box.
+        k.metrics.badge = Some(BadgeMetrics { height: 16.0, padding_x: 4.0, radius: 8.0, border_width: 0.0 });
+        k.metrics.progress = Some(ProgressMetrics { height: BAR_HEIGHT, border_width: 0.0, track_radius: 999.0, fill_radius: 999.0 });
         k
     }
 
@@ -302,6 +342,21 @@ mod tests {
         for dark in [false, true] {
             assert_eq!(theme_options(dark)[0].0, MROW_THEME);
         }
+    }
+
+    #[test]
+    fn a_palette_builds_its_kit_once_and_in_its_own_colours() {
+        for t in rex_themes::THEMES.iter().map(Pal::from_rex).chain([Pal::new(false), Pal::new(true)]) {
+            let k = t.kit();
+            assert!(Rc::ptr_eq(&k, &t.kit()), "asked for again, it is the same kit");
+            assert_eq!(k.dark, t.dark);
+            assert_eq!((k.c.pressed, k.c.bg_deep, k.c.bg_button_neutral), (t.selected, t.well, t.elevated));
+            for (role, ink) in [(k.c.success, t.green), (k.c.danger, t.red), (k.c.warning, t.amber), (k.c.info, t.blue)] {
+                assert_eq!(role.fg, ink);
+                assert!(role.bg.a == 1.0 && role.bg != t.paper && role.border != role.bg, "a wash of its own on the paper");
+            }
+        }
+        assert!(!Rc::ptr_eq(&Pal::new(true).kit(), &Pal::new(false).kit()));
     }
 
     #[test]
