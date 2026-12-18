@@ -402,9 +402,10 @@ fn done_days(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> El {
         .suffix(if prefs.done_days == 1 { "day" } else { "days" })
         .stepper(true)
         .text_style(ui(13.0, 400.0).features("'tnum' 1"))
-        // The pop-up buttons above and below it are this tall.
-        .height(26.0)
-        .width(Some(116.0))
+        // The kit sizes − and + from the field's height: at 30 each is 22 points square, the
+        // least a pointer should have to hit.
+        .height(30.0)
+        .width(Some(128.0))
         .on_edit(|s: &mut App| &mut s.settings.done_days)
         .on_commit(|s: &mut App, days: Option<f64>| {
             let Some(days) = days else { return };
@@ -412,7 +413,19 @@ fn done_days(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> El {
             s.settings_dirty = true;
         })
         .build(k);
-    edged(p, field).key("done-days")
+    edged(p, stepper_buttons(p, field)).key("done-days")
+}
+
+/// The kit's − and + with a face at rest. It draws them as bare glyphs that only show a button
+/// under the pointer, which in a field reads as more of its text; here each is a chip a step
+/// darker than the field, a step more under the pointer and another while held. Everything else
+/// about them (their size, what they do, when they dim) stays the kit's.
+fn stepper_buttons(p: &Pal, mut field: El) -> El {
+    field.children = std::mem::take(&mut field.children).into_iter().map(|child| stepper_buttons(p, child)).collect();
+    match field.key_ref() {
+        Some("decrement" | "increment") => field.fill(p.hover).hover(p.selected).press(p.strong_line),
+        _ => field,
+    }
 }
 
 fn queue(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
@@ -1023,7 +1036,14 @@ mod tests {
         click(&mut rt, Tab::Queue.key());
         assert_eq!(prefs::get().done_days, 45);
 
-        // The − and + buttons step it too.
+        // The − and + buttons step it too, each big enough to hit and clear of the other.
+        let button =
+            |rt: &rune::Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+        let (less, more) = (button(&rt, "decrement"), button(&rt, "increment"));
+        assert!(less[2] >= 22.0 && less[3] >= 22.0 && more[2] >= 22.0 && more[3] >= 22.0, "{less:?} {more:?}");
+        assert!(less[0] + less[2] <= more[0], "side by side");
+        let field = button(&rt, "done-days");
+        assert!(more[0] + more[2] <= field[0] + field[2] && less[1] >= field[1] && less[1] + less[3] <= field[1] + field[3], "inside the field");
         click(&mut rt, "increment");
         assert_eq!(prefs::get().done_days, 46);
         click(&mut rt, "decrement");
