@@ -311,6 +311,19 @@ pub enum Step {
         y: f32,
     },
     Filter(String),
+    /// The Ask chat: the agent starts on this question, or (with none) ends its turn.
+    Turn(Option<String>),
+    /// The answer under way grows by this much.
+    Stream(String),
+    /// What's typed in the Ask composer.
+    Compose(String),
+    /// The chat scrolled to its top.
+    ChatTop,
+    /// The chat scrolled `by` points on from its top, or `up` from its end.
+    Chat {
+        by: f32,
+        up: bool,
+    },
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -387,11 +400,23 @@ pub fn note_scroll(at: rune::ScrollPos) {
     SCROLLED.with(|c| c.set((at.offset[1], at.max[1])));
 }
 
+thread_local! {
+    /// Where the Ask chat is scrolled to, and how far it goes.
+    static CHAT: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
+}
+
+/// The Ask chat's scroll watcher, while the bench runs.
+pub fn note_chat_scroll(at: rune::ScrollPos) {
+    CHAT.with(|c| c.set((at.offset[1], at.max[1])));
+}
+
 /// Runs the plan in the window, one step a frame, noting each step's frame clock.
 pub struct Driver {
     plan: Plan,
     at: usize,
     scrolled: bool,
+    /// How far the Ask chat went when its end was reached, to scroll back up from.
+    chat_end: f32,
     marks: Vec<(String, f64)>,
     out: PathBuf,
 }
@@ -420,12 +445,55 @@ impl Driver {
                 return self.tick(s, clock, tx);
             }
         }
+        if let Step::Chat { up, .. } = step {
+            // The chat reached its end (or, going up, its top) on the last frame.
+            let (offset, max) = CHAT.with(|c| c.get());
+            if if up { offset <= 0.5 } else { max > 0.0 && offset >= max - 0.5 } {
+                if !up {
+                    self.chat_end = max;
+                    self.marks.push(("@chat scrolled".into(), offset as f64));
+                }
+                while matches!(self.plan.get(self.at), Some((_, Step::Chat { up: same, .. })) if *same == up) {
+                    self.at += 1;
+                }
+                return self.tick(s, clock, tx);
+            }
+        }
         self.at += 1;
         if let Some(name) = name {
             self.marks.push((name, clock));
         }
+        let chat = s.store.selected_id.clone().unwrap_or_default();
         match step {
             Step::Idle | Step::Touch => {}
+            Step::Turn(Some(question)) => {
+                use crate::data::ask::EntryKind as K;
+                let steps = vec![
+                    (K::Question, question.as_str(), 9.0),
+                    (K::Thought, "The export holds a cursor across batches, so this comes down to what a batch misses.", 6.0),
+                    (K::Tool { kind: "read".into(), done: Some(true) }, "Read src/export/job.rs (1 - 80)", 3.0),
+                    (K::Answer, "", 0.0),
+                ];
+                s.ask.insert_fixture(&chat, Some(CLONE.into()), steps, crate::data::ask::Phase::Working);
+            }
+            Step::Turn(None) => s.ask.chat_mut(&chat).phase = crate::data::ask::Phase::Idle,
+            Step::Stream(more) => {
+                if let Some(answer) = s.ask.chat_mut(&chat).entries.last_mut() {
+                    answer.text.push_str(&more);
+                }
+            }
+            Step::Compose(text) => s.ask.chat_mut(&chat).draft = TextEdit::new(&text),
+            Step::ChatTop | Step::Chat { .. } => {
+                // Like a person scrolling: the chat moves, nothing in the app's state changes.
+                let y = match step {
+                    Step::Chat { by, up: false } => by,
+                    Step::Chat { by, up: true } => (self.chat_end - by).max(0.0),
+                    _ => 0.0,
+                };
+                tx.scroll_to_instant(format!("ask-transcript-{chat}"), 0.0, y);
+                tx.wake_after(Duration::from_millis(16));
+                return false;
+            }
             Step::Show { id, tab, cold } => {
                 if cold {
                     crate::ui::diff::forget_styles();
@@ -473,8 +541,195 @@ pub fn scene(s: &mut App) {
     let diffs = recording.diffs();
     s.store.select(recording.open.first().map(|m| m.id.clone()));
     if let Some(out) = std::env::var_os("MROW_BENCH_MARKS") {
-        s.bench = Some(Driver { plan: plan(&recording, &diffs), at: 0, scrolled: false, marks: Vec::new(), out: out.into() });
+        s.bench = Some(Driver { plan: plan(&recording, &diffs), at: 0, scrolled: false, chat_end: 0.0, marks: Vec::new(), out: out.into() });
     }
+}
+
+// MARK: The Ask chat
+
+/// The clone the bench's chat reads: fictional, like the rest of it.
+const CLONE: &str = "/Users/robin/code/ledger";
+
+/// An answer as an agent would stream it: prose, a list, two fences and a table.
+fn streamed_answer() -> String {
+    let mut parts = vec![
+        "Yes, with one gap. The job writes its cursor after each batch, so a restart picks up at the batch that was under way, and that batch is read again from its first row. **Nothing is skipped**, but the rows of a half-written batch are written twice unless the writer is told where it stopped.".to_string(),
+        "1. **The cursor is saved after the write.** A crash between the two leaves the file ahead of the cursor.\n2. **The writer appends.** It has no way to know the last batch is already in the file.\n3. **Nothing counts the rows.** The export ends without comparing what it wrote with what the ledger holds.".into(),
+        "Here is the loop as it stands, with the two lines that matter in the middle:".into(),
+    ];
+    let mut code = String::from(
+        "```rust\nimpl ExportJob {\n    pub fn run(&mut self, replica: &Replica, writer: &mut Writer) -> Result<Exported, ExportError> {\n        loop {\n",
+    );
+    for step in 0..12 {
+        code += &format!(
+            "            let batch_{step} = replica.rows(self.ledger, self.cursor.after(), self.batch)?;\n            writer.write_all(&batch_{step})?;\n"
+        );
+    }
+    code += "            self.cursor = rows.last_cursor();\n            self.store.save(&self.cursor)?;\n        }\n    }\n}\n```";
+    parts.push(code);
+    parts.push("Saving the cursor together with the writer's offset closes the gap: on a restart the job truncates the file to the saved offset before it reads again. In the test that would look like this:".into());
+    parts.push("```ts\nit(\"resumes a batch it had half written\", async () => {\n  const job = await exportJob({ ledger, batch: 3 });\n  await job.runUntil(\"mid-batch\");\n  await job.restart();\n  expect(await rowsOf(job.file)).toEqual(await rowsOf(ledger));\n});\n```".into());
+    parts.push("| Crash lands | Cursor | File | After a restart |\n| --- | --- | --- | --- |\n| Before the write | Old | Old | Correct |\n| Between write and save | Old | Ahead | Rows twice |\n| After the save | New | New | Correct |".into());
+    for round in 0..6 {
+        parts.push(format!(
+            "Looking at restart {} more closely: the replica answers `rows` from the cursor it is given, so the job only has to hand it the right one. `Cursor::after` is exclusive, which is why reading the saved cursor again never repeats a row on its own; the repeat comes from the file, not from the query.",
+            round + 1
+        ));
+    }
+    parts.push("So: safe from losing rows, not yet safe from repeating them. I'd save the offset with the cursor and add the test above.".into());
+    parts.join("\n\n")
+}
+
+/// `text` a few words at a time, as it arrives.
+fn chunks(text: &str) -> Vec<String> {
+    let words: Vec<&str> = text.split_inclusive(' ').collect();
+    words.chunks(3).map(|c| c.concat()).collect()
+}
+
+fn ask_plan() -> Plan {
+    let mut p: Plan = Vec::new();
+    let idle = |p: &mut Plan, frames: usize| p.extend((0..frames).map(|_| (None, Step::Idle)));
+    let question = "Is the cursor safe if the job restarts halfway through a batch?".to_string();
+    let streamed = chunks(&streamed_answer());
+    idle(&mut p, 40);
+
+    // A turn at the end of the chat: the agent thinks (the glyph turns), then answers.
+    p.push((None, Step::Turn(Some(question.clone()))));
+    for _ in 0..60 {
+        p.push((Some("redraw while the agent thinks, per frame".into()), Step::Touch));
+    }
+    for chunk in &streamed {
+        p.push((Some("stream a chunk at the end of the chat, per frame".into()), Step::Stream(chunk.clone())));
+    }
+    p.push((None, Step::Turn(None)));
+    idle(&mut p, 10);
+
+    // Typing the next question under it.
+    let typed = "Would the test catch that?";
+    for _ in 0..3 {
+        for count in 1..=typed.len() {
+            p.push((Some("type in the composer under the chat, per keystroke".into()), Step::Compose(typed[..count].into())));
+        }
+        p.push((None, Step::Compose(String::new())));
+    }
+    idle(&mut p, 10);
+
+    // Reading back: from the top to the end, 240 pt a frame, and up again.
+    p.push((None, Step::ChatTop));
+    idle(&mut p, 30);
+    for i in 1..=600 {
+        p.push((Some("scroll the chat down, per frame".into()), Step::Chat { by: 240.0 * i as f32, up: false }));
+    }
+    idle(&mut p, 10);
+    for i in 1..=600 {
+        p.push((Some("scroll the chat up, per frame".into()), Step::Chat { by: 240.0 * i as f32, up: true }));
+    }
+    idle(&mut p, 10);
+
+    // Another turn while the reader is at the top, far from where the answer arrives.
+    p.push((None, Step::Turn(Some(question))));
+    for chunk in streamed.iter().take(120) {
+        p.push((Some("stream a chunk while reading the top of the chat, per frame".into()), Step::Stream(chunk.clone())));
+    }
+    p.push((None, Step::Turn(None)));
+    idle(&mut p, 10);
+    p
+}
+
+/// How long the bench's chat is, in questions asked, unless told otherwise.
+pub const ASK_TURNS: usize = 60;
+
+/// `--scene ask-bench`: a long chat (of `MROW_BENCH_TURNS` questions, for a short one to compare
+/// with), with the driver that `MROW_BENCH_MARKS` asks for.
+pub fn ask_scene(s: &mut App) {
+    let turns = std::env::var("MROW_BENCH_TURNS").ok().and_then(|t| t.parse().ok()).unwrap_or(ASK_TURNS);
+    crate::ask_long(s, turns);
+    if let Some(out) = std::env::var_os("MROW_BENCH_MARKS") {
+        s.bench = Some(Driver { plan: ask_plan(), at: 0, scrolled: false, chat_end: 0.0, marks: Vec::new(), out: out.into() });
+    }
+}
+
+/// What a frame's log line says it cost, in ms: the thread's CPU, the frame as a whole, and the
+/// CPU of each stage of building it.
+const COSTS: [(&str, &str); 8] = [
+    ("cpu_ms", "CPU"),
+    ("ms", "frame"),
+    ("view_cpu", "view"),
+    ("commit_cpu", "commit"),
+    ("layout_cpu", "layout"),
+    ("text_cpu", "text"),
+    ("paint_cpu", "paint"),
+    ("apply_cpu", "apply"),
+];
+
+/// `mrow --bench-ask <folder> [label] [turns]`: times the Ask chat on a long fictional
+/// conversation (an answer streaming in at its end, typing under it, scrolling through it) in a
+/// headless child, and writes `<folder>/results-ask-<label>.json`. A run with a turn or two is
+/// what the rest of the window costs a frame. Needs the `profile` feature.
+pub fn run_ask(folder: &Path, label: &str, turns: usize) -> i32 {
+    if !cfg!(feature = "profile") {
+        println!("build with `--profile perf --features profile` to time frames");
+        return 1;
+    }
+    match ask_frames(folder, label, turns) {
+        Ok(stats) => {
+            report(&stats, label, &folder.join(format!("results-ask-{label}.json")));
+            0
+        }
+        Err(e) => {
+            println!("error: {e}");
+            1
+        }
+    }
+}
+
+fn ask_frames(folder: &Path, label: &str, turns: usize) -> Result<Vec<Stat>, String> {
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    let log = folder.join(format!("frames-ask-{label}.jsonl"));
+    let marks = folder.join(format!("marks-ask-{label}.json"));
+    let at = (ask_plan().len() as f64 + 30.0) / FPS;
+    let status = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+        .args(["--scene", "ask-bench", "--size", "1240x820", "--at", &format!("{at:.2}"), "--snap"])
+        .arg(folder.join(format!("check-ask-{label}.png")))
+        .env("MROW_BENCH_MARKS", &marks)
+        .env("MROW_BENCH_TURNS", turns.to_string())
+        .env("RUNE_FRAME_LOG", &log)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("the headless run failed ({status})"));
+    }
+    let rows: Vec<Value> = std::fs::read_to_string(&log).map_err(|e| e.to_string())?.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let by_k: HashMap<u64, &Value> = rows.iter().filter_map(|r| Some((r.get("k")?.as_u64()?, r))).collect();
+    let marks: Vec<(String, f64)> = serde_json::from_slice(&std::fs::read(&marks).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut order: Vec<String> = Vec::new();
+    let mut samples: HashMap<(String, &str), Vec<f64>> = HashMap::new();
+    for (name, clock) in marks {
+        if let Some(what) = name.strip_prefix('@') {
+            println!("{what}: {clock:.0} pt");
+            continue;
+        }
+        let Some(row) = by_k.get(&((clock * FPS).round() as u64)) else { continue };
+        if !order.contains(&name) {
+            order.push(name.clone());
+        }
+        for (field, _) in COSTS {
+            if let Some(ms) = row.get(field).and_then(Value::as_f64) {
+                samples.entry((name.clone(), field)).or_default().push(ms);
+            }
+        }
+    }
+    let mut stats = Vec::new();
+    for name in order {
+        for (field, said) in COSTS {
+            if let Some(samples) = samples.remove(&(name.clone(), field)) {
+                stats.push(Stat { name: format!("{name} [{said}]"), unit: "ms".into(), samples });
+            }
+        }
+    }
+    Ok(stats)
 }
 
 #[derive(Deserialize)]

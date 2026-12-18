@@ -799,6 +799,21 @@ fn scene_ask_chat(s: &mut App) {
     );
 }
 
+/// A long chat, settled: sixty turns of questions, steps and answers with lists, code and tables.
+fn scene_ask_long(s: &mut App) {
+    ask_long(s, 60);
+}
+
+/// A settled chat of `turns` questions and their answers.
+fn ask_long(s: &mut App, turns: usize) {
+    fixture(s);
+    s.ask_visible = true;
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    let turns = fixtures::long_chat(turns);
+    let entries = turns.iter().map(|(kind, text, ago)| (kind.clone(), text.as_str(), *ago)).collect();
+    s.ask.insert_fixture(&id, Some("/Users/robin/code/ledger".into()), entries, ask::Phase::Idle);
+}
+
 /// One of my own requests with editing allowed, before the first question: the greeting and
 /// suggestions for a chat that changes the branch.
 fn scene_ask_edit_new(s: &mut App) {
@@ -1514,6 +1529,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("ask-edit-new", scene_ask_edit_new),
     ("ask-steer", scene_ask_steer),
     ("ask-comment", scene_ask_comment),
+    ("ask-long", scene_ask_long),
+    ("ask-bench", bench::ask_scene),
     ("bench", bench::scene),
     ("pipeline", scene_pipeline),
     ("pipeline-mine", scene_pipeline_mine),
@@ -1815,6 +1832,15 @@ fn main() {
         };
         let label = args.get(i + 2).map_or("rune", String::as_str);
         std::process::exit(bench::run(std::path::Path::new(folder), label));
+    }
+    if let Some(i) = args.iter().position(|a| a == "--bench-ask") {
+        let Some(folder) = args.get(i + 1) else {
+            println!("usage: mrow --bench-ask <folder> [label] [turns]");
+            std::process::exit(2);
+        };
+        let label = args.get(i + 2).map_or("rune", String::as_str);
+        let turns = args.get(i + 3).and_then(|t| t.parse().ok()).unwrap_or(bench::ASK_TURNS);
+        std::process::exit(bench::run_ask(std::path::Path::new(folder), label, turns));
     }
     if args.iter().any(|a| a == "--ask-models") {
         std::process::exit(dump_models());

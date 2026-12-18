@@ -329,7 +329,8 @@ fn transcript(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat) -> El
     if let Some(steer) = &chat.steer {
         c = c.child(steering(p, chat, steer));
     }
-    col().key(format!("ask-transcript-{}", item.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(c)
+    let view = col().key(format!("ask-transcript-{}", item.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(c);
+    if s.bench.is_some() { view.on_scroll_offset(crate::bench::note_chat_scroll) } else { view }
 }
 
 /// Whether this answer is the turn's last: nothing but its steps comes before the next question.

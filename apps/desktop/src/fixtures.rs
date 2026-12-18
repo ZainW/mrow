@@ -1599,3 +1599,78 @@ pub fn insights_queue() -> (Vec<MergeRequest>, Vec<MergeRequest>) {
     ];
     (open, done)
 }
+
+/// A long chat about the ledger export, the same every time: `turns` questions, each with the
+/// agent's steps and an answer, some with a list, code, a table, a link or a drafted comment.
+/// Each entry is its kind, its text and how many seconds ago it began.
+pub fn long_chat(turns: usize) -> Vec<(crate::data::ask::EntryKind, String, f64)> {
+    use crate::data::ask::EntryKind as K;
+    const QUESTIONS: [&str; 6] = [
+        "What could break, and where should I look first?",
+        "Is the cursor safe if the job restarts halfway through a batch?",
+        "Are any tests missing for the empty ledger case?",
+        "How does the batch size interact with very wide rows?",
+        "Walk me through what the replica sees while the export runs.",
+        "Which of the open threads does this change still leave unanswered?",
+    ];
+    const FILES: [&str; 5] = ["src/export/job.rs", "src/export/cursor.rs", "src/export/batch.rs", "tests/export_paging.rs", "src/ledger/replica.rs"];
+    let read = |file: &str, to: usize| (K::Tool { kind: "read".into(), done: Some(true) }, format!("Read {file} (1 - {to})"), 30.0);
+    let mut out = Vec::new();
+    for turn in 0..turns {
+        let file = FILES[turn % FILES.len()];
+        let name = file.rsplit('/').next().unwrap_or(file);
+        out.push((K::Question, format!("{} (round {})", QUESTIONS[turn % QUESTIONS.len()], turn + 1), 60.0));
+        if turn == 0 {
+            out.push((K::Context, "Description, 3 changed files, 2 threads".into(), 60.0));
+        }
+        let thought = format!(
+            "Round {}: `{name}` holds the part of the export this asks about. The job keeps a cursor across batches, so the question is what happens to rows written between two of them, and whether anything reports a batch that came back short.",
+            turn + 1
+        );
+        out.push((K::Thought, thought, (4 + turn % 9) as f64));
+        out.push(read(file, 80 + turn));
+        if turn % 2 == 0 {
+            out.push((K::Tool { kind: "search".into(), done: Some(true) }, "Grep \"Cursor::after\" in src".into(), 20.0));
+        }
+        if turn % 3 == 0 {
+            out.push(read(FILES[(turn + 2) % FILES.len()], 40 + turn));
+        }
+        out.push((K::Answer, long_answer(turn, file), 10.0));
+    }
+    out
+}
+
+fn long_answer(turn: usize, file: &str) -> String {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let mut parts = vec![format!(
+        "In round {} the place to look is `{name}`. **The cursor is taken from the replica**, so a batch can miss rows written in the last second or two before it was read, and nothing in the job says so: the file is only shorter than the ledger.",
+        turn + 1
+    )];
+    if turn % 2 == 0 {
+        parts.push(
+            "1. **Replica lag.** `ExportJob` reads its cursor from the replica, not the primary.\n2. **The batch size.** `Batch::rows(5_000)` is fixed, whatever the width of a row.\n3. **The last batch.** An empty batch ends the job, and so does one that failed to read."
+                .into(),
+        );
+    }
+    if turn % 3 == 0 {
+        parts.push(format!(
+            "```rust\n// {file}\nlet rows = replica.rows(self.ledger, self.cursor.after(), self.batch)?;\nif rows.is_empty() {{\n    return Ok(Exported::done(self.written));\n}}\nwriter.write_all(&rows)?;\nself.written += rows.len() as u64;\nself.cursor = rows.last_cursor();\n```"
+        ));
+    }
+    if turn % 5 == 0 {
+        parts
+            .push("| Batch | Rows read | Held for |\n| --- | --- | --- |\n| First | 5,000 | 40 ms |\n| Middle | 5,000 | 55 ms |\n| Last | 312 | 9 ms |".into());
+    }
+    if turn % 4 == 1 {
+        parts.push(format!(
+            "- The paging test in `tests/export_paging.rs` covers a full batch and a short one, not an empty one.\n- [The export guide](docs/export.md) says a job may be run again, which `{name}` only allows from its first batch.\n- !88 changed the same lines last month."
+        ));
+    }
+    if turn % 20 == 10 {
+        parts.push(
+            "```comment src/export/job.rs:15\nThe cursor comes from the replica, so rows written just before a batch can be skipped. Could the job take its first cursor from the primary?\n```".into(),
+        );
+    }
+    parts.push("I'd add a check that compares the exported count with the primary's once the job ends, and fail the job when they differ.".into());
+    parts.join("\n\n")
+}
