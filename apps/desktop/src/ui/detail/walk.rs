@@ -192,9 +192,10 @@ pub(super) fn fold_takes_focus(s: &App, tx: &mut Tx, id: &str, f: usize) {
 mod tests {
     use rune::{ElementInfo, Env, Mods, Runtime};
 
-    use super::super::{Jump, go};
+    use super::super::{Jump, go, pick_thread};
     use super::*;
     use crate::data::store::Viewed;
+    use crate::ui::actions;
 
     /// The whole window on a made-up scene, with settings that are never saved.
     fn app(scene: fn(&mut App)) -> Runtime<App> {
@@ -249,6 +250,12 @@ mod tests {
     fn on(rt: &Runtime<App>, inside: &str) -> Option<String> {
         let e = at(rt);
         e.path.contains(inside).then(|| e.key.unwrap_or_default())
+    }
+
+    /// The element keyed `key` whose path has `inside` in it.
+    fn find(rt: &Runtime<App>, inside: &str, key: &str) -> ElementInfo {
+        let found = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && e.path.contains(inside) && e.rect[2] > 0.0);
+        found.unwrap_or_else(|| panic!("no {key} in {inside}"))
     }
 
     /// Tab after Tab until it comes round: every stop, in order.
@@ -450,6 +457,52 @@ mod tests {
     }
 
     #[test]
+    fn e_resolves_the_thread_the_keys_are_on_and_says_when_it_cant() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(crate::scene_changes);
+        let e = |rt: &mut Runtime<App>| {
+            rt.update(|s, tx| assert!(actions::on_key(s, &KeyEvent::from(Key::Text("e".into())), tx)));
+            frames(rt, 3);
+        };
+        let pick = |rt: &mut Runtime<App>, thread: &'static str| {
+            rt.update(move |s, tx| {
+                let jump = pick_thread(s, Tab::Changes, thread).expect("the thread is on a line");
+                go(s, tx, jump);
+            });
+            frames(rt, 6);
+        };
+        let offered = |rt: &Runtime<App>| actions::listed(&rt.state).into_iter().find(|c| c.id == "resolve-thread").map(|c| c.title);
+        let refused = |rt: &Runtime<App>| actions::unavailable(&rt.state).into_iter().find(|(title, _)| title.ends_with("Resolve Thread")).map(|(_, why)| why);
+
+        // No thread picked: the palette leaves it out and says why, and the key says the same.
+        assert_eq!((offered(&rt), refused(&rt).as_deref()), (None, Some("Press N to pick a thread to resolve.")));
+        e(&mut rt);
+        assert_eq!(rt.state.store.toast.take().as_deref(), Some("Press N to pick a thread to resolve."));
+        assert!(rt.state.store.asked_resolved.is_empty());
+
+        // An open thread resolves; a resolved one reopens, and the command says which.
+        pick(&mut rt, "t1");
+        assert_eq!((offered(&rt).as_deref(), refused(&rt)), (Some("Resolve Thread"), None));
+        assert_eq!(actions::keys_for("resolve-thread").map(|keys| keys.to_string()).as_deref(), Some("e"));
+        e(&mut rt);
+        pick(&mut rt, "t4");
+        assert_eq!(offered(&rt).as_deref(), Some("Unresolve Thread"));
+        e(&mut rt);
+        assert_eq!(rt.state.store.asked_resolved, [("t1".to_string(), true), ("t4".to_string(), false)]);
+        assert_eq!(rt.state.store.toast, None);
+        // Its button's tip is for the key, while the keys are on its thread.
+        assert_eq!(find(&rt, "thread-t4", "resolve").help.as_deref(), Some("Unresolve Thread E"));
+        assert_eq!(find(&rt, "thread-t1", "resolve").help, None);
+
+        // A thread of my pending comment alone has nothing to resolve yet.
+        pick(&mut rt, "draft-22");
+        assert_eq!((offered(&rt), refused(&rt).as_deref()), (None, Some("This thread can’t be resolved.")));
+        e(&mut rt);
+        assert_eq!(rt.state.store.toast.as_deref(), Some("This thread can’t be resolved."));
+        assert_eq!(rt.state.store.asked_resolved.len(), 2);
+    }
+
+    #[test]
     fn tab_goes_on_to_rows_a_long_diff_hasnt_built_and_shift_tab_back() {
         let _serial = crate::test_support::serial();
         // Forty files of three hundred lines: the next file's head is never built with this one's.
@@ -631,6 +684,34 @@ mod tests {
         rt.pointer_up(viewed.rect[0] + 10.0, viewed.rect[1] + 10.0);
         frames(&mut rt, 4);
         assert_eq!(rt.state.collapsed.len(), 1, "marked viewed, which folds it");
+    }
+
+    #[test]
+    fn a_threads_place_keeps_its_tip_for_the_pointer_and_resolve_names_e_on_the_picked_thread() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(crate::scene_discussion);
+        // Thread after thread has a place: Tab to one opens nothing.
+        focus(&mut rt, "thread-t1", "show-line");
+        frames(&mut rt, 40);
+        assert_eq!(tip(&rt), None);
+        let place = at(&rt);
+        rt.pointer_move(place.rect[0] + 200.0, place.rect[1] + place.rect[3] / 2.0);
+        frames(&mut rt, 45);
+        assert_eq!(tip(&rt).as_deref(), Some("Show this line in the changes"));
+        rt.pointer_move(700.0, 816.0);
+        // Resolve says its word on its face; only the thread the keys are on has a key to add.
+        focus(&mut rt, "thread-t1", "resolve");
+        frames(&mut rt, 40);
+        assert_eq!(tip(&rt), None);
+        rt.update(|s, tx| {
+            let jump = pick_thread(s, Tab::Conversation, "t1").expect("the thread is there");
+            go(s, tx, jump);
+        });
+        frames(&mut rt, 6);
+        focus(&mut rt, "thread-t1", "reply");
+        tab(&mut rt);
+        frames(&mut rt, 40);
+        assert_eq!((at(&rt).key.as_deref(), tip(&rt).as_deref()), (Some("resolve"), Some("Resolve Thread E")));
     }
 
     #[test]

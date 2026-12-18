@@ -2812,7 +2812,7 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
                 if shows == Head::Bare && done {
                     foot = foot.child(text("Resolved").font(ui(12.0, 400.0)).color(p.secondary).pr(4.0));
                 }
-                foot = foot.child(resolve_button(p, item, thread, done));
+                foot = foot.child(resolve_button(p, item, thread, done, here));
             }
             c = c.child(foot);
         }
@@ -2839,14 +2839,16 @@ fn takes_replies(thread: &Discussion) -> bool {
     notes.iter().any(|n| !n.pending) && (!thread.individual_note || notes.first().and_then(|n| n.position.as_ref()).is_some())
 }
 
-/// Resolves the thread, or reopens a resolved one. It reads so at once.
-fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: bool) -> El {
+/// Resolves the thread, or reopens a resolved one. It reads so at once. On the thread the keys
+/// are on (`here`), its tip names the key that does the same.
+fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: bool, here: bool) -> El {
     let (it, th) = (item.clone(), thread.clone());
     let title = if resolved { "Unresolve" } else { "Resolve" };
+    let name = format!("{title} Thread");
     let face = row()
         .key("resolve")
         .role("button")
-        .label(format!("{title} Thread"))
+        .label(name.clone())
         .h(32.0)
         .px(14.0)
         .gap(6.0)
@@ -2854,10 +2856,53 @@ fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: b
         .hover(p.hover)
         .child(icon(if resolved { &I::UNDO_CIRCLE } else { &I::CHECK }, 11.0).color(p.secondary))
         .child(text(title).font(ui(12.0, MEDIUM)).color(p.secondary));
+    // Its face says the words: the tip is there for the key, which is this thread's alone.
+    let face = if here { face.tip_if_keys(name, "resolve-thread") } else { face };
     reach_within(p, face).on_press(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
         s.store.set_resolved(&it, &th, !resolved);
     })
+}
+
+/// Why E would do nothing to the thread N or P is on, for the palette: none picked, or one that
+/// nobody resolves. None when it would resolve or reopen it.
+pub fn cannot_resolve(s: &App) -> Option<&'static str> {
+    resolving(s).err()
+}
+
+/// Whether the thread N or P is on is resolved, for the command's title. None with none to resolve.
+pub fn picked_is_resolved(s: &App) -> Option<bool> {
+    resolving(s).ok().map(|(_, _, done)| done)
+}
+
+const PICK_TO_RESOLVE: &str = "Press N to pick a thread to resolve.";
+
+/// The thread N or P is on with its request, and whether it's resolved; or why it can't be.
+fn resolving(s: &App) -> Result<(MergeRequest, Discussion, bool), &'static str> {
+    let item = s.store.selected().ok_or(PICK_TO_RESOLVE)?;
+    let picked = picked_thread(s, &item.id).ok_or(PICK_TO_RESOLVE)?;
+    let threads = s.store.discussions.get(&item.id).and_then(Loadable::value).ok_or(PICK_TO_RESOLVE)?;
+    let thread = threads.iter().find(|t| t.id == picked).ok_or(PICK_TO_RESOLVE)?;
+    // As the card's own button: on an open request, a thread that takes replies and can be resolved.
+    match resolved(thread).filter(|_| takes_replies(thread)) {
+        Some(done) if item.is_open() => Ok((item.clone(), thread.clone(), done)),
+        Some(_) => Err("Threads on a request that isn’t open stay as they are."),
+        None => Err("This thread can’t be resolved."),
+    }
+}
+
+/// E: resolves the thread N or P is on, or reopens it if it's resolved; with none picked, or one
+/// that can't be, says so. False with nothing open.
+pub fn resolve_picked(s: &mut App, tx: &mut Tx) -> bool {
+    if s.store.selected().is_none() {
+        return false;
+    }
+    tx.instant();
+    match resolving(s) {
+        Ok((item, thread, done)) => s.store.set_resolved(&item, &thread, !done),
+        Err(why) => s.store.show(why),
+    }
+    true
 }
 
 fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion, note: &Note, live: bool) -> El {

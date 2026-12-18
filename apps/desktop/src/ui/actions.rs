@@ -270,6 +270,10 @@ fn comment(s: &mut App, tx: &mut Tx) {
     crate::ui::detail::write_comment(s, tx);
 }
 
+fn resolve_thread(s: &mut App, tx: &mut Tx) {
+    crate::ui::detail::resolve_picked(s, tx);
+}
+
 pub fn check_for_updates(s: &mut App, _: &mut Tx) {
     if let Some(line) = s.updater.check_now() {
         s.store.show(&line);
@@ -438,6 +442,7 @@ const COMMANDS: &[Command] = &[
     cmd(V, "previous-thread", "Previous Thread", None, previous_thread),
     cmd(V, "toggle-viewed", "Toggle File Viewed", None, toggle_viewed),
     cmd(V, "reply", "Reply to Thread", None, reply),
+    cmd(V, "resolve-thread", "Resolve Thread", None, resolve_thread),
     cmd(V, "comment", "Write a Comment", None, comment),
     sep("View"),
     cmd(V, "sidebar", "Toggle Sidebar", Some("cmd+ctrl+s"), toggle_sidebar),
@@ -544,6 +549,7 @@ fn title(s: &App, c: &Command) -> String {
         "find" if crate::ui::detail::find::offered_from_palette(s) => return "Find in Review".into(),
         "find" => return "Find in the List".into(),
         "undo" => return crate::ui::toasts::undo_title(s).unwrap_or_else(|| c.title.to_string()),
+        "resolve-thread" if crate::ui::detail::picked_is_resolved(s) == Some(true) => return "Unresolve Thread".into(),
         _ => return crate::ui::windows::command_title(s, c.id).unwrap_or(c.title).to_string(),
     };
     s.store.forges().get(account).map_or_else(|| c.title.to_string(), |f| format!("Switch to {}", f.name()))
@@ -565,6 +571,7 @@ fn letter_keys(id: &str) -> Option<&'static str> {
         "previous-thread" => Some("shift+p"),
         "toggle-viewed" => Some("v"),
         "reply" => Some("r"),
+        "resolve-thread" => Some("e"),
         "comment" => Some("c"),
         _ => None,
     }
@@ -686,6 +693,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         | "previous-thread"
         | "toggle-viewed"
         | "reply"
+        | "resolve-thread"
         | "comment"
         | "snooze-morning"
         | "snooze-change"
@@ -718,6 +726,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         "toggle-viewed" | "previous-file" if s.tab(&item.id) != Tab::Changes => Some("Open the Changes tab first.".into()),
         "next-commit" | "previous-commit" if !crate::ui::detail::lists_commits() => Some("Switch the Changes tab to Commits first.".into()),
         "next-commit" | "previous-commit" if s.tab(&item.id) != Tab::Changes => Some("Open the Changes tab first.".into()),
+        "resolve-thread" => crate::ui::detail::cannot_resolve(s).map(Into::into),
         "review-again" if !store.waits(item) => Some("It isn’t waiting on its author.".into()),
         "unsnooze" if !held.is_some_and(|h| !h.muted()) => Some("It isn’t snoozed.".into()),
         "unmute" if !held.is_some_and(|h| h.muted()) => Some("It isn’t muted.".into()),
@@ -821,7 +830,8 @@ pub fn bindings(s: &App) -> Vec<Binding> {
             let own = if fixed { keys_for(c.id) } else { own_keys(c, platform) };
             // The menu's title, less its ellipsis, saying which account, list or tab as the palette does.
             let title = match c.id {
-                "snooze-morning" => c.title.to_string(),
+                // Whatever thread is picked behind the sheet, the keys are for both.
+                "snooze-morning" | "resolve-thread" => c.title.to_string(),
                 // The settings sheet covers the review, but these are the keys that find in it.
                 "find" if crate::ui::detail::find::enabled() => "Find in Review".to_string(),
                 _ => title(s, c),
@@ -895,7 +905,8 @@ pub fn dispatch(s: &mut App, tx: &mut Tx, id: &'static str, run: fn(&mut App, &m
 
 /// The keys through a review: J and K file by file (commit by commit in commit mode, where ] and [ go too), N and P from open thread to open thread (as
 /// GitLab's own N and P go through unresolved ones), ⇧N and ⇧P through every thread, V to mark
-/// the file viewed and go on, R to reply to the thread, C to comment. Plain letters: Rune offers
+/// the file viewed and go on, R to reply to the thread, E to resolve it or reopen it (the key
+/// that ends a thing in a mail queue), C to comment. Plain letters: Rune offers
 /// them to a focused text field first and to `on_key` only when no field takes them, so they never
 /// steal typing. Each returns whether it took the key.
 const fn letter(c: char) -> rune::Chord {
@@ -924,6 +935,7 @@ const LETTERS: &[Letter] = &[
     (shifted('p'), |s, tx| crate::ui::detail::step_thread(s, tx, false, false)),
     (letter('v'), crate::ui::detail::toggle_viewed),
     (letter('r'), crate::ui::detail::reply_to_picked),
+    (letter('e'), crate::ui::detail::resolve_picked),
     (letter('c'), crate::ui::detail::write_comment),
 ];
 
@@ -1281,7 +1293,7 @@ mod tests {
         let ctrl = rune::Mods { ctrl: true, ..Default::default() };
         let taking = |ev: &rune::KeyEvent, platform| LETTERS.iter().filter(|(chord, _)| chord.matches_on(ev, platform)).count();
         for platform in [rune::KeyPlatform::Mac, rune::KeyPlatform::Linux] {
-            for c in ["j", "k", "[", "]", "n", "p", "v", "r", "c"] {
+            for c in ["j", "k", "[", "]", "n", "p", "v", "r", "e", "c"] {
                 assert_eq!(taking(&key(c, rune::Mods::default()), platform), 1, "{c} is one command's key");
                 assert_eq!(taking(&key(c, cmd), platform), 0, "⌘{c} belongs to the menu, not the review");
                 assert_eq!(taking(&key(c, ctrl), platform), 0, "Ctrl+{c} belongs to the menu, not the review");
@@ -1289,7 +1301,7 @@ mod tests {
             for c in ["N", "P"] {
                 assert_eq!(taking(&key(c, shift), platform), 1, "⇧{c} goes through every thread");
             }
-            for c in ["J", "K", "V", "R", "C"] {
+            for c in ["J", "K", "V", "R", "E", "C"] {
                 assert_eq!(taking(&key(c, shift), platform), 0, "Shift+{c} is typing, not a command");
             }
         }
@@ -1310,6 +1322,7 @@ mod tests {
             "previous-thread",
             "toggle-viewed",
             "reply",
+            "resolve-thread",
             "comment",
         ] {
             let command = COMMANDS.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("a command {id}"));
