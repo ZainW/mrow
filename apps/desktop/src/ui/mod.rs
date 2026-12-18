@@ -24,6 +24,7 @@ pub mod settings;
 pub mod shape;
 pub mod sidebar;
 pub mod snooze_date;
+pub mod spelling;
 pub mod theme;
 pub mod toasts;
 pub mod whats_new;

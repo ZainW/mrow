@@ -683,7 +683,7 @@ pub fn title_field(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> Option<El>
             .leading(text(prefix.to_string()).font(serif(24.0, SEMIBOLD)).color(p.tertiary).single_line().help("Stays a draft: the prefix is kept as it is"));
     }
     // The description's edge under it, in red while the kit rings the empty field.
-    let input = input.build(k).key("edit-title").border(1.0, if empty { p.red } else { p.strong_line });
+    let input = crate::ui::spelling::checked(input.build(k), &edit.title.text).key("edit-title").border(1.0, if empty { p.red } else { p.strong_line });
     let field = Field::new().control(input).error_opt(empty.then(|| format!("A {} needs a title.", item.kind().noun()))).build(k);
     Some(field.max_w(READING_WIDTH))
 }
@@ -702,6 +702,7 @@ pub fn description_editor(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> Opt
         .border(1.0, p.strong_line)
         .radius(10.0)
         .padding(12.0);
+    let field = crate::ui::spelling::checked(field, &edit.description.text);
     let can_save = !edit.title.text.trim().is_empty() && s.store.busy.is_none();
     let buttons = row()
         .w_full()

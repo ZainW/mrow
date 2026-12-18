@@ -538,16 +538,21 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         let edit_key = key.to_string();
         let empty = rune::TextEdit::new("");
         let edit = s.proposal_edits.get(key).unwrap_or(&empty);
-        el().w_full().padding(8.0).child(
-            TextArea::new(edit)
-                .width(None)
-                .placeholder("The comment, as it will be posted")
-                .auto_grow(4, 16)
-                .on_edit(move |s: &mut App| s.proposal_edits.entry(edit_key.clone()).or_insert_with(|| rune::TextEdit::new("")))
-                .build(k)
-                .border(1.0, p.line)
-                .radius(8.0)
-                .padding(10.0),
+        // A comment for people to read, so its spelling is checked as theirs is. The question
+        // box below isn't: what's asked of an agent is mostly names and paths.
+        crate::ui::spelling::checked(
+            el().w_full().padding(8.0).child(
+                TextArea::new(edit)
+                    .width(None)
+                    .placeholder("The comment, as it will be posted")
+                    .auto_grow(4, 16)
+                    .on_edit(move |s: &mut App| s.proposal_edits.entry(edit_key.clone()).or_insert_with(|| rune::TextEdit::new("")))
+                    .build(k)
+                    .border(1.0, p.line)
+                    .radius(8.0)
+                    .padding(10.0),
+            ),
+            &edit.text,
         )
     } else {
         let doc_key = format!("proposal-{key}");

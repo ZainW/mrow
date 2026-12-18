@@ -467,6 +467,20 @@ fn scene_line_comment(s: &mut App) {
     s.line_comment = Some(app::DraftKey::Line(id, file, 8));
 }
 
+/// The experiment that checks spelling, on a line comment being written: the prose is checked
+/// and the code in it isn't. The marks themselves come from the system's dictionaries (on Linux,
+/// Hunspell's), so a machine without any draws this as it would with the experiment off.
+fn scene_composer_spellcheck(s: &mut App) {
+    scene_line_comment(s);
+    let mut p = prefs::get();
+    p.experimental_spellcheck = true;
+    prefs::set_ephemeral(Some(p));
+    let draft = "Could this recieve its cursor from the primery instead? `replica.rowz()` can lag a second behind.\n\n```rust\nlet cursr = primary.cursor(self.ledger)?;\n```";
+    if let Some(key) = s.line_comment.clone() {
+        s.drafts.insert(key, rune::TextEdit::new(draft));
+    }
+}
+
 fn scene_big_diff(s: &mut App) {
     scene_changes(s);
     let id = s.store.selected_id.clone().unwrap_or_default();
@@ -1194,6 +1208,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("delete-comment", scene_delete_comment),
     ("tabs", scene_tabs),
     ("line-comment", scene_line_comment),
+    ("composer-spellcheck", scene_composer_spellcheck),
     ("reviewed", scene_reviewed),
     ("done", scene_done),
     ("mine", scene_mine),

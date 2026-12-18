@@ -155,6 +155,8 @@ pub struct Prefs {
     /// on Wayland, which keeps a window's place to itself.
     #[serde(deserialize_with = "super::window_frame::lenient")]
     pub window_frame: Option<super::window_frame::WindowFrame>,
+    /// Experimental: spelling is checked where comments, summaries and descriptions are written.
+    pub experimental_spellcheck: bool,
 }
 
 /// The queue's width until someone drags it: about a quarter of the default window.
@@ -223,6 +225,7 @@ impl Default for Prefs {
             ask_effort_options: BTreeMap::new(),
             whats_new_seen: String::new(),
             window_frame: None,
+            experimental_spellcheck: false,
         }
     }
 }
@@ -529,6 +532,16 @@ mod tests {
         let back: Prefs = serde_json::from_str(&saved).unwrap();
         assert!(back.experimental_shortcuts);
         assert_eq!(back.shortcuts, p.shortcuts);
+    }
+
+    #[test]
+    fn spelling_isnt_checked_in_settings_that_never_heard_of_it() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
+        assert!(!p.experimental_spellcheck);
+        let on = Prefs { experimental_spellcheck: true, ..Prefs::default() };
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(json.contains("\"experimentalSpellcheck\":true"), "named as the other experiments are");
+        assert!(serde_json::from_str::<Prefs>(&json).unwrap().experimental_spellcheck);
     }
 
     #[test]

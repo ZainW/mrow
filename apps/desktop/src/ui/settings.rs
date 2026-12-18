@@ -731,6 +731,17 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_insights = !p.experimental_insights,
                 false,
             ),
+            check(
+                p,
+                k,
+                "Check spelling in comments",
+                Some(
+                    "Marks misspelled words as you write comments, summaries and descriptions, leaving code alone. Linux needs Hunspell dictionaries installed.",
+                ),
+                prefs.experimental_spellcheck,
+                |p| p.experimental_spellcheck = !p.experimental_spellcheck,
+                false,
+            ),
         ],
     )]
 }

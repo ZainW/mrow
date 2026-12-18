@@ -770,6 +770,7 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
         .border(1.0, p.line)
         .radius(8.0)
         .padding(10.0);
+    let field = crate::ui::spelling::checked(field, &summary.text);
     let held = match pending {
         0 => "Nothing held yet. Your summary and verdict post on their own.".to_string(),
         1 => "1 pending comment posts with it.".to_string(),
@@ -2955,6 +2956,7 @@ pub fn composer(s: &App, p: &Pal, k: &Kit, key: DraftKey, placeholder: &str, sub
         .border(1.0, p.line)
         .radius(10.0)
         .padding(if compact { 8.0 } else { 12.0 });
+    let field = crate::ui::spelling::checked(field, &edit.text);
     let hint = match &key {
         DraftKey::Edit(..) | DraftKey::Revise(..) => "⌘↩ to save",
         _ if reviewing => "⌘↩ to add to your review",
