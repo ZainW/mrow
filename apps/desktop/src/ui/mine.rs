@@ -13,6 +13,7 @@ use crate::data::store::{MineLine, Rail, Store};
 use crate::ui::components::{action_button, filled_mark, short_time, state_icon};
 use crate::ui::icons as I;
 use crate::ui::menus;
+use crate::ui::sidebar::{Folds, HEAD, Head, Stop};
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, ui};
 
@@ -79,6 +80,34 @@ pub fn filters(store: &Store, p: &Pal) -> El {
     r
 }
 
+/// How tall the Mine list takes a row to be before it's measured: a title, the next step, the
+/// reference. A first load outlines its rows this tall too.
+pub const ROW_HEIGHT: f32 = 72.0;
+
+/// A line's key among the list's rows.
+fn line_key(line: &MineLine) -> String {
+    match line {
+        MineLine::Header(t) => format!("h-{t}"),
+        MineLine::Item { item, .. } => item.id.clone(),
+        MineLine::StackHead { key, .. } => format!("stack-{key}"),
+        MineLine::Folded { key, text, .. } => format!("fold-{key}-{text}"),
+        MineLine::Whole { key, .. } => format!("whole-{key}"),
+    }
+}
+
+/// A line as a row the keys stand on: a request, or what opens and closes a stack. None for a
+/// section's title.
+pub fn stop(line: &MineLine) -> Option<Stop> {
+    let head = |open: bool, key: &String| Stop::Head(Head { row: line_key(line), button: HEAD, open, folds: Folds::Stack(key.clone()) });
+    match line {
+        MineLine::Header(_) => None,
+        MineLine::Item { item, .. } => Some(Stop::Request(item.id.clone())),
+        MineLine::StackHead { key, open, .. } => Some(head(*open, key)),
+        // Both show a stack that isn't open: a press, or the keys, opens it.
+        MineLine::Folded { key, .. } | MineLine::Whole { key, .. } => Some(head(false, key)),
+    }
+}
+
 /// The Mine list's rows. The caller wraps them in the queue's scroll view.
 pub fn rows(s: &App, p: &Pal) -> Option<El> {
     let store = &s.store;
@@ -87,14 +116,7 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
     if lines.is_empty() && folds.is_empty() {
         return None;
     }
-    let key = |line: &MineLine| match line {
-        MineLine::Header(t) => format!("h-{t}"),
-        MineLine::Item { item, .. } => item.id.clone(),
-        MineLine::StackHead { key, .. } => format!("stack-{key}"),
-        MineLine::Folded { key, text, .. } => format!("fold-{key}-{text}"),
-        MineLine::Whole { key, .. } => format!("whole-{key}"),
-    };
-    let keys: Rc<Vec<String>> = Rc::new(lines.iter().map(key).chain(folds.iter().map(|f| f.key().to_string())).collect());
+    let keys: Rc<Vec<String>> = Rc::new(lines.iter().map(line_key).chain(folds.iter().map(|f| f.key().to_string())).collect());
     let flags: Vec<(bool, bool)> = lines
         .iter()
         .map(|l| match l {
@@ -102,25 +124,35 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
             _ => (false, false),
         })
         .collect();
+    let places = crate::ui::sidebar::places(lines.iter().map(|l| matches!(l, MineLine::Item { .. })).chain(folds.iter().map(|f| f.is_request())));
     let lines = Rc::new(lines);
     let pal = *p;
     let version: Vec<&str> = keys.iter().map(String::as_str).collect();
     let list_keys = keys.clone();
-    Some(col().key("rows").w_full().pb(8.0).growth(GrowthSpec::default()).virtual_rows_version(&version).virtual_rows(
-        keys.len(),
-        72.0,
-        move |_: &App, i| std::borrow::Cow::Owned(list_keys[i].clone()),
-        move |_: &App, i| match lines.get(i) {
-            None => crate::ui::sidebar::fold_row(&pal, &folds[i - lines.len()]),
-            Some(line) => match line {
-                MineLine::Header(t) => crate::ui::sidebar::section_header(&pal, t),
-                MineLine::Item { item, status, rail, place } => item_row(&pal, item, status, *rail, *place, flags[i].0, flags[i].1),
-                MineLine::StackHead { key, name, count, open, merging } => stack_head(&pal, key, name, *count, *open, *merging),
-                MineLine::Folded { key, text, rail } => folded(&pal, key, text, *rail),
-                MineLine::Whole { key, name, text } => whole(&pal, key, name, text),
-            },
-        },
-    ))
+    Some(
+        col()
+            .key("rows")
+            .w_full()
+            .pb(8.0)
+            .growth(GrowthSpec::default())
+            .virtual_rows_version(&version)
+            .virtual_rows(
+                keys.len(),
+                ROW_HEIGHT,
+                move |_: &App, i| std::borrow::Cow::Owned(list_keys[i].clone()),
+                move |_: &App, i| match lines.get(i) {
+                    None => crate::ui::sidebar::fold_row(&pal, &folds[i - lines.len()]),
+                    Some(line) => match line {
+                        MineLine::Header(t) => crate::ui::sidebar::section_header(&pal, t),
+                        MineLine::Item { item, status, rail, place } => item_row(&pal, item, status, *rail, *place, flags[i].0, flags[i].1),
+                        MineLine::StackHead { key, name, count, open, merging } => stack_head(&pal, key, name, *count, *open, *merging),
+                        MineLine::Folded { key, text, rail } => folded(&pal, key, text, *rail),
+                        MineLine::Whole { key, name, text } => whole(&pal, key, name, text),
+                    },
+                },
+            )
+            .virtual_row_set_pos(places),
+    )
 }
 
 /// Where a stack's rail runs, measured from the row's outer edge: through the centre of the
@@ -146,6 +178,7 @@ fn rail_lines(p: &Pal, rail: Rail, node_y: f32) -> Vec<El> {
 
 fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, place: Option<(usize, usize)>, selected: bool, unread: bool) -> El {
     let quiet = status.standing == Standing::Quiet;
+    // The row says its title, reference and next step in one name: those texts are for the eye.
     let title_row = row()
         .gap(6.0)
         .items_start()
@@ -172,17 +205,25 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
                 .single_line()
                 .pt(1.5)
                 .help(format!("Last activity {}", crate::ui::components::long_date(item.updated_at))),
-        );
+        )
+        .a11y_hidden();
     let step_color = match status.standing {
         Standing::Ready | Standing::NeedsYou | Standing::Quiet => standing_color(p, status.standing),
         _ => p.secondary,
     };
-    let step = text(status.step.clone()).font(ui(12.0, 400.0)).color(step_color).single_line().truncate();
+    let step = text(status.step.clone()).font(ui(12.0, 400.0)).color(step_color).single_line().truncate().a11y_hidden();
     let mut meta = row()
         .gap(6.0)
         .center_y()
         // Cut from the start, so the number that identifies the request stays.
-        .child(text(item.short_reference()).font(mono(12.0, 400.0)).color(if selected { p.secondary } else { p.tertiary }).single_line().truncate_head())
+        .child(
+            text(item.short_reference())
+                .font(mono(12.0, 400.0))
+                .color(if selected { p.secondary } else { p.tertiary })
+                .single_line()
+                .truncate_head()
+                .a11y_hidden(),
+        )
         .child(el().grow(1.0).min_w(4.0));
     if let Some((at, of)) = place {
         meta = meta.child(
@@ -192,13 +233,14 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
                 .fill(p.hover)
                 .center()
                 .help("Its place in a stack, from the bottom")
-                .child(text(format!("{at} of {of}")).font(ui(11.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line()),
+                .child(text(format!("{at} of {of}")).font(ui(11.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line())
+                .a11y_hidden(),
         );
     }
     if let Some(again) = crate::ui::manage::ask_again_chip(p, item, status) {
         meta = meta.child(again);
     }
-    meta = meta.child(standing_mark(p, status.standing, 12.0, p.chrome));
+    meta = meta.child(standing_mark(p, status.standing, 12.0, p.chrome).a11y_hidden());
     let body = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(title_row).child(step).child(meta);
     // On a rail the dot is the stack's node: a ring, filled when there's something unread.
     let dot = match rail {
@@ -214,7 +256,14 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
     let card = row().key("card").w_full().items_start().gap(8.0).pl(10.0).pr(12.0).py(8.0).radius(7.0).child(dot).child(body);
     let card = if selected { card.fill(p.selected) } else { card.hover(p.hover) };
     let (id, id2, id3) = (item.id.clone(), item.id.clone(), item.id.clone());
-    let mut outer = el().key(item.id.clone()).role("listitem").label(format!("{}. {}", item.title, status.step)).w_full().px(8.0).pb(1.0);
+    let mut said = vec![item.title.clone(), item.short_reference(), status.step.clone()];
+    if let Some((at, of)) = place {
+        said.push(format!("part {at} of {of} in its stack"));
+    }
+    if unread {
+        said.push("unread".into());
+    }
+    let mut outer = crate::ui::sidebar::option(el().key(item.id.clone()), &said.join(", "), selected).w_full().px(8.0).pb(1.0);
     for line in rail.map(|r| rail_lines(p, r, NODE_Y)).unwrap_or_default() {
         outer = outer.child(line);
     }
@@ -252,32 +301,32 @@ pub fn chevron(p: &Pal, open: bool) -> El {
 /// A stack's name above its rows; a press shows every part, or folds them again.
 fn stack_head(p: &Pal, key: &str, name: &str, count: usize, open: bool, merging: bool) -> El {
     let label = if open { "Fold the parts that aren't on you" } else { "Show every part" };
-    el().key(format!("stack-{key}")).w_full().px(8.0).pt(4.0).child(
-        row()
-            .key("head")
-            .role("button")
-            .label(format!("{name}, a stack of {count}. {label}"))
-            .w_full()
-            .h(26.0)
-            .pl(8.0)
-            .pr(12.0)
-            .gap(6.0)
-            .center_y()
-            .radius(6.0)
-            .hover_group()
-            .hover(p.hover)
-            .press(p.hover)
-            .help(label)
-            .child(el().size(10.0, 10.0).center().child(chevron(p, open)))
-            .child(text(name.to_string()).font(ui(12.0, SEMIBOLD)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
-            .child(
-                text(if merging { format!("stack of {count} · merging") } else { format!("stack of {count}") })
-                    .font(ui(12.0, 400.0))
-                    .color(if merging { p.accent } else { p.tertiary })
-                    .single_line(),
-            )
-            .on_press(toggle(key)),
-    )
+    let button = row()
+        .key(HEAD)
+        .role("button")
+        // Open or not is said as its state: its name is the stack's.
+        .label(if merging { format!("{name}, a stack of {count}, merging") } else { format!("{name}, a stack of {count}") })
+        .w_full()
+        .h(26.0)
+        .pl(8.0)
+        .pr(12.0)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
+        .hover_group()
+        .hover(p.hover)
+        .press(p.hover)
+        .help(label)
+        .child(el().size(10.0, 10.0).center().child(chevron(p, open)))
+        .child(text(name.to_string()).font(ui(12.0, SEMIBOLD)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
+        .child(
+            text(if merging { format!("stack of {count} · merging") } else { format!("stack of {count}") })
+                .font(ui(12.0, 400.0))
+                .color(if merging { p.accent } else { p.tertiary })
+                .single_line(),
+        )
+        .on_press(toggle(key));
+    el().key(format!("stack-{key}")).w_full().px(8.0).pt(4.0).child(crate::ui::sidebar::head(button, p, open))
 }
 
 /// The parts of a stack that aren't on me, as one line on the rail. A press shows them.
@@ -285,9 +334,9 @@ fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
     const NODE: f32 = 13.0;
     let dot = el().size(5.0, 5.0).ml(0.5).radius(2.5).fill(p.tertiary);
     let card = row()
-        .key("card")
+        .key(HEAD)
         .role("button")
-        .label(format!("{summary}. Show them"))
+        .label(summary.to_string())
         .w_full()
         .h(26.0)
         .gap(8.5)
@@ -306,7 +355,8 @@ fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
     for line in rail_lines(p, rail, NODE) {
         outer = outer.child(line);
     }
-    outer.child(card).on_press(toggle(key))
+    // The row's margins take the press too, as they did before the button took the keyboard.
+    outer.child(crate::ui::sidebar::head(card.on_press(toggle(key)), p, false).focus_ring_radius(7.0)).on_press(toggle(key))
 }
 
 /// A stack with nothing on me, as a single row. A press unfolds it.
@@ -319,9 +369,9 @@ fn whole(p: &Pal, key: &str, name: &str, summary: &str) -> El {
         .child(text(name.to_string()).font(ui(13.0, MEDIUM).lines(1.3)).color(p.secondary).single_line().truncate())
         .child(text(summary.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate());
     let card = row()
-        .key("card")
+        .key(HEAD)
         .role("button")
-        .label(format!("{name}. {summary}. Show its parts"))
+        .label(format!("{name}. {summary}"))
         .w_full()
         .items_start()
         .gap(6.0)
@@ -334,7 +384,8 @@ fn whole(p: &Pal, key: &str, name: &str, summary: &str) -> El {
         .help("Show its parts")
         .child(el().size(10.0, 17.0).center().child(chevron(p, false)))
         .child(body);
-    el().key(format!("whole-{key}")).w_full().px(8.0).pb(1.0).child(card).on_press(toggle(key))
+    let button = crate::ui::sidebar::head(card.on_press(toggle(key)), p, false).focus_ring_radius(7.0);
+    el().key(format!("whole-{key}")).w_full().px(8.0).pb(1.0).child(button).on_press(toggle(key))
 }
 
 // MARK: The request

@@ -144,6 +144,12 @@ Start site, pnpm).
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.
+- The queue (`src/ui/sidebar.rs`) is a list box that keeps the keyboard itself: its rows are
+  `option`s that never take focus, the selected one named with `active_descendant`, each with its
+  place among the requests (`places`). The keys go through `sidebar::stops`, the rows they can
+  stand on in the order drawn: rune-kit's `list_nav` decodes the arrows, Home, End and the paging
+  keys, which stop on the heads of folds and stacks too; j and k step through requests alone. A
+  head is a real button (`sidebar::head`) the arrows focus, so a new kind of head needs a `Stop`.
 - Toasts: `store.show(text)` says one and knows nothing of how it looks; `src/ui/toasts.rs` takes
   them each poll into rune-kit's `ToastStack` (stacking, one said again rings, timers held while
   the pointer or keyboard is on the stack or the window is hidden). A toast offers Undo only through

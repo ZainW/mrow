@@ -3,11 +3,13 @@
 
 use std::rc::Rc;
 
-use rune::{El, GrowthSpec, PointerPress, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{El, GrowthSpec, Key, KeyEvent, PointerPress, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
+use rune_kit::headless::listbox::aria_option;
+use rune_kit::list_nav::{self, NavAction, NavPolicy, NavStep};
 use rune_kit::{Kit, Spinner, TextInput};
 
 use crate::app::App;
-use crate::data::models::{Date, MergeRequest};
+use crate::data::models::{Date, MergeRequest, PipelineStatus, ReviewState};
 use crate::data::prefs::{self, Appearance};
 use crate::data::snooze;
 use crate::data::store::{QueueMode, Store};
@@ -16,6 +18,11 @@ use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, ui};
 use crate::ui::{actions, menus};
+
+/// The list's key: it holds the keyboard while the keys move through its rows.
+const LIST: &str = "queue";
+/// How tall the list takes a row to be before it's measured: a page of it is as many rows.
+const ROW_HEIGHT: f32 = 62.0;
 
 /// A line in the list: a section's title, a merge request, or a line of the snoozed fold.
 enum Line {
@@ -251,10 +258,10 @@ fn author_chip(s: &App, p: &Pal, name: &str) -> El {
 
 fn list(s: &App, p: &Pal) -> El {
     let store = &s.store;
-    let empty = || el().key("queue").grow(1.0).min_h(0.0).w_full().center().focusable(true).child(empty_state(s, p));
+    let empty = || el().key(LIST).grow(1.0).min_h(0.0).w_full().center().focusable(true).child(empty_state(s, p));
     if store.mode == QueueMode::Mine {
         return match crate::ui::mine::rows(s, p) {
-            Some(rows) => queue(rows),
+            Some(rows) => queue(store, rows),
             None => empty(),
         };
     }
@@ -274,6 +281,11 @@ fn list(s: &App, p: &Pal) -> El {
         }
     }
     lines.extend(folds.into_iter().map(Line::Fold));
+    let places = places(lines.iter().map(|l| match l {
+        Line::Header(_) => false,
+        Line::Item(..) => true,
+        Line::Fold(f) => f.is_request(),
+    }));
     let lines = Rc::new(lines);
     let pal = *p;
     let keys = lines.clone();
@@ -285,76 +297,296 @@ fn list(s: &App, p: &Pal) -> El {
             Line::Fold(f) => f.key(),
         })
         .collect();
-    let rows = col().key("rows").w_full().pb(8.0).growth(GrowthSpec::default()).virtual_rows_version(&version).virtual_rows(
-        lines.len(),
-        62.0,
-        move |_: &App, i| match &keys[i] {
-            Line::Header(t) => std::borrow::Cow::Owned(format!("h-{t}")),
-            Line::Item(m, ..) => std::borrow::Cow::Owned(m.id.clone()),
-            Line::Fold(f) => std::borrow::Cow::Owned(f.key().to_string()),
-        },
-        move |s: &App, i| match &lines[i] {
-            Line::Header(t) => section_header(&pal, t),
-            Line::Item(m, selected, unread, came) => sidebar_row(&pal, m, *selected, *unread, *came, s.sidebar_width),
-            Line::Fold(f) => fold_row(&pal, f),
-        },
-    );
-    queue(rows)
+    let rows = col()
+        .key("rows")
+        .w_full()
+        .pb(8.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(&version)
+        .virtual_rows(
+            lines.len(),
+            ROW_HEIGHT,
+            move |_: &App, i| match &keys[i] {
+                Line::Header(t) => std::borrow::Cow::Owned(format!("h-{t}")),
+                Line::Item(m, ..) => std::borrow::Cow::Owned(m.id.clone()),
+                Line::Fold(f) => std::borrow::Cow::Owned(f.key().to_string()),
+            },
+            move |s: &App, i| match &lines[i] {
+                Line::Header(t) => section_header(&pal, t),
+                Line::Item(m, selected, unread, came) => sidebar_row(&pal, m, *selected, *unread, *came, s.sidebar_width),
+                Line::Fold(f) => fold_row(&pal, f),
+            },
+        )
+        .virtual_row_set_pos(places);
+    queue(store, rows)
 }
 
-/// The scrolling list around a mode's rows, with the keys that move through it.
-fn queue(rows: El) -> El {
-    col()
-        .key("queue")
+/// How tall the current list takes a row to be before it's measured.
+fn row_height(store: &Store) -> f32 {
+    if store.mode == QueueMode::Mine { crate::ui::mine::ROW_HEIGHT } else { ROW_HEIGHT }
+}
+
+/// Where each row stands among the list's requests ("3 of 12"), for a screen reader: `requests`
+/// says which rows are one. A title or a fold's head has no place, and isn't counted. The list
+/// hands these to `El::virtual_row_set_pos`, which knows only the rows it has built.
+pub fn places(requests: impl Iterator<Item = bool>) -> impl Fn(usize) -> Option<(usize, Option<usize>)> + 'static {
+    let mut count = 0;
+    let places: Vec<Option<usize>> = requests
+        .map(|request| {
+            request.then(|| {
+                count += 1;
+                count
+            })
+        })
+        .collect();
+    move |i| places.get(i).copied().flatten().map(|at| (at, Some(count)))
+}
+
+/// The scrolling list around a mode's rows: a list box whose options are the requests. It keeps
+/// the keyboard while the keys move through it, and names the selected request as the one they're
+/// on.
+fn queue(store: &Store, rows: El) -> El {
+    let list = col()
+        .key(LIST)
         // Refreshes and filtering change the list in place, without rows growing or fading.
         .instant_changes()
-        .role("list")
-        .label("Queue")
+        .role("listbox")
+        .label(store.mode.title())
         .grow(1.0)
         .min_h(0.0)
         .w_full()
         .focusable(true)
         .no_focus_ring()
-        .on_key(|s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| {
-            if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
-                return false;
+        .on_key(on_key)
+        .child(rows)
+        .scroll(ScrollSpec { stick_bottom: false });
+    match &store.selected_id {
+        Some(id) => list.active_descendant(format!("rows/{id}")),
+        None => list,
+    }
+}
+
+// MARK: The keys
+
+/// A row the keys can stand on: a request, or the head of a fold or a stack.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stop {
+    Request(String),
+    Head(Head),
+}
+
+/// The head of a fold or a stack: where its button is, and what it folds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    /// Its row's key in the list.
+    pub row: String,
+    /// The key of the button in that row, which takes the keyboard.
+    pub button: &'static str,
+    pub open: bool,
+    pub folds: Folds,
+}
+
+/// What a head opens and closes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Folds {
+    Snoozed,
+    Waiting,
+    /// A stack in Mine, by `Stack::key`.
+    Stack(String),
+}
+
+impl Head {
+    fn set_open(&self, store: &mut Store, open: bool) {
+        match &self.folds {
+            Folds::Snoozed => store.snoozed_open = open,
+            Folds::Waiting => store.waiting_open = open,
+            Folds::Stack(key) if store.open_stacks.contains(key) != open => store.toggle_stack(key),
+            Folds::Stack(_) => {}
+        }
+    }
+}
+
+/// The rows the keys stand on, in the order the list draws them.
+pub fn stops(store: &Store) -> Vec<Stop> {
+    let mut stops: Vec<Stop> = if store.mode == QueueMode::Mine {
+        store.mine_lines().iter().filter_map(crate::ui::mine::stop).collect()
+    } else {
+        store.sections().into_iter().flat_map(|section| section.items).map(|item| Stop::Request(item.id)).collect()
+    };
+    stops.extend(fold_lines(store, false).iter().filter_map(Fold::stop));
+    stops
+}
+
+/// A fold's or a stack's head as the list draws it now, wherever its row went: a stack folded
+/// to one row has another head than the same stack open.
+fn head_of(stops: &[Stop], folds: &Folds) -> Option<Head> {
+    stops.iter().find_map(|stop| match stop {
+        Stop::Head(head) if &head.folds == folds => Some(head.clone()),
+        _ => None,
+    })
+}
+
+/// Puts the keyboard on `stop`, at once: a request is selected, and the list holds the keys as
+/// it does after a click; a head takes them itself, and shows it with its ring.
+fn stand_on(s: &mut App, tx: &mut Tx, stop: &Stop) {
+    tx.instant();
+    match stop {
+        Stop::Request(id) => {
+            s.store.select(Some(id.clone()));
+            tx.scroll_into_view(format!("rows/{id}"));
+            if !tx.focused().is_some_and(|key| key == LIST) {
+                tx.focus(LIST, true);
             }
-            match &ev.key {
-                rune::Key::Up => s.store.select_offset(-1),
-                rune::Key::Down => s.store.select_offset(1),
-                rune::Key::Text(t) if t == "k" => s.store.select_offset(-1),
-                rune::Key::Text(t) if t == "j" => s.store.select_offset(1),
-                // Right shows what's folded away (in Mine, every part of the stacks too), Left
-                // folds it again: the snoozed fold is in reach of the keys.
-                rune::Key::Right | rune::Key::Left => {
-                    let open = matches!(ev.key, rune::Key::Right);
-                    if s.store.mode == QueueMode::Mine {
-                        s.store.unfold_stacks(open);
-                    }
-                    if matches!(s.store.mode, QueueMode::ToReview | QueueMode::Mine) {
-                        s.store.set_folds_open(open);
-                    }
+        }
+        Stop::Head(head) => {
+            tx.scroll_into_view(format!("rows/{}", head.row));
+            tx.focus_when_shown_in(head.row.clone(), head.button, true);
+        }
+    }
+}
+
+/// Opens or closes what `head` folds, from the keyboard, and keeps the keyboard on its head.
+fn fold(s: &mut App, tx: &mut Tx, head: &Head, open: bool) {
+    tx.instant();
+    head.set_open(&mut s.store, open);
+    match head_of(&stops(&s.store), &head.folds) {
+        Some(now) if now.row == head.row => {}
+        Some(now) => stand_on(s, tx, &Stop::Head(now)),
+        None => tx.focus(LIST, true),
+    }
+}
+
+/// Where a step from `at` lands among `stops`. j and k (`requests`) step through the requests
+/// alone, as they did before the heads took the keyboard; the other keys stop on every row.
+/// With the keyboard nowhere in the list, every step but End starts from the top.
+fn target(stops: &[Stop], at: Option<usize>, step: NavStep, requests: bool) -> Option<usize> {
+    let rows: Vec<usize> = (0..stops.len()).filter(|&i| !requests || Some(i) == at || matches!(stops[i], Stop::Request(_))).collect();
+    let from = at.and_then(|at| rows.iter().position(|&i| i == at));
+    let to = match (from, step) {
+        (None, NavStep::End) => step.target(None, rows.len(), false)?,
+        (None, _) => 0,
+        (Some(_), _) => step.target(from, rows.len(), false)?,
+    };
+    rows.get(to).copied()
+}
+
+/// The keys in the list. What the arrows, Home, End and the paging keys mean is rune-kit's
+/// (`list_nav`): they move through the requests and the heads of folds and stacks, a page being
+/// what the list shows. j and k step through the requests alone. On a request, Return opens it
+/// in the browser and Right and Left show and hide everything folded away; on a head, Return,
+/// Space, Right and Left open and close what it folds.
+fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.mods.cmd || !list_nav::allows_list_mods(ev.mods) {
+        return false;
+    }
+    let stops = stops(&s.store);
+    let head = stops.iter().position(|stop| matches!(stop, Stop::Head(head) if tx.focus_within(&format!("rows/{}", head.row))));
+    let selected = || s.store.selected_id.as_ref().and_then(|id| stops.iter().position(|stop| matches!(stop, Stop::Request(at) if at == id)));
+    let at = head.or_else(selected);
+    let go = |s: &mut App, tx: &mut Tx, step: NavStep, requests: bool| {
+        if let Some(to) = target(&stops, at, step, requests).filter(|to| Some(*to) != at) {
+            stand_on(s, tx, &stops[to]);
+        }
+        true
+    };
+    match &ev.key {
+        Key::Text(t) if t == "j" => return go(s, tx, NavStep::Down, true),
+        Key::Text(t) if t == "k" => return go(s, tx, NavStep::Up, true),
+        _ => {}
+    }
+    if let Some(Stop::Head(head)) = head.map(|i| &stops[i]) {
+        let open = match &ev.key {
+            Key::Right => Some(true),
+            Key::Left => Some(false),
+            Key::Enter => Some(!head.open),
+            Key::Text(t) if t == " " => Some(!head.open),
+            _ => None,
+        };
+        if let Some(open) = open {
+            fold(s, tx, head, open);
+            return true;
+        }
+    }
+    match NavPolicy::list(false).decode(ev, 1) {
+        Some(NavAction::Move { step: step @ (NavStep::PageUp(_) | NavStep::PageDown(_)), .. }) => {
+            let down = matches!(step, NavStep::PageDown(_));
+            let row = row_height(&s.store);
+            // A page is what the list shows, which only its layout knows.
+            tx.read_layout(LIST, move |s: &mut App, rect: Option<[f32; 4]>, tx: &mut Tx| {
+                let page = list_nav::page_size(rect.map_or(0.0, |rect| rect[3]), row);
+                let step = if down { NavStep::PageDown(page) } else { NavStep::PageUp(page) };
+                if let Some(to) = target(&stops, at, step, false).filter(|to| Some(*to) != at) {
+                    stand_on(s, tx, &stops[to]);
                 }
-                rune::Key::Enter => {
-                    if let Some(item) = s.store.selected() {
-                        let _ = tx.open_url(&item.web_url);
-                    }
-                    return true;
-                }
-                _ => return false,
+            });
+            true
+        }
+        Some(NavAction::Move { step, .. }) => go(s, tx, step, false),
+        Some(NavAction::Activate) => {
+            if let Some(item) = s.store.selected() {
+                let _ = tx.open_url(&item.web_url);
+            }
+            true
+        }
+        // Right shows what's folded away (in Mine, every part of the stacks too), Left folds it
+        // again: the folds are in reach of the keys from any request.
+        _ if matches!(ev.key, Key::Right | Key::Left) => {
+            let open = matches!(ev.key, Key::Right);
+            if s.store.mode == QueueMode::Mine {
+                s.store.unfold_stacks(open);
+            }
+            if matches!(s.store.mode, QueueMode::ToReview | QueueMode::Mine) {
+                s.store.set_folds_open(open);
             }
             tx.instant();
             if let Some(id) = &s.store.selected_id {
                 tx.scroll_into_view(format!("rows/{id}"));
             }
             true
-        })
-        .child(rows)
-        .scroll(ScrollSpec { stick_bottom: false })
+        }
+        _ => false,
+    }
 }
 
+/// A section's title: the name of the group of requests under it, and no request itself.
 pub fn section_header(p: &Pal, title: &str) -> El {
-    el().w_full().px(18.0).pt(14.0).pb(4.0).child(text(title.to_string()).font(ui(12.0, MEDIUM)).color(p.tertiary).single_line())
+    el().role("group")
+        .label(title.to_string())
+        .w_full()
+        .px(18.0)
+        .pt(14.0)
+        .pb(4.0)
+        .child(text(title.to_string()).font(ui(12.0, MEDIUM)).color(p.tertiary).single_line().a11y_hidden())
+}
+
+/// A request's row as an option of the list box: named in one breath, and saying whether it's
+/// the selected one; the list gives it its place (`places`). It never takes the keyboard itself:
+/// the list does, and names the selected row as the one the keys are on.
+pub fn option(row: El, name: &str, selected: bool) -> El {
+    aria_option(row, Some(name), selected, selected, false, None).focusable(false)
+}
+
+/// What a screen reader calls a request in the list: its title, its reference, who wrote it,
+/// and where it stands, which the row otherwise shows as marks.
+fn spoken(item: &MergeRequest, unread: bool) -> String {
+    let mut said = vec![item.title.clone(), item.short_reference(), item.author.name.clone()];
+    if unread {
+        said.push("unread".into());
+    }
+    if item.draft {
+        said.push("draft".into());
+    }
+    match item.state.as_str() {
+        "merged" | "closed" => said.push(item.state.clone()),
+        _ if item.my_state != ReviewState::Unreviewed => said.push(item.my_state.label().to_lowercase()),
+        _ => {}
+    }
+    if let (Some(pipe), true) = (item.pipeline, item.is_open())
+        && pipe != PipelineStatus::Success
+    {
+        said.push(format!("pipeline {}", pipe.label().to_lowercase()));
+    }
+    said.join(", ")
 }
 
 fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came: Option<(Date, bool)>, sidebar_width: f32) -> El {
@@ -420,23 +652,31 @@ fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came:
         .child(el().grow(1.0).min_w(4.0))
         .child(badges(p, item));
     let mut body = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(title_row);
-    if let Some((_, moved)) = came {
-        body = body.child(text(crate::data::mine::came_back_reason(item, moved)).font(ui(12.0, 400.0)).color(p.accent).single_line().truncate());
-    } else if let Some(reason) = crate::data::mine::review_reason(item) {
-        let waiting = item.my_state.needs_review() && !item.draft;
-        body = body
-            .child(text(reason).font(ui(12.0, 400.0)).color(if waiting && item.was_re_requested() { p.accent } else { p.secondary }).single_line().truncate());
+    // Why it's here, under the title; a reader hears it after the row's name.
+    let reason = match came {
+        Some((_, moved)) => Some((crate::data::mine::came_back_reason(item, moved), p.accent)),
+        None => crate::data::mine::review_reason(item).map(|reason| {
+            let waiting = item.my_state.needs_review() && !item.draft;
+            (reason, if waiting && item.was_re_requested() { p.accent } else { p.secondary })
+        }),
+    };
+    if let Some((reason, color)) = &reason {
+        body = body.child(text(reason.clone()).font(ui(12.0, 400.0)).color(*color).single_line().truncate());
     }
+    let reason = reason.map(|(reason, _)| reason);
     let body = body.child(meta);
     let dot = el().size(6.0, 6.0).mt(6.0).radius(3.0).fill(if unread { p.accent } else { p.accent.alpha(0.0) });
-    let card = row().key("card").w_full().items_start().gap(8.0).pl(10.0).pr(12.0).py(8.0).radius(7.0).child(dot).child(body);
+    // The row says all of this in one name, so a reader doesn't walk its texts one by one.
+    let card = row().key("card").w_full().items_start().gap(8.0).pl(10.0).pr(12.0).py(8.0).radius(7.0).child(dot).child(body).a11y_hidden();
     let card = if selected { card.fill(p.selected) } else { card.hover(p.hover) };
     let id = item.id.clone();
     let id2 = item.id.clone();
     let id3 = item.id.clone();
-    el().key(item.id.clone())
-        .role("listitem")
-        .label(item.title.clone())
+    let mut said = el().key(item.id.clone());
+    if let Some(reason) = reason {
+        said = said.description(reason);
+    }
+    option(said, &spoken(item, unread), selected)
         .w_full()
         .px(8.0)
         .pb(1.0)
@@ -495,6 +735,39 @@ impl Fold {
             Fold::WaitingHead { .. } => "waiting",
         }
     }
+
+    /// Whether the line is a request, which has a place among the list's requests.
+    pub fn is_request(&self) -> bool {
+        matches!(self, Fold::Held { .. } | Fold::Waiting { .. })
+    }
+
+    /// The line as a row the keys stand on; none for the note above the folds.
+    fn stop(&self) -> Option<Stop> {
+        let head = |row: &str, open: bool, folds| Stop::Head(Head { row: row.to_string(), button: HEAD, open, folds });
+        match self {
+            Fold::Note(_) => None,
+            Fold::Head { open, .. } => Some(head(self.key(), *open, Folds::Snoozed)),
+            Fold::WaitingHead { open, .. } => Some(head(self.key(), *open, Folds::Waiting)),
+            Fold::Held { item, .. } | Fold::Waiting { item, .. } => Some(Stop::Request(item.id.clone())),
+        }
+    }
+}
+
+/// The key of a head's button inside its row.
+pub const HEAD: &str = "head";
+
+/// A head's button as the keys reach it: the arrows land on it from the rows around it, and it
+/// shows the keyboard on it with a ring, which a click never draws. Tab passes it by, the list
+/// being one stop, and it says whether what it folds is showing.
+pub fn head(button: El, p: &Pal, open: bool) -> El {
+    button
+        .expanded(open)
+        .focusable(true)
+        .keyboard_focus_only()
+        .tab_index(-1)
+        .focus_ring(2.0, -2.0, p.accent)
+        // Folded away under the keyboard (a refresh, a filter), it hands the keys back to the list.
+        .focus_return(LIST)
 }
 
 /// The folds' lines for the current list: those waiting on their authors, then the snoozed
@@ -554,31 +827,30 @@ pub fn fold_row(p: &Pal, line: &Fold) -> El {
 
 /// "3 snoozed", a press away from showing them. Set like a section's title, since it is one.
 fn fold_head(p: &Pal, key: &'static str, label: &str, open: bool, toggle: fn(&mut Store)) -> El {
-    let action = if open { "Hide them" } else { "Show them" };
-    el().key(key).w_full().px(8.0).pt(10.0).child(
-        row()
-            .key("head")
-            .role("button")
-            .label(format!("{label}. {action}"))
-            .w_full()
-            .h(26.0)
-            .pl(8.0)
-            .pr(12.0)
-            .gap(6.0)
-            .center_y()
-            .radius(6.0)
-            .hover_group()
-            .hover(p.hover)
-            .press(p.hover)
-            .help(if open { "Hide them  ←" } else { "Show them  →" })
-            .child(el().size(10.0, 10.0).center().child(crate::ui::mine::chevron(p, open)))
-            .child(text(label.to_string()).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(p.tertiary).group_color(p.secondary).single_line())
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                // Opened from a long list, often from the keyboard: it lands at once.
-                tx.instant();
-                toggle(&mut s.store);
-            }),
-    )
+    let button = row()
+        .key(HEAD)
+        .role("button")
+        // Open or not is said as its state, so its name is only what it folds.
+        .label(label.to_string())
+        .w_full()
+        .h(26.0)
+        .pl(8.0)
+        .pr(12.0)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
+        .hover_group()
+        .hover(p.hover)
+        .press(p.hover)
+        .help(if open { "Hide them  ←" } else { "Show them  →" })
+        .child(el().size(10.0, 10.0).center().child(crate::ui::mine::chevron(p, open)))
+        .child(text(label.to_string()).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(p.tertiary).group_color(p.secondary).single_line())
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            // Opened from a long list, often from the keyboard: it lands at once.
+            tx.instant();
+            toggle(&mut s.store);
+        });
+    el().key(key).w_full().px(8.0).pt(10.0).child(head(button, p, open))
 }
 
 /// The button on a fold row that moves it back: Unsnooze, Unmute or Review again.
@@ -611,9 +883,12 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
         .press(p.hover)
         .help(verb)
         .child(icon(action.icon, 12.0).color(p.secondary))
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            run(&mut s.store, &id);
+        .on_press({
+            let id = id.clone();
+            move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                run(&mut s.store, &id);
+            }
         });
     let title_row = row()
         .gap(8.0)
@@ -643,12 +918,18 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
         .radius(7.0)
         .hover_group()
         .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
-        .child(body);
+        .child(body)
+        // The row names itself, and offers its button as an action of its own: the button shows
+        // only under the pointer, where a screen reader has none.
+        .a11y_hidden();
     let card = if selected { card.fill(p.selected) } else { card.hover(p.hover) };
+    let act = id;
     let (id, id2) = (item.id.clone(), item.id.clone());
-    el().key(item.id.clone())
-        .role("listitem")
-        .label(format!("{}. {back}", item.title))
+    option(el().key(item.id.clone()), &format!("{}, {}, {back}", item.title, item.short_reference()), selected)
+        .a11y_action(action.key, verb, move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            run(&mut s.store, &act);
+        })
         .w_full()
         .px(8.0)
         .pb(1.0)
@@ -799,6 +1080,314 @@ mod tests {
 
     fn filtering(rt: &Runtime<App>) -> bool {
         rt.find_by_role("textbox", "Filter merge requests").is_ok_and(|field| field.focused)
+    }
+
+    /// The window on a made-up scene, the list holding the keyboard as it does after a click on
+    /// a row.
+    fn window(scene: fn(&mut App)) -> Runtime<App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, tx| {
+            scene(s);
+            tx.focus(LIST, true);
+        });
+        frames(&mut rt);
+        rt
+    }
+
+    /// A queue too long for the window: the fixture's reviews and twenty more like the first.
+    fn long(s: &mut App) {
+        crate::scene_snoozed_folded(s);
+        let first = s.store.selected().cloned().expect("a review");
+        if let Some(a) = s.store.accounts.get_mut(&crate::data::forge::Forge::Gitlab) {
+            a.open.extend((0..20).map(|n| {
+                let mut more = first.clone();
+                more.iid = format!("9{n:02}");
+                more.id = format!("{}-{n}", first.id);
+                more.title = format!("Ledger paging, part {n}");
+                more.requested_at = first.requested_at - chrono::Duration::days(n + 9);
+                more
+            }));
+        }
+    }
+
+    fn element(rt: &Runtime<App>, path: &str) -> Option<rune::ElementInfo> {
+        rt.elements().into_iter().find(|e| e.path.ends_with(path))
+    }
+
+    /// The key of whatever holds the keyboard.
+    fn focus(rt: &Runtime<App>) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+    }
+
+    /// The row of a head's button, when the keyboard is on one.
+    fn on_head(rt: &Runtime<App>) -> Option<String> {
+        let at = rt.elements().into_iter().find(|e| e.focused)?;
+        stops(&rt.state.store).into_iter().find_map(|stop| match stop {
+            Stop::Head(head)
+                if at.key.as_deref() == Some(head.button)
+                    && rt.elements().iter().any(|e| e.key.as_deref() == Some(head.row.as_str()) && at.path.starts_with(&e.path)) =>
+            {
+                Some(head.row)
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether the selected request's row is drawn whole inside the list.
+    fn selection_in_view(rt: &Runtime<App>) -> bool {
+        let id = rt.state.store.selected_id.clone().expect("a selection");
+        let list = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(LIST)).expect("the list").rect;
+        let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(id.as_str())).unwrap_or_else(|| panic!("{id} has a row")).rect;
+        row[1] >= list[1] - 0.5 && row[1] + row[3] <= list[1] + list[3] + 0.5
+    }
+
+    fn requests(store: &Store) -> Vec<String> {
+        stops(store)
+            .into_iter()
+            .filter_map(|stop| match stop {
+                Stop::Request(id) => Some(id),
+                Stop::Head(_) => None,
+            })
+            .collect()
+    }
+
+    /// What a screen reader is told of the element keyed `key`.
+    fn told(rt: &Runtime<App>, key: &str) -> rune::rune_json::Value {
+        fn find<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
+            if v["key"] == key {
+                return Some(v);
+            }
+            v["children"].as_array()?.iter().find_map(|c| find(c, key))
+        }
+        find(&rt.accessibility_json(), key).cloned().unwrap_or_else(|| panic!("{key} is in the accessibility tree"))
+    }
+
+    fn states(node: &rune::rune_json::Value) -> Vec<String> {
+        node["states"].as_array().map(|all| all.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn the_keys_stand_on_what_the_store_steps_through() {
+        let _serial = crate::test_support::serial();
+        for scene in
+            [crate::scene_to_review, crate::scene_waiting, crate::scene_snoozed, crate::scene_mine, crate::scene_mine_open, crate::scene_mine_snoozed, long]
+        {
+            let rt = window(scene);
+            let visible: Vec<String> = rt.state.store.visible_items().into_iter().map(|m| m.id).collect();
+            assert!(!visible.is_empty());
+            assert_eq!(requests(&rt.state.store), visible);
+        }
+    }
+
+    #[test]
+    fn home_end_and_the_paging_keys_move_through_a_long_list_and_keep_the_row_in_view() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(long);
+        let all = requests(&rt.state.store);
+        assert!(all.len() >= 20, "{} requests", all.len());
+        let at = |rt: &Runtime<App>| all.iter().position(|id| Some(id) == rt.state.store.selected_id.as_ref());
+        assert_eq!(at(&rt), Some(0));
+        let list = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(LIST)).expect("the list").rect;
+        let page = list_nav::page_size(list[3], ROW_HEIGHT);
+        assert!(page > 1 && page < all.len() - 1, "a page of {page} is part of the list");
+
+        press(&mut rt, Key::PageDown);
+        assert_eq!(at(&rt), Some(page), "a page down is what the list shows, less a row");
+        assert!(selection_in_view(&rt));
+        press(&mut rt, Key::Down);
+        assert_eq!(at(&rt), Some(page + 1));
+        press(&mut rt, Key::Up);
+        press(&mut rt, Key::PageUp);
+        assert_eq!(at(&rt), Some(0));
+        assert!(selection_in_view(&rt));
+        press(&mut rt, Key::Up);
+        assert_eq!(at(&rt), Some(0), "it stops at the top");
+
+        // End is the last row the keys stand on, which here is the snoozed fold's head, under
+        // the head of those waiting on their authors; the last request is a step above both,
+        // scrolled into view.
+        press(&mut rt, Key::End);
+        assert_eq!(on_head(&rt).as_deref(), Some("snoozed"));
+        assert_eq!(at(&rt), Some(0), "a head is no request: the selection stays");
+        press(&mut rt, Key::Up);
+        assert_eq!(on_head(&rt).as_deref(), Some("waiting"));
+        press(&mut rt, Key::Up);
+        assert_eq!(at(&rt), Some(all.len() - 1));
+        assert_eq!(focus(&rt).as_deref(), Some(LIST), "and the list has the keyboard again");
+        assert!(selection_in_view(&rt));
+        press(&mut rt, Key::Home);
+        assert_eq!(at(&rt), Some(0));
+        assert!(selection_in_view(&rt));
+
+        // j and k step as they always have, and Return still opens the request in the browser.
+        press(&mut rt, Key::Text("j".into()));
+        press(&mut rt, Key::Text("j".into()));
+        press(&mut rt, Key::Text("k".into()));
+        assert_eq!(at(&rt), Some(1));
+        // A modifier leaves the key to whatever command has it.
+        rt.key(KeyEvent { key: Key::Down, mods: rune::Mods { alt: true, ..Default::default() } });
+        frames(&mut rt);
+        assert_eq!(at(&rt), Some(1));
+    }
+
+    #[test]
+    fn a_folds_head_takes_the_keyboard_and_says_whether_it_is_open() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_waiting);
+        let all = requests(&rt.state.store);
+        let regular = rt.state.store.sections().iter().map(|s| s.items.len()).sum::<usize>();
+        assert!(rt.state.store.waiting_open && !rt.state.store.snoozed_open);
+        let head = |rt: &Runtime<App>, row: &str| element(rt, &format!("{row}/{HEAD}")).unwrap_or_else(|| panic!("{row} has a head"));
+        let waiting = head(&rt, "waiting");
+        assert_eq!((waiting.role, waiting.expanded, waiting.focusable), ("button", Some(true), true));
+        assert_eq!(head(&rt, "snoozed").expanded, Some(false));
+
+        // The arrows stop on a head on their way down the list; j passes it by.
+        rt.update(|s, _| s.store.select(Some(all[regular - 1].clone())));
+        frames(&mut rt);
+        press(&mut rt, Key::Text("j".into()));
+        assert_eq!(rt.state.store.selected_id.as_ref(), Some(&all[regular]), "j goes from request to request");
+        press(&mut rt, Key::Up);
+        assert_eq!(on_head(&rt).as_deref(), Some("waiting"));
+        let waiting = head(&rt, "waiting");
+        assert!(waiting.focused && waiting.focus_visible, "it shows the keyboard on it");
+        assert_eq!(rt.state.store.selected_id.as_ref(), Some(&all[regular]), "and selects nothing");
+
+        // Left closes it, Right opens it, Return and Space turn it over; the keyboard stays put.
+        press(&mut rt, Key::Left);
+        assert!(!rt.state.store.waiting_open);
+        assert_eq!(head(&rt, "waiting").expanded, Some(false));
+        assert_eq!(states(&told(&rt, HEAD)).iter().filter(|s| *s == "collapsed").count(), 1, "a reader hears it closed");
+        press(&mut rt, Key::Left);
+        assert!(!rt.state.store.waiting_open, "closed stays closed");
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.store.waiting_open);
+        press(&mut rt, Key::Text(" ".into()));
+        assert!(!rt.state.store.waiting_open);
+        press(&mut rt, Key::Right);
+        assert!(rt.state.store.waiting_open);
+        assert_eq!(on_head(&rt).as_deref(), Some("waiting"));
+        assert!(!rt.state.store.snoozed_open, "one head opens its own fold alone");
+
+        // Down goes into the fold it opened, k comes back out past the head.
+        press(&mut rt, Key::Down);
+        assert_eq!(rt.state.store.selected_id.as_ref(), Some(&all[regular]));
+        assert_eq!(focus(&rt).as_deref(), Some(LIST));
+        press(&mut rt, Key::Text("k".into()));
+        assert_eq!(rt.state.store.selected_id.as_ref(), Some(&all[regular - 1]));
+
+        // On a request, Right and Left still open and close every fold at once.
+        press(&mut rt, Key::Right);
+        assert!(rt.state.store.waiting_open && rt.state.store.snoozed_open);
+        press(&mut rt, Key::Left);
+        assert!(!rt.state.store.waiting_open && !rt.state.store.snoozed_open);
+
+        // A click on a head opens it and leaves the keyboard where it was, with no ring.
+        let at = head(&rt, "snoozed").rect;
+        click_at(&mut rt, (at[0] + at[2] / 2.0, at[1] + at[3] / 2.0));
+        assert!(rt.state.store.snoozed_open);
+        assert!(!head(&rt, "snoozed").focused);
+        // Tab passes the heads by: the list is one stop.
+        rt.update(|_, tx| tx.focus(LIST, true));
+        frames(&mut rt);
+        press(&mut rt, Key::Tab);
+        assert_eq!(on_head(&rt), None);
+        assert_ne!(focus(&rt).as_deref(), Some(LIST));
+    }
+
+    #[test]
+    fn a_stacks_head_opens_and_folds_it_from_the_keyboard() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_mine);
+        let heads = |rt: &Runtime<App>| -> Vec<Head> {
+            stops(&rt.state.store)
+                .into_iter()
+                .filter_map(|stop| match stop {
+                    Stop::Head(head) => Some(head),
+                    Stop::Request(_) => None,
+                })
+                .collect()
+        };
+        let stack = heads(&rt).into_iter().find(|head| head.row.starts_with("stack-")).expect("a stack with a part on me");
+        let Folds::Stack(key) = stack.folds.clone() else { panic!("a stack's head") };
+        assert!(!stack.open);
+        let shown = requests(&rt.state.store).len();
+
+        // Walk down to it with the arrows.
+        for _ in 0..stops(&rt.state.store).len() {
+            if on_head(&rt).as_deref() == Some(stack.row.as_str()) {
+                break;
+            }
+            press(&mut rt, Key::Down);
+        }
+        assert_eq!(on_head(&rt).as_deref(), Some(stack.row.as_str()));
+        let button = element(&rt, &format!("/{HEAD}")).filter(|e| e.focused).or_else(|| rt.elements().into_iter().find(|e| e.focused)).expect("the head");
+        assert_eq!((button.role, button.expanded), ("button", Some(false)));
+        press(&mut rt, Key::Right);
+        assert!(rt.state.store.open_stacks.contains(&key));
+        assert!(requests(&rt.state.store).len() > shown, "every part shows");
+        assert_eq!(on_head(&rt).as_deref(), Some(stack.row.as_str()));
+        assert_eq!(rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.expanded), Some(true));
+        press(&mut rt, Key::Text(" ".into()));
+        assert!(!rt.state.store.open_stacks.contains(&key));
+        assert_eq!(requests(&rt.state.store).len(), shown);
+        assert_eq!(on_head(&rt).as_deref(), Some(stack.row.as_str()), "the keyboard stays on the head");
+
+        // The line that counts the folded parts opens the stack too, and hands the keyboard to
+        // the stack's head when it goes.
+        let folded = heads(&rt).into_iter().find(|head| head.row.starts_with("fold-")).expect("parts folded away");
+        rt.update(move |s, tx| stand_on(s, tx, &Stop::Head(folded.clone())));
+        frames(&mut rt);
+        assert!(on_head(&rt).is_some_and(|row| row.starts_with("fold-")));
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.store.open_stacks.contains(&key));
+        assert_eq!(on_head(&rt).as_deref(), Some(stack.row.as_str()));
+    }
+
+    #[test]
+    fn a_row_reads_as_an_option_with_its_place_in_the_list() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_waiting);
+        let all = requests(&rt.state.store);
+        let selected = rt.state.store.selected_id.clone().expect("a selection");
+        let item = rt.state.store.selected().cloned().unwrap();
+
+        let list = told(&rt, LIST);
+        assert_eq!((list["role"].as_str(), list["name"].as_str()), (Some("list-box"), Some("To review")));
+        assert_eq!(list["activeDescendant"].as_str(), Some(selected.as_str()), "the selected row is the one the keys are on");
+
+        let row = told(&rt, &selected);
+        let at = all.iter().position(|id| *id == selected).unwrap();
+        assert_eq!(row["role"].as_str(), Some("list-box-option"));
+        assert_eq!(row["name"].as_str(), Some(format!("{}, {}, {}", item.title, item.short_reference(), item.author.name).as_str()));
+        assert_eq!(row["description"].as_str(), crate::data::mine::review_reason(&item).as_deref());
+        // Its place is its own; how many there are is said once, by the rows' container.
+        assert_eq!((row["position"].as_u64(), told(&rt, "rows")["setSize"].as_u64()), (Some(at as u64 + 1), Some(all.len() as u64)));
+        assert!(states(&row).contains(&"selected".to_string()), "{row}");
+        assert!(row["children"].as_array().is_none_or(|inside| inside.is_empty()), "its texts are the row's name, not rows of their own: {row}");
+
+        // Another row is an option too, not the selected one; one in a fold counts on from the list.
+        let other = all.iter().find(|id| **id != selected).unwrap();
+        let other = told(&rt, other);
+        assert_eq!(other["role"].as_str(), Some("list-box-option"));
+        assert!(states(&other).contains(&"unselected".to_string()), "{other}");
+        let waiting = told(&rt, all.last().unwrap());
+        assert_eq!(waiting["position"].as_u64(), Some(all.len() as u64));
+        assert!(waiting["name"].as_str().is_some_and(|name| name.ends_with("No new commits")), "{waiting}");
+        assert_eq!(waiting["customActions"][0]["description"].as_str(), Some("Review again"), "its hover button is an action of the row's");
+
+        // A section's title names a group, and has no place among the requests.
+        let title = rt.elements().into_iter().find(|e| e.role == "group" && e.label.as_deref() == Some("Yesterday")).expect("a title");
+        assert!(title.path.contains("/rows/"));
+        let title = told(&rt, "h-Yesterday");
+        assert_eq!((title["role"].as_str(), title["name"].as_str()), (Some("group"), Some("Yesterday")));
+        assert!(title["position"].is_null() && title["setSize"].is_null(), "{title}");
+        assert!(told(&rt, "waiting")["position"].is_null(), "nor has a fold's head");
+        let mine = |key: &str| key == LIST || key == HEAD || key.starts_with("h-") || all.iter().any(|id| id == key);
+        let issues: Vec<_> = rt.a11y_audit().into_iter().filter(|issue| issue.key.as_deref().is_some_and(mine)).collect();
+        assert!(issues.is_empty(), "{issues:?}");
     }
 
     #[test]
