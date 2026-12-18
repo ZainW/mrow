@@ -31,6 +31,7 @@ pub mod snooze_date;
 pub mod spelling;
 mod tabs;
 pub mod theme;
+pub mod tips;
 pub mod toasts;
 pub mod whats_new;
 pub mod windows;
@@ -54,6 +55,8 @@ pub struct Look {
     pub k: Rc<Kit>,
     /// The kit as the header's reorderable tab strip reads it (`tabs::kit`).
     tabs: Rc<Kit>,
+    /// How the window's tips look and wait (`tips::look`).
+    pub tips: rune::HelpLook,
 }
 
 thread_local! {
@@ -75,7 +78,7 @@ pub fn look(dark: bool) -> Rc<Look> {
             }
             let p = theme::pal_for(dark, id);
             let k = p.kit();
-            let look = Rc::new(Look { p, tabs: Rc::new(tabs::kit(&p, &k)), k });
+            let look = Rc::new(Look { p, tabs: Rc::new(tabs::kit(&p, &k)), tips: tips::look(&k), k });
             *slot = Some((id.clone(), look.clone()));
             look
         })
@@ -95,6 +98,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let look = look(dark);
     let (p, k) = (&look.p, &*look.k);
     let reduced = cx.is_reduced_motion();
+    // Every tip in the window, here and in what floats over it. One a scene holds open is a
+    // still, there in its first frame.
+    cx.help_look(if s.tip_held.is_some() { look.tips.fade(0.0, 0.0, 1.0) } else { look.tips });
     let sidebar = motion::dock("sidebar-slot", s.sidebar_width, false, s.sidebar_visible.then(|| sidebar::sidebar(s, p, k, dark)));
     let card = card(s, p, k, cx);
     let mut card_wrap = row()
@@ -183,6 +189,8 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
     let buttons_end = TRAFFIC_LIGHTS_WIDTH + 2.0 * 28.0 + 2.0 * 2.0;
     let selected = store.selected();
     let open_title = format!("Open in {}", selected.map(|m| m.kind().name()).unwrap_or("Browser"));
+    // A scene holds one of these buttons' tips open, to draw it.
+    let held = |key: &str| s.tip_held == Some(key);
     row()
         .key("header")
         .w_full()
@@ -195,17 +203,19 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
         .child(
             ChromeButton::new("toggle-sidebar", "Toggle Sidebar")
                 .icon(&I::SIDEBAR, 15.0)
-                .hint(actions::keys_label("sidebar"))
+                .keys(actions::keys_for("sidebar"))
                 .build(p)
+                .help_open(held("toggle-sidebar"))
                 .on_press(actions::toggle_sidebar),
         )
         .child(
             ChromeButton::new("refresh", "Refresh")
                 .icon(&I::REFRESH, 14.0)
-                .hint(actions::keys_label("refresh"))
+                .keys(actions::keys_for("refresh"))
                 .spinning(store.is_loading)
                 .enabled(!store.is_loading)
                 .build(p)
+                .help_open(held("refresh"))
                 .on_press(actions::refresh),
         )
         .child(tabs::strip(s, p, tab_kit, cx).ml((card_start - buttons_end).max(10.0)).motion(DISCLOSURE).grow(1.0).shrink().min_w(0.0))
@@ -213,7 +223,7 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
             ChromeButton::new("find", "Filter")
                 .icon(&I::SEARCH, 12.0)
                 .style(Chrome::Field)
-                .hint(actions::keys_label("filter"))
+                .keys(actions::keys_for("filter"))
                 .width(200.0)
                 .build(p)
                 .mr(6.0)
@@ -222,21 +232,23 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
         .child(
             ChromeButton::new("open", open_title)
                 .icon(&I::OPEN_EXTERNAL, 15.0)
-                .hint(actions::keys_label("open"))
+                .keys(actions::keys_for("open"))
                 .enabled(selected.is_some())
                 .build(p)
+                .help_open(held("open"))
                 .on_press(actions::open_in_browser),
         )
         .child(
             ChromeButton::new("ask-toggle", format!("Ask {}", selected.map_or(s.ask.agent, |item| s.ask.agent_for(&item.id)).name()))
                 .icon(&I::BUBBLE_TEXT, 14.0)
-                .hint(actions::keys_label("ask"))
+                .keys(actions::keys_for("ask"))
                 .on(s.ask_visible)
                 .enabled(selected.is_some())
                 .build(p)
+                .help_open(held("ask-toggle"))
                 .on_press(actions::toggle_ask),
         )
-        .child(ChromeButton::new("more", "More").icon(&I::ELLIPSIS, 15.0).build(p).on_press(menus::more))
+        .child(ChromeButton::new("more", "More").icon(&I::ELLIPSIS, 15.0).build(p).help_open(held("more")).on_press(menus::more))
 }
 
 fn card(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {

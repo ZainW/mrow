@@ -583,23 +583,14 @@ pub fn keys_label(id: &str) -> String {
     keys_for(id).map(|keys| keys.menu_display()).unwrap_or_default()
 }
 
-/// A tip that ends in the command's keys ("Approve  ⇧⌘A"), or `title` alone when it has none.
-pub fn tip(title: &str, id: &str) -> String {
-    match keys_for(id) {
-        Some(keys) => format!("{title}  {}", keys.menu_display()),
-        None => title.to_string(),
-    }
-}
-
-/// A detail tab's tip: its title and the keys of the command that shows it.
-pub fn tab_tip(tab: Tab) -> String {
-    let id = match tab {
+/// The command that shows a detail tab, whose keys the tab's tip draws.
+pub fn tab_command(tab: Tab) -> &'static str {
+    match tab {
         Tab::Overview => "go-overview",
         Tab::Changes => "go-changes",
         Tab::Conversation => "go-conversation",
         Tab::Shape => "go-shape",
-    };
-    tip(tab.title(), id)
+    }
 }
 
 /// Why the command `id` would do nothing in this state, or None when it would run. Most act on
@@ -1108,14 +1099,12 @@ mod tests {
         assert_eq!(own.as_ref().map(ToString::to_string).as_deref(), Some("ctrl+shift+a"));
         assert!(keys_for("refresh").is_some());
         assert_eq!(keys_label("approve"), "Ctrl+Shift+A");
-        assert_eq!(tip("Approve", "approve"), "Approve  Ctrl+Shift+A");
 
         prefs::set_ephemeral(Some(prefs::Prefs { experimental_shortcuts: true, shortcuts: mine, ..Default::default() }));
         assert_eq!(keys_for("approve"), Some(keys("ctrl+shift+y")));
         assert_eq!(keys_for("refresh"), None);
         assert_eq!(keys_label("refresh"), "");
-        assert_eq!(tip("Refresh", "refresh"), "Refresh", "a tip without keys is the title alone");
-        assert_eq!(tip("Approve", "approve"), "Approve  Ctrl+Shift+Y");
+        assert_eq!(keys_label("approve"), "Ctrl+Shift+Y");
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1183,7 +1172,8 @@ mod tests {
         for (index, tab) in Tab::ALL.into_iter().enumerate() {
             let command = COMMANDS.iter().find(|c| c.title == tab.title()).expect("a command for each tab");
             assert_eq!(command.keys, Some(format!("cmd+alt+{}", index + 1).as_str()), "{}", tab.title());
-            assert_eq!(tab_tip(tab), format!("{}  Ctrl+Alt+{}", tab.title(), index + 1));
+            assert_eq!(tab_command(tab), command.id);
+            assert_eq!(keys_label(command.id), format!("Ctrl+Alt+{}", index + 1));
         }
     }
 

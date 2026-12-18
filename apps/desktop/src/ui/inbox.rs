@@ -10,10 +10,11 @@ use rune_kit::{Kit, Placement};
 
 use crate::app::App;
 use crate::data::inbox::{Event, Kind};
-use crate::ui::components::{Chrome, ChromeButton, keys, long_date, message, rule, short_time};
+use crate::ui::components::{Chrome, ChromeButton, long_date, message, rule, short_time};
 use crate::ui::icons as I;
 use crate::ui::overlay::{Arrival, Panel};
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, ui};
+use crate::ui::tips::Tipped;
 
 /// The bell's key, which the popover hangs from and hands focus back to.
 const BELL: &str = "inbox-bell";
@@ -61,7 +62,7 @@ pub fn bell(s: &App, p: &Pal) -> El {
     ChromeButton::new(BELL, "Inbox")
         .icon(&I::BELL, 15.0)
         .badge(count)
-        .hint(crate::ui::actions::keys_label("inbox"))
+        .keys(crate::ui::actions::keys_for("inbox"))
         .on(open)
         .build(p)
         .label(if count > 0 { format!("Inbox, {count} new") } else { "Inbox".to_string() })
@@ -267,7 +268,7 @@ fn event_row(p: &Pal, e: &Event) -> El {
                 .group_opacity(0.0, 1.0)
                 .hover(p.hover)
                 .press(p.hover)
-                .help(keys("Mark Done  ⌫"))
+                .tip("Mark Done", crate::ui::tips::keys("backspace"))
                 .child(icon(&I::CHECK, 12.0).color(p.secondary))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();

@@ -14,6 +14,7 @@ use rune_kit::shell::PaneState;
 use crate::app::App;
 use crate::data::prefs;
 use crate::ui::theme::{GUTTER, Pal};
+use crate::ui::tips::{self, Tip};
 
 /// Points an arrow key moves a divider, and Shift with it.
 const STEP: f32 = 8.0;
@@ -219,7 +220,6 @@ pub fn grip(s: &App, p: &Pal, pane: Pane) -> El {
         .w(GUTTER)
         .transition(Transition::none())
         .cursor(Cursor::ResizeColumn)
-        .help("Drag to resize\nDouble-click for the default width")
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| pane.drag(s, d, tx))
         .on_double_press(move |s: &mut App, tx: &mut Tx| pane.reset(s, tx, true))
         .on_step(move |s: &mut App, steps: i32, tx: &mut Tx| pane.resize(s, pane.width(s) + steps as f32 * STEP, tx))
@@ -231,6 +231,10 @@ pub fn grip(s: &App, p: &Pal, pane: Pane) -> El {
         .tab_always(true)
         // A ring drawn in to the strip's middle is a line: two points wide, down the edge.
         .focus_ring(1.0, -GUTTER / 2.0, p.accent);
+    // Two tips: the keyboard arriving is told its own keys, and the pointer its gestures, on a
+    // layer over the divider that takes no focus.
+    let e = Tip::new("Resize with the arrow keys").row("Default width").keys(tips::keys("enter")).on(e);
+    let e = e.child(Tip::new("Drag to resize").row("Double-click for the default width").cover());
     // A gutter wide, and as tall as the card: the card's wrap has a gutter under it too.
     match pane {
         // Before the card in the tree, which is where Tab finds it, and over the card's edge on

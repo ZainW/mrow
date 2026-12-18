@@ -1205,6 +1205,21 @@ fn scene_toast(s: &mut App) {
     s.store.show("Copied maya/batched-exports");
 }
 
+/// The Refresh button's tip held open: what it does, then its keys as keycaps.
+fn scene_tooltip(s: &mut App) {
+    fixture(s);
+    s.tip_held = Some("refresh");
+}
+
+/// The same tip once Refresh has keys of my own (Settings → Shortcuts).
+fn scene_tooltip_custom(s: &mut App) {
+    let mut p = prefs::get();
+    p.experimental_shortcuts = true;
+    p.shortcuts.insert("refresh".into(), "ctrl+alt+shift+u".into());
+    prefs::set_ephemeral(Some(p));
+    scene_tooltip(s);
+}
+
 /// Three toasts stacked, the newest lowest: a snooze, which offers to take itself back, a mute on
 /// another request, and a plain one.
 fn scene_toast_stack(s: &mut App) {
@@ -1503,6 +1518,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("toast-stack", scene_toast_stack),
     ("toast-over-sheet", scene_toast_over_sheet),
     ("toast-over-panel", scene_toast_over_panel),
+    ("tooltip", scene_tooltip),
+    ("tooltip-custom", scene_tooltip_custom),
     ("update", scene_update),
     ("changes-filtered", scene_changes_filtered),
     ("changes-filtered-thread", scene_changes_filtered_thread),

@@ -22,6 +22,7 @@ use crate::ui::icons as I;
 use crate::ui::markdown::{self, Doc};
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{CARD_RADIUS, MEDIUM, Pal, SEMIBOLD, mono, serif, ui};
+use crate::ui::tips::{self, Tip, Tipped};
 
 pub const COMPOSER: &str = "ask-composer";
 const COMPOSER_INPUT: &str = "ask-composer-input";
@@ -97,7 +98,7 @@ fn header(s: &App, p: &Pal, item: &MergeRequest, empty: bool) -> El {
         .child(
             ChromeButton::new("ask-new", "New Chat")
                 .icon(&I::PENCIL_SQUARE, 13.0)
-                .hint(crate::ui::actions::keys_label("new-chat"))
+                .keys(crate::ui::actions::keys_for("new-chat"))
                 .enabled(has_entries)
                 .build(p)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -108,7 +109,7 @@ fn header(s: &App, p: &Pal, item: &MergeRequest, empty: bool) -> El {
         .child(
             ChromeButton::new("ask-close", "Close")
                 .icon(&I::CLOSE, 12.0)
-                .hint(crate::ui::actions::keys_label("ask"))
+                .keys(crate::ui::actions::keys_for("ask"))
                 .build(p)
                 .on_press(|s: &mut App| s.set_ask_visible(false)),
         )
@@ -1060,23 +1061,21 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
     let (send_id, stop_id) = (item.id.clone(), item.id.clone());
     let active = can_send || stops;
     let help = if stops {
-        "Stop  esc".to_string()
+        Tip::new("Stop").keys(tips::keys("escape"))
     } else if steers {
-        crate::ui::components::keys("Stop and send  ↩    Just stop  esc")
+        Tip::new("Stop and send").keys(tips::keys("enter")).row("Just stop").keys(tips::keys("escape"))
     } else {
-        crate::ui::components::keys("Send  ↩    New line  ⌥↩")
+        Tip::new("Send").keys(tips::keys("enter")).row("New line").keys(tips::keys("alt+enter"))
     };
-    let send_button = el()
-        .key("ask-send")
-        .role("button")
-        .label(if stops {
-            "Stop"
-        } else if steers {
-            "Steer"
-        } else {
-            "Send"
-        })
-        .help(help)
+    let send_button = el().key("ask-send").role("button").label(if stops {
+        "Stop"
+    } else if steers {
+        "Steer"
+    } else {
+        "Send"
+    });
+    let send_button = help
+        .on(send_button)
         .size(28.0, 28.0)
         .ml(4.0)
         .radius(8.0)
@@ -1236,8 +1235,8 @@ fn model_chip(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let effort = roster.effort(&roster.model).map(|e| e.name.clone());
     let id = item.id.clone();
     composer_chip(p, "ask-model", None, title, effort, p.secondary)
-        .help(crate::ui::actions::tip("Choose the model and effort", "choose-model"))
         .label("Model")
+        .tip_for("Choose the model and effort", "choose-model")
         .on_press(move |s: &mut App, tx: &mut Tx| open_model_menu(s, tx, &id))
 }
 

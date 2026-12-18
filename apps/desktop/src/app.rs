@@ -201,6 +201,8 @@ pub struct App {
     pub hover: crate::ui::hover::Hover,
     /// Requests open in windows of their own (experimental).
     pub windows: crate::ui::windows::Windows,
+    /// The header button whose tip is held open, by key: how a scene shows one.
+    pub tip_held: Option<&'static str>,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -337,6 +339,7 @@ impl Default for App {
             rest: Default::default(),
             find: None,
             hover: Default::default(),
+            tip_held: None,
             popup: None,
             snooze_date: Default::default(),
             log_finds: Default::default(),

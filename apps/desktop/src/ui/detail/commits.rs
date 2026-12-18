@@ -375,7 +375,7 @@ fn viewed_box(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>)
         .radius(6.0)
         .child(box_)
         .child(text("Viewed").font(ui(12.0, MEDIUM)).color(p.secondary).single_line())
-        .help(keys(if on { "Mark as not viewed  V" } else { "Mark as viewed and fold the commit  V" }))
+        .tip_for(if on { "Mark as not viewed" } else { "Mark as viewed and fold the commit" }, "toggle-viewed")
         .on_press(move |s: &mut App| toggle_mark(s, &item, &sha, CommitMark::Viewed));
     if on { b.fill(p.accent_soft) } else { b.hover(p.hover) }
 }

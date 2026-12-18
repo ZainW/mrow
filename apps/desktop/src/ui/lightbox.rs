@@ -12,11 +12,11 @@ use crate::app::App;
 use crate::data::markup::{self, Section};
 use crate::data::models::{MergeRequest, fnv1a};
 use crate::data::store::Loadable;
-use crate::ui::components::keys as key_hint;
 use crate::ui::icons as I;
 use crate::ui::images;
 use crate::ui::markdown;
 use crate::ui::theme::{Pal, shade, ui};
+use crate::ui::tips::{self, Tipped};
 
 /// What one place in the gallery shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -252,11 +252,11 @@ impl Copies {
         }
     }
 
-    /// The button's tooltip: what it does and its keys, or why it can't yet.
-    fn help(self) -> String {
+    /// The button's tip: what it does and the keys that do it, or why it can't yet.
+    fn tip(self) -> (&'static str, Option<rune::Shortcut>) {
         match self {
-            Copies::NotYet => "The image is still loading".to_string(),
-            _ => format!("{} ({})", self.label(), key_hint("⌘C")),
+            Copies::NotYet => ("The image is still loading", None),
+            _ => (self.label(), tips::keys("mod+c")),
         }
     }
 }
@@ -453,15 +453,12 @@ fn pill(key: &'static str, k: &Kit) -> El {
 
 /// Copy, on its own pill. While a picture is on its way it stays where it is, dimmed, and says why.
 fn copy_button(k: &Kit, what: Copies) -> El {
-    pill("lightbox-copy", k).child(
-        IconButton::new(&I::COPY)
-            .variant(IconButtonVariant::Ghost)
-            .label(what.label())
-            .help(what.help())
-            .aria_disabled(what == Copies::NotYet)
-            .on_press(copy)
-            .build(k),
-    )
+    let b = IconButton::new(&I::COPY).variant(IconButtonVariant::Ghost).label(what.label()).aria_disabled(what == Copies::NotYet).on_press(copy);
+    pill("lightbox-copy", k).child(match what.tip() {
+        // Why it can't is the button's description too.
+        (why, None) => b.help(why).build(k),
+        (does, keys) => b.build(k).tip(does, keys),
+    })
 }
 
 /// ‹ or › on a pill like the zoom bar's.
@@ -470,9 +467,9 @@ fn arrow(k: &Kit, glyph: &'static rune::Icon, label: &str, by: isize) -> El {
         IconButton::new(glyph)
             .variant(IconButtonVariant::Ghost)
             .label(label)
-            .help(format!("{label} ({})", if by < 0 { "←" } else { "→" }))
             .on_press(move |s: &mut App, tx: &mut Tx| step(s, by, tx))
-            .build(k),
+            .build(k)
+            .tip(label, tips::keys(if by < 0 { "left" } else { "right" })),
     )
 }
 
@@ -759,8 +756,9 @@ mod tests {
     fn the_button_names_what_it_copies_and_why_it_cant_yet() {
         assert_eq!(Copies::Image.label(), "Copy Image");
         assert_eq!(Copies::Source.label(), "Copy Diagram Source");
-        assert!(Copies::Image.help().starts_with("Copy Image ("), "{}", Copies::Image.help());
+        assert_eq!(Copies::Image.tip(), ("Copy Image", tips::keys("mod+c")), "its keys are the tip's keycaps, not its words");
+        assert!(tips::keys("mod+c").is_some());
         assert_eq!(Copies::NotYet.label(), "Copy Image", "the button keeps its name while the picture loads");
-        assert_eq!(Copies::NotYet.help(), "The image is still loading");
+        assert_eq!(Copies::NotYet.tip(), ("The image is still loading", None));
     }
 }

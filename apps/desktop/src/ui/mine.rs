@@ -16,6 +16,7 @@ use crate::ui::menus;
 use crate::ui::sidebar::{Folds, HEAD, Head, Stop};
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, ui};
+use crate::ui::tips::Tip;
 
 // MARK: Marks
 
@@ -316,7 +317,6 @@ fn stack_head(p: &Pal, key: &str, name: &str, count: usize, open: bool, merging:
         .hover_group()
         .hover(p.hover)
         .press(p.hover)
-        .help(label)
         .child(el().size(10.0, 10.0).center().child(chevron(p, open)))
         .child(text(name.to_string()).font(ui(12.0, SEMIBOLD)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
         .child(
@@ -326,7 +326,7 @@ fn stack_head(p: &Pal, key: &str, name: &str, count: usize, open: bool, merging:
                 .single_line(),
         )
         .on_press(toggle(key));
-    el().key(format!("stack-{key}")).w_full().px(8.0).pt(4.0).child(crate::ui::sidebar::head(button, p, open))
+    el().key(format!("stack-{key}")).w_full().px(8.0).pt(4.0).child(crate::ui::sidebar::head(button, p, open, Tip::new(label)))
 }
 
 /// The parts of a stack that aren't on me, as one line on the rail. A press shows them.
@@ -346,7 +346,6 @@ fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
         .radius(7.0)
         .hover_group()
         .hover(p.hover)
-        .help("Show every part")
         .child(dot)
         .child(
             text(summary.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).group_color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0),
@@ -356,7 +355,7 @@ fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
         outer = outer.child(line);
     }
     // The row's margins take the press too, as they did before the button took the keyboard.
-    outer.child(crate::ui::sidebar::head(card.on_press(toggle(key)), p, false).focus_ring_radius(7.0)).on_press(toggle(key))
+    outer.child(crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show every part")).focus_ring_radius(7.0)).on_press(toggle(key))
 }
 
 /// A stack with nothing on me, as a single row. A press unfolds it.
@@ -381,10 +380,9 @@ fn whole(p: &Pal, key: &str, name: &str, summary: &str) -> El {
         .radius(7.0)
         .hover_group()
         .hover(p.hover)
-        .help("Show its parts")
         .child(el().size(10.0, 17.0).center().child(chevron(p, false)))
         .child(body);
-    let button = crate::ui::sidebar::head(card.on_press(toggle(key)), p, false).focus_ring_radius(7.0);
+    let button = crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show its parts")).focus_ring_radius(7.0);
     el().key(format!("whole-{key}")).w_full().px(8.0).pb(1.0).child(button).on_press(toggle(key))
 }
 

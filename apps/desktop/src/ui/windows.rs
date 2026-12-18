@@ -20,6 +20,7 @@ use crate::ui::components::{ChromeButton, action_button, keys};
 use crate::ui::detail::Tab;
 use crate::ui::icons as I;
 use crate::ui::theme::{CARD_RADIUS, GUTTER, HEADER_HEIGHT, MEDIUM, Pal, SEMIBOLD, TRAFFIC_LIGHTS_WIDTH, serif, ui};
+use crate::ui::tips::Tipped;
 use crate::ui::{actions, detail, hover, insights, lightbox, manage, palette, popup, snooze_date, toasts, whats_new};
 
 /// The main window's key, as Rune names an app's first window.
@@ -609,6 +610,8 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     let look = super::look(dark);
     let (p, k) = (&look.p, &*look.k);
     let reduced = cx.is_reduced_motion();
+    // This window's tips, as the main window's.
+    cx.help_look(look.tips);
     // The window's request, which the turn made the selection. Without both there's nothing
     // of its own to show.
     let request = cx.window_key().and_then(request_of);
@@ -678,7 +681,7 @@ fn header(s: &App, p: &Pal, item: Option<&MergeRequest>) -> El {
         .child(
             ChromeButton::new("refresh", "Refresh")
                 .icon(&I::REFRESH, 14.0)
-                .hint(keys("⌘R"))
+                .keys(actions::keys_for("refresh"))
                 .spinning(s.store.is_loading)
                 .enabled(!s.store.is_loading)
                 .build(p)
@@ -701,7 +704,7 @@ fn gone(s: &App, p: &Pal) -> El {
         .child(
             row().pt(6.0).child(
                 action_button(p, "close-window", None, "Close Window", false, true)
-                    .help(keys("Close Window (⌘W)"))
+                    .tip_if_keys("Close Window", "close-tab")
                     .on_press(|_: &mut App, tx: &mut Tx| tx.close_window()),
             ),
         )
@@ -788,6 +791,39 @@ mod tests {
 
     fn says(rt: &mut Runtime<App>, window: &str, words: &str) -> bool {
         rt.with_window(window, |w| w.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains(words)))).expect("the window is open")
+    }
+
+    #[test]
+    fn a_tip_opens_in_the_window_whose_button_the_pointer_rests_on() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(true);
+        let (_, second, _) = requests(&rt);
+        let key = open_window(&mut rt, &second);
+        let wait = |rt: &mut Runtime<App>, key: &str| {
+            for _ in 0..42 {
+                rt.frame(1.0 / 60.0);
+                rt.with_window(key, |w| w.frame(1.0 / 60.0));
+            }
+        };
+        let tip = |rt: &mut Runtime<App>, key: &str| rt.with_window(key, |w| w.help_tooltip().map(|(words, _)| words.to_string())).flatten();
+        let refresh = crate::ui::actions::keys_for("refresh").expect("keys").menu_keycaps().join(" ");
+
+        // In the review window: its own Refresh, in the same look, with the command's keys.
+        let at = rt.with_window(&key, |w| w.find("refresh")).flatten().expect("the window's Refresh");
+        rt.with_window(&key, |w| w.pointer_move(at.0, at.1));
+        wait(&mut rt, &key);
+        assert_eq!(tip(&mut rt, &key), Some(format!("Refresh {refresh}")));
+        assert_eq!(rt.help_tooltip(), None, "and none in the main window");
+        let look = |dark: bool| crate::ui::look(dark).tips;
+        assert!(rt.with_window(&key, |w| w.core().help_look() == look(true)).unwrap_or(false), "the window draws tips in Mrow's look");
+
+        // Then the main window's, once the pointer has left the other.
+        rt.with_window(&key, |w| w.pointer_leave());
+        let at = rt.find("toggle-sidebar").expect("the main window's button");
+        rt.pointer_move(at.0, at.1);
+        wait(&mut rt, &key);
+        assert!(rt.help_tooltip().is_some_and(|(words, _)| words.starts_with("Toggle Sidebar")));
+        assert_eq!(tip(&mut rt, &key), None);
     }
 
     #[test]

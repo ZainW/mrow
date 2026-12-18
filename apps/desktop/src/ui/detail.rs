@@ -39,6 +39,7 @@ use crate::ui::markdown::{self, Doc};
 use crate::ui::overlay::{Arrival, Panel};
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, serif, ui};
+use crate::ui::tips::{Tip, Tipped};
 use crate::ui::{Look, actions, look};
 
 mod commits;
@@ -666,7 +667,12 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
             tabs = tabs.selected(shown.len());
         }
         shown.push(tab);
-        let button = button.build(p).help(actions::tab_tip(tab));
+        // The arrows move among the tabs, so a tab's tip (its keys) is the pointer's alone.
+        let button = button.build(p);
+        let button = match actions::keys_for(actions::tab_command(tab)) {
+            Some(keys) => Tip::new(tab.title()).keys(Some(keys)).for_pointer(button),
+            None => button,
+        };
         tabs = tabs.tab(TabItem::new(tab.title(), label).controls(scroll_key(&item.id, tab)).trigger(button));
     }
     let tabs = tabs.on_select_tx(move |s: &mut App, index: usize, _: &str, tx: &mut Tx| go(s, tx, Jump::Tab(shown[index]))).build_tablist();
@@ -734,7 +740,7 @@ fn review_button(s: &App, p: &Pal, item: &MergeRequest, room: Room, pending: usi
     if open {
         b = b.fill(p.hover);
     }
-    b.label(label).expanded(open).help(actions::tip("Review", "review")).on_press(actions::review)
+    b.label(label).expanded(open).tip_if_keys("Review", "review").on_press(actions::review)
 }
 
 /// The request the review panel is open on, while there's a button for it to hang from: the
@@ -1796,7 +1802,7 @@ fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
             _ => action_button(p, "approve", Some(&I::CHECK), "Approve", true, idle),
         };
         // With comments held, it opens the review panel, where they go out with the approval.
-        approve.help(actions::tip("Approve", "approve")).on_press(actions::approve)
+        approve.tip_if_keys("Approve", "approve").on_press(actions::approve)
     }
 }
 
@@ -2095,7 +2101,6 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize, seat: files::Seat) -> El 
     let row = row()
         .key(format!("folder-{d}"))
         .label(format!("{}, {tally}", folder.path))
-        .help(folder.path.clone())
         .h(26.0)
         .pl(12.0 + folder.depth as f32 * LIST_INDENT)
         .pr(12.0)
@@ -2103,7 +2108,7 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize, seat: files::Seat) -> El 
         .center_y()
         .hover(p.hover)
         .child(el().w(14.0).center().child(icon(if open { &I::CHEVRON_DOWN } else { &I::CHEVRON_RIGHT }, 11.0).color(p.tertiary)))
-        .child(
+        .child(path_tip(
             files::name(s, p, &item.id, &folder.path, folder.label_at)
                 .font(mono(12.0, MEDIUM))
                 .color(if state == Viewed::Yes { p.tertiary } else { p.text })
@@ -2112,7 +2117,9 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize, seat: files::Seat) -> El 
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0),
-        )
+            &folder.path,
+            folder.label_at == 0,
+        ))
         .child(text(tally).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())
         .child(count_columns(p, folder.added, folder.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
         .child(viewed_mark(p, state, p.well).help(tip))
@@ -2146,6 +2153,7 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
     // A whole path loses its folders first; a name in a folder keeps its start and its extension.
     let label = if label_at > 0 { label.truncate_middle() } else { label.truncate_head() }.grow(1.0).shrink().min_w(0.0);
     let whole = if file.renamed_file && file.old_path != file.new_path { format!("{} → {path}", file.old_path) } else { path.to_string() };
+    let label = path_tip(label, &whole, label_at == 0 && whole == path);
     let (id, at) = (page.item.id.clone(), path.to_string());
     let hint = if guided && state == Viewed::Changed {
         Some("Changed".to_string())
@@ -2157,7 +2165,6 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
     let row = row()
         .key(format!("file-entry-{f}"))
         .label(whole.clone())
-        .help(whole)
         .h(26.0)
         .pl(12.0 + depth as f32 * LIST_INDENT)
         .pr(12.0)
@@ -2175,6 +2182,13 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
             go(s, tx, Jump::File(Some(f)));
         });
     list_edge(p, false).child(files::item(row, p, seat, depth, None))
+}
+
+/// A list row's whole path, as the tip of the `name` it shows. On the name and not on the row,
+/// which the keyboard focuses on its way down the list: a tip would open under every row it
+/// passed. A name that `says` the whole of it has a tip only while it's cut short.
+fn path_tip(name: El, whole: &str, says: bool) -> El {
+    if says { name.help_when_truncated(whole) } else { name.help(whole) }
 }
 
 /// Lines added and removed, each left out at none.
@@ -2341,7 +2355,7 @@ fn viewed_toggle(p: &Pal, page: &Page, f: usize, state: Viewed) -> El {
             .color(if state == Viewed::Changed { p.amber } else { p.secondary })
             .single_line(),
         )
-        .help(keys(if on { "Mark as not viewed  V" } else { "Mark as viewed and fold the file  V" }))
+        .tip_for(if on { "Mark as not viewed" } else { "Mark as viewed and fold the file" }, "toggle-viewed")
         .on_press(move |s: &mut App| {
             let now = guide::viewed(s, &file, &item) != Viewed::Yes;
             set_viewed(s, &item, &file, now);

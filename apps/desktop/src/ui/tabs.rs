@@ -11,6 +11,7 @@ use crate::data::models::MergeRequest;
 use crate::data::prefs;
 use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, ui};
+use crate::ui::tips::{Tip, Tipped};
 use crate::ui::{actions, menus};
 
 /// Squeezed by a narrow window, a tab gives up its title down to this: the glyph and the reference.
@@ -162,21 +163,23 @@ fn movable_tab<'a>(p: &Pal, tab: &Tab) -> TabItem<'a, App> {
         row().key("words").pin(Some(28.0), Some(0.0), Some(if dot { 21.0 } else { 10.0 }), Some(0.0)).center_y().a11y_hidden().child(label(&p, item, active));
     let close = close_button(&p, &item.id, preview).absolute(6.0, 6.0);
     let (name, id, id2) = (name(item), item.id.clone(), item.id.clone());
+    let hint = tip(item, preview);
     // Rune measures the tab by this title, so it's the label as drawn; what a tab is called is set below.
     TabItem::new(item.id.clone(), format!("{}{}  {}", item.kind().reference_mark(), item.iid, item.title))
         .avatar(glyph)
         .closable(false)
         .status(dot.then_some(TabItemStatus::Unread))
-        .help(tip(item, preview))
         .decorate(move |tab: El, _| {
-            let mut tab = tab
-                .label(name)
+            // Rune gives a tab cut short its title as a tip; the tab's is Mrow's own, over it.
+            let mut tab = hint
+                .said_on(tab.help("").label(name))
                 // The arrows move among the tabs without opening each one they pass, and a press
                 // leaves the keyboard where it was, as in `drawn`.
                 .no_focus_follows()
                 .keyboard_focus_only()
                 .on_middle_press(move |s: &mut App, tx: &mut Tx| close_tab(s, &id, tx))
                 .on_secondary_press(move |s: &mut App, at: PointerPress, tx: &mut Tx| menus::tab(s, &id2, preview, at, tx))
+                .child(hint.cover())
                 .child(text)
                 .child(close);
             if dot {
@@ -221,13 +224,17 @@ fn close_button(p: &Pal, id: &str, preview: bool) -> El {
         .center()
         .fill(p.well)
         .group_opacity(0.0, 1.0)
-        .help(if preview { "Close Preview".to_string() } else { actions::tip("Close Tab", "close-tab") })
+        .tip(if preview { "Close Preview" } else { "Close Tab" }, actions::keys_for("close-tab").filter(|_| !preview))
         .child(icon(&I::SMALL_X, 11.0).color(p.secondary))
         .on_press(move |s: &mut App, tx: &mut Tx| close_tab(s, &id, tx))
 }
 
-fn tip(item: &MergeRequest, preview: bool) -> String {
-    if preview { actions::tip(&format!("{}\nDouble-click to keep it open", item.full_reference()), "keep") } else { item.full_reference() }
+/// A tab's tip: where its request lives, and under a preview how to keep it. The arrows move
+/// among the tabs, so it's laid over the tab for the pointer (`Tip::cover`), under the close
+/// button, whose own tip is the one over that.
+fn tip(item: &MergeRequest, preview: bool) -> Tip {
+    let tip = Tip::new(item.full_reference());
+    if preview { tip.row("Double-click to keep it open").command("keep") } else { tip }
 }
 
 /// What assistive technology calls a tab: where the request lives, then what it is.
@@ -260,7 +267,7 @@ fn chip(p: &Pal, tab: &Tab, squeezed: bool) -> El {
         .center()
         .child(icon(&I::PULL, 12.0).color(if active { p.secondary } else { p.tertiary }).group_opacity(1.0, 0.0))
         .child(close_button(p, &item.id, preview).absolute(0.0, 0.0));
-    let mut chip = row().key(format!("tab-{}", item.id)).label(name(item));
+    let mut chip = tip(item, preview).said_on(row().key(format!("tab-{}", item.id)).label(name(item)));
     // In a strip that scrolls every tab is down to its glyph and reference; otherwise the row
     // squeezes them toward that as it runs out of room.
     chip = if squeezed { chip.w(TAB_MIN) } else { chip.shrink().min_w(TAB_MIN) };
@@ -277,6 +284,7 @@ fn chip(p: &Pal, tab: &Tab, squeezed: bool) -> El {
         .keyboard_focus_only()
         // Inside the tab: the strip clips what is drawn past its edges.
         .focus_ring(2.0, -2.0, p.accent)
+        .child(tip(item, preview).cover())
         .child(glyph)
         .child(label(p, item, active).max_w(200.0));
     if unread && !active {
@@ -291,8 +299,7 @@ fn chip(p: &Pal, tab: &Tab, squeezed: bool) -> El {
         chip = chip.hover(p.well);
     }
     let (id, id2, id3, id4) = (item.id.clone(), item.id.clone(), item.id.clone(), item.id.clone());
-    chip.help(tip(item, preview))
-        .on_press(move |s: &mut App, tx: &mut Tx| select(s, &id, tx))
+    chip.on_press(move |s: &mut App, tx: &mut Tx| select(s, &id, tx))
         .on_double_press(move |s: &mut App, tx: &mut Tx| keep(s, &id2, tx))
         .on_middle_press(move |s: &mut App, tx: &mut Tx| close_tab(s, &id3, tx))
         .on_secondary_press(move |s: &mut App, at: PointerPress, tx: &mut Tx| menus::tab(s, &id4, preview, at, tx))

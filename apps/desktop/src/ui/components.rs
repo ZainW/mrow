@@ -11,6 +11,7 @@ use crate::data::models::Date;
 use crate::data::models::{Person, PipelineStatus, ReviewState};
 use crate::ui::icons as I;
 use crate::ui::theme::{ACTION_HEIGHT, BAR_HEIGHT, BOLD, CHROME_HEIGHT, MEDIUM, Pal, SEMIBOLD, glow, mono, shade, ui};
+use crate::ui::tips::Tipped;
 
 /// How a chrome button is drawn: a bare icon, a text label, or a field-like box.
 #[derive(Clone, Copy, PartialEq)]
@@ -27,7 +28,7 @@ pub struct ChromeButton {
     icon_size: f32,
     title: String,
     style: Chrome,
-    hint: Option<String>,
+    keys: Option<rune::Shortcut>,
     on: bool,
     enabled: bool,
     spinning: bool,
@@ -46,7 +47,7 @@ impl ChromeButton {
             icon_size: 14.0,
             title: title.into(),
             style: Chrome::Icon,
-            hint: None,
+            keys: None,
             on: false,
             enabled: true,
             spinning: false,
@@ -66,9 +67,10 @@ impl ChromeButton {
         self.style = style;
         self
     }
-    pub fn hint(mut self, hint: impl Into<String>) -> Self {
-        // Blank for a command with no keys (`actions::keys_label`): then there's no hint.
-        self.hint = Some(hint.into()).filter(|h| !h.is_empty());
+    /// The keys that do what the button does (`actions::keys_for`): keycaps in an icon button's
+    /// tip, and written at the end of a text button or a field.
+    pub fn keys(mut self, keys: Option<rune::Shortcut>) -> Self {
+        self.keys = keys;
         self
     }
     pub fn on(mut self, on: bool) -> Self {
@@ -122,10 +124,8 @@ impl ChromeButton {
         let hovered = if self.enabled && !field { p.text } else { rest };
         let fill = if field || (self.on && self.enabled) { p.hover } else { Color::TRANSPARENT };
         let skin = skin(fill, if field { p.selected } else { p.hover }, p.hover, rest);
-        let tip = match &self.hint {
-            Some(h) => format!("{}  {h}", self.title),
-            None => self.title.clone(),
-        };
+        // An icon alone needs its title said, with its keys; a button written out has said it.
+        let (title, keys) = (self.title.clone(), self.keys);
         let glyph = self.icon.map(|i| {
             let glyph = icon(i, self.icon_size).color(rest).group_color(hovered);
             if self.spinning { glyph.key("spin").looping(rune::LoopSpec::rotation(1.0)) } else { glyph }
@@ -134,11 +134,11 @@ impl ChromeButton {
             (Chrome::Icon, None) => IconButton::from_el(glyph.unwrap_or_else(el))
                 .side(CHROME_HEIGHT)
                 .label(self.title)
-                .help(tip)
                 .skin(skin)
                 .disabled(!self.enabled)
                 .press_on_return(true)
-                .build(&k),
+                .build(&k)
+                .tip(title, keys),
             // The glyph keeps the inset it has in a bare 28 pt button; the pill sits a little
             // closer to it than to the button's edge, so the two read as one.
             (Chrome::Icon, Some(n)) => {
@@ -150,11 +150,11 @@ impl ChromeButton {
                 face = face.child(count_pill(p, &shown, 16.0).px(4.5).key("count").inert());
                 Button::new(self.title)
                     .label_with(move |_, _| face)
-                    .help(tip)
                     .skin(skin)
                     .disabled(!self.enabled)
                     .press_on_return(true)
                     .build(&k)
+                    .tip(title, keys)
                     .pl(((CHROME_HEIGHT - self.icon_size) / 2.0).max(0.0))
                     .pr(6.0)
             }
@@ -172,14 +172,20 @@ impl ChromeButton {
                 if self.dot {
                     face = face.child(el().size(5.0, 5.0).radius(2.5).fill(p.accent));
                 }
-                if let Some(h) = &self.hint {
+                let hint = keys.map(|keys| keys.menu_display());
+                if let Some(h) = &hint {
                     face = face.grow(1.0).child(el().grow(1.0).min_w(14.0)).child(text(h.clone()).font(mono(12.0, 400.0)).color(p.tertiary));
                 }
-                let mut b = Button::new(self.title).label_with(move |_, _| face).help(tip).skin(skin).disabled(!self.enabled).press_on_return(true);
+                let mut b = Button::new(self.title).label_with(move |_, _| face).skin(skin).disabled(!self.enabled).press_on_return(true);
                 if let Some(glyph) = glyph {
                     b = b.leading(glyph);
                 }
-                b.build(&k).gap(7.0).px(self.pad)
+                let b = b.build(&k).gap(7.0).px(self.pad);
+                // Its keys are on its face, so no tip repeats them; a screen reader still hears them.
+                match hint {
+                    Some(h) => b.shortcut_hint(h),
+                    None => b,
+                }
             }
         };
         let b = match self.width.filter(|_| self.badge.is_none()) {

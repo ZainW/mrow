@@ -17,6 +17,7 @@ use crate::ui::components::{Chrome, ChromeButton, avatar, forge_mark, long_date,
 use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, ui};
+use crate::ui::tips::{self, Tip, Tipped};
 use crate::ui::{actions, menus};
 
 /// The list's key: it holds the keyboard while the keys move through its rows.
@@ -99,7 +100,6 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
         .radius(8.0)
         .hover(p.hover)
         .press(p.hover)
-        .help(if cfg!(target_os = "macos") { "Switch account  ⌃1 ⌃2" } else { "Switch account  Alt+1 Alt+2" })
         .child(forge_mark(p, forge, 20.0))
         .child(names.shrink().min_w(0.0))
         .child(icon(&I::CHEVRON_UP_DOWN, 10.0).color(p.tertiary))
@@ -119,7 +119,13 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
                 .child(text(n.to_string()).font(ui(11.0, SEMIBOLD).features("'tnum' 1")).color(p.accent).single_line()),
         );
     }
-    r.on_press(|s: &mut App, tx: &mut Tx| menus::accounts(s, tx))
+    // Each account under what the button does, with the keys that go straight to it.
+    let mut tip = Tip::new("Switch account");
+    let accounts = store.forges();
+    for (index, account) in accounts.iter().enumerate().take(2).filter(|_| accounts.len() > 1) {
+        tip = tip.row(account.name()).command(&format!("account-{index}"));
+    }
+    tip.on(r).on_press(|s: &mut App, tx: &mut Tx| menus::accounts(s, tx))
 }
 
 fn mode_bar(store: &Store, p: &Pal) -> El {
@@ -134,7 +140,7 @@ fn mode_bar(store: &Store, p: &Pal) -> El {
             .pad(7.0)
             .on(store.mode == mode)
             .build(p)
-            .help(actions::tip(mode.title(), &format!("mode-{index}")))
+            .tip_if_keys(mode.title(), &format!("mode-{index}"))
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 // Switched often, from the keyboard too: the list changes at once.
                 tx.instant();
@@ -809,9 +815,10 @@ pub const HEAD: &str = "head";
 
 /// A head's button as the keys reach it: the arrows land on it from the rows around it, and it
 /// shows the keyboard on it with a ring, which a click never draws. Tab passes it by, the list
-/// being one stop, and it says whether what it folds is showing.
-pub fn head(button: El, p: &Pal, open: bool) -> El {
-    button
+/// being one stop, and it says whether what it folds is showing. Its `tip` is the pointer's
+/// alone: the arrows pass heads all day.
+pub fn head(button: El, p: &Pal, open: bool, tip: Tip) -> El {
+    tip.for_pointer(button)
         .expanded(open)
         .focusable(true)
         .keyboard_focus_only()
@@ -893,7 +900,6 @@ fn fold_head(p: &Pal, key: &'static str, label: &str, open: bool, toggle: fn(&mu
         .hover_group()
         .hover(p.hover)
         .press(p.hover)
-        .help(if open { "Hide them  ←" } else { "Show them  →" })
         .child(el().size(10.0, 10.0).center().child(crate::ui::mine::chevron(p, open)))
         .child(text(label.to_string()).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(p.tertiary).group_color(p.secondary).single_line())
         .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -901,7 +907,8 @@ fn fold_head(p: &Pal, key: &'static str, label: &str, open: bool, toggle: fn(&mu
             tx.instant();
             toggle(&mut s.store);
         });
-    el().key(key).w_full().px(8.0).pt(10.0).child(head(button, p, open))
+    let tip = Tip::new(if open { "Hide them" } else { "Show them" }).keys(tips::keys(if open { "left" } else { "right" }));
+    el().key(key).w_full().px(8.0).pt(10.0).child(head(button, p, open, tip))
 }
 
 /// The button on a fold row that moves it back: Unsnooze, Unmute or Review again.
@@ -1050,12 +1057,12 @@ fn empty_state(s: &App, p: &Pal) -> El {
 
 fn footer(s: &App, p: &Pal, dark: bool) -> El {
     let store = &s.store;
-    let mut settings = ChromeButton::new("settings", "Settings").icon(&I::GEAR, 13.0).style(Chrome::Text);
-    // Dragged narrow, the key gives way to when the queue last updated.
-    if s.sidebar_width >= 280.0 {
-        settings = settings.hint(actions::keys_label("settings"));
-    }
-    let mut r = row().key("footer").padding(8.0).gap(4.0).center_y().child(settings.build(p).on_press(actions::show_settings)).child(el().grow(1.0));
+    // Dragged narrow, the keys give way to when the queue last updated, and move into a tip.
+    let wide = s.sidebar_width >= 280.0;
+    let settings =
+        ChromeButton::new("settings", "Settings").icon(&I::GEAR, 13.0).style(Chrome::Text).keys(actions::keys_for("settings").filter(|_| wide)).build(p);
+    let settings = if wide { settings } else { settings.tip_if_keys("Settings", "settings") };
+    let mut r = row().key("footer").padding(8.0).gap(4.0).center_y().child(settings.on_press(actions::show_settings)).child(el().grow(1.0));
     if let Some(ready) = s.updater.ready() {
         r = r.child(update_button(p, &ready.version));
     } else if let Some(last) = store.last_refreshed() {

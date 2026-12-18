@@ -41,6 +41,8 @@ Start site, pnpm).
     and `tabs-reorder` and `tabs-reorder-overflow` (the same on the experimental strip that reorders).
     The experimental Insights sheet has three more: `insights` (a fuller queue), `insights-hover` (a
     bar under the pointer) and `insights-empty` (nothing loaded).
+    Tips have two: `tooltip` (a header button's tip held open, its keys as keycaps) and
+    `tooltip-custom` (the same once the command has keys of my own).
   - Review-window scenes (`window-review`, `window-review-changes`, `window-review-find`,
     `window-review-gone`) put a
     request in a second window. Add `--window 'review:gitlab:fieldnotes/ledger!214' --size 1040x780`
@@ -164,6 +166,20 @@ Start site, pnpm).
   `store::Reversal`, which is for changes kept on this device (snooze, mute): never one a forge heard.
   The stack is drawn over the sheets and panels, and while one is open it's placed as part of that
   modal (`anchored_scope` on `overlay::front`'s key), so Undo is pressed over it instead of closing it.
+- Tips are Rune's `El::help` in rune-kit's compact tooltip look, set once for the window
+  (`tips::look`, kept on `ui::Look`; `ui::view` hands it to `Cx::help_look`, and any other window's
+  view must too). The look brings the timing: 600 ms, at once within 300 ms of one hiding and on
+  keyboard focus, and no fade under Reduce Motion. Keys never go in a tip's words: `src/ui/tips.rs`
+  draws them after as keycaps (`.tip(text, keys)`, `.tip_for(text, command)`, `Tip` for rows), from
+  `actions::keys_for`, so my own shortcuts show, and tells a screen reader the keys once, as the
+  control's shortcut. A control whose face already says the words gets a tip only for its keys
+  (`.tip_if_keys`), and text that may be cut short gets `help_when_truncated`. Since the keyboard
+  landing on a control opens its tip, that is for Tab stops only. What the arrows move through
+  (the header's tabs on both strips, a review's tabs, the queue's fold and stack heads through
+  `sidebar::head`, the file list's rows) has its tip for the pointer alone: `Tip::for_pointer` lays
+  it over the control on a layer that takes no focus (`Tip::cover`, placed under any part with a
+  tip of its own), and `detail::path_tip` puts a file row's on its name. A pane's divider has two:
+  its keys when the keyboard lands on it, its gestures under the pointer.
 - What floats over the window goes through `src/ui/overlay.rs`: `overlay::sheet` (rune-kit's
   `Dialog`, centred over a scrim: Settings, What's New) and `overlay::Panel` (rune-kit's popover
   surface hanging from a control: the inbox, the review panel, the reviewer picker). Their surface,
