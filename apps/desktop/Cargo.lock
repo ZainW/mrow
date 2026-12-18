@@ -76,12 +76,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "const-oid"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
-
-[[package]]
 name = "core-foundation-sys"
 version = "0.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -138,7 +132,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer",
- "const-oid",
  "crypto-common",
 ]
 
@@ -277,9 +270,9 @@ dependencies = [
  "rune-kit",
  "rune-markdown",
  "rune-notify",
+ "rune-sha",
  "serde",
  "serde_json",
- "sha2",
  "tree-sitter",
  "tree-sitter-javascript",
  "tree-sitter-rust",
@@ -908,6 +901,11 @@ dependencies = [
  "rune-spell",
  "rune-text",
 ]
+
+[[package]]
+name = "rune-sha"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=ebedb253f7053833a1dc6d0c00513977654bf944#ebedb253f7053833a1dc6d0c00513977654bf944"
 
 [[package]]
 name = "rune-shape"

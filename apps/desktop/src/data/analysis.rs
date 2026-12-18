@@ -166,7 +166,7 @@ impl Report {
     }
 
     fn parse(&mut self, side: usize, path: &str, text: &str, language: &tree_sitter::Language) {
-        use sha2::{Digest, Sha256};
+        use rune_sha::sha256;
         let mut parser = tree_sitter::Parser::new();
         if parser.set_language(language).is_err() {
             self.skipped += 1;
@@ -196,8 +196,8 @@ impl Report {
                     let code = &text[node.byte_range()];
                     self.functions[side].push(Function {
                         name: text[name.byte_range()].into(),
-                        body: Sha256::digest(&text.as_bytes()[body.byte_range()]).into(),
-                        code: Sha256::digest(code.as_bytes()).into(),
+                        body: sha256(&text.as_bytes()[body.byte_range()]),
+                        code: sha256(code.as_bytes()),
                         substantial: body.byte_range().len() > 4,
                         source: Location { file: path.into(), line: node.start_position().row as i64 + 1 },
                     });

@@ -13,8 +13,8 @@ use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use rune::Waker;
+use rune_sha::{hex_lower, sha256};
 use serde::Deserialize;
-use sha2::Digest;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ENABLED: bool = option_env!("MROW_UPDATES").is_some();
@@ -191,7 +191,7 @@ fn fetch(set: &dyn Fn(Phase)) -> Result<Phase, String> {
     let asset = manifest.assets.get(&key).ok_or_else(|| format!("{} has no build for {key}", manifest.version))?;
     set(Phase::Downloading(manifest.version.clone()));
     let archive = download(&asset.url)?;
-    if hex(&sha2::Sha256::digest(&archive)) != asset.sha256.to_lowercase() {
+    if hex_lower(&sha256(&archive)) != asset.sha256.to_lowercase() {
         return Err("the download didn't match its checksum".into());
     }
     let payload = unpack(&manifest.version, &archive)?;
@@ -263,10 +263,6 @@ pub fn newer(candidate: &str, current: &str) -> bool {
         it.next().is_none().then_some(parts)
     }
     matches!((parts(candidate), parts(current)), (Some(a), Some(b)) if a > b)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -439,7 +435,28 @@ mod tests {
 
     #[test]
     fn hex_round_trips() {
-        assert_eq!(unhex(&hex(&[0, 1, 0xab, 0xff])), Some(vec![0, 1, 0xab, 0xff]));
+        assert_eq!(hex_lower(&[0, 1, 0xab, 0xff]), "0001abff");
+        assert_eq!(unhex(&hex_lower(&[0, 1, 0xab, 0xff])), Some(vec![0, 1, 0xab, 0xff]));
         assert_eq!(unhex("abc"), None);
+    }
+
+    /// The archive's checksum is the SHA-256 every other tool prints: the FIPS 180-4 vectors,
+    /// one of them long enough to cross a block.
+    #[test]
+    fn checksums_match_the_standard_vectors() {
+        let vectors: [(&[u8], &str); 4] = [
+            (b"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            (b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            (b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"),
+            (
+                b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
+                "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
+            ),
+        ];
+        for (input, want) in vectors {
+            assert_eq!(hex_lower(&sha256(input)), want);
+        }
+        // A million 'a's: many blocks through one call, as an archive is.
+        assert_eq!(hex_lower(&sha256(&vec![b'a'; 1_000_000])), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
     }
 }
