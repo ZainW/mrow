@@ -158,6 +158,8 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
         .image_frame(move |e, frame| frames.picture(e, frame))
         .diagram_frame(move |card, frame| diagrams.diagram(card, frame))
         .diagram_frame_key(diagram_key)
+        // All the handler reads, so rune-kit keeps a settled block with links as an answer arrives.
+        .on_link_key(doc.base.as_deref())
         .on_link_tx(move |_: &mut App, url: &str, tx: &mut Tx| {
             let _ = tx.open_url(&resolve_link(url, base.as_deref()));
         });
