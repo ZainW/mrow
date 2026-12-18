@@ -2489,7 +2489,8 @@ impl Store {
 
     /// Takes back a change a message offered to undo: the request is held, or not, as it was
     /// before, its inbox events are news again, and the selection returns to it unless it has
-    /// gone somewhere else since. False when the change has moved on and nothing is done.
+    /// gone somewhere else since, or the request has left the lists. False when the change has
+    /// moved on and nothing is done.
     pub fn undo(&mut self, undo: &Reversal) -> bool {
         let Reversal::Hold { id, was, set, news, moved_to } = undo;
         if self.holds.get(id).map(|h| (h.hold, h.since)) != *set {
@@ -2503,7 +2504,8 @@ impl Store {
         if self.holds.is_empty() {
             self.snoozed_open = false;
         }
-        if moved_to.as_ref().is_some_and(|to| *to == self.selected_id) {
+        // Back to its row, if it still has one: a request merged since has left every list.
+        if moved_to.as_ref().is_some_and(|to| *to == self.selected_id) && self.item(id).is_some() {
             self.select(Some(id.clone()));
         }
         // After the selection, which deals with them as a visit does.

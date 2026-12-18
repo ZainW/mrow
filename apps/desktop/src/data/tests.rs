@@ -2634,6 +2634,23 @@ mod snooze_store {
     }
 
     #[test]
+    fn undoing_the_snooze_of_a_request_that_has_left_keeps_the_selection_on_one_thats_there() {
+        let _serial = crate::test_support::serial();
+        let mut store = store(QueueMode::ToReview);
+        let list = ids(&store);
+        store.select(Some(list[0].clone()));
+        store.snooze(&list[0], Hold::Change);
+        let undo = offer(&mut store);
+        assert_eq!(store.selected_id.as_deref(), Some(list[1].as_str()));
+        // Merged while its toast still offered Undo: the refresh drops it from every list.
+        store.accounts.values_mut().for_each(|a| a.open.retain(|m| m.id != list[0]));
+        assert!(store.undo(&undo), "the hold is still taken back");
+        assert!(store.hold_of(&list[0]).is_none());
+        assert_eq!(store.selected_id.as_deref(), Some(list[1].as_str()), "there is no row to go back to");
+        assert!(store.selected().is_some(), "and the card still has a request to show");
+    }
+
+    #[test]
     fn undoing_a_snooze_makes_its_inbox_events_news_again() {
         let _serial = crate::test_support::serial();
         let mut store = store(QueueMode::Mine);
