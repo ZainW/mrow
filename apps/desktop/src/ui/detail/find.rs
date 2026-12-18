@@ -23,7 +23,7 @@ use std::rc::Rc;
 
 use rune::{El, TextEdit, TextHighlight, Tx};
 use rune_kit::search::Fold;
-use rune_kit::{Case, FindBar, FindBarAppearance, Highlight, Kit, Markdown};
+use rune_kit::{FindBar, FindBarAppearance, Highlight, Kit};
 
 use super::{Page, Room, Row, Tab, commits, context_rows, diff_place, filter, guide, page_rows, row_for, row_of, waits_for_click};
 use crate::app::App;
@@ -541,11 +541,8 @@ fn prose(pages: Rc<Pages>, query: &str) -> Prose {
     let mut more = false;
     'parts: for (p, part) in pages.parts.iter().enumerate() {
         let source = &part.part.source;
-        let found: Vec<Vec<Range<usize>>> = if part.part.summary {
-            fold.find(source, query).into_iter().map(|range| vec![range]).collect()
-        } else {
-            Markdown::find(source, query, Case::Folded(fold))
-        };
+        let found: Vec<Vec<Range<usize>>> =
+            if part.part.summary { fold.find(source, query).into_iter().map(|range| vec![range]).collect() } else { part.part.find(query, fold) };
         for ranges in found {
             if hits.len() == LIMIT {
                 more = true;

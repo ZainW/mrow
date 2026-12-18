@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use rune::Tx;
 
 use crate::app::App;
-use crate::ui::{diff, markdown};
+use crate::ui::diff;
 
 /// A diff of this many lines or more is given back as it's left.
 const LARGE: usize = 5_000;
@@ -36,7 +36,6 @@ pub fn rest(s: &mut App, _: &mut Tx) -> bool {
 
 /// Lets go of what's kept for requests that aren't on screen. How many entries went.
 pub fn trim(s: &App) -> usize {
-    markdown::forget_links();
     let heads: Vec<&str> = on_screen(s).into_iter().filter_map(|id| s.store.diff_refs.get(id)).map(|refs| refs.head_sha.as_str()).collect();
     diff::forget_all_but(&showing(s), &heads)
 }
