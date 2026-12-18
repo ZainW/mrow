@@ -2,6 +2,8 @@
 //! reviewers, and asking a quiet one again), bringing its branch up to date, closing it, and its
 //! title and description, edited in place on the overview.
 
+use std::rc::Rc;
+
 use rune::{El, LiveRegion, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Callout, Field, Kit, Placement, Spinner, TextArea, TextInput};
 
@@ -13,6 +15,7 @@ use crate::data::store::{Loadable, PEOPLE_PAGE};
 use crate::ui::components::{ChromeButton, action_button, avatar, keys, rule, state_icon};
 use crate::ui::detail::{Jump, Tab, go, scroll_key};
 use crate::ui::icons as I;
+use crate::ui::listnav;
 use crate::ui::overlay::{Arrival, Panel};
 use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, serif, ui};
 
@@ -24,6 +27,13 @@ pub const MORE_BUTTON: &str = "manage-more";
 const FAVOURITE: rune::Chord = rune::Chord::new(rune::ChordKey::Char('d')).with(rune::ChordMod::Primary);
 /// A star button's width, kept in a row that has none.
 const STAR_WIDTH: f32 = 28.0;
+/// What the picker's lists scroll in, for revealing the person the keyboard is on.
+const PICKER_SCROLL: &str = "picker-scroll";
+/// The height of a person's row.
+const PERSON_ROW: f32 = 40.0;
+/// The picker's scrolling part at its tallest, which Page Up and Page Down cross a screenful
+/// of: the panel's 480 less its heading and search above and the keys under it.
+const PICKER_HEIGHT: f32 = 358.0;
 /// The title's field, focused when editing starts.
 const TITLE_FIELD: &str = "edit-title/input";
 
@@ -293,6 +303,11 @@ fn favourite_said(person: &Person, starred: bool) -> String {
     if starred { format!("{} is a favourite", person.name) } else { format!("{} is no longer a favourite", person.name) }
 }
 
+/// The row a person has in the picker's list, which holds the option and the star beside it.
+fn person_key(person: &Person) -> String {
+    format!("pick-{}", person.username)
+}
+
 /// Whether the person the keyboard is on is in the list; the first one otherwise.
 fn picked(s: &App, list: &[Person]) -> usize {
     s.people_pick.min(list.len().saturating_sub(1))
@@ -413,9 +428,11 @@ fn reviewer_row(p: &Pal, item: &MergeRequest, reviewer: &Reviewer, star: Option<
 }
 
 /// Someone who could be asked; the keyboard's pick has the hover fill. The star sits beside the
-/// row, so pressing it never asks them.
-fn person_row(s: &App, p: &Pal, item: &MergeRequest, person: &Person, on: bool, starred: bool) -> El {
-    let (id, who) = (item.id.clone(), person.clone());
+/// row, so pressing it never asks them. `place` is where they stand among the people offered,
+/// counting from one, and how many those are: the list builds only the rows in view, so each
+/// says it.
+fn person_row(s: &App, p: &Pal, id: &str, person: &Person, on: bool, starred: bool, place: (usize, usize)) -> El {
+    let (id, who) = (id.to_string(), person.clone());
     let starred_too = who.clone();
     let favourite = if starred { "Remove from favourites" } else { "Add to favourites" };
     let ask = row()
@@ -427,10 +444,11 @@ fn person_row(s: &App, p: &Pal, item: &MergeRequest, person: &Person, on: bool, 
             toggle_favourite(s, &starred_too);
         })
         .focus_selected(on)
+        .position_in_set(place.0, place.1)
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .h(40.0)
+        .h(PERSON_ROW)
         .px(8.0)
         .gap(10.0)
         .center_y()
@@ -459,8 +477,39 @@ fn person_row(s: &App, p: &Pal, item: &MergeRequest, person: &Person, on: bool, 
     // For the pointer only: hidden from assistive tech and never focused, so the list holds
     // options only. The option has the action, and the search has its key.
     let star = star_button(p, person, starred).a11y_hidden();
-    let beside = row().key(format!("pick-{}", person.username)).role("presentation").w_full().pr(2.0).gap(2.0).center_y();
+    let beside = row().key(person_key(person)).role("presentation").w_full().pr(2.0).gap(2.0).center_y();
     beside.child(ask).child(star)
+}
+
+/// The keys the picker's search answers for its list: the ones `listnav` moves through it with,
+/// as the command palette's do, and ⌘D to star the person the keyboard is on.
+fn picker_keys(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let step = listnav::step(ev, &s.people_filter, listnav::page(PICKER_HEIGHT, PERSON_ROW));
+    if step.is_none() && !FAVOURITE.matches_tx(ev, tx) {
+        return false;
+    }
+    tx.instant();
+    let Some(item) = picking(s) else { return true };
+    let Ok(Some(list)) = candidates(s, &item) else { return true };
+    let now = picked(s, &list);
+    match step {
+        Some(step) => {
+            if let Some(next) = listnav::land(step, tx.key_repeat(), now, list.len()) {
+                s.people_pick = next;
+                tx.scroll_into_view_in(PICKER_SCROLL, person_key(&list[next]));
+            }
+        }
+        None => {
+            if let Some(person) = list.get(now) {
+                let starred = reviewers::of(&item).has(&person.username);
+                toggle_favourite(s, person);
+                // The list reorders under the keyboard and the star is a picture, so say it.
+                tx.announce(favourite_said(person, !starred), LiveRegion::Polite);
+                tx.scroll_into_view_in(PICKER_SCROLL, person_key(person));
+            }
+        }
+    }
+    true
 }
 
 /// The picker under the reviewers: who's asked (ask again, remove), then a search of the people
@@ -469,7 +518,7 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let id = s.reviewer_picker.as_ref()?;
     let item = s.store.selected().filter(|m| &m.id == id && m.is_open())?;
     let found = candidates(s, item);
-    let list = found.as_ref().ok().cloned().flatten().unwrap_or_default();
+    let list = Rc::new(found.as_ref().ok().cloned().flatten().unwrap_or_default());
     let on = picked(s, &list);
     let favourites = reviewers::of(item);
     let search_id = item.id.clone();
@@ -492,34 +541,7 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
                 s.store.find_people(&item, &query);
             }
         })
-        .on_key(|s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| match ev.key {
-            rune::Key::Down | rune::Key::Up => {
-                tx.instant();
-                let Some(item) = picking(s) else { return true };
-                let Ok(Some(list)) = candidates(s, &item) else { return true };
-                if list.is_empty() {
-                    return true;
-                }
-                let now = picked(s, &list);
-                s.people_pick = if matches!(ev.key, rune::Key::Down) { (now + 1).min(list.len() - 1) } else { now.saturating_sub(1) };
-                tx.scroll_into_view_in("picker-scroll", format!("person-{}", list[s.people_pick].username));
-                true
-            }
-            _ if FAVOURITE.matches_tx(ev, tx) => {
-                tx.instant();
-                let Some(item) = picking(s) else { return true };
-                let Ok(Some(list)) = candidates(s, &item) else { return true };
-                if let Some(person) = list.get(picked(s, &list)) {
-                    let starred = reviewers::of(&item).has(&person.username);
-                    toggle_favourite(s, person);
-                    // The list reorders under the keyboard and the star is a picture, so say it.
-                    tx.announce(favourite_said(person, !starred), LiveRegion::Polite);
-                    tx.scroll_into_view_in("picker-scroll", format!("person-{}", person.username));
-                }
-                true
-            }
-            _ => false,
-        })
+        .on_key(picker_keys)
         .on_submit(|s: &mut App, tx: &mut Tx| {
             tx.instant();
             add_picked(s);
@@ -563,7 +585,6 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let pinned = list.iter().take_while(|p| favourites.has(&p.username)).count();
     body = body.child(caption(p, if pinned > 0 { "Favourites" } else { "Add a reviewer" }));
     let query = s.people_filter.text.trim();
-    let mut options = col().role("listbox").label("People who can review").w_full();
     match &found {
         Err(e) => {
             body = body.child(el().w_full().px(8.0).py(8.0).child(Callout::danger().role("alert").description(format!("Couldn’t load people: {e}")).build(k)))
@@ -587,16 +608,25 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
             body = body.child(quiet_line(p, format!("Nobody in {} matches “{query}”.", item.project_name)));
         }
         Ok(Some(_)) => {
-            for (i, person) in list.iter().enumerate() {
+            // The rows of the list: the people, and a caption where the favourites end.
+            let mut lines: Vec<Option<usize>> = Vec::with_capacity(list.len() + 1);
+            for i in 0..list.len() {
                 if i == pinned && pinned > 0 {
-                    options = options.child(caption(p, "Add a reviewer").a11y_hidden());
+                    lines.push(None);
                 }
-                options = options.child(person_row(s, p, item, person, i == on, i < pinned));
+                lines.push(Some(i));
             }
-            body = body.child(options);
+            let keys = lines.iter().map(|line| line.map_or_else(|| "caption-rest".to_string(), |i| person_key(&list[i]))).collect();
+            let option: Vec<bool> = lines.iter().map(Option::is_some).collect();
+            let (pal, id, list) = (*p, item.id.clone(), list.clone());
+            let options = col().key("people").label("People who can review").w_full();
+            body = body.child(listnav::rows(options, PERSON_ROW, keys, &option, move |s: &App, i| match lines[i] {
+                None => caption(&pal, "Add a reviewer").a11y_hidden(),
+                Some(n) => person_row(s, &pal, &id, &list[n], n == on, n < pinned, (n + 1, list.len())),
+            }));
         }
     }
-    let scroller = col().key("picker-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_margin(8.0).child(body);
+    let scroller = col().key(PICKER_SCROLL).w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_margin(8.0).child(body);
     let hint = text(keys("↑↓ choose   ↩ ask   ⌘D favourite   esc close")).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate();
     let content =
         col().w(360.0).max_h(480.0).min_h(0.0).child(head).child(rule(p)).child(scroller).child(rule(p)).child(el().w_full().px(12.0).py(9.0).child(hint));
@@ -821,6 +851,8 @@ pub fn reopen_button(s: &App, p: &Pal, item: &MergeRequest) -> Option<El> {
 
 #[cfg(test)]
 mod tests {
+    use rune::{Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
+
     use super::*;
 
     #[test]
@@ -836,6 +868,145 @@ mod tests {
         s.request_edit = None;
         edit_mut(&mut s).title.text = "reopened".into();
         assert!(s.request_edit.is_none());
+    }
+
+    fn frames(rt: &mut Runtime<App>) {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// The window with the picker open on a request of mine, nothing typed, and `extra` more
+    /// people in its project than the fictional handful.
+    fn picking_among(extra: usize) -> Runtime<App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(move |s, _| {
+            crate::scene_reviewers_favourites(s);
+            let item = s.store.selected().cloned().expect("the request the picker is on");
+            let mut people = crate::fixtures::people();
+            people.extend((0..extra).map(|i| Person::new(&format!("extra.{i:02}"), &format!("Extra Person {i:02}"))));
+            s.store.people.insert(crate::data::store::Store::people_key(&item, ""), Loadable::Loaded(Rc::new(people)));
+        });
+        frames(&mut rt);
+        rt
+    }
+
+    fn offered(rt: &Runtime<App>) -> Vec<Person> {
+        let item = picking(&rt.state).expect("the picker is open");
+        candidates(&rt.state, &item).ok().flatten().expect("people to ask")
+    }
+
+    fn press(rt: &mut Runtime<App>, key: Key) -> usize {
+        rt.key(KeyEvent::from(key));
+        frames(rt);
+        rt.state.people_pick
+    }
+
+    /// ↓ or ↑ as a held key sends it again.
+    fn hold(rt: &mut Runtime<App>, code: PhysicalKeyCode, key: Key) -> usize {
+        let mods = Mods::default();
+        let input = PhysicalInput::Key { key: code, mods, pressed: true, repeat: true, text: None, consumed_mods: mods };
+        rt.physical_key_input(input, KeyEvent { key, mods }, None);
+        frames(rt);
+        rt.state.people_pick
+    }
+
+    fn search_has_the_caret(rt: &Runtime<App>) -> bool {
+        rt.find_by_role("textbox", "Find people to ask for a review").is_ok_and(|field| field.focused)
+    }
+
+    /// Whether `person`'s row is built and wholly inside what the picker scrolls in.
+    fn in_view(rt: &Runtime<App>, person: &Person) -> bool {
+        let all = rt.elements();
+        let view = all.iter().find(|e| e.key.as_deref() == Some(PICKER_SCROLL)).expect("the picker's viewport").rect;
+        let key = format!("person-{}", person.username);
+        all.iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()))
+            .is_some_and(|row| row.rect[1] >= view[1] - 0.5 && row.rect[1] + row.rect[3] <= view[1] + view[3] + 0.5)
+    }
+
+    #[test]
+    fn the_picker_moves_through_its_people_as_the_palette_does_its_rows() {
+        let _serial = crate::test_support::serial();
+        let mut rt = picking_among(0);
+        let last = offered(&rt).len() - 1;
+        assert!(last >= 3, "a few people to move through");
+        assert!(search_has_the_caret(&rt), "the picker opens with the caret in its search");
+        assert_eq!(press(&mut rt, Key::Down), 1);
+        assert_eq!(press(&mut rt, Key::Up), 0);
+        assert_eq!(press(&mut rt, Key::Up), last, "↑ from the first person is the last");
+        assert_eq!(hold(&mut rt, PhysicalKeyCode::ArrowDown, Key::Down), last, "a held ↓ stops at the end it ran into");
+        assert_eq!(press(&mut rt, Key::Down), 0, "and a press goes round");
+        assert_eq!(hold(&mut rt, PhysicalKeyCode::ArrowUp, Key::Up), 0);
+        assert_eq!(press(&mut rt, Key::End), last);
+        assert_eq!(press(&mut rt, Key::PageDown), last, "a page never goes round");
+        assert_eq!(press(&mut rt, Key::Home), 0);
+        let ctrl = Mods { ctrl: true, ..Default::default() };
+        rt.key(KeyEvent { key: Key::Command('n'), mods: ctrl });
+        frames(&mut rt);
+        assert_eq!(rt.state.people_pick, 1);
+        rt.key(KeyEvent { key: Key::Command('p'), mods: ctrl });
+        frames(&mut rt);
+        assert_eq!(rt.state.people_pick, 0);
+        assert!(search_has_the_caret(&rt), "the caret never left the search");
+        assert_eq!(rt.state.people_filter.text, "", "and none of those keys typed anything");
+
+        // With a name typed, Home and End are the caret's; the arrows still move the person.
+        rt.key(KeyEvent::from(Key::Text("ma".into())));
+        frames(&mut rt);
+        assert!(offered(&rt).len() > 1, "more than one person matches ma");
+        assert_eq!(press(&mut rt, Key::Down), 1);
+        assert_eq!(press(&mut rt, Key::Home), 1);
+        assert_eq!(press(&mut rt, Key::End), 1);
+    }
+
+    #[test]
+    fn a_long_list_builds_the_people_in_view_and_reveals_the_one_the_keyboard_reaches() {
+        let _serial = crate::test_support::serial();
+        let mut rt = picking_among(60);
+        let people = offered(&rt);
+        assert_eq!(people.len(), 50, "the picker offers its most");
+        let (first, last) = (&people[0], &people[people.len() - 1]);
+        let built = |rt: &Runtime<App>| rt.elements().iter().filter(|e| e.role == "option").count();
+        assert!(in_view(&rt, first));
+        assert!(built(&rt) < people.len(), "only the rows near the viewport are built: {} of {}", built(&rt), people.len());
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some(format!("person-{}", last.username).as_str())), "the last person isn't built yet");
+
+        press(&mut rt, Key::End);
+        assert!(in_view(&rt, last), "End builds the last person and brings them into view");
+        let said = rt.a11y_json();
+        assert!(said.contains(&format!("\"t\":\"Ask {}\",\"se\":true,\"n\":[50,50]", last.name)), "who is the 50th of 50 options, and the one selected");
+        assert!(!in_view(&rt, first));
+        assert!(search_has_the_caret(&rt), "with the caret still in the search");
+        let page = listnav::page(PICKER_HEIGHT, PERSON_ROW);
+        assert_eq!(press(&mut rt, Key::PageUp), people.len() - 1 - page);
+        assert!(in_view(&rt, &people[people.len() - 1 - page]));
+        press(&mut rt, Key::Down);
+        press(&mut rt, Key::End);
+        assert_eq!(press(&mut rt, Key::Down), 0, "round to the first person");
+        assert!(in_view(&rt, first));
+        assert!(built(&rt) < people.len());
+    }
+
+    #[test]
+    fn starring_from_the_search_keeps_the_keyboard_on_that_person() {
+        let _serial = crate::test_support::serial();
+        let mut rt = picking_among(60);
+        let people = offered(&rt);
+        let pinned = people.iter().take_while(|p| reviewers::of(&picking(&rt.state).unwrap()).has(&p.username)).count();
+        assert_eq!(pinned, 2, "the scene's two favourites lead");
+        let at = press(&mut rt, Key::End);
+        let who = people[at].clone();
+        rt.take_announcements();
+        rt.key(KeyEvent { key: Key::Command('d'), mods: Mods { cmd: true, ..Default::default() } });
+        frames(&mut rt);
+        assert_eq!(rt.state.people_pick, pinned, "a new favourite joins the others at the top, the keyboard with them");
+        assert_eq!(offered(&rt)[pinned].username, who.username);
+        assert!(in_view(&rt, &who), "and is brought into view there");
+        assert!(rt.take_announcements().iter().any(|(said, _)| said == &favourite_said(&who, true)));
+        assert!(search_has_the_caret(&rt));
     }
 
     #[test]
