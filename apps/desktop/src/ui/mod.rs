@@ -11,6 +11,7 @@ pub mod images;
 pub mod inbox;
 pub mod insights;
 pub mod lightbox;
+pub mod listnav;
 pub mod manage;
 pub mod markdown;
 pub mod menus;

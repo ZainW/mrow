@@ -2,6 +2,8 @@
 //! found by typing part of its title, and below them the requests in the current list, found by
 //! title or number. It opens and closes at once: it's opened many times a day.
 
+use std::rc::Rc;
+
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Keybind, Kit, TextInput};
 
@@ -10,12 +12,20 @@ use crate::data::models::MergeRequest;
 use crate::ui::actions::{self, Listed};
 use crate::ui::components::rule;
 use crate::ui::icons as I;
+use crate::ui::listnav;
 use crate::ui::theme::{HEADER_HEIGHT, MEDIUM, Pal, mono, ui};
 
 /// The query's field, focused when the palette opens.
 const FIELD: &str = "palette-query/input";
-/// The list the rows sit in, for revealing the one the keyboard is on.
+/// The list the rows sit in.
 const LIST: &str = "palette-list";
+/// What the list scrolls in, for revealing the row the keyboard is on.
+const SCROLL: &str = "palette-scroll";
+/// A row's height.
+const ROW: f32 = 32.0;
+/// The list's height in a panel at its tallest, which Page Up and Page Down cross a screenful
+/// of: the panel's 460 less the field above the list and the keys under it.
+const LIST_HEIGHT: f32 = 374.0;
 /// The most requests it lists: enough to find one by a word, few enough to read.
 const MOST_REQUESTS: usize = 20;
 
@@ -37,6 +47,12 @@ pub struct Palette {
 pub enum Entry {
     Command(Listed),
     Request { id: String, reference: String, title: String },
+}
+
+/// A row of the list as it's drawn: a caption over a kind of entry, or the entry at an index.
+enum Line {
+    Caption(&'static str),
+    Entry(usize),
 }
 
 impl Entry {
@@ -147,20 +163,6 @@ fn picked(s: &App, count: usize) -> usize {
     if s.palette.open { s.palette.pick } else { 0 }.min(count.saturating_sub(1))
 }
 
-/// Moves the keyboard's row by `by`, round the ends as a menu does, and brings it into view.
-fn step(s: &mut App, tx: &mut Tx, by: i64) {
-    tx.instant();
-    let list = entries(s);
-    if list.is_empty() {
-        return;
-    }
-    let next = (picked(s, list.len()) as i64 + by).rem_euclid(list.len() as i64) as usize;
-    if s.palette.open {
-        s.palette.pick = next;
-    }
-    tx.scroll_into_view(format!("{LIST}/{}", list[next].key()));
-}
-
 /// Closes the palette, then runs the row at `index`.
 fn run(s: &mut App, tx: &mut Tx, index: usize) {
     let Some(entry) = entries(s).into_iter().nth(index) else { return };
@@ -177,18 +179,21 @@ fn run(s: &mut App, tx: &mut Tx, index: usize) {
     }
 }
 
-/// ⌃N and ⌃P, as in a Mac text field's list (and Emacs): Ctrl+N and Ctrl+P elsewhere.
-const NEXT: rune::Chord = rune::Chord::new(rune::ChordKey::Char('n')).with(rune::ChordMod::Ctrl);
-const PREVIOUS: rune::Chord = rune::Chord::new(rune::ChordKey::Char('p')).with(rune::ChordMod::Ctrl);
-
-/// ↑ and ↓ (and ⌃N, ⌃P) move through the rows from the field, which keeps the caret.
+/// The keys that move through the rows from the field, which keeps the caret: `listnav` says
+/// which they are and where each lands.
 fn palette_keys(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    match ev.key {
-        rune::Key::Down => step(s, tx, 1),
-        rune::Key::Up => step(s, tx, -1),
-        _ if NEXT.matches_tx(ev, tx) => step(s, tx, 1),
-        _ if PREVIOUS.matches_tx(ev, tx) => step(s, tx, -1),
-        _ => return false,
+    let Some(step) = listnav::step(ev, &s.palette.query, listnav::page(LIST_HEIGHT, ROW)) else { return false };
+    tx.instant();
+    let list = entries(s);
+    let Some(next) = listnav::land(step, tx.key_repeat(), picked(s, list.len()), list.len()) else { return true };
+    if s.palette.open {
+        s.palette.pick = next;
+    }
+    if next == 0 {
+        // The first row brings the caption over it along.
+        tx.scroll_to_instant(SCROLL, 0.0, 0.0);
+    } else {
+        tx.scroll_into_view_in(SCROLL, list[next].key());
     }
     true
 }
@@ -209,7 +214,7 @@ fn caption(p: &Pal, title: &str) -> El {
 
 /// A row, filled while the keyboard is on it; the pointer's hover is the lighter fill. A
 /// command's keys are drawn as keycaps; the row's label says them.
-fn entry_row(p: &Pal, k: &Kit, entry: &Entry, index: usize, on: bool) -> El {
+fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool) -> El {
     let (label, body) = match entry {
         Entry::Command(c) => {
             let mut r = row()
@@ -241,19 +246,24 @@ fn entry_row(p: &Pal, k: &Kit, entry: &Entry, index: usize, on: bool) -> El {
             (format!("Go to {reference}, {title}"), r.help(title.clone()))
         }
     };
+    // Found again by its key when pressed: a row can outlive the place it had in the list.
+    let key = entry.key();
     let mut r = row()
-        .key(entry.key())
         .role("option")
         .label(label)
         .focus_selected(on)
         .w_full()
-        .h(32.0)
+        .h(ROW)
         .px(10.0)
         .center_y()
         // The panel's 12 less the list's 6 inset, so the corners run parallel.
         .radius(6.0)
         .child(body)
-        .on_press(move |s: &mut App, tx: &mut Tx| run(s, tx, index));
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if let Some(index) = entries(s).iter().position(|e| e.key() == key) {
+                run(s, tx, index);
+            }
+        });
     r = if on { r.fill(p.selected) } else { r.hover(p.hover).press(p.hover) };
     r
 }
@@ -264,7 +274,7 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         return None;
     }
     let palette = &s.palette;
-    let list = entries(s);
+    let list = Rc::new(entries(s));
     let on = picked(s, list.len());
     let noun = s.store.forge.noun();
     let field = TextInput::new(&palette.query)
@@ -277,10 +287,12 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .label(format!("Search commands and {noun}s"))
         .active_descendant(list.get(on).map(Entry::key))
         .on_edit(field_query)
-        .on_change(|s: &mut App, _: &mut Tx| {
+        .on_change(|s: &mut App, tx: &mut Tx| {
             if s.palette.open {
                 s.palette.pick = 0;
             }
+            // The best match is first: the list shows from its top again.
+            tx.scroll_to_instant(SCROLL, 0.0, 0.0);
         })
         .on_key(palette_keys)
         .on_submit(move |s: &mut App, tx: &mut Tx| {
@@ -302,30 +314,39 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .child(field.grow(1.0).shrink().min_w(0.0));
 
     let query = palette.query.text.trim();
-    let mut rows = col().key(LIST).role("listbox").label(format!("Commands and {noun}s")).w_full().px(6.0).py(6.0);
-    // Captions only once requests join the commands, to tell the two apart.
-    let first_request = list.iter().position(|e| matches!(e, Entry::Request { .. }));
-    if first_request.is_some_and(|i| i > 0) {
-        rows = rows.child(caption(p, "Commands"));
-    }
-    if list.is_empty() {
-        rows = rows.child(el().w_full().px(10.0).py(8.0).child(text(empty_line(s, query)).font(ui(13.0, 400.0)).color(p.secondary).wrap()));
-    }
-    for (i, entry) in list.iter().enumerate() {
-        if first_request == Some(i) {
-            rows = rows.child(caption(p, "Go to"));
+    let listbox = col().key(LIST).label(format!("Commands and {noun}s")).w_full().px(6.0).py(6.0);
+    let rows = if list.is_empty() {
+        let line = text(empty_line(s, query)).font(ui(13.0, 400.0)).color(p.secondary).wrap();
+        listbox.role("listbox").child(el().w_full().px(10.0).py(8.0).child(line))
+    } else {
+        // Captions only once requests join the commands, to tell the two apart.
+        let first_request = list.iter().position(|e| matches!(e, Entry::Request { .. }));
+        let mut lines = Vec::with_capacity(list.len() + 2);
+        if first_request.is_some_and(|i| i > 0) {
+            lines.push(Line::Caption("Commands"));
         }
-        rows = rows.child(entry_row(p, k, entry, i, i == on));
-    }
-    let scroller = col()
-        .key("palette-scroll")
-        .w_full()
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .scroll_edge_fade(12.0)
-        .scroll_margin(12.0)
-        .child(rows);
+        for i in 0..list.len() {
+            if first_request == Some(i) {
+                lines.push(Line::Caption("Go to"));
+            }
+            lines.push(Line::Entry(i));
+        }
+        let keys = lines
+            .iter()
+            .map(|line| match line {
+                Line::Caption(title) => format!("caption-{}", title.to_lowercase().replace(' ', "-")),
+                Line::Entry(i) => list[*i].key(),
+            })
+            .collect();
+        let option: Vec<bool> = lines.iter().map(|line| matches!(line, Line::Entry(_))).collect();
+        let (pal, kit, list) = (*p, p.kit(), list.clone());
+        listnav::rows(listbox, ROW, keys, &option, move |_: &App, i| match lines[i] {
+            Line::Caption(title) => caption(&pal, title),
+            Line::Entry(n) => entry_row(&pal, &kit, &list[n], n == on),
+        })
+    };
+    let scroller =
+        col().key(SCROLL).w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(12.0).scroll_margin(12.0).child(rows);
     let mut hint = row().gap(14.0).center_y();
     for (caps, does) in FOOTER {
         let does = text(*does).font(ui(12.0, 400.0)).color(p.tertiary).single_line();
@@ -373,6 +394,8 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
 
 #[cfg(test)]
 mod tests {
+    use rune::{Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode, Runtime};
+
     use super::*;
 
     fn order<'a>(query: &str, titles: &[&'a str]) -> Vec<&'a str> {
@@ -478,6 +501,168 @@ mod tests {
         field_query(&mut s).text = "Settings".into();
         assert!(!s.palette.open);
         assert_eq!(s.palette.query.text, "Settings");
+    }
+
+    fn frames(rt: &mut Runtime<App>) {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// The window on the fictional queue with the palette open, as ⇧⌘P opens it.
+    fn opened() -> Runtime<App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::fixture(s));
+        frames(&mut rt);
+        rt.update(toggle);
+        frames(&mut rt);
+        rt
+    }
+
+    fn press(rt: &mut Runtime<App>, key: Key) -> usize {
+        rt.key(KeyEvent::from(key));
+        frames(rt);
+        rt.state.palette.pick
+    }
+
+    /// ↓ or ↑ as a held key sends it again.
+    fn hold(rt: &mut Runtime<App>, code: PhysicalKeyCode, key: Key) -> usize {
+        let mods = Mods::default();
+        let input = PhysicalInput::Key { key: code, mods, pressed: true, repeat: true, text: None, consumed_mods: mods };
+        rt.physical_key_input(input, KeyEvent { key, mods }, None);
+        frames(rt);
+        rt.state.palette.pick
+    }
+
+    fn field_has_the_caret(rt: &Runtime<App>) -> bool {
+        rt.find_by_role("textbox", "Search commands and merge requests").is_ok_and(|field| field.focused)
+    }
+
+    /// Whether the row keyed `key` is built and wholly inside what the list scrolls in.
+    fn in_view(rt: &Runtime<App>, key: &str) -> bool {
+        let all = rt.elements();
+        let view = all.iter().find(|e| e.key.as_deref() == Some(SCROLL)).expect("the list's viewport").rect;
+        all.iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .is_some_and(|row| row.rect[1] >= view[1] - 0.5 && row.rect[1] + row.rect[3] <= view[1] + view[3] + 0.5)
+    }
+
+    #[test]
+    fn arrows_go_round_the_ends_and_a_held_key_stops_at_them() {
+        let _serial = crate::test_support::serial();
+        let mut rt = opened();
+        let last = entries(&rt.state).len() - 1;
+        assert!(last > 12, "more commands than the list shows at once");
+        assert_eq!(press(&mut rt, Key::Down), 1);
+        assert_eq!(press(&mut rt, Key::Up), 0);
+        assert_eq!(press(&mut rt, Key::Up), last, "↑ from the first row is the last");
+        assert_eq!(hold(&mut rt, PhysicalKeyCode::ArrowDown, Key::Down), last, "a held ↓ stops at the end it ran into");
+        assert_eq!(press(&mut rt, Key::Down), 0, "and a press goes round");
+        assert_eq!(hold(&mut rt, PhysicalKeyCode::ArrowUp, Key::Up), 0);
+        assert_eq!(hold(&mut rt, PhysicalKeyCode::ArrowDown, Key::Down), 1, "a held key still steps");
+        // ⌃N and ⌃P are ↓ and ↑.
+        let ctrl = Mods { ctrl: true, ..Default::default() };
+        rt.key(KeyEvent { key: Key::Command('n'), mods: ctrl });
+        frames(&mut rt);
+        assert_eq!(rt.state.palette.pick, 2);
+        rt.key(KeyEvent { key: Key::Command('p'), mods: ctrl });
+        frames(&mut rt);
+        assert_eq!(rt.state.palette.pick, 1);
+        assert!(field_has_the_caret(&rt), "the caret never left the field");
+        assert_eq!(rt.state.palette.query.text, "", "and none of those keys typed anything");
+    }
+
+    #[test]
+    fn home_end_and_page_keys_move_through_the_list_until_something_is_typed() {
+        let _serial = crate::test_support::serial();
+        let mut rt = opened();
+        let last = entries(&rt.state).len() - 1;
+        let page = listnav::page(LIST_HEIGHT, ROW);
+        assert_eq!(press(&mut rt, Key::End), last);
+        assert_eq!(press(&mut rt, Key::PageDown), last, "a page never goes round");
+        assert_eq!(press(&mut rt, Key::Home), 0);
+        assert_eq!(press(&mut rt, Key::PageUp), 0);
+        assert_eq!(press(&mut rt, Key::PageDown), page);
+        assert_eq!(press(&mut rt, Key::PageDown), 2 * page);
+        assert_eq!(press(&mut rt, Key::PageUp), page);
+
+        // With text in the field, Home and End are the caret's; the rest still move the row.
+        rt.key(KeyEvent::from(Key::Text("e".into())));
+        frames(&mut rt);
+        assert_eq!(rt.state.palette.pick, 0, "typing starts again from the best match");
+        let count = entries(&rt.state).len();
+        assert!(count > 2, "several rows fit e");
+        assert_eq!(press(&mut rt, Key::Down), 1);
+        assert_eq!(press(&mut rt, Key::End), 1);
+        assert_eq!(press(&mut rt, Key::Home), 1);
+        assert_eq!(press(&mut rt, Key::PageDown), (1 + page).min(count - 1));
+        assert!(field_has_the_caret(&rt));
+    }
+
+    #[test]
+    fn the_row_the_keyboard_reaches_is_brought_into_view() {
+        let _serial = crate::test_support::serial();
+        let mut rt = opened();
+        let list = entries(&rt.state);
+        let (first, last) = (list[0].key(), list[list.len() - 1].key());
+        assert!(in_view(&rt, &first) && !in_view(&rt, &last), "the list opens at its top, the last row out of sight");
+        press(&mut rt, Key::End);
+        assert!(in_view(&rt, &last) && !in_view(&rt, &first));
+        assert!(field_has_the_caret(&rt));
+        press(&mut rt, Key::Down);
+        assert!(in_view(&rt, &first), "round to the first row, and the list is at its top again");
+        let scrolled = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(first.as_str())).map(|e| e.scrolled[1]);
+        assert_eq!(scrolled, Some(0.0));
+
+        // Typing narrows the list from wherever it was scrolled to: it shows from its top.
+        press(&mut rt, Key::End);
+        rt.key(KeyEvent::from(Key::Text("e".into())));
+        frames(&mut rt);
+        let list = entries(&rt.state);
+        assert!(in_view(&rt, &list[0].key()));
+        // The requests that fit follow the commands: ↑ from the top reaches the last of them.
+        assert!(matches!(list.last(), Some(Entry::Request { .. })));
+        let last = list[list.len() - 1].key();
+        assert!(!in_view(&rt, &last));
+        press(&mut rt, Key::Up);
+        assert!(in_view(&rt, &last));
+        let said = rt.a11y_json();
+        assert!(said.contains(&format!("\"se\":true,\"n\":[{0},{0}]", list.len())), "the last of the options, captions not counted, and the one selected");
+        // A request found by its title is a row to go to, under its caption.
+        rt.update(|s, _| s.palette.query = TextEdit::new("ex"));
+        frames(&mut rt);
+        let rows = rt.elements();
+        assert!(rows.iter().any(|e| e.key.as_deref() == Some("caption-go-to")), "requests sit under Go to");
+        assert!(rows.iter().any(|e| e.key.as_deref() == Some("caption-commands")));
+    }
+
+    #[test]
+    fn a_pressed_row_runs_what_it_names_and_return_runs_the_keyboards() {
+        let _serial = crate::test_support::serial();
+        let mut rt = opened();
+        rt.update(|s, _| s.palette.query = TextEdit::new("214"));
+        frames(&mut rt);
+        let item = rt.state.store.visible_items().into_iter().find(|m| m.iid == "214").expect("a fixture request");
+        rt.update(|s, _| s.store.select(None));
+        frames(&mut rt);
+        let at = rt.find(&format!("go-{}", item.id)).expect("the request's row");
+        rt.pointer_down(at.0, at.1);
+        rt.pointer_up(at.0, at.1);
+        frames(&mut rt);
+        assert!(!rt.state.palette.open, "a press runs the row and closes the palette");
+        assert_eq!(rt.state.store.selected_id.as_deref(), Some(item.id.as_str()));
+
+        rt.update(|s, _| s.store.select(None));
+        rt.update(toggle);
+        frames(&mut rt);
+        rt.key(KeyEvent::from(Key::Text("214".into())));
+        frames(&mut rt);
+        rt.key(KeyEvent::from(Key::Enter));
+        frames(&mut rt);
+        assert!(!rt.state.palette.open);
+        assert_eq!(rt.state.store.selected_id.as_deref(), Some(item.id.as_str()));
     }
 
     #[test]

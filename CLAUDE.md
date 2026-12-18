@@ -105,6 +105,13 @@ Start site, pnpm).
   → Experimental → Filter changed files, `prefs.experimental_file_filter`), which narrows the list
   to the paths typed and never the diffs. Scenes: `changes-tree-cursor` (the keyboard on a row),
   `changes-file-filter` (the filter narrowing the list).
+- A list moved through from the search field over it (the command palette, the reviewer picker)
+  goes through `src/ui/listnav.rs`: rune-kit's headless `list_nav` says which keys are the list's
+  (↑ ↓, ⌃N ⌃P, Page Up and Down; Home and End while nothing is typed), a press goes round the
+  ends and a held key stops at them, and `listnav::rows` is the listbox that builds only the rows
+  in view (`El::virtual_rows`), its options saying where they stand in the set. The field keeps
+  the caret and names the row with `active_descendant`; what a row is, and its ranking, stay each
+  list's own.
 - `src/data/shape.rs` reads a request's change as *projections* — files added/changed/removed, and
   `use crate::…` imports — and `src/ui/shape.rs` draws them as the Shape tab's ledger. Experimental:
   behind Settings → Experimental → Shape (`prefs.experimental_shape`); the projections see only the
