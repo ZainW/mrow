@@ -843,7 +843,7 @@ const LETTERS: &[Letter] = &[
     (letter('c'), crate::ui::detail::write_comment),
 ];
 
-/// Keys the menu bar doesn't carry: ⌃Tab between tabs, Escape out of the settings sheet, the
+/// Keys the menu bar doesn't carry: ⌃Tab between tabs, Escape out of a confirmation, the
 /// letters through a review, and off macOS every command's keys.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // An open menu has the keyboard: nothing behind it, Escape included, hears a key. Only the
@@ -878,19 +878,9 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             }
             true
         }
-        rune::Key::Escape if s.inbox_open => {
-            tx.instant();
-            s.inbox_open = false;
-            true
-        }
-        rune::Key::Escape if s.settings_open => {
-            crate::ui::settings::close(s, tx);
-            true
-        }
-        rune::Key::Escape if s.review_panel.is_some() => {
-            s.review_panel = None;
-            true
-        }
+        // A sheet or a panel closes itself on Escape (`ui::overlay`), the topmost one first:
+        // nothing behind one takes the key.
+        rune::Key::Escape if s.settings_open || s.inbox_open || s.review_panel.is_some() || s.reviewer_picker.is_some() => false,
         rune::Key::Escape if s.confirm_delete.is_some() => {
             tx.instant();
             s.confirm_delete = None;

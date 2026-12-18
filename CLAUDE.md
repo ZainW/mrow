@@ -107,6 +107,11 @@ Start site, pnpm).
   them each poll into rune-kit's `ToastStack` (stacking, one said again rings, timers held while
   the pointer or keyboard is on the stack or the window is hidden). A toast offers Undo only through
   `store::Reversal`, which is for changes kept on this device (snooze, mute): never one a forge heard.
+- What floats over the window goes through `src/ui/overlay.rs`: `overlay::sheet` (rune-kit's
+  `Dialog`, centred over a scrim: Settings, What's New) and `overlay::Panel` (rune-kit's popover
+  surface hanging from a control: the inbox, the review panel, the reviewer picker). Their surface,
+  hairline, scrim and shadows are mapped once in `Pal::kit()`. Each closes itself on Escape through
+  its modal, the topmost first, so `actions::on_key` only steps aside for them.
 - High-frequency changes (tab switches, list moves, per-line hover buttons) land instantly; keep
   motion for occasional transitions.
 
