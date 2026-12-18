@@ -1048,6 +1048,24 @@ impl Store {
         self.select(Some(id.to_string()));
     }
 
+    /// Moves a kept tab to place `to` among the tabs the strip shows (`tab_items`). A tab whose
+    /// request isn't loaded takes no place there and keeps its own.
+    pub fn move_tab(&mut self, id: &str, to: usize) {
+        let places: Vec<usize> = (0..self.tabs.len()).filter(|&i| self.item(&self.tabs[i]).is_some()).collect();
+        let mut shown: Vec<String> = places.iter().map(|&i| self.tabs[i].clone()).collect();
+        let Some(from) = shown.iter().position(|t| t == id) else { return };
+        let to = to.min(shown.len() - 1);
+        if from == to {
+            return;
+        }
+        let tab = shown.remove(from);
+        shown.insert(to, tab);
+        for (place, tab) in places.into_iter().zip(shown) {
+            self.tabs[place] = tab;
+        }
+        self.save_tabs();
+    }
+
     /// The next or previous tab; from a preview, the queue's first or last.
     pub fn select_tab(&mut self, offset: i64) {
         if self.tabs.is_empty() {

@@ -37,7 +37,8 @@ Start site, pnpm).
     `hover-person` (the experimental hover cards: a request named in a comment, a reviewer)). `MROW_SCENE_THEME=<rex theme id>` draws one in
     that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
-    The header's tabs have one more: `tabs-overflow` (more tabs than fit; draw it at `--size 900x700`).
+    The header's tabs have three more: `tabs-overflow` (more tabs than fit; draw it at `--size 900x700`),
+    and `tabs-reorder` and `tabs-reorder-overflow` (the same on the experimental strip that reorders).
     The experimental Insights sheet has three more: `insights` (a fuller queue), `insights-hover` (a
     bar under the pointer) and `insights-empty` (nothing loaded).
   - Review-window scenes (`window-review`, `window-review-changes`, `window-review-find`,
@@ -167,6 +168,11 @@ Start site, pnpm).
 - The header's tabs are `src/ui/tabs.rs`: a hand-drawn row made a tab list by Rune's headless
   `aria_tab_list`/`aria_tab` (arrows move focus, Return opens: showing a request marks it read). It
   squeezes tabs to 88 points, and only when they still don't fit becomes a scroller with faded edges.
+  Experimental, behind Settings → Experimental → Reorder tabs by dragging
+  (`prefs.experimental_tab_reorder`): the same tabs on rune-kit's `TabStrip` (`movable`), which
+  moves them by a drag or ⌥← and ⌥→ and keeps the order (`Store::move_tab`). That strip reads its own
+  kit (`tabs::kit`: Rune's title, dot and separators clear) and `movable_tab` lays Mrow's label, dot
+  and close button over each tab, so the two look alike; change a tab's look in both.
 - High-frequency changes (tab switches, list moves, per-line hover buttons) land instantly; keep
   motion for occasional transitions.
 

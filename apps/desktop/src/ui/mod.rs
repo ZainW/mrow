@@ -51,6 +51,8 @@ use crate::ui::theme::{CARD_RADIUS, GUTTER, HEADER_HEIGHT, Pal, SEMIBOLD, TRAFFI
 pub struct Look {
     pub p: Pal,
     pub k: Rc<Kit>,
+    /// The kit as the header's reorderable tab strip reads it (`tabs::kit`).
+    tabs: Rc<Kit>,
 }
 
 thread_local! {
@@ -71,7 +73,8 @@ pub fn look(dark: bool) -> Rc<Look> {
                 }
             }
             let p = theme::pal_for(dark, id);
-            let look = Rc::new(Look { p, k: p.kit() });
+            let k = p.kit();
+            let look = Rc::new(Look { p, tabs: Rc::new(tabs::kit(&p, &k)), k });
             *slot = Some((id.clone(), look.clone()));
             look
         })
@@ -114,8 +117,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let ask_column =
         motion::dock("ask-column", s.ask_width + GUTTER, true, ask.map(|item| row().h_full().pr(GUTTER).pb(GUTTER).child(ask::panel(s, p, k, item, reduced))));
     let body = row().key("body").w_full().grow(1.0).min_h(0.0).child(sidebar).child(card_wrap).child(ask_column);
-    let mut root =
-        col().key("root").w_full().h_full().fill(p.chrome).child(header(s, p, cx)).child(body).on_window_focus(|s: &mut App, focused, tx: &mut Tx| {
+    let mut root = col().key("root").w_full().h_full().fill(p.chrome).child(header(s, p, &look.tabs, cx)).child(body).on_window_focus(
+        |s: &mut App, focused, tx: &mut Tx| {
             // Rune has already answered an in-window menu with nothing; take it off the screen.
             if !focused {
                 popup::dismiss(s, tx);
@@ -123,7 +126,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             }
             windows::main_focus(s, focused);
             whats_new::window_focus(s, focused, tx)
-        });
+        },
+    );
     // Over the page it describes, and under everything else that floats: the toasts, the panels,
     // the sheets. None of those is open with it (`hover::covered`).
     for layer in hover::layers(s, p, k) {
@@ -172,7 +176,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     hover::watch(s, root)
 }
 
-fn header(s: &App, p: &Pal, cx: &Cx<App>) -> El {
+fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
     let store = &s.store;
     let card_start = if s.sidebar_visible { s.sidebar_width } else { GUTTER };
     let buttons_end = TRAFFIC_LIGHTS_WIDTH + 2.0 * 28.0 + 2.0 * 2.0;
@@ -203,7 +207,7 @@ fn header(s: &App, p: &Pal, cx: &Cx<App>) -> El {
                 .build(p)
                 .on_press(actions::refresh),
         )
-        .child(tabs::strip(s, p, cx).ml((card_start - buttons_end).max(10.0)).motion(DISCLOSURE).grow(1.0).shrink().min_w(0.0))
+        .child(tabs::strip(s, p, tab_kit, cx).ml((card_start - buttons_end).max(10.0)).motion(DISCLOSURE).grow(1.0).shrink().min_w(0.0))
         .child(
             ChromeButton::new("find", "Filter")
                 .icon(&I::SEARCH, 12.0)

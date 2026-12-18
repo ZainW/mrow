@@ -693,6 +693,17 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
             check(
                 p,
                 k,
+                "Reorder tabs by dragging",
+                Some(&crate::ui::components::keys(
+                    "Drag a tab in the header to move it, or focus it and press \u{2325}\u{2190} or \u{2325}\u{2192}; the order is kept. The tabs are drawn by Rune\u{2019}s tab strip while this is on, so their widths differ a little.",
+                )),
+                prefs.experimental_tab_reorder,
+                |p| p.experimental_tab_reorder = !p.experimental_tab_reorder,
+                false,
+            ),
+            check(
+                p,
+                k,
                 "Snooze until a date",
                 Some("Adds Pick a Date… to the snooze menus: a calendar to pick the morning a request comes back."),
                 prefs.experimental_snooze_date,

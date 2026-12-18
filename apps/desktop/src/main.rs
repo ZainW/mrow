@@ -479,6 +479,28 @@ fn scene_tabs_overflow(s: &mut App) {
     s.store.select(ids.get(1).cloned());
 }
 
+/// The experimental reordering of tabs, which draws them on Rune's tab strip: two kept tabs and a
+/// preview, which no tab moves past.
+fn scene_tabs_reorder(s: &mut App) {
+    fixture(s);
+    let mut p = prefs::get();
+    p.experimental_tab_reorder = true;
+    prefs::set_ephemeral(Some(p));
+    let ids: Vec<String> = s.store.visible_items().iter().map(|m| m.id.clone()).collect();
+    for id in ids.iter().take(2) {
+        s.store.open_tab(id, false);
+    }
+    s.store.select(ids.get(2).cloned());
+}
+
+/// The same strip with more tabs than fit (draw it at `--size 900x700`).
+fn scene_tabs_reorder_overflow(s: &mut App) {
+    scene_tabs_overflow(s);
+    let mut p = prefs::get();
+    p.experimental_tab_reorder = true;
+    prefs::set_ephemeral(Some(p));
+}
+
 fn scene_line_comment(s: &mut App) {
     scene_changes(s);
     let id = s.store.selected_id.clone().unwrap_or_default();
@@ -1384,6 +1406,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("delete-comment", scene_delete_comment),
     ("tabs", scene_tabs),
     ("tabs-overflow", scene_tabs_overflow),
+    ("tabs-reorder", scene_tabs_reorder),
+    ("tabs-reorder-overflow", scene_tabs_reorder_overflow),
     ("line-comment", scene_line_comment),
     ("composer-spellcheck", scene_composer_spellcheck),
     ("line-range", scene_line_range),

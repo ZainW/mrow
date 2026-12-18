@@ -123,6 +123,10 @@ pub struct App {
     /// Until when, on the frame clock, the card's contents follow a pane opening or closing
     /// beside them instead of landing at their new width at once.
     pub panes_moving_until: f64,
+    /// The header's tab strip's drag, while tabs reorder by dragging (experimental).
+    pub tab_drag: rune_kit::shell::TabDragState,
+    /// Until when, on the frame clock, a dropped tab is settling into its place.
+    pub tabs_settle_until: f64,
     /// The last badge put on the Dock icon.
     pub badge: Option<usize>,
     pub settings: SettingsDraft,
@@ -293,6 +297,8 @@ impl Default for App {
             next_refresh: 0.0,
             now: 0.0,
             panes_moving_until: 0.0,
+            tab_drag: rune_kit::shell::TabDragState::new(),
+            tabs_settle_until: 0.0,
             badge: None,
             settings: SettingsDraft::load(),
             settings_dirty: false,

@@ -59,6 +59,9 @@ pub struct Prefs {
     /// The experimental Shape tab: a request read as projections of what changed.
     pub experimental_shape: bool,
     pub experimental_guided_review: bool,
+    /// Experimental: the header's tabs are Rune's tab strip and reorder by dragging (Settings →
+    /// Experimental). Off, they're the hand-drawn row, in the order they were kept in.
+    pub experimental_tab_reorder: bool,
     /// The experimental Insights sheet: the queue already loaded, counted and charted.
     pub experimental_insights: bool,
     /// Experimental: resting the pointer on a request's reference or someone's picture in a
@@ -190,6 +193,7 @@ impl Default for Prefs {
             show_drafts: true,
             experimental_shape: false,
             experimental_guided_review: false,
+            experimental_tab_reorder: false,
             experimental_insights: false,
             experimental_hover_cards: false,
             experimental_windows: false,
