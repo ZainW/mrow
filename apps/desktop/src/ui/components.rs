@@ -3,7 +3,7 @@
 
 use chrono::{Datelike, Utc};
 use rune::{Color, El, Icon, Tx, col, el, icon, row, text};
-use rune_kit::{Badge, Button, ButtonSkin, IconButton, Progress};
+use rune_kit::{Badge, Button, ButtonSkin, ControlSize, CopyButton, IconButton, Progress};
 
 use crate::app::App;
 use crate::data::forge::Forge;
@@ -446,28 +446,22 @@ pub fn progress_bar(p: &Pal, fraction: f32, width: f32) -> El {
 
 /// A small copy button: copies `value`, then shows a green check for a moment.
 pub fn copy_button(s: &App, p: &Pal, key: &str, value: String, label: &'static str) -> El {
-    let copied = s.copied(key);
     let what = key.to_string();
-    row()
-        .key(format!("copy-{key}"))
-        .role("button")
+    let b = CopyButton::new(value)
         .label(label)
-        .size(22.0, 22.0)
-        .center()
-        .radius(6.0)
-        .hover_group()
-        .hover(p.hover)
-        .help(if copied { "Copied" } else { label })
-        .child(icon(if copied { &I::CHECK } else { &I::COPY }, 12.0).color(if copied { p.green } else { p.tertiary }).group_color(if copied {
-            p.green
-        } else {
-            p.text
-        }))
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.copy(value.clone());
+        .help(label)
+        .copied_help("Copied")
+        .icon(&I::COPY)
+        .copied_icon(&I::CHECK)
+        .copied_color(p.green)
+        .control_size(ControlSize::Mini)
+        .copied(s.copied(key))
+        .on_copy(move |s: &mut App, tx: &mut Tx| {
             s.copied = Some((what.clone(), tx.clock() + 1.5));
             tx.wake_after(std::time::Duration::from_millis(1550));
         })
+        .build(&p.kit());
+    reach(p, b.key(format!("copy-{key}")).size(22.0, 22.0).press_on_return())
 }
 
 /// "now", "4m", "3h", "2d", then "Oct 3": short enough for a sidebar row.
@@ -645,6 +639,24 @@ mod tests {
         rt.key(KeyEvent::from(Key::Enter));
         rt.frame(1.0 / 60.0);
         assert!(rt.state.whats_new.is_none());
+    }
+
+    #[test]
+    fn the_copy_button_says_copied_and_is_reached_by_the_keyboard() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(crate::scene_ask_chat);
+        let button = |rt: &Runtime<crate::app::App>| {
+            rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("copy-answer-"))).expect("a copy button")
+        };
+        let at = button(&rt);
+        let name = at.key.clone().unwrap();
+        assert_eq!((at.role, at.accessible_name.as_deref(), at.rect[2], at.rect[3]), ("button", Some("Copy Answer"), 22.0, 22.0));
+        rt.update(|_, tx| tx.focus(&name, true));
+        rt.frame(1.0 / 60.0);
+        rt.key(KeyEvent::from(Key::Enter));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.copied(name.trim_start_matches("copy-")), "Return copies");
+        assert_eq!(button(&rt).accessible_name.as_deref(), Some("Copied"));
     }
 
     #[test]
