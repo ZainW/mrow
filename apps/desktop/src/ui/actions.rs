@@ -93,9 +93,10 @@ pub fn find(s: &mut App, tx: &mut Tx) {
 }
 
 /// ⌘G and ⇧⌘G step through the find the keyboard is in: a job log's own search while the caret
-/// is in its bar, and otherwise the review's.
+/// is in its bar, and otherwise the review's. Each is there on its own setting, so neither
+/// waits on the other's.
 fn find_step(s: &mut App, tx: &mut Tx, forward: bool) {
-    if crate::ui::detail::find::enabled() && !crate::ui::pipeline::step_focused_find(s, tx, forward) {
+    if !crate::ui::pipeline::step_focused_find(s, tx, forward) && crate::ui::detail::find::enabled() {
         crate::ui::detail::find::step(s, tx, forward);
     }
 }
@@ -733,11 +734,12 @@ fn menu_keys(c: &Command, mine: Option<&BTreeMap<String, String>>, platform: run
 }
 
 /// The menu bar, built from `COMMANDS` and the keys each answers to now. Find Next and Find
-/// Previous are in it while their experiment is on: switching that rebuilds the menu.
+/// Previous are in it while there is a find for them to step through, the review's or a job
+/// log's: switching either experiment rebuilds the menu.
 pub fn menu_items() -> Vec<MenuItem<App>> {
     let platform = rune::KeyPlatform::current();
     let (keys, find): (Vec<Option<rune::Shortcut>>, bool) =
-        prefs::read(|p| (COMMANDS.iter().map(|c| menu_keys(c, mine(p), platform)).collect(), p.experimental_find));
+        prefs::read(|p| (COMMANDS.iter().map(|c| menu_keys(c, mine(p), platform)).collect(), p.experimental_find || p.experimental_log_search));
     COMMANDS
         .iter()
         .zip(keys)
@@ -1035,11 +1037,14 @@ mod tests {
     #[test]
     fn the_menu_bar_carries_find_next_and_previous_only_with_their_experiment() {
         let _serial = crate::test_support::serial();
-        let ids = |on: bool| {
-            prefs::set_ephemeral(Some(prefs::Prefs { experimental_find: on, ..Default::default() }));
+        let with = |prefs: prefs::Prefs| {
+            prefs::set_ephemeral(Some(prefs));
             menu_items().iter().map(|item| item.item_id().to_string()).collect::<Vec<_>>()
         };
+        let ids = |on: bool| with(prefs::Prefs { experimental_find: on, ..Default::default() });
         let (off, on) = (ids(false), ids(true));
+        // A job log's search is stepped through with the same keys, on its own setting.
+        assert_eq!(with(prefs::Prefs { experimental_log_search: true, ..Default::default() }), on);
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         for id in FIND_STEPS {
             assert!(!off.iter().any(|i| i == id), "{id} is not in the menu bar with the experiment off");

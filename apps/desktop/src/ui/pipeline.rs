@@ -711,6 +711,27 @@ mod tests {
         assert!(rt.state.store.open_logs.contains(&key), "and leaves the log open");
     }
 
+    /// Off macOS, where `on_key` answers to a command's keys; on macOS the menu bar carries them.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn find_next_and_previous_step_a_logs_search_whatever_find_in_a_review_is_set_to() {
+        let _serial = crate::test_support::serial();
+        let mut rt = pipeline(true);
+        assert!(!crate::ui::detail::find::enabled(), "only the log's search is switched on");
+        press(&mut rt, SEARCH);
+        type_in(&mut rt, "failed");
+        let key = rt.state.store.open_logs.iter().next().cloned().expect("the open log");
+        assert_eq!(rt.state.log_finds[&key].at, Some(0));
+        let g = |shift: bool| KeyEvent { key: Key::Text(if shift { "G" } else { "g" }.into()), mods: Mods { ctrl: true, shift, ..Default::default() } };
+        rt.key(g(false));
+        settle(&mut rt);
+        assert_eq!(rt.state.log_finds[&key].at, Some(1), "Ctrl+G goes to the next match");
+        rt.key(g(true));
+        rt.key(g(true));
+        settle(&mut rt);
+        assert_eq!(rt.state.log_finds[&key].at, Some(5), "and Ctrl+Shift+G back, around the start");
+    }
+
     #[test]
     fn a_search_goes_with_its_log_and_with_the_setting() {
         let _serial = crate::test_support::serial();
