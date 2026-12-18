@@ -154,6 +154,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if let Some(at) = jobs_wake {
         tx.wake_at(at);
     }
+    changed |= ui::pipeline::follow(s);
     // The queue refreshes on its own every few minutes.
     let minutes = prefs::read(|p| p.refresh_minutes);
     if minutes > 0 && !s.store.offline {

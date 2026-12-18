@@ -1433,15 +1433,51 @@ fn a_log_keeps_its_last_lines_as_a_terminal_shows_them() {
                   \u{1b}[31mFAILED\u{1b}[0m\n\
                   \u{1b}[0Ksection_end:2:step_script\r\u{1b}[0K\n\n\n";
     let log = JobLog::tail(gitlab.as_bytes(), 10);
-    assert_eq!(log.text, "Running the script\n100%\nFAILED");
+    assert_eq!(log.lines.plain_text(), "Running the script\n100%\nFAILED");
     assert!(!log.cut);
     let github = "2026-01-01T10:00:00.1234567Z ##[group]Run cargo test\n2026-01-01T10:00:01.0000000Z test a ... ok\nno stamp here";
-    assert_eq!(JobLog::tail(github.as_bytes(), 10).text, "##[group]Run cargo test\ntest a ... ok\nno stamp here");
+    assert_eq!(JobLog::tail(github.as_bytes(), 10).lines.plain_text(), "##[group]Run cargo test\ntest a ... ok\nno stamp here");
+}
+
+/// A log of any length keeps its last lines and no more, numbered as the whole log has them.
+#[test]
+fn a_long_log_is_cut_to_its_end() {
     let long: String = (1..=500).map(|n| format!("line {n}\n")).collect();
     let tail = JobLog::tail(long.as_bytes(), LOG_LINES);
     assert!(tail.cut);
-    assert_eq!(tail.text.lines().count(), LOG_LINES);
-    assert!(tail.text.starts_with("line 301\n") && tail.text.ends_with("line 500"));
+    assert_eq!(tail.lines.line_count(), LOG_LINES);
+    assert_eq!(tail.lines.evicted_lines(), 300);
+    let text = tail.lines.plain_text();
+    assert!(text.starts_with("line 301\n") && text.ends_with("line 500"));
+    assert_eq!(tail.lines.line(0).map(|l| l.line_number()), Some(301));
+    let whole = JobLog::tail(long.as_bytes(), 500);
+    assert!(!whole.cut, "a log that fits is all there");
+    assert_eq!(whole.lines.line_count(), 500);
+}
+
+/// The colours a job wrote in reach the viewer as runs over the text, and the codes that set
+/// them reach neither it nor a copy.
+#[test]
+fn a_log_keeps_its_colours_without_their_codes() {
+    use rune_kit::AnsiColor::Indexed;
+    let log = JobLog::tail(crate::fixtures::JOB_LOG.as_bytes(), LOG_LINES);
+    let text = log.lines.plain_text();
+    assert!(!text.contains('\u{1b}') && !text.contains("section_"), "{text}");
+    assert!(text.starts_with("Preparing environment\n") && text.ends_with("ERROR: Job failed: exit code 101"), "{text}");
+    let painted = |start: &str, word: &str| {
+        let line = log.lines.lines().find(|l| l.text().starts_with(start)).unwrap_or_else(|| panic!("a line starting {start}"));
+        let run = line.runs().iter().find(|r| &line.text()[r.start..r.end] == word).unwrap_or_else(|| panic!("{word} is styled in {:?}", line.text()));
+        run.style
+    };
+    assert_eq!(painted("test settings::caches_per_request", "FAILED").fg, Some(Indexed(1)), "a failure in red");
+    assert_eq!(painted("test deliveries::queues_in_order", "ok").fg, Some(Indexed(2)), "a pass in green");
+    assert!(painted("12:01:44.203", "12:01:44.203").dim, "a timestamp dimmed");
+    let heading = painted("Preparing environment", "Preparing environment");
+    assert!(heading.bold && heading.fg == Some(Indexed(6)), "GitLab's section headings in bold cyan");
+    // A colour set before the lines that are kept still holds in them.
+    let carried = format!("\u{1b}[33m{}", (1..=300).map(|n| format!("line {n}\n")).collect::<String>());
+    let tail = JobLog::tail(carried.as_bytes(), 50);
+    assert_eq!(tail.lines.line(0).and_then(|l| l.runs().first()).map(|r| r.style.fg), Some(Some(Indexed(3))));
 }
 
 #[test]

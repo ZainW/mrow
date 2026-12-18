@@ -120,6 +120,8 @@ pub struct Prefs {
     /// Experimental: the snooze menus offer a calendar, to snooze until the morning of a picked
     /// day (Settings → Experimental).
     pub experimental_snooze_date: bool,
+    /// Experimental: an open job log can be searched (Settings → Experimental).
+    pub experimental_log_search: bool,
     /// Commits viewed or skipped: merge request, then commit sha, then which. A sha never
     /// changes, so there is nothing to notice changing.
     pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
@@ -192,6 +194,7 @@ impl Default for Prefs {
             experimental_quick_filter: false,
             quick_filter_hidden: Vec::new(),
             experimental_snooze_date: false,
+            experimental_log_search: false,
             commit_marks: BTreeMap::new(),
             known_requests: BTreeSet::new(),
             known_requests_initialized: false,

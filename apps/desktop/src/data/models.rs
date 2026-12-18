@@ -1,7 +1,11 @@
 //! The shared models both forges map onto. `MergeRequest` stands for GitHub pull requests too;
 //! `item.kind()` says which forge it came from.
 
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use chrono::{DateTime, Utc};
+use rune_kit::AnsiLog;
 use serde::{Deserialize, Serialize};
 
 use super::cli::Cli;
@@ -618,39 +622,59 @@ pub fn by_stage(mut jobs: Vec<Job>) -> Vec<Job> {
     jobs
 }
 
-/// The end of a job's log, made readable: colours and cursor codes gone, each line as a terminal
-/// would have left it after carriage returns, GitHub's timestamps off the front.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The end of a job's log, made readable: each line as a terminal would have left it after
+/// carriage returns, in the colours it was written in, GitHub's timestamps off the front.
+#[derive(Clone, Debug, Default)]
 pub struct JobLog {
-    pub text: String,
+    /// The last lines, read once as the log arrives: their text without its escape codes, and
+    /// the runs those coloured, for the viewer to draw in the theme's palette.
+    pub lines: AnsiLog,
     /// Lines before these were left out.
     pub cut: bool,
+    /// Which reading of a log this is. No two have the same, so what was drawn from one is
+    /// never taken for another's: a running job's log read again, or another job's.
+    pub reading: u64,
 }
 
-/// How many lines of a log show inline.
+/// How many lines of a log show inline, and the most of one kept in memory.
 pub const LOG_LINES: usize = 200;
 
 impl JobLog {
     pub fn tail(raw: &[u8], lines: usize) -> JobLog {
         let raw = String::from_utf8_lossy(raw);
-        let clean = strip_ansi(&raw);
-        let mut all: Vec<&str> = clean
-            .split('\n')
-            .filter_map(|line| {
-                let line = line.strip_suffix('\r').unwrap_or(line);
-                // What a carriage return wrote over is gone on a terminal too (GitLab's section
-                // markers sit in front of one).
-                let line = line.rsplit('\r').next().unwrap_or(line);
-                // A section's end marker stands alone on its line.
-                (!line.starts_with("section_end:") && !line.starts_with("section_start:")).then(|| strip_timestamp(line))
-            })
-            .collect();
-        while all.last().is_some_and(|l| l.trim().is_empty()) {
-            all.pop();
+        let mut kept: Vec<&str> = Vec::new();
+        // One past the last line with something to read on it: the blank ones after it go.
+        let mut end = 0;
+        for line in raw.split('\n') {
+            let line = strip_timestamp(line.strip_suffix('\r').unwrap_or(line));
+            let seen = if line.contains('\u{1b}') { Cow::Owned(strip_ansi(line)) } else { Cow::Borrowed(line) };
+            let seen = seen.strip_suffix('\r').unwrap_or(&seen);
+            // What a carriage return wrote over is gone on a terminal too (GitLab's section
+            // markers sit in front of one).
+            let seen = seen.rsplit('\r').next().unwrap_or(seen);
+            // A section's end marker stands alone on its line.
+            if seen.starts_with("section_end:") || seen.starts_with("section_start:") {
+                continue;
+            }
+            kept.push(line);
+            if !seen.trim().is_empty() {
+                end = kept.len();
+            }
         }
-        let cut = all.len() > lines;
-        let start = all.len().saturating_sub(lines);
-        JobLog { text: all[start..].join("\n"), cut }
+        // Every line goes through the reader, so a colour set above the tail still holds in it,
+        // but only the last `lines` are kept: a long log costs no more memory than a short one.
+        // A carriage return starts its line over, so a progress bar leaves its last state.
+        let mut log = AnsiLog::with_max_lines(lines).overwrite_cr(true);
+        for (at, line) in kept[..end].iter().enumerate() {
+            if at > 0 {
+                log.push("\n");
+            }
+            log.push(line);
+        }
+        log.finish();
+        let cut = log.evicted_lines() > 0;
+        static READINGS: AtomicU64 = AtomicU64::new(1);
+        JobLog { lines: log, cut, reading: READINGS.fetch_add(1, Ordering::Relaxed) }
     }
 }
 

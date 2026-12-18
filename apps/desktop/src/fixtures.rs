@@ -1267,7 +1267,8 @@ pub fn jobs(web_url: &str) -> Vec<Job> {
     ]
 }
 
-/// The end of a failed job's log as GitLab sends it: colours, section markers and all.
+/// The end of a failed job's log as GitLab sends it: colours (green passes, red failures, dim
+/// timestamps), section markers and all.
 pub const JOB_LOG: &str = "\u{1b}[0Ksection_start:1731571200:prepare_script\r\u{1b}[0K\u{1b}[0K\u{1b}[36;1mPreparing environment\u{1b}[0;m
 Running on runner-x7k2 via ci-shared-4...
 \u{1b}[0Ksection_end:1731571203:prepare_script\r\u{1b}[0K
@@ -1288,6 +1289,8 @@ test settings::falls_back_without_a_tenant ... \u{1b}[32mok\u{1b}[0m
 failures:
 
 ---- settings::caches_per_request stdout ----
+\u{1b}[2m12:01:44.203\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m hooks::settings: no tenant on the request, reading the default
+\u{1b}[2m12:01:44.611\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m hooks::settings: settings read again for request 7f3a
 thread 'settings::caches_per_request' panicked at tests/integration.rs:212:9:
 assertion `left == right` failed: the second request read the settings again
   left: 2

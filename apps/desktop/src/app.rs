@@ -176,6 +176,8 @@ pub struct App {
     pub toasts: crate::ui::toasts::Toasts,
     /// The experimental calendar of the snooze menus' Pick a Date…, while it's open.
     pub snooze_date: crate::ui::snooze_date::State,
+    /// The experimental searches open in job logs.
+    pub log_finds: crate::ui::pipeline::Finds,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -301,6 +303,7 @@ impl Default for App {
             toasts: Default::default(),
             popup: None,
             snooze_date: Default::default(),
+            log_finds: Default::default(),
         }
     }
 }
