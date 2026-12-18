@@ -102,7 +102,8 @@ fn binding_row(s: &App, p: &Pal, k: &Kit, b: &Binding) -> El {
             actions::rebind(s, id, keys)
         })
         .error_message(move |error, keys| refusal(holder.as_deref(), error, keys))
-        .build(k);
+        // Edged as the sheet's other fields are (`settings::edged`).
+        .build(&crate::ui::look(p.dark).sheet);
     let recorder = refusing(p, k, id, recorder, said);
     let reset = if b.changed() {
         let to = b.own.as_ref().map_or_else(|| "no shortcut".to_string(), Shortcut::menu_display);

@@ -317,10 +317,23 @@ fn saved(p: &mut Prefs, forge: Forge, host: bool) -> &mut String {
     }
 }
 
-/// The edge of a field on the sheet, the one the pop-up buttons beside it draw: the kit's own
-/// is half a point of `line`, which is lost there.
+/// The edge of a field on the sheet. One rule for every field in the app: on a sheet's paper a
+/// field is a well with an edge, a point of the strong line, as the pop-up buttons beside it
+/// are; on the chrome (the sidebar's filter, the header's, the palette's) it's a well with no
+/// edge. The chrome is darker than a well, so the fill alone sets a field off there; a sheet is
+/// nearly a well's colour, and the kit's own half point of `line` is lost on it. A field the
+/// kit edges itself and colours by its state (a shortcut's recorder) takes the same edge from
+/// `sheet_kit`.
 fn edged(p: &Pal, field: El) -> El {
     field.border(1.0, p.strong_line)
+}
+
+/// The kit as a field on a sheet reads it where the field draws its own edge: that edge is the
+/// strong line `edged` gives the others.
+pub fn sheet_kit(p: &Pal, k: &Kit) -> Kit {
+    let mut k = k.clone();
+    k.c.border_base = p.strong_line;
+    k
 }
 
 fn field(p: &Pal, k: &Kit, forge: Forge, host: bool, edit: &TextEdit, placeholder: String) -> El {
@@ -1092,6 +1105,20 @@ mod tests {
             }
         }
         panic!("{label} never came into the pane");
+    }
+
+    #[test]
+    fn a_field_that_edges_itself_takes_the_edge_the_sheets_other_fields_have() {
+        for p in crate::ui::rex_themes::THEMES.iter().map(Pal::from_rex).chain([Pal::new(false), Pal::new(true)]) {
+            let k = p.kit();
+            let sheet = sheet_kit(&p, &k);
+            assert_eq!(sheet.c.border_base, p.strong_line, "the line `edged` draws");
+            assert_eq!(
+                (sheet.c.bg_base, sheet.c.danger.border, sheet.c.border_focus),
+                (k.c.bg_base, k.c.danger.border, k.c.border_focus),
+                "and nothing else of the field changes"
+            );
+        }
     }
 
     #[test]

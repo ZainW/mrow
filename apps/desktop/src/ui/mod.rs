@@ -59,6 +59,8 @@ pub struct Look {
     pub tips: rune::HelpLook,
     /// The kit as the keys on a list's selected row read it (`palette::picked_kit`).
     pub picked: Rc<Kit>,
+    /// The kit as a field on a sheet reads it (`settings::sheet_kit`).
+    pub sheet: Rc<Kit>,
 }
 
 thread_local! {
@@ -80,7 +82,14 @@ pub fn look(dark: bool) -> Rc<Look> {
             }
             let p = theme::pal_for(dark, id);
             let k = p.kit();
-            let look = Rc::new(Look { p, tabs: Rc::new(tabs::kit(&p, &k)), tips: tips::look(&k), picked: Rc::new(palette::picked_kit(&k)), k });
+            let look = Rc::new(Look {
+                p,
+                tabs: Rc::new(tabs::kit(&p, &k)),
+                tips: tips::look(&k),
+                picked: Rc::new(palette::picked_kit(&k)),
+                sheet: Rc::new(settings::sheet_kit(&p, &k)),
+                k,
+            });
             *slot = Some((id.clone(), look.clone()));
             look
         })
