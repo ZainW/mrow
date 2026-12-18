@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use rune::text::Span;
-use rune::{Cursor, El, FileDialogOptions, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
+use rune::{Cursor, El, FileDialogOptions, GrowthSpec, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
 use rune_kit::{Callout, Collapsible, ControlSize, Kit, Link, TextArea};
 
 use crate::app::{App, DraftKey, ProposalState, ProposalTarget};
@@ -81,7 +81,7 @@ pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, reduced: bool) -> E
             .child(el().grow(1.0).min_h(12.0));
     } else {
         let chat = chat.unwrap();
-        c = c.child(transcript(s, p, k, item, chat)).child(el().w_full().px(12.0).pb(12.0).child(composer(s, p, k, item, Some(chat))));
+        c = c.child(transcript(s, p, item, chat)).child(el().w_full().px(12.0).pb(12.0).child(composer(s, p, k, item, Some(chat))));
     }
     row().key("ask-wrap").h_full().child(c)
 }
@@ -239,106 +239,203 @@ fn send(s: &mut App, tx: &mut Tx, id: &str, question: &str) {
 
 // MARK: Transcript
 
+/// An entry by where it sat when the view was built, and its id to know it by: a row is built
+/// after the view is, in layout or as the chat scrolls.
+#[derive(Clone, Copy, Hash)]
+struct At {
+    index: usize,
+    id: u64,
+}
+
+impl At {
+    fn entry(self, chat: &Chat) -> Option<&Entry> {
+        chat.entries.get(self.index).filter(|e| e.id == self.id)
+    }
+}
+
 /// The chat as Claude lays it out: your question with what it carried, then the agent's turn,
 /// with its reading and thinking folded into one line between stretches of answer.
-enum Item<'a> {
-    Question(&'a Entry, Option<&'a Entry>),
-    Activity(Vec<&'a Entry>),
-    Answer(&'a Entry),
-    Note(&'a Entry),
-    Failure(&'a Entry),
+#[derive(Hash)]
+enum Row {
+    Question(At, Option<At>),
+    /// A turn's steps: the entries from the first of them to the last that are steps.
+    Activity(At, At),
+    Answer(At),
+    Note(At),
+    Failure(At),
+    /// "Pondering…", until the agent's first word or step.
+    Working,
+    /// A message sent mid-answer, waiting for the agent to stop.
+    Steer,
 }
 
-fn build(entries: &[Entry]) -> Vec<Item<'_>> {
+impl Row {
+    fn key(&self) -> String {
+        match self {
+            Row::Question(q, _) => format!("q-{}", q.id),
+            Row::Activity(first, _) => format!("steps-{}", first.id),
+            Row::Answer(a) => format!("a-{}", a.id),
+            Row::Note(n) => format!("n-{}", n.id),
+            Row::Failure(f) => format!("f-{}", f.id),
+            Row::Working => "ask-working".into(),
+            Row::Steer => "ask-steer".into(),
+        }
+    }
+}
+
+fn is_step(e: &Entry) -> bool {
+    matches!(e.kind, EntryKind::Thought | EntryKind::Tool { .. } | EntryKind::Declined)
+}
+
+fn rows_of(entries: &[Entry]) -> Vec<Row> {
+    let at = |index: usize| At { index, id: entries[index].id };
     // What the first question carried sits after it while asking, before it in a reopened chat.
-    let mut contexts: Vec<(u64, &Entry)> = Vec::new();
-    for (i, e) in entries.iter().enumerate().filter(|(_, e)| e.kind == EntryKind::Context) {
+    let mut contexts: Vec<(u64, At)> = Vec::new();
+    for (i, _) in entries.iter().enumerate().filter(|(_, e)| e.kind == EntryKind::Context) {
         if i > 0 && entries[i - 1].kind == EntryKind::Question {
-            contexts.push((entries[i - 1].id, e));
+            contexts.push((entries[i - 1].id, at(i)));
         } else if i + 1 < entries.len() && entries[i + 1].kind == EntryKind::Question {
-            contexts.push((entries[i + 1].id, e));
+            contexts.push((entries[i + 1].id, at(i)));
         }
     }
-    let mut items: Vec<Item<'_>> = Vec::new();
-    let mut steps: Vec<&Entry> = Vec::new();
-    fn flush<'a>(steps: &mut Vec<&'a Entry>, items: &mut Vec<Item<'a>>) {
-        if !steps.is_empty() {
-            items.push(Item::Activity(std::mem::take(steps)));
-        }
-    }
-    for e in entries {
-        match e.kind {
-            EntryKind::Thought | EntryKind::Tool { .. } | EntryKind::Declined => steps.push(e),
-            EntryKind::Context => {}
-            EntryKind::Question => {
-                flush(&mut steps, &mut items);
-                items.push(Item::Question(e, contexts.iter().find(|(q, _)| *q == e.id).map(|(_, c)| *c)));
+    let mut rows: Vec<Row> = Vec::new();
+    let mut steps: Option<(At, At)> = None;
+    for (i, e) in entries.iter().enumerate() {
+        let row = match e.kind {
+            _ if is_step(e) => {
+                steps = Some((steps.map_or(at(i), |(first, _)| first), at(i)));
+                continue;
             }
+            EntryKind::Context => continue,
             // The blank lines an answer sometimes sends before a tool call aren't worth a block.
-            EntryKind::Answer if e.text.trim().is_empty() => {}
-            EntryKind::Answer => {
-                flush(&mut steps, &mut items);
-                items.push(Item::Answer(e));
-            }
-            EntryKind::Note => {
-                flush(&mut steps, &mut items);
-                items.push(Item::Note(e));
-            }
-            EntryKind::Failure => {
-                flush(&mut steps, &mut items);
-                items.push(Item::Failure(e));
-            }
-        }
+            EntryKind::Answer if e.text.trim().is_empty() => continue,
+            EntryKind::Question => Row::Question(at(i), contexts.iter().find(|(q, _)| *q == e.id).map(|(_, c)| *c)),
+            EntryKind::Answer => Row::Answer(at(i)),
+            EntryKind::Note => Row::Note(at(i)),
+            _ => Row::Failure(at(i)),
+        };
+        rows.extend(steps.take().map(|(first, last)| Row::Activity(first, last)));
+        rows.push(row);
     }
-    flush(&mut steps, &mut items);
-    items
+    rows.extend(steps.take().map(|(first, last)| Row::Activity(first, last)));
+    rows
 }
 
-fn transcript(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat) -> El {
-    let items = build(&chat.entries);
-    let working = chat.phase != Phase::Idle;
-    let mut c = col().w_full().px(16.0).pt(16.0).pb(8.0).gap(16.0);
-    let count = items.len();
-    for (index, it) in items.iter().enumerate() {
-        let last = index + 1 == count;
-        c = c.child(match it {
-            Item::Question(e, context) => question(p, item, e, *context),
-            Item::Activity(steps) => activity(s, p, k, chat, steps, working && last),
-            Item::Answer(e) => {
-                let copy = ends_turn(&items, index, working).then(|| turn_answer(&items, index, chat));
-                answer(s, p, k, item, chat, e, working && last, copy, last && !working)
-            }
-            Item::Note(e) => note(p, e),
-            Item::Failure(e) => failure(p, k, item, e, last && !working),
-        });
+/// What the chat's rows are built from, beyond the app's state: gathered when the view is built.
+struct Page {
+    item: MergeRequest,
+    pal: Pal,
+    kit: std::rc::Rc<Kit>,
+    rows: Vec<Row>,
+    /// How many of the rows are the chat's entries: a working line and a steering message follow.
+    entries: usize,
+}
+
+/// The chat's rows, of which only the ones in or near the view are built: an answer streaming
+/// in, or a key typed under a long chat, costs what's on screen and not the whole of it.
+fn transcript(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
+    let mut rows = rows_of(&chat.entries);
+    let entries = rows.len();
+    if chat.phase != Phase::Idle && !matches!(rows.last(), Some(Row::Activity(..) | Row::Answer(_))) {
+        rows.push(Row::Working);
     }
-    let shows_working = working && !matches!(items.last(), Some(Item::Activity(_) | Item::Answer(_)));
-    if shows_working {
-        let label = if chat.reopening {
-            "Opening the earlier chat".to_string()
-        } else if chat.preparing() {
-            format!("Checking out {}", item.source_branch)
-        } else if chat.phase == Phase::Starting {
-            format!("Starting {}", chat.agent.name())
-        } else {
-            verb(chat.turn_started).to_string()
-        };
-        let since = if chat.reopening { None } else { chat.turn_started };
-        c = c.child(working_line(s, p, &label, since, chat.stoppable()));
+    if chat.steer.is_some() {
+        rows.push(Row::Steer);
     }
-    if let Some(steer) = &chat.steer {
-        c = c.child(steering(p, chat, steer));
-    }
-    let view = col().key(format!("ask-transcript-{}", item.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(c);
+    let count = rows.len();
+    // Which rows there are, whatever they say: their keys are asked for again only when it changes.
+    let version = stamp(&rows);
+    let page = std::rc::Rc::new(Page { item: item.clone(), pal: *p, kit: p.kit(), rows, entries });
+    let (keys, sizes) = (page.clone(), page.clone());
+    let list = col()
+        .key("ask-rows")
+        .w_full()
+        .px(16.0)
+        .pt(16.0)
+        .pb(8.0)
+        .gap(16.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows_version(version)
+        .virtual_rows(count, 40.0, move |_: &App, i| keys.rows[i].key().into(), move |s: &App, i| chat_row(s, &page, i))
+        .virtual_row_estimates(move |s: &App, i| estimate(s, &sizes, i))
+        .virtual_row_estimates_version((version, s.ask_width.to_bits()));
+    let view = col().key(format!("ask-transcript-{}", item.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(list);
     if s.bench.is_some() { view.on_scroll_offset(crate::bench::note_chat_scroll) } else { view }
 }
 
+fn stamp(of: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher as _;
+    let mut hasher = std::hash::DefaultHasher::new();
+    of.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Row `index` of the chat.
+fn chat_row(s: &App, page: &Page, index: usize) -> El {
+    #[cfg(test)]
+    tests::BUILT.with(|built| built.borrow_mut().push(page.rows[index].key()));
+    let (p, k, item) = (&page.pal, &*page.kit, &page.item);
+    let Some(chat) = s.ask.chat(&item.id) else { return el() };
+    let working = chat.phase != Phase::Idle;
+    let last = index + 1 == page.entries;
+    let built = match page.rows[index] {
+        Row::Question(q, context) => q.entry(chat).map(|e| question(p, item, e, context.and_then(|c| c.entry(chat)))),
+        Row::Activity(first, end) => steps(chat, first, end).map(|steps| activity(s, p, k, chat, &steps, working && last)),
+        Row::Answer(a) => a.entry(chat).map(|e| {
+            let copy = ends_turn(&page.rows, index, working).then(|| turn_answer(&page.rows, index, chat));
+            answer(s, p, k, item, chat, e, working && last, copy, last && !working)
+        }),
+        Row::Note(n) => n.entry(chat).map(|e| note(p, e)),
+        Row::Failure(f) => f.entry(chat).map(|e| failure(p, k, item, e, last && !working)),
+        Row::Working => Some(working_row(s, p, item, chat)),
+        Row::Steer => chat.steer.as_deref().map(|steer| steering(p, chat, steer)),
+    };
+    // An entry gone since the view was built: the next view has no row for it.
+    built.unwrap_or_else(el)
+}
+
+/// The steps between `first` and `last`, which are the first and last of them.
+fn steps(chat: &Chat, first: At, last: At) -> Option<Vec<&Entry>> {
+    first.entry(chat).and(last.entry(chat))?;
+    Some(chat.entries[first.index..=last.index].iter().filter(|e| is_step(e)).collect())
+}
+
+/// About how tall row `index` is before it has been drawn, erring short: what's above a chat
+/// opened at its end, for the scroll bar and for where a jump lands.
+fn estimate(s: &App, page: &Page, index: usize) -> Option<f32> {
+    let chat = s.ask.chat(&page.item.id)?;
+    // The reading face at 14 points, on a column the panel's width less its edges.
+    let wide = (((s.ask_width - 34.0) / 7.5) as usize).max(20);
+    let lines = |e: &Entry| (e.text.len() / wide + 1) as f32;
+    Some(match page.rows[index] {
+        Row::Question(q, context) => 22.0 + 20.0 * lines(q.entry(chat)?) + if context.is_some() { 27.0 } else { 0.0 },
+        Row::Answer(a) => 21.0 * lines(a.entry(chat)?),
+        Row::Failure(_) | Row::Steer => 60.0,
+        Row::Activity(..) | Row::Note(_) | Row::Working => 16.0,
+    })
+}
+
+/// "Pondering…", or what else is under way before the agent's first word or step.
+fn working_row(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
+    let label = if chat.reopening {
+        "Opening the earlier chat".to_string()
+    } else if chat.preparing() {
+        format!("Checking out {}", item.source_branch)
+    } else if chat.phase == Phase::Starting {
+        format!("Starting {}", chat.agent.name())
+    } else {
+        verb(chat.turn_started).to_string()
+    };
+    let since = if chat.reopening { None } else { chat.turn_started };
+    working_line(s, p, &label, since, chat.stoppable())
+}
+
 /// Whether this answer is the turn's last: nothing but its steps comes before the next question.
-fn ends_turn(items: &[Item<'_>], index: usize, working: bool) -> bool {
-    for later in &items[index + 1..] {
+fn ends_turn(rows: &[Row], index: usize, working: bool) -> bool {
+    for later in &rows[index + 1..] {
         match later {
-            Item::Answer(_) => return false,
-            Item::Question(..) => return true,
+            Row::Answer(_) => return false,
+            Row::Question(..) => return true,
             _ => {}
         }
     }
@@ -346,15 +443,16 @@ fn ends_turn(items: &[Item<'_>], index: usize, working: bool) -> bool {
 }
 
 /// Every stretch of answer since the turn's question, as one markdown text.
-fn turn_answer(items: &[Item<'_>], index: usize, chat: &Chat) -> String {
+fn turn_answer(rows: &[Row], index: usize, chat: &Chat) -> String {
     let mut parts: Vec<String> = Vec::new();
-    for earlier in items[..=index].iter().rev() {
+    for earlier in rows[..=index].iter().rev() {
         match earlier {
-            Item::Question(..) => break,
-            Item::Answer(e) => parts.insert(0, citations::expand(&e.text, chat.folder()).trim().to_string()),
+            Row::Question(..) => break,
+            Row::Answer(a) => parts.extend(a.entry(chat).map(|e| citations::expand(&e.text, chat.folder()).trim().to_string())),
             _ => {}
         }
     }
+    parts.reverse();
     parts.join("\n\n")
 }
 
@@ -1272,6 +1370,11 @@ mod tests {
     use crate::data::prefs::{self, Prefs};
     use rune::{ElementInfo, Env, Key, KeyEvent, Runtime};
 
+    thread_local! {
+        /// The key of every row built, in the order they were.
+        pub(super) static BUILT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     fn window(scene: fn(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         prefs::set_ephemeral(Some(Prefs::default()));
@@ -1355,6 +1458,240 @@ mod tests {
         let said = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Couldn’t load the conversation")));
         assert!(said.is_some());
         assert_eq!(rt.elements().iter().filter(|e| e.role == "alert").count(), 2);
+    }
+
+    // MARK: A long chat
+
+    const CLONE: &str = "/Users/robin/code/ledger";
+
+    fn chat_key(rt: &Runtime<App>) -> String {
+        format!("ask-transcript-{}", rt.state.store.selected_id.clone().unwrap())
+    }
+
+    /// How far the chat is scrolled, and how far it goes.
+    fn scrolled(rt: &Runtime<App>) -> (f64, f64) {
+        let key = chat_key(rt);
+        (rt.scroll_offset_f64(&key).unwrap().1, rt.scroll_max_f64(&key).unwrap().1)
+    }
+
+    fn at_its_end(rt: &Runtime<App>) -> bool {
+        rt.scroll_at_bottom(&chat_key(rt)) == Some(true)
+    }
+
+    /// The agent starts on a question, with an answer to come.
+    fn ask(rt: &mut Runtime<App>) {
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let turn = vec![(EntryKind::Question, "Is the cursor safe if the job restarts?", 2.0), (EntryKind::Answer, "", 0.0)];
+            s.ask.insert_fixture(&id, Some(CLONE.into()), turn, Phase::Working);
+        });
+        settle(rt);
+    }
+
+    /// The answer under way grows by `more`.
+    fn say(rt: &mut Runtime<App>, more: &str) {
+        let more = more.to_string();
+        rt.update(move |s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).entries.last_mut().unwrap().text.push_str(&more);
+        });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// The wheel turned over the chat: up for a positive `by`.
+    fn wheel(rt: &mut Runtime<App>, by: f32) {
+        rt.wheel(1030.0, 400.0, by);
+        settle(rt);
+    }
+
+    /// Where the element keyed `key` is drawn, top to bottom.
+    fn span(rt: &Runtime<App>, key: &str) -> Option<(f32, f32)> {
+        keyed(rt, key, "").map(|e| (e.rect[1], e.rect[1] + e.rect[3]))
+    }
+
+    /// The keys of the rows built since this was last asked.
+    fn built() -> Vec<String> {
+        BUILT.with(|built| std::mem::take(&mut *built.borrow_mut()))
+    }
+
+    #[test]
+    fn a_long_chat_opens_at_its_end_and_follows_an_answer_as_it_arrives() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_long);
+        assert!(at_its_end(&rt) && scrolled(&rt).1 > 1000.0, "{:?}", scrolled(&rt));
+        ask(&mut rt);
+        assert!(at_its_end(&rt), "the question asked shows");
+        let before = scrolled(&rt).1;
+        for _ in 0..40 {
+            say(&mut rt, "The job writes its cursor after each batch, so a restart reads the batch again. ");
+            assert!(at_its_end(&rt), "{:?}", scrolled(&rt));
+        }
+        assert!(scrolled(&rt).1 > before + 300.0, "the answer grew: {before} to {:?}", scrolled(&rt));
+        // Its last words are in the view, over the composer.
+        let view = span(&rt, &chat_key(&rt)).unwrap();
+        let answer = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("a-"))).last().unwrap();
+        assert!((answer.rect[1] + answer.rect[3] - view.1).abs() < 12.0, "{:?} in {view:?}", answer.rect);
+    }
+
+    #[test]
+    fn a_reader_who_scrolled_up_stays_there_while_the_answer_arrives() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_long);
+        wheel(&mut rt, 900.0);
+        assert!(!at_its_end(&rt));
+        let (was, _) = scrolled(&rt);
+        let reading =
+            rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("q-")) && e.rect[1] > 140.0).expect("a question in view");
+        let (key, top) = (reading.key.clone().unwrap(), reading.rect[1]);
+        ask(&mut rt);
+        for _ in 0..40 {
+            say(&mut rt, "The job writes its cursor after each batch, so a restart reads the batch again. ");
+        }
+        settle(&mut rt);
+        assert!(!at_its_end(&rt));
+        assert!((scrolled(&rt).0 - was).abs() < 0.01, "{was} became {:?}", scrolled(&rt));
+        assert_eq!(span(&rt, &key).map(|at| at.0), Some(top), "what was being read hasn't moved");
+        // Back at the end, the chat follows again.
+        wheel(&mut rt, -100_000.0);
+        assert!(at_its_end(&rt));
+        say(&mut rt, "Nothing is skipped. ");
+        assert!(at_its_end(&rt));
+    }
+
+    #[test]
+    fn opening_a_turns_steps_keeps_the_chat_where_it_is() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_long);
+        wheel(&mut rt, 900.0);
+        let (was, _) = scrolled(&rt);
+        let view = span(&rt, &chat_key(&rt)).unwrap();
+        let head = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                e.key.as_deref().is_some_and(|k| k.starts_with("act-") && k.ends_with("-trigger")) && e.rect[1] > view.0 + 40.0 && e.rect[1] < view.1 - 40.0
+            })
+            .expect("a turn's steps in view");
+        let (key, top) = (head.key.clone().unwrap(), head.rect[1]);
+        let above =
+            rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("q-")) && e.rect[1] < top).last().expect("its question");
+        key_on(&mut rt, &key, Key::Enter);
+        assert_eq!(keyed(&rt, &key, "").and_then(|e| e.expanded), Some(true));
+        assert!((scrolled(&rt).0 - was).abs() < 0.01, "{was} became {:?}", scrolled(&rt));
+        assert_eq!(span(&rt, &key).map(|at| at.0), Some(top), "the line pressed stays under the keys");
+        assert_eq!(span(&rt, above.key.as_deref().unwrap()).map(|at| at.0), Some(above.rect[1]), "and so does what's above it");
+        key_on(&mut rt, &key, Key::Enter);
+        assert!((scrolled(&rt).0 - was).abs() < 0.01);
+        assert_eq!(span(&rt, &key).map(|at| at.0), Some(top));
+
+        // At the end of the chat, the steps open with the end still in view.
+        wheel(&mut rt, -100_000.0);
+        assert!(at_its_end(&rt));
+        let last = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("act-") && k.ends_with("-trigger")))
+            .last()
+            .unwrap()
+            .key
+            .unwrap();
+        key_on(&mut rt, &last, Key::Enter);
+        assert_eq!(keyed(&rt, &last, "").and_then(|e| e.expanded), Some(true));
+        assert!(at_its_end(&rt));
+    }
+
+    #[test]
+    fn a_long_chat_has_the_same_height_however_it_is_read() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_long);
+        let rows = |rt: &Runtime<App>| -> Vec<(String, f32, f32)> {
+            let view = span(rt, &chat_key(rt)).unwrap();
+            let is_row = |k: &str| k.starts_with("q-") || k.starts_with("a-");
+            let shown = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(is_row) && e.rect[1] + e.rect[3] > view.0 && e.rect[1] < view.1);
+            shown.map(|e| (e.key.clone().unwrap(), e.rect[1], e.rect[3])).collect()
+        };
+        let at_end = rows(&rt);
+        assert!(!at_end.is_empty());
+        // To the top a screen at a time, so every row is drawn once, and back.
+        for _ in 0..80 {
+            wheel(&mut rt, 600.0);
+        }
+        assert_eq!(scrolled(&rt).0, 0.0);
+        assert_eq!(span(&rt, "q-1").map(|at| at.0), span(&rt, &chat_key(&rt)).map(|view| view.0 + 16.0), "the first question under the chat's top edge");
+        let whole = scrolled(&rt).1;
+        for _ in 0..80 {
+            wheel(&mut rt, -600.0);
+        }
+        assert!(at_its_end(&rt));
+        assert_eq!(scrolled(&rt).1, whole, "as tall read down as read up");
+        let back = rows(&rt);
+        assert_eq!(back.len(), at_end.len());
+        for (now, was) in back.iter().zip(&at_end) {
+            // The same rows, as tall as they were, to within what a place this far down rounds to.
+            assert!(now.0 == was.0 && now.2 == was.2 && (now.1 - was.1).abs() < 0.05, "{now:?} was {was:?}");
+        }
+    }
+
+    /// The rows built since `built` was last asked, each once, in order of their keys.
+    fn drawn() -> Vec<String> {
+        let mut keys = built();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
+    #[test]
+    fn only_the_rows_near_the_view_are_built() {
+        let _serial = crate::test_support::serial();
+        built();
+        let rt = window(crate::scene_ask_long);
+        let chat = rt.state.ask.chat(rt.state.store.selected_id.as_deref().unwrap()).unwrap();
+        let all = rows_of(&chat.entries);
+        assert!(all.len() >= 180, "{}", all.len());
+        let made = drawn();
+        assert!(!made.is_empty() && made.len() <= 40, "{} of {} rows built: {made:?}", made.len(), all.len());
+        // The chat opens at its end: the last answer is there, the first question isn't.
+        assert!(made.contains(&all.last().unwrap().key()) && !made.contains(&all[0].key()));
+        let questions = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("q-"))).count();
+        assert!(questions > 0 && questions <= 15, "{questions} of 60 questions in the tree");
+    }
+
+    #[test]
+    fn an_answers_selection_is_still_copied_after_reading_elsewhere() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_long);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        let command = |rt: &mut Runtime<App>, c: char| {
+            rt.key(KeyEvent { key: Key::Command(c), mods: rune::Mods { cmd: true, ..Default::default() } });
+            rt.frame(1.0 / 60.0);
+        };
+        let line = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("In round 60 the place"))).expect("the last answer").rect;
+        let (x, y) = (line[0] + 4.0, line[1] + 8.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        command(&mut rt, 'a');
+        command(&mut rt, 'c');
+        let whole = clipboard.text().expect("copying wrote the clipboard").to_string();
+        // The answer, and not the question over it or the answer before: each is its own text.
+        assert!(whole.starts_with("In round 60 the place") && whole.contains("fail the job when they differ") && !whole.contains("round 59"), "{whole}");
+        // Far up the chat, where the answer is no longer drawn, and back.
+        for _ in 0..12 {
+            wheel(&mut rt, 600.0);
+        }
+        assert!(keyed(&rt, "a-291", "").is_none(), "the answer is out of the rows drawn");
+        let copies = clipboard.revision();
+        command(&mut rt, 'c');
+        assert!(clipboard.revision() > copies, "copied from where it can't be seen");
+        assert_eq!(clipboard.text().map(|text| text.to_string()), Some(whole.clone()));
+        wheel(&mut rt, -100_000.0);
+        let copies = clipboard.revision();
+        command(&mut rt, 'c');
+        assert!(clipboard.revision() > copies);
+        assert_eq!(clipboard.text().map(|text| text.to_string()), Some(whole));
     }
 
     fn step(kind: &str, text: &str) -> Entry {

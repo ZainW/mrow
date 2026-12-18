@@ -20,7 +20,7 @@ Start site, pnpm).
     show. Headless runs fail on duplicate sibling keys; `RUNE_STRICT_KEYS=1` does the same live.
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
     include `to-review`, `changes`, `discussion` (a review's three tabs), `load-failed` (a load that failed, as the card and Ask say it), `start-file` and `thread-line`
-    (jumps into the Changes tab), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
+    (jumps into the Changes tab), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter),
     `settings-experimental`, `settings-shortcuts` (the experimental custom shortcuts), `shape` (the experimental projections tab), `snooze-date` and
@@ -51,6 +51,9 @@ Start site, pnpm).
   - Benchmarks: `target/perf/mrow --bench <folder> [label]` (perf profile, `profile` feature) replays
     a recorded queue (the old Swift app's `--bench-record` format) and writes `results-<label>.json`.
     Recordings are confidential; keep them in a scratch dir.
+    `mrow --bench-ask <folder> [label] [turns]` needs no recording: it times the Ask chat on a
+    fictional sixty-turn conversation (an answer streaming in, typing under it, scrolling through
+    it) and writes `results-ask-<label>.json`; two turns is what the rest of the window costs.
 - Web: `pnpm install`, `pnpm --filter @mrow/web typecheck`, `pnpm --filter @mrow/web build`.
 - Formatting: `cargo fmt` (`apps/desktop/rustfmt.toml`); PRs fail on `cargo fmt --check` and on
   any compiler warning.
@@ -141,6 +144,9 @@ Start site, pnpm).
   around the code, since a drag there takes the code's text selection. A range keeps to one side and
   one hunk. A thread's lines are `Position::line_range`, in GitLab's shape (GitHub's `start_line` is
   put the same way); posting them is tested against the forges' documented shapes only.
+- The Ask chat (`src/ui/ask.rs`) is one virtual list: `rows_of` says which rows the entries make,
+  by entry id, and `chat_row` builds a row only while it's in or near the view, so a chunk of an
+  answer or a key typed under a long chat costs what's on screen.
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.
