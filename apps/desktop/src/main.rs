@@ -64,6 +64,11 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
                 tx.animated();
             }
         }
+        // The banner whose click started Mrow, now that there are lists to find its request in.
+        if let Some(id) = s.launch_click.take() {
+            open_clicked(s, tx, &id);
+            changed = true;
+        }
     }
     // Set where this poll asks to land at once, which a toast's own motion mustn't undo.
     let mut snapped = false;
@@ -187,8 +192,13 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
 }
 
 /// A banner clicked: its request shows at once in the list it's in, or opens on the forge once it
-/// has left them all.
+/// has left them all. A click that started Mrow can arrive before the first poll has brought the
+/// lists back: it waits for that poll, where every request would otherwise look gone.
 fn open_clicked(s: &mut App, tx: &mut Tx, id: &str) {
+    if !s.started {
+        s.launch_click = Some(id.to_string());
+        return;
+    }
     tx.instant();
     if let Some(url) = s.store.open_request(id) {
         let _ = tx.open_url(&url);
@@ -1858,5 +1868,40 @@ mod tests {
         rt.update(|s, tx| open_clicked(s, tx, "gone"));
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.store.selected_id.as_deref(), Some(mine.as_str()));
+    }
+
+    /// A banner clicked while Mrow wasn't running starts it, and the click can arrive before the
+    /// first poll has brought the lists back: it waits for them, instead of finding no such
+    /// request and going to the forge.
+    #[test]
+    fn a_click_that_started_the_app_waits_for_its_lists() {
+        let _serial = test_support::serial();
+        HEADLESS.store(true, Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        // A request of mine the inbox has news of.
+        let mut lists = App::default();
+        scene_to_review(&mut lists);
+        let news = |id: &str| fixtures::events().iter().any(|e| e.request == id && !e.done);
+        let mine = lists.store.items(QueueMode::Mine).iter().map(|m| m.id.clone()).find(|id| news(id)).expect("one of mine with news");
+
+        let mut rt = window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        // The inbox is read as the app starts; the lists come back with the first poll.
+        let id = mine.clone();
+        rt.update(move |s, tx| {
+            s.store.inbox = fixtures::events();
+            open_clicked(s, tx, &id);
+        });
+        assert!(!rt.state.started, "no poll has run yet");
+        assert!(rt.state.store.inbox.iter().any(|e| e.request == mine && !e.done), "its news isn't dealt with before it's on screen");
+
+        // What the first poll's restore does, from the fixture in place of the last run's lists.
+        rt.update(|s, _| {
+            let (accounts, diffs, threads) = fixtures::load();
+            s.store.load_fixture(accounts, diffs, threads);
+            s.store.forge = Forge::Gitlab;
+        });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.store.mode, QueueMode::Mine);
+        assert_eq!(rt.state.store.selected_id.as_deref(), Some(mine.as_str()), "shown in the app, in the list it's in");
     }
 }

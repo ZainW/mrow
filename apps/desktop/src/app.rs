@@ -145,6 +145,8 @@ pub struct App {
     pub folded_viewed: HashSet<String>,
     /// Whether the first poll ran (and started the first refresh).
     pub started: bool,
+    /// The request of a banner clicked before the first poll, which opens it.
+    pub launch_click: Option<String>,
     /// "Ask": its chats, and the panel beside the card.
     pub ask: crate::data::ask::AskStore,
     pub ask_visible: bool,
@@ -308,6 +310,7 @@ impl Default for App {
             commits_open: HashSet::new(),
             folded_viewed: HashSet::new(),
             started: false,
+            launch_click: None,
             ask: Default::default(),
             ask_visible: p.ask_visible,
             ask_width: p.ask_width as f32,
