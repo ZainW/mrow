@@ -172,15 +172,16 @@ mod tests {
         rt
     }
 
-    /// Whether each overlay is open: the two sheets, then the three panels.
-    fn open(s: &App) -> [bool; 5] {
-        [s.settings_open, s.whats_new.is_some(), s.inbox_open, s.review_panel.is_some(), s.reviewer_picker.is_some()]
+    /// Whether each overlay is open: the three sheets, then the three panels.
+    fn open(s: &App) -> [bool; 6] {
+        [s.settings_open, s.whats_new.is_some(), s.insights.is_some(), s.inbox_open, s.review_panel.is_some(), s.reviewer_picker.is_some()]
     }
 
     /// A scene with each overlay open, and a key only that overlay has.
-    const SCENES: [(fn(&mut App), &str); 5] = [
+    const SCENES: [(fn(&mut App), &str); 6] = [
         (crate::scene_settings, "settings-layer"),
         (crate::scene_whats_new, "whats-new-layer"),
+        (crate::scene_insights, "insights-layer"),
         (crate::scene_inbox, "inbox"),
         (crate::scene_submit_review, "review-panel"),
         (crate::scene_reviewers, "reviewer-picker"),
@@ -201,7 +202,7 @@ mod tests {
             let mut rt = window(scene);
             assert!(open(&rt.state)[i] && rt.find(key).is_some(), "{key} is open");
             escape(&mut rt);
-            assert_eq!(open(&rt.state), [false; 5], "Escape closes {key}");
+            assert_eq!(open(&rt.state), [false; 6], "Escape closes {key}");
             assert!(rt.find(key).is_none(), "and takes {key} off the window");
         }
     }
@@ -377,7 +378,7 @@ mod tests {
 
             // A press on a row of the queue closes it and opens nothing.
             click_at(&mut rt, row);
-            assert_eq!(open(&rt.state), [false; 5], "{key}: a press outside closes it");
+            assert_eq!(open(&rt.state), [false; 6], "{key}: a press outside closes it");
             assert_eq!(rt.state.store.selected_id.as_deref(), Some(selected.as_str()), "{key}: and doesn't reach the row under it");
         }
     }

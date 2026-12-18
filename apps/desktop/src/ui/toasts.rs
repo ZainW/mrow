@@ -467,11 +467,19 @@ mod tests {
     #[test]
     fn undo_is_pressed_over_a_panel_or_a_sheet_and_leaves_it_open() {
         let _serial = crate::test_support::serial();
-        let covers: [(&str, fn(&mut App, &mut Tx), fn(&App) -> bool); 4] = [
+        let covers: [(&str, fn(&mut App, &mut Tx), fn(&App) -> bool); 5] = [
             ("the inbox", crate::ui::inbox::toggle, |s| s.inbox_open),
             ("the review panel", crate::ui::actions::review, |s| s.review_panel.is_some()),
             ("Settings", crate::ui::actions::show_settings, |s| s.settings_open),
             ("What’s New", crate::ui::whats_new::show, |s| s.whats_new.is_some()),
+            (
+                "Insights",
+                |s, tx| {
+                    crate::data::prefs::update(|p| p.experimental_insights = true);
+                    crate::ui::insights::show(s, tx)
+                },
+                crate::ui::insights::is_open,
+            ),
         ];
         for (what, open, is_open) in covers {
             let mut rt = window();

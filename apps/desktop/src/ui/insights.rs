@@ -8,8 +8,8 @@
 //! Behind Settings → Experimental → Insights, so the command does nothing for anyone else.
 
 use chrono::{DateTime, Local};
-use rune::{El, ScrollSpec, Transition, Tx, col, el, row, text};
-use rune_kit::{BarChart, Kit, LineChart};
+use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune_kit::{BarChart, Dialog, Kit, LineChart};
 
 use crate::app::App;
 use crate::data::insights::{self, Age, Ages, Asked, Authors, Pace, Standings};
@@ -19,8 +19,8 @@ use crate::data::prefs;
 use crate::data::store::{self, QueueMode, Store};
 use crate::ui::components::{ChromeButton, action_button};
 use crate::ui::icons as I;
-use crate::ui::motion::PRESENCE;
-use crate::ui::theme::{LineHeight, MEDIUM, Pal, SEMIBOLD, serif, shade, ui};
+use crate::ui::overlay;
+use crate::ui::theme::{LineHeight, MEDIUM, Pal, SEMIBOLD, serif, ui};
 
 const WIDTH: f32 = 800.0;
 const PAD: f32 = 28.0;
@@ -161,7 +161,8 @@ fn included(r: &Reading) -> String {
 
 // MARK: Sheet
 
-/// The scrim and the sheet, as layers over the window.
+/// The scrim and the sheet, as layers over the window: the same sheet Settings and What's New
+/// are (`overlay::sheet`), which brings the scrim, the focus trap, Escape and a press outside.
 pub fn sheet(s: &App, p: &Pal, k: &Kit, sheet: &Sheet) -> Vec<El> {
     let r = read(&s.store, &Local::now());
     let subtitle = match r.updated {
@@ -199,36 +200,8 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, sheet: &Sheet) -> Vec<El> {
     }
     page = page.child(colophon(p, &r));
 
-    let body = col()
-        .key("insights")
-        .role("dialog")
-        .label("Insights")
-        .w(WIDTH)
-        // Never wider than the window leaves it, and it shrinks to fit: the readings scroll inside.
-        .max_w_full()
-        .shrink()
-        .min_h(0.0)
-        .radius(12.0)
-        .clip_rounded(12.0)
-        .fill(p.elevated)
-        .border(1.0, p.line)
-        .shadow(12.0, 40.0, shade(if p.dark { 0.5 } else { 0.18 }))
-        .child(head)
-        .child(page)
-        .modal_tx(true, close);
-    vec![
-        el().key("insights-scrim").absolute(0.0, 0.0).w_full().h_full().fill(shade(0.25)).a11y_hidden().transition(Transition::opacity().springs(PRESENCE)),
-        col()
-            .key("insights-layer")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .padding(16.0)
-            .center()
-            // A modal with no trigger to grow from: it scales about the window's centre, where it sits.
-            .transition(Transition::scale(0.96).springs(PRESENCE))
-            .child(body),
-    ]
+    // As tall as what it holds, shrinking to fit the window: the readings scroll inside.
+    overlay::sheet(k, Dialog::new("insights", "Insights").content_key("insights").width(WIDTH).fit().child(head).child(page).on_close_tx(close))
 }
 
 /// One reading: what it's about, the finding as a sentence, and the chart that shows it. With no

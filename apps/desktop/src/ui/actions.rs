@@ -920,20 +920,17 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if s.whats_new.is_some() {
         return crate::ui::whats_new::on_key(s, ev, tx);
     }
-    // The Insights sheet is modal: its own Escape closes it, and no key reaches the review behind.
-    if crate::ui::insights::is_open(s) && !s.settings_open {
-        return false;
-    }
     // A sheet or a panel has the keyboard before the review behind it: Shape's ledger owns j/k and
     // Return only while nothing is open over it.
     // The panels that hang from the card's buttons, while they're on screen: one left behind by
     // its request (`overlay::follow` closes it at the next poll) has no say over the keys.
     let panel = crate::ui::detail::reviewing(s).is_some() || crate::ui::manage::picker_request(s).is_some();
-    let covered = s.settings_open || s.inbox_open || panel || s.confirm_delete.is_some();
+    let sheet = s.settings_open || crate::ui::insights::is_open(s);
+    let covered = sheet || s.inbox_open || panel || s.confirm_delete.is_some();
     if !covered && crate::ui::shape::on_key(s, ev, tx) {
         return true;
     }
-    let letter = if s.settings_open || s.inbox_open { None } else { LETTERS.iter().find(|(chord, _)| chord.matches_tx(ev, tx)).map(|(_, run)| *run) };
+    let letter = if sheet || s.inbox_open { None } else { LETTERS.iter().find(|(chord, _)| chord.matches_tx(ev, tx)).map(|(_, run)| *run) };
     match &ev.key {
         rune::Key::Tab if ev.mods.ctrl => {
             if ev.mods.shift {
@@ -945,7 +942,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         }
         // A sheet or a panel closes itself on Escape (`ui::overlay`), the topmost one first:
         // nothing behind one takes the key.
-        rune::Key::Escape if s.settings_open || s.inbox_open || panel => false,
+        rune::Key::Escape if sheet || s.inbox_open || panel => false,
         rune::Key::Escape if s.confirm_delete.is_some() => {
             tx.instant();
             s.confirm_delete = None;
