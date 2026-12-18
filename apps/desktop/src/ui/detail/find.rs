@@ -662,7 +662,7 @@ pub(super) fn marked(s: &App, page: &Page, f: usize, sites: &[Site], row: El) ->
 }
 
 fn highlight(k: &Kit, range: Range<usize>, current: bool) -> TextHighlight {
-    let mark = k.find_highlight(range, current);
+    let mark = crate::ui::theme::find_colors(k).highlight(range, current);
     if current { mark.key(CURRENT) } else { mark }
 }
 

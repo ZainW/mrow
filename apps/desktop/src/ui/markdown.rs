@@ -39,7 +39,11 @@ pub struct Doc<'a> {
 /// takes from the palette.
 pub fn style(p: &Pal, k: &Kit, size: f32, reading: bool) -> MarkdownStyle {
     let face = |s: f32, w: f32| if reading { serif(s, w) } else { ui(s, w) };
+    let found = crate::ui::theme::find_colors(k);
     MarkdownStyle::from_kit(k)
+        .highlight_current_bg(found.current_bg)
+        .highlight_current_fg(found.current_fg)
+        .highlight_current_ring(found.current_ring)
         .link_underline(p.accent.alpha(0.35))
         .inline_code_bg(p.hover)
         .code_block(p.well, p.line)

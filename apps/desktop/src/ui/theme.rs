@@ -8,7 +8,7 @@ use std::rc::Rc;
 use rune::color::hex;
 use rune::tok::{Family, TextStyle};
 use rune::{Color, Shadow};
-use rune_kit::{BadgeMetrics, DialogMetrics, Kit, PaletteSeed, PopoverMetrics, ProgressMetrics, Radius, StateColors};
+use rune_kit::{BadgeMetrics, DialogMetrics, FindHighlightColors, Kit, PaletteSeed, PopoverMetrics, ProgressMetrics, Radius, StateColors};
 
 use super::rex_themes::{self, RexTheme, Rgba};
 
@@ -194,6 +194,21 @@ impl Pal {
     }
 }
 
+/// What a find bar paints on its matches, in a review and in a job's log: the kit's colours, but
+/// in a dark theme the match the reader is on is the theme's amber, solid, under ink that reads
+/// on it. The kit marks that one with the others' wash a little stronger and a hairline round
+/// it, which is hard to tell from them over a dark diff's added and removed lines; a solid fill
+/// looks the same over either. Everything that marks a match asks here, so the diff, a comment
+/// and a log mark it alike.
+pub fn find_colors(k: &Kit) -> FindHighlightColors {
+    let stock = k.find_highlight_colors();
+    if !k.dark {
+        return stock;
+    }
+    let fill = Color { a: 1.0, ..k.c.warning.fg };
+    FindHighlightColors { current_bg: fill, current_fg: Some(rune_kit::legible(Color::BLACK, fill, 4.5)), current_ring: None, ..stock }
+}
+
 /// The id of Mrow's own theme, the default for both appearances.
 pub const MROW_THEME: &str = "mrow";
 
@@ -361,6 +376,30 @@ mod tests {
             }
         }
         assert!(!Rc::ptr_eq(&Pal::new(true).kit(), &Pal::new(false).kit()));
+    }
+
+    #[test]
+    fn the_match_the_reader_is_on_stands_out_in_every_dark_theme() {
+        let contrast = |a: Color, b: Color| {
+            let (a, b) = (a.luminance(), b.luminance());
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for t in rex_themes::THEMES.iter().map(Pal::from_rex).chain([Pal::new(false), Pal::new(true)]) {
+            let k = t.kit();
+            let found = find_colors(&k);
+            if !t.dark {
+                assert_eq!(found, k.find_highlight_colors(), "a light theme keeps the kit's");
+                continue;
+            }
+            // Solid, so it looks the same over an added line, a removed one and the paper.
+            assert_eq!(found.current_bg.a, 1.0);
+            assert!(found.bg.a < 0.5, "the others stay a wash");
+            let ink = found.current_fg.expect("its own ink");
+            assert!(contrast(ink, found.current_bg) >= 4.5, "the words on it read: {}", contrast(ink, found.current_bg));
+            for under in [t.paper, t.well] {
+                assert!(contrast(found.current_bg, under) >= 3.0, "and it stands off the page: {}", contrast(found.current_bg, under));
+            }
+        }
     }
 
     #[test]

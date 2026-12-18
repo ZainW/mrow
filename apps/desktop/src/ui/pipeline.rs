@@ -345,7 +345,7 @@ fn log_card(s: &App, p: &Pal, k: &Kit, job: &Job, key: &str, log: &JobLog) -> El
 /// The lines themselves: selectable, wrapped to the card, kept at their end as a running job
 /// writes more. Only the rows in view are built, each once until it changes.
 fn log_lines(s: &App, p: &Pal, k: &Kit, job: &Job, key: &str, log: &JobLog, find: Option<&Find>) -> El {
-    let (at, marks, colors) = (key.to_string(), key.to_string(), k.find_highlight_colors());
+    let (at, marks, colors) = (key.to_string(), key.to_string(), crate::ui::theme::find_colors(k));
     LogView::new(move |s: &App| s.store.job_logs.get(&at).and_then(Loadable::value).map_or(&*NO_LINES, |log| &log.lines))
         .style(mono(12.0, 400.0).lines(1.5))
         .palette(palette(p, k))
