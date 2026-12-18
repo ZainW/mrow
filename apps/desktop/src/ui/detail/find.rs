@@ -705,7 +705,8 @@ pub(super) fn bar(s: &App, page: &Page, open: Tab, room: Room) -> Option<El> {
         .label("Find in review")
         .placeholder(placeholder(open))
         .matches(find.current, total)
-        .close_shortcut("Esc")
+        // A shortcut's name, not a label: the kit writes it as this platform does (⎋, Esc).
+        .close_shortcut("escape")
         .on_edit_opt(query)
         .on_change(changed)
         .on_step(|s: &mut App, forward, tx: &mut Tx| {
