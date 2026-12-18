@@ -300,6 +300,14 @@ pub fn snooze_until_it_changes(s: &mut App, tx: &mut Tx) {
     hold_selected(s, tx, "snooze-change");
 }
 
+/// Opens the experimental calendar for the selected request, as the menus' Pick a Date… does.
+pub fn snooze_until_a_date(s: &mut App, tx: &mut Tx) {
+    if !crate::ui::snooze_date::enabled() {
+        return s.store.show(crate::ui::snooze_date::TURN_ON);
+    }
+    hold_selected(s, tx, crate::ui::snooze_date::PICK);
+}
+
 pub fn unsnooze(s: &mut App, tx: &mut Tx) {
     hold_selected(s, tx, "unsnooze");
 }
@@ -424,6 +432,7 @@ const COMMANDS: &[Command] = &[
     // Snoozing and muting. Mute has no key: it's the stronger, rarer one.
     cmd(R, "snooze-morning", "Snooze Until Morning", Some("cmd+shift+s"), snooze_until_tomorrow),
     cmd(R, "snooze-change", "Snooze Until It Changes", None, snooze_until_it_changes),
+    cmd(R, crate::ui::snooze_date::PICK, "Snooze Until a Date…", None, snooze_until_a_date),
     cmd(R, "unsnooze", "Unsnooze", None, unsnooze),
     cmd(R, "review-again", "Review Again", None, review_again),
     cmd(R, "mute", "Mute", None, mute),
@@ -518,6 +527,9 @@ fn not_now(s: &App, id: &str) -> Option<String> {
     if id == "go-shape" && !crate::data::prefs::read(|p| p.experimental_shape) {
         return Some("Turn on Shape in Settings → Experimental.".into());
     }
+    if id == crate::ui::snooze_date::PICK && !crate::ui::snooze_date::enabled() {
+        return Some(crate::ui::snooze_date::TURN_ON.into());
+    }
     // Commands that need nothing selected.
     match id {
         "account-0" | "account-1" => {
@@ -568,6 +580,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         | "comment"
         | "snooze-morning"
         | "snooze-change"
+        | "snooze-date"
         | "unsnooze"
         | "review-again"
         | "mute"
@@ -598,8 +611,8 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         "review-again" if !store.waits(item) => Some("It isn’t waiting on its author.".into()),
         "unsnooze" if !held.is_some_and(|h| !h.muted()) => Some("It isn’t snoozed.".into()),
         "unmute" if !held.is_some_and(|h| h.muted()) => Some("It isn’t muted.".into()),
-        "snooze-morning" | "snooze-change" | "mute" if held.is_some_and(|h| h.muted()) => Some("It’s muted. Unmute it first.".into()),
-        "snooze-morning" | "snooze-change" | "mute" if !store.can_snooze(item) => Some(cannot_snooze(noun)),
+        "snooze-morning" | "snooze-change" | "snooze-date" | "mute" if held.is_some_and(|h| h.muted()) => Some("It’s muted. Unmute it first.".into()),
+        "snooze-morning" | "snooze-change" | "snooze-date" | "mute" if !store.can_snooze(item) => Some(cannot_snooze(noun)),
         _ => None,
     }
 }
@@ -693,6 +706,10 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // shortcuts its own items show work, picking them.
     if s.popup.is_some() {
         return crate::ui::popup::pick_by_key(s, ev, tx);
+    }
+    // The experimental calendar keeps the keyboard while it's open, as a menu does.
+    if crate::ui::snooze_date::on_key(s, ev, tx) {
+        return true;
     }
     if s.whats_new.is_some() {
         return crate::ui::whats_new::on_key(s, ev, tx);

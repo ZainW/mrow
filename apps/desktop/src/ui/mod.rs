@@ -21,6 +21,7 @@ mod rex_themes;
 pub mod settings;
 pub mod shape;
 pub mod sidebar;
+pub mod snooze_date;
 pub mod theme;
 pub mod toasts;
 pub mod whats_new;
@@ -142,6 +143,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Over the sheets, under the palette and menus.
     let (w, h) = cx.window_size();
     for layer in lightbox::layers(s, p, k, [w, h], reduced) {
+        root = root.child(layer);
+    }
+    // Over the sheets too: its command runs from the menu bar with one open.
+    for layer in snooze_date::layers(s, p, k, cx) {
         root = root.child(layer);
     }
     // Over everything: it can open from anywhere, the settings sheet included.

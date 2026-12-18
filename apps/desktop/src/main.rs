@@ -172,6 +172,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     // Last, after everything that can move the selection.
     changed |= ui::lightbox::follow(s, landed);
     changed |= ui::popup::follow(s, tx);
+    changed |= ui::snooze_date::follow(s, tx);
     changed
 }
 
@@ -679,6 +680,27 @@ fn scene_mine(s: &mut App) {
     s.store.set_mode(QueueMode::Mine);
 }
 
+/// The experimental calendar of the snooze menus' Pick a Date…, hung from the selected review's
+/// row, the keyboard on the day Snooze Until Tomorrow would pick.
+fn scene_snooze_date(s: &mut App) {
+    scene_snooze_date_from(s, ui::snooze_date::From::Row);
+}
+
+/// The same calendar as the menu bar and the palette open it: centred under the header.
+fn scene_snooze_date_command(s: &mut App) {
+    scene_snooze_date_from(s, ui::snooze_date::From::Command);
+}
+
+fn scene_snooze_date_from(s: &mut App, from: ui::snooze_date::From) {
+    fixture(s);
+    let mut p = prefs::get();
+    p.experimental_snooze_date = true;
+    prefs::set_ephemeral(Some(p));
+    if let Some(id) = s.store.selected_id.clone() {
+        ui::snooze_date::show(s, &id, from);
+    }
+}
+
 /// To review with three more reviews, two snoozed and one muted into the fold at the end.
 fn scene_snoozed_folded(s: &mut App) {
     fixture(s);
@@ -1100,6 +1122,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("mine-stack", scene_mine_stack),
     ("snoozed", scene_snoozed),
     ("snoozed-folded", scene_snoozed_folded),
+    ("snooze-date", scene_snooze_date),
+    ("snooze-date-command", scene_snooze_date_command),
     ("waiting", scene_waiting),
     ("mine-snoozed", scene_mine_snoozed),
     ("mine-open", scene_mine_open),

@@ -162,7 +162,7 @@ pub fn more_button(s: &App, p: &Pal, item: &MergeRequest) -> El {
         }
         crate::ui::popup::menu(tx, menu, MORE_BUTTON, move |s: &mut App, picked, tx| {
             if let Some(picked) = picked {
-                if !crate::ui::menus::run_snooze(s, tx, &id, picked) {
+                if !crate::ui::menus::run_snooze_from(s, tx, &id, picked, crate::ui::snooze_date::From::Button(MORE_BUTTON)) {
                     run_pick(s, tx, &id, picked);
                 }
             }

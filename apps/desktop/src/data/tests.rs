@@ -2197,12 +2197,14 @@ mod saved {
 mod snooze {
     use std::collections::{BTreeMap, HashSet};
 
-    use chrono::{Duration, FixedOffset, TimeZone, Utc};
+    use chrono::{Duration, FixedOffset, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
     use crate::data::forge::Forge;
     use crate::data::inbox::{Event, Kind, notices};
     use crate::data::models::*;
-    use crate::data::snooze::{Hold, Snooze, Wake, back_label, fold_label, morning_after, morning_word, prune, quiet, wake, wakes};
+    use crate::data::snooze::{
+        Hold, Snooze, Wake, back_label, first_day, fold_label, morning_after, morning_word, prune, quiet, until, until_day, wake, wakes,
+    };
 
     fn request(iid: &str) -> MergeRequest {
         let asked = Utc::now() - Duration::hours(5);
@@ -2282,6 +2284,109 @@ mod snooze {
         assert_eq!(back_label(Hold::Change, &now), "Back when it changes");
         assert_eq!(back_label(Hold::Mute, &now), "Muted");
         assert_eq!((fold_label(3, 0), fold_label(2, 1), fold_label(0, 1)), ("3 snoozed".into(), "2 snoozed, 1 muted".into(), "1 muted".into()));
+    }
+
+    #[test]
+    fn a_picked_day_wakes_that_morning() {
+        let zone = FixedOffset::east_opt(3600).unwrap();
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+        let wakes = |d: u32, now: chrono::DateTime<FixedOffset>| match until_day(day(d), &now) {
+            Some(Hold::Time(at)) => Some(at.with_timezone(&zone).format("%a %d %H:%M").to_string()),
+            _ => None,
+        };
+        let now = at(18, 15);
+        assert_eq!(wakes(19, now).as_deref(), Some("Thu 19 09:00"), "the same morning Snooze Until Tomorrow picks");
+        assert_eq!(until_day(day(19), &now), Some(Hold::Time(morning_after(&now))));
+        assert_eq!(wakes(21, now).as_deref(), Some("Sat 21 09:00"), "a picked Saturday is taken at its word");
+        assert_eq!(wakes(30, now).as_deref(), Some("Mon 30 09:00"));
+        // Days whose morning has passed can't be picked.
+        assert_eq!(wakes(18, now), None, "this morning is gone by the afternoon");
+        assert_eq!(wakes(17, now), None, "and so is yesterday's");
+        assert_eq!(first_day(&now), day(19));
+        // Before 9:00, today's morning is still to come.
+        assert_eq!(wakes(18, at(18, 2)).as_deref(), Some("Wed 18 09:00"));
+        assert_eq!(first_day(&at(18, 2)), day(18));
+        assert_eq!(first_day(&at(18, 9)), day(19), "at 9:30 it has just passed");
+    }
+
+    /// A zone that puts its clocks forward as Central Europe does: an hour east of UTC until
+    /// 2:00 on March 28, 2027, a Sunday, and two hours east from 3:00.
+    #[derive(Clone, Copy, Debug)]
+    struct Springs;
+
+    impl Springs {
+        fn local(day: u32, hour: u32) -> NaiveDateTime {
+            NaiveDate::from_ymd_opt(2027, 3, day).unwrap().and_hms_opt(hour, 0, 0).unwrap()
+        }
+    }
+
+    impl TimeZone for Springs {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            Springs
+        }
+
+        fn offset_from_local_date(&self, local: &NaiveDate) -> LocalResult<FixedOffset> {
+            self.offset_from_local_datetime(&local.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<FixedOffset> {
+            if *local < Self::local(28, 2) {
+                LocalResult::Single(FixedOffset::east_opt(3600).unwrap())
+            } else if *local < Self::local(28, 3) {
+                LocalResult::None
+            } else {
+                LocalResult::Single(FixedOffset::east_opt(7200).unwrap())
+            }
+        }
+
+        fn offset_from_utc_date(&self, utc: &NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&utc.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+            FixedOffset::east_opt(if *utc < Self::local(28, 1) { 3600 } else { 7200 }).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_picked_day_is_nine_on_the_wall_clock_across_a_clock_change() {
+        // Friday afternoon, two days before the clocks go forward.
+        let now = Springs.from_local_datetime(&Springs::local(26, 15)).unwrap();
+        let day = |d: u32| NaiveDate::from_ymd_opt(2027, 3, d).unwrap();
+        let utc = |d: u32| match until_day(day(d), &now) {
+            Some(Hold::Time(at)) => at.format("%d %H:%M").to_string(),
+            other => panic!("no snooze until the {d}th: {other:?}"),
+        };
+        assert_eq!(utc(27), "27 08:00", "9:00 an hour east of UTC");
+        assert_eq!(utc(28), "28 07:00", "9:00 two hours east, on the day the clocks change");
+        assert_eq!(utc(29), "29 07:00", "and after it: not 72 hours on from Friday's 9:00");
+        // The fold and the confirmation still say 9:00.
+        let monday = until_day(day(29), &now).unwrap();
+        assert_eq!(back_label(monday, &now), "Back Monday at 9:00");
+        assert_eq!(back_label(until_day(day(27), &now).unwrap(), &now), "Back tomorrow at 9:00");
+    }
+
+    #[test]
+    fn a_day_further_off_is_said_by_its_date() {
+        let zone = FixedOffset::east_opt(3600).unwrap();
+        let now = at(18, 15);
+        let said = |y: i32, m: u32, d: u32| {
+            let hold = until_day(NaiveDate::from_ymd_opt(y, m, d).unwrap(), &now).expect("a morning to come");
+            let Hold::Time(when) = hold else { panic!("a time") };
+            assert_eq!(when.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string(), format!("{y}-{m:02}-{d:02} 09:00"));
+            (back_label(hold, &now), until(when, &now))
+        };
+        assert_eq!(said(2026, 11, 24), ("Back Tuesday at 9:00".into(), "Tuesday at 9:00".into()), "within the week, the weekday");
+        assert_eq!(said(2026, 11, 25), ("Back on Nov 25 at 9:00".into(), "Nov 25 at 9:00".into()), "a week on, the date");
+        assert_eq!(said(2026, 12, 3), ("Back on Dec 3 at 9:00".into(), "Dec 3 at 9:00".into()));
+        assert_eq!(said(2027, 1, 5), ("Back on Jan 5, 2027 at 9:00".into(), "Jan 5, 2027 at 9:00".into()), "next year says so");
+        assert_eq!(said(2028, 2, 29), ("Back on Feb 29, 2028 at 9:00".into(), "Feb 29, 2028 at 9:00".into()));
+        // New Year's Eve: tomorrow is next year, and still just tomorrow.
+        let eve = zone.with_ymd_and_hms(2026, 12, 31, 15, 0, 0).unwrap();
+        let first = until_day(NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), &eve).unwrap();
+        assert_eq!(back_label(first, &eve), "Back tomorrow at 9:00");
     }
 
     #[test]

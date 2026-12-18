@@ -23,7 +23,9 @@ Start site, pnpm).
     (jumps into the Changes tab), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `commits`, `commits-fresh` (review by commit), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter),
-    `settings-experimental`, `shape` (the experimental projections tab), `whats-new-latest` (the
+    `settings-experimental`, `shape` (the experimental projections tab), `snooze-date` and
+    `snooze-date-command` (the experimental calendar of the snooze menus' Pick a Date…, hung from a
+    row and centred as the menu bar opens it), `whats-new-latest` (the
     sheet as an update shows it, hero or not), `lightbox-thread` (a thread with screenshots and a
     diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
     `toast-stack` (one toast; three stacked, two offering Undo)). `MROW_SCENE_THEME=<rex theme id>` draws one in

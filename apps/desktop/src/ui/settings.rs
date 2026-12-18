@@ -679,6 +679,15 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_shape = !p.experimental_shape,
                 false,
             ),
+            check(
+                p,
+                k,
+                "Snooze until a date",
+                Some("Adds Pick a Date… to the snooze menus: a calendar to pick the morning a request comes back."),
+                prefs.experimental_snooze_date,
+                |p| p.experimental_snooze_date = !p.experimental_snooze_date,
+                false,
+            ),
         ],
     )]
 }

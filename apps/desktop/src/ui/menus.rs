@@ -7,7 +7,7 @@ use crate::data::forge::Forge;
 use crate::data::models::MergeRequest;
 use crate::data::prefs;
 use crate::data::snooze::{self, Hold};
-use crate::ui::{actions, popup};
+use crate::ui::{actions, popup, snooze_date};
 
 pub fn accounts(s: &mut App, tx: &mut Tx) {
     let mut menu = PopupMenu::new();
@@ -66,14 +66,17 @@ fn run_copy(s: &mut App, tx: &mut Tx, id: &str, picked: &str) -> bool {
 }
 
 /// Snoozing, for the row and the bar's More menus: until tomorrow (Monday, from Friday on) or
-/// until it changes; Unsnooze on one that's snoozed. Nothing on a request that can't be.
+/// until it changes, and with the experiment on, until a day picked off a calendar; Unsnooze on
+/// one that's snoozed. Nothing on a request that can't be.
 pub fn snooze_items(s: &App, menu: PopupMenu, item: &MergeRequest) -> PopupMenu {
     match s.store.hold_of(&item.id).map(|h| h.hold) {
         Some(Hold::Mute) => menu,
         Some(_) => menu.item(PopupItem::new("unsnooze", "Unsnooze")),
         None if s.store.can_snooze(item) => {
             let morning = snooze::morning_word(&chrono::Local::now());
-            menu.item(PopupItem::new("snooze-morning", format!("Snooze Until {morning}"))).item(PopupItem::new("snooze-change", "Snooze Until It Changes"))
+            let menu =
+                menu.item(PopupItem::new("snooze-morning", format!("Snooze Until {morning}"))).item(PopupItem::new("snooze-change", "Snooze Until It Changes"));
+            if snooze_date::enabled() { menu.item(PopupItem::new(snooze_date::PICK, "Pick a Date…")) } else { menu }
         }
         None => menu,
     }
@@ -100,7 +103,17 @@ pub fn snooze_shown(s: &App, item: &MergeRequest) -> bool {
 
 /// Runs a pick from `snooze_items` or `mute_item` on the request `id`. False for other picks.
 pub fn run_snooze(s: &mut App, tx: &mut Tx, id: &str, picked: &str) -> bool {
+    run_snooze_from(s, tx, id, picked, snooze_date::From::Command)
+}
+
+/// `run_snooze` for a menu on the screen: `from` is where it was, which the calendar of Pick a
+/// Date… hangs from.
+pub fn run_snooze_from(s: &mut App, tx: &mut Tx, id: &str, picked: &str, from: snooze_date::From) -> bool {
     let hold = match picked {
+        snooze_date::PICK => {
+            snooze_date::open(s, tx, id, from);
+            return true;
+        }
         "snooze-morning" => Hold::Time(snooze::morning_after(&chrono::Local::now())),
         "snooze-change" => Hold::Change,
         "mute" => Hold::Mute,
@@ -111,13 +124,18 @@ pub fn run_snooze(s: &mut App, tx: &mut Tx, id: &str, picked: &str) -> bool {
         }
         _ => return false,
     };
+    self::hold(s, tx, id, hold);
+    true
+}
+
+/// Holds the request `id` out of its list, and says so.
+pub fn hold(s: &mut App, tx: &mut Tx, id: &str, hold: Hold) {
     // The row leaves the list at once, and the selection moves on with it.
     tx.instant();
     s.store.snooze(id, hold);
     if let Some(next) = &s.store.selected_id {
         tx.scroll_into_view(format!("rows/{next}"));
     }
-    true
 }
 
 pub fn row(s: &mut App, id: &str, at: PointerPress, tx: &mut Tx) {
@@ -145,7 +163,7 @@ pub fn row(s: &mut App, id: &str, at: PointerPress, tx: &mut Tx) {
     let id = id.to_string();
     popup::menu(tx, menu, PopupAnchor::Point(at.x, at.y), move |s: &mut App, picked, tx| {
         let Some(picked) = picked else { return };
-        if run_copy(s, tx, &id, picked) || run_snooze(s, tx, &id, picked) || crate::ui::manage::run_pick(s, tx, &id, picked) {
+        if run_copy(s, tx, &id, picked) || run_snooze_from(s, tx, &id, picked, snooze_date::From::Row) || crate::ui::manage::run_pick(s, tx, &id, picked) {
             return;
         }
         let Some(item) = s.store.item(&id).cloned() else { return };

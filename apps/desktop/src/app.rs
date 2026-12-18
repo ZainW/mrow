@@ -174,6 +174,8 @@ pub struct App {
     pub lightbox: crate::ui::lightbox::Lightbox,
     /// The short messages over the window's foot, which the store says and the window stacks.
     pub toasts: crate::ui::toasts::Toasts,
+    /// The experimental calendar of the snooze menus' Pick a Date…, while it's open.
+    pub snooze_date: crate::ui::snooze_date::State,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -298,6 +300,7 @@ impl Default for App {
             lightbox: Default::default(),
             toasts: Default::default(),
             popup: None,
+            snooze_date: Default::default(),
         }
     }
 }

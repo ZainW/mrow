@@ -117,6 +117,9 @@ pub struct Prefs {
     pub experimental_quick_filter: bool,
     /// The categories that filter hides, for every request (`file_category::Category::key`).
     pub quick_filter_hidden: Vec<String>,
+    /// Experimental: the snooze menus offer a calendar, to snooze until the morning of a picked
+    /// day (Settings → Experimental).
+    pub experimental_snooze_date: bool,
     /// Commits viewed or skipped: merge request, then commit sha, then which. A sha never
     /// changes, so there is nothing to notice changing.
     pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
@@ -188,6 +191,7 @@ impl Default for Prefs {
             commits_mode: false,
             experimental_quick_filter: false,
             quick_filter_hidden: Vec::new(),
+            experimental_snooze_date: false,
             commit_marks: BTreeMap::new(),
             known_requests: BTreeSet::new(),
             known_requests_initialized: false,
@@ -466,6 +470,13 @@ mod tests {
         let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
         assert!(!p.experimental_quick_filter);
         assert_eq!(p.quick_hide(), Hide::default());
+    }
+
+    #[test]
+    fn snoozing_until_a_date_is_off_in_settings_that_never_heard_of_it() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
+        assert!(!p.experimental_snooze_date);
+        assert!(!Prefs::default().experimental_snooze_date);
     }
 
     #[test]
