@@ -111,6 +111,9 @@ pub fn poll(s: &mut App, clock: f64, tx: &mut Tx, snapped: bool) -> bool {
     // What the store said goes on the stack of the window that asked: the one in front.
     let said = if s.windows.hears() { s.store.take_said() } else { Vec::new() };
     for said in said {
+        // Said to a screen reader here and nowhere else: the toast itself is a status that
+        // doesn't speak (`toast`), so a message is heard once, and heard when it rings or
+        // waits behind the ones that show.
         tx.announce(said.text.clone(), LiveRegion::Polite);
         let (key, secs) = (key(&said), seconds(&said));
         let rung = toasts.stack.front().filter(|e| e.key == key).map_or(0, |e| e.options.rung + 1);
@@ -223,7 +226,9 @@ pub fn layer(s: &App, k: &Kit, window: (f32, f32)) -> Option<El> {
 
 fn toast(k: &Kit, entry: &ToastEntry<Shown>, now: f64) -> El {
     let (id, shown) = (entry.id, &entry.options);
-    let mut toast = Toast::new(element(id), shown.said.text.clone()).width(WIDTH).wrap_title(true).on_close(move |s: &mut App| close(s, id));
+    // A status in the tree, and silent: `poll` has said it already.
+    let mut toast =
+        Toast::new(element(id), shown.said.text.clone()).width(WIDTH).wrap_title(true).live_region(LiveRegion::Off).on_close(move |s: &mut App| close(s, id));
     if let Some(undo) = &shown.said.undo {
         let undo = undo.clone();
         let button = Button::new("Undo")
@@ -262,9 +267,13 @@ mod tests {
 
     /// The window as `main` builds it, on the fictional queue and settings that are never saved.
     fn window() -> Runtime<App> {
+        sized((1240.0, 820.0))
+    }
+
+    fn sized(size: (f32, f32)) -> Runtime<App> {
         crate::HEADLESS.store(true, Ordering::Relaxed);
         prefs::set_ephemeral(Some(Prefs::default()));
-        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        let mut rt = crate::window_app().headless_runtime(size, Env::new(true, 1.0));
         rt.update(|s, _| crate::scene_to_review(s));
         pass(&mut rt, 0.5);
         rt
@@ -579,5 +588,48 @@ mod tests {
         let said: Vec<String> =
             listed(&rt).into_iter().chain(crate::ui::actions::unavailable(&rt.state).into_iter().flat_map(|(title, why)| [title, why])).collect();
         assert!(!said.iter().any(|t| t.to_lowercase().contains("toast")), "{said:?}");
+    }
+
+    /// The toast `id` as the accessibility tree has it.
+    fn told(rt: &Runtime<App>, id: u64) -> rune::rune_json::Value {
+        fn find<'a>(v: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
+            if v["key"] == key {
+                return Some(v);
+            }
+            v["children"].as_array()?.iter().find_map(|c| find(c, key))
+        }
+        find(&rt.accessibility_json(), &element(id)).cloned().unwrap_or_else(|| panic!("toast {id} is in the accessibility tree"))
+    }
+
+    /// A message is said to a screen reader once: `poll` announces it, and its toast is a status
+    /// that doesn't speak for itself. What a reader does with either is its own; this is as far
+    /// as a run without one can tell.
+    #[test]
+    fn a_message_is_announced_once() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window();
+        rt.take_announcements();
+        say(&mut rt, &["Copied link"]);
+        assert_eq!(rt.take_announcements(), [("Copied link".to_string(), LiveRegion::Polite)]);
+        // The toast is in the tree as a status, with no live region of its own to say it again.
+        assert_eq!(rt.find_all_by_role("status", "Copied link").len(), 1);
+        let toast = told(&rt, 1);
+        assert_eq!(toast["role"], "status");
+        assert!(!toast.to_string().contains("live-"), "{toast}");
+
+        // Said again it rings, and is heard again, once.
+        say(&mut rt, &["Copied link"]);
+        assert_eq!(texts(&rt), ["Copied link"]);
+        assert_eq!(rt.take_announcements(), [("Copied link".to_string(), LiveRegion::Polite)]);
+        // Nothing more is said as it sits there or goes.
+        pass(&mut rt, 3.0);
+        assert!(rt.state.toasts.is_empty());
+        assert_eq!(rt.take_announcements(), []);
+
+        // Several at once are each heard, in the order they were said.
+        let mut rt = sized((760.0, 460.0));
+        rt.take_announcements();
+        say(&mut rt, &["One", "Two", "Three"]);
+        assert_eq!(rt.take_announcements().into_iter().map(|(said, _)| said).collect::<Vec<_>>(), ["One", "Two", "Three"]);
     }
 }
