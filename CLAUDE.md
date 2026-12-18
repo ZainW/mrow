@@ -20,7 +20,7 @@ Start site, pnpm).
     show. Headless runs fail on duplicate sibling keys; `RUNE_STRICT_KEYS=1` does the same live.
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
     include `to-review`, `changes`, `discussion` (a review's three tabs), `load-failed` (a load that failed, as the card and Ask say it), `start-file` and `thread-line`
-    (jumps into the Changes tab), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
+    (jumps into the Changes tab), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter),
     `settings-experimental`, `settings-shortcuts` (the experimental custom shortcuts), `shape` (the experimental projections tab), `snooze-date` and
@@ -132,6 +132,13 @@ Start site, pnpm).
   or a person's picture, timed by the kit's headless hover-card machine through `poll`. It says only
   what the store already has (`references` looks a number up in the lists; nothing is fetched), and
   a press, a scroll, a key or a change of review takes it down.
+- A comment on several lines (`src/ui/detail/ranges.rs`): drag down the line numbers in Changes, or
+  Shift-click one, and one comment goes on the lines between. Experimental: behind Settings →
+  Experimental → Comment on several lines (`prefs.experimental_line_ranges`). The gesture is
+  rune-kit's `line_selection` machine, kept on `App`; a line's gutter holds the press, never anything
+  around the code, since a drag there takes the code's text selection. A range keeps to one side and
+  one hunk. A thread's lines are `Position::line_range`, in GitLab's shape (GitHub's `start_line` is
+  put the same way); posting them is tested against the forges' documented shapes only.
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.

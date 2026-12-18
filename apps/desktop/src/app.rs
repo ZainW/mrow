@@ -95,6 +95,8 @@ pub struct App {
     pub drafts: HashMap<DraftKey, TextEdit>,
     /// The diff line with its comment box open.
     pub line_comment: Option<DraftKey>,
+    /// Experimental: the lines picked for one comment on several, and the gesture picking them.
+    pub line_range: crate::ui::detail::ranges::State,
     /// In a split diff, whether the old column was last selected in: the one Select All copies.
     pub selecting_old_side: bool,
     /// The column of the split diff's code under the press now being handled, until its pane
@@ -278,6 +280,7 @@ impl Default for App {
             file_list: Default::default(),
             drafts: HashMap::new(),
             line_comment: None,
+            line_range: Default::default(),
             selecting_old_side: false,
             pressed_column: None,
             replying: HashSet::new(),
@@ -426,8 +429,16 @@ impl App {
                 let files = self.store.diffs.get(id).and_then(|l| l.value());
                 let Some(file) = files.and_then(|f| f.iter().find(|d| &d.id() == file)).cloned() else { return };
                 let Some(line) = file.lines.get(*line).cloned() else { return };
+                let Ok(from) = crate::ui::detail::ranges::posting(self, &key, &file) else {
+                    self.store.show("The changes moved under those lines. Pick them again.");
+                    return;
+                };
                 let refs = self.store.diff_refs.get(id).cloned();
-                if hold { self.store.hold_on_line(&item, &file, &line, refs, body) } else { self.store.comment_on_line(&item, &file, &line, refs, body) }
+                if hold {
+                    self.store.hold_on_line(&item, &file, &line, from, refs, body)
+                } else {
+                    self.store.comment_on_line(&item, &file, &line, from, refs, body)
+                }
             }
             DraftKey::Edit(id, note) => {
                 let Some(item) = self.store.item(id).cloned() else { return };
@@ -442,7 +453,11 @@ impl App {
                 let Some(file) = files.and_then(|f| f.iter().find(|d| &d.id() == file)).cloned() else { return };
                 let Some(line) = self.store.context_line(&item, &file, *number) else { return };
                 let refs = self.store.diff_refs.get(id).cloned();
-                if hold { self.store.hold_on_line(&item, &file, &line, refs, body) } else { self.store.comment_on_line(&item, &file, &line, refs, body) }
+                if hold {
+                    self.store.hold_on_line(&item, &file, &line, None, refs, body)
+                } else {
+                    self.store.comment_on_line(&item, &file, &line, None, refs, body)
+                }
             }
             DraftKey::Revise(id, thread, note) => {
                 let Some(item) = self.store.item(id).cloned() else { return };
@@ -581,7 +596,7 @@ impl App {
         let ticket = match self.proposal_target(id, proposal) {
             ProposalTarget::Line(file, line) => {
                 let refs = self.store.diff_refs.get(id).cloned();
-                self.store.comment_on_line(&item, &file, &line, refs, body)
+                self.store.comment_on_line(&item, &file, &line, None, refs, body)
             }
             ProposalTarget::Whole { .. } => self.store.comment(&item, body),
             ProposalTarget::Waiting => return,
@@ -624,6 +639,7 @@ impl App {
                     if self.line_comment.as_ref() == Some(&key) {
                         self.line_comment = None;
                     }
+                    self.line_range.forget(&key);
                 }
                 DraftKey::Reply(id, thread) => {
                     self.replying.remove(&format!("{id}|{thread}"));

@@ -484,6 +484,69 @@ pub struct Position {
     pub old_line: Option<i64>,
     /// The commit the line numbers belong to; an older one means the thread is outdated.
     pub head_sha: Option<String>,
+    /// Its first and last lines when it's on several; the lines above are its last one's.
+    #[serde(default, deserialize_with = "range_or_none")]
+    pub line_range: Option<LineRange>,
+}
+
+/// The lines a comment is on, an end each, in GitLab's own words for them (`position[line_range]`),
+/// so its answers read straight in; GitHub's `start_line` and `start_side` are put the same way.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LineRange {
+    pub start: RangeEnd,
+    pub end: RangeEnd,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RangeEnd {
+    #[serde(default)]
+    pub line_code: Option<String>,
+    /// "new" for a line on the new side, "old" for one on the old; GitLab leaves it out for an
+    /// unchanged line.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub old_line: Option<i64>,
+    #[serde(default)]
+    pub new_line: Option<i64>,
+}
+
+/// A range the forge wrote some other way reads as none, so the thread still shows on its line.
+fn range_or_none<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<LineRange>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+impl RangeEnd {
+    fn old_side(&self) -> bool {
+        self.kind.as_deref() == Some("old")
+    }
+
+    /// Its number on the `old` side or the new, else the one it has.
+    fn number(&self, old: bool) -> Option<i64> {
+        if old { self.old_line.or(self.new_line) } else { self.new_line.or(self.old_line) }
+    }
+}
+
+impl Position {
+    /// The lines of a comment on several: whether they're the old side's, the first and the
+    /// last. The side is its last line's; a first line that's only on the other side (a range
+    /// from a removed line to an added one, which the forges' unified views allow) is named by
+    /// the number it has. `None` for a comment on one line, which GitLab also writes as a range.
+    pub fn lines(&self) -> Option<(bool, i64, i64)> {
+        let range = self.line_range.as_ref()?;
+        let old = range.end.old_side();
+        let (first, last) = (range.start.number(old)?, range.end.number(old)?);
+        (first != last).then_some((old, first.min(last), first.max(last)))
+    }
+}
+
+/// A new comment on several lines: the first of them, the last being the line it's posted on,
+/// and whether they were picked on the old side of the diff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommentRange {
+    pub first: DiffLine,
+    pub old_side: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

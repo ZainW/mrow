@@ -1618,8 +1618,17 @@ impl Store {
     }
 
     /// Starts a thread on one line of a file's diff, against the commits that diff was taken
-    /// between (`refs`, kept from when the box was opened).
-    pub fn comment_on_line(&mut self, item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: Option<DiffRefs>, body: String) -> u64 {
+    /// between (`refs`, kept from when the box was opened). `from` is the first line when the
+    /// thread is on several, `line` being the last.
+    pub fn comment_on_line(
+        &mut self,
+        item: &MergeRequest,
+        file: &FileDiff,
+        line: &DiffLine,
+        from: Option<CommentRange>,
+        refs: Option<DiffRefs>,
+        body: String,
+    ) -> u64 {
         let Some(refs) = refs else {
             self.show("The changes moved while loading. Refresh, then comment on the line again.");
             let t = self.ticket();
@@ -1628,7 +1637,7 @@ impl Store {
         };
         let (it, file, line) = (item.clone(), file.clone(), line.clone());
         self.perform("Posting comment…", "Comment posted".into(), false, Some(item.clone()), self.checkpoint_after(item, Outcome::default()), move || {
-            it.kind().comment_on_line(&it, &file, &line, &refs, &body)
+            it.kind().comment_on_line(&it, &file, &line, from.as_ref(), &refs, &body)
         })
     }
 
@@ -1689,7 +1698,15 @@ impl Store {
     }
 
     /// Holds a comment on a line in my review, like `comment_on_line`.
-    pub fn hold_on_line(&mut self, item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: Option<DiffRefs>, body: String) -> u64 {
+    pub fn hold_on_line(
+        &mut self,
+        item: &MergeRequest,
+        file: &FileDiff,
+        line: &DiffLine,
+        from: Option<CommentRange>,
+        refs: Option<DiffRefs>,
+        body: String,
+    ) -> u64 {
         let Some(refs) = refs else {
             self.show("The changes moved while loading. Refresh, then comment on the line again.");
             let t = self.ticket();
@@ -1698,7 +1715,7 @@ impl Store {
         };
         let (it, file, line) = (item.clone(), file.clone(), line.clone());
         self.perform("Adding to your review…", "Added to your review".into(), false, Some(item.clone()), Outcome::default(), move || {
-            it.kind().draft_on_line(&it, &file, &line, &refs, &body)
+            it.kind().draft_on_line(&it, &file, &line, from.as_ref(), &refs, &body)
         })
     }
 

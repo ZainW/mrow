@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::cli::{Cli, parallel_map};
 use super::models::{
-    Commit, Cut, DiffRefs, Discussion, FileDiff, FilesRead, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, ReviewRequests, Reviewer, Verdict,
+    CommentRange, Commit, Cut, DiffRefs, Discussion, FileDiff, FilesRead, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, ReviewRequests, Reviewer, Verdict,
 };
 use super::{github, gitlab};
 use crate::data::diff::DiffLine;
@@ -189,10 +189,18 @@ impl Forge {
         }
     }
 
-    pub fn comment_on_line(self, item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    pub fn comment_on_line(
+        self,
+        item: &MergeRequest,
+        file: &FileDiff,
+        line: &DiffLine,
+        from: Option<&CommentRange>,
+        refs: &DiffRefs,
+        body: &str,
+    ) -> Result<(), String> {
         match self {
-            Forge::Gitlab => gitlab::comment_on_line(item, file, line, refs, body),
-            Forge::Github => github::comment_on_line(item, file, line, refs, body),
+            Forge::Gitlab => gitlab::comment_on_line(item, file, line, from, refs, body),
+            Forge::Github => github::comment_on_line(item, file, line, from, refs, body),
         }
     }
 
@@ -221,10 +229,18 @@ impl Forge {
         }
     }
 
-    pub fn draft_on_line(self, item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    pub fn draft_on_line(
+        self,
+        item: &MergeRequest,
+        file: &FileDiff,
+        line: &DiffLine,
+        from: Option<&CommentRange>,
+        refs: &DiffRefs,
+        body: &str,
+    ) -> Result<(), String> {
         match self {
-            Forge::Gitlab => gitlab::draft_on_line(item, file, line, refs, body),
-            Forge::Github => github::draft_on_line(item, file, line, refs, body),
+            Forge::Gitlab => gitlab::draft_on_line(item, file, line, from, refs, body),
+            Forge::Github => github::draft_on_line(item, file, line, from, refs, body),
         }
     }
 

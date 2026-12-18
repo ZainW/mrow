@@ -15,6 +15,7 @@ use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Item, LineKind};
 use crate::data::models::FileDiff;
 use crate::data::styler::{self, LineStyle, Merge};
+use crate::ui::detail::ranges;
 use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{Pal, mono};
@@ -210,6 +211,8 @@ fn gutter(p: &Pal, numbers: String, sign: &str, sign_color: rune::Color, number_
                 .child(icon(&I::PLUS, 11.0).color(p.paper))
                 .on_press(move |s: &mut App, tx: &mut Tx| crate::ui::detail::comment_on_line(s, tx, key.clone())),
         );
+        // Experimental: a drag down the numbers, or from the button, picks several lines.
+        gutter = ranges::presses(gutter);
     }
     gutter
 }

@@ -23,6 +23,7 @@ pub mod paths;
 pub mod prefs;
 pub mod releases;
 pub mod reviewers;
+pub mod sha1;
 pub mod shape;
 pub mod snooze;
 pub mod store;

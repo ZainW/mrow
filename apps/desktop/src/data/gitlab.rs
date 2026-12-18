@@ -733,23 +733,90 @@ pub fn comment(item: &MergeRequest, body: &str) -> Result<(), String> {
     item.cli().send(&format!("{}/notes", base(item)), "POST", &json!({ "body": body })).map(drop)
 }
 
-pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    item.cli().send(&format!("{}/discussions", base(item)), "POST", &json!({ "body": body, "position": line_position(file, line, refs) })).map(drop)
+pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    item.cli().send(&format!("{}/discussions", base(item)), "POST", &json!({ "body": body, "position": line_position(file, line, from, refs) })).map(drop)
 }
 
-fn line_position(file: &FileDiff, line: &DiffLine, refs: &DiffRefs) -> Value {
+/// Where a comment on `line` goes; `from` is the first line of one on several, which GitLab
+/// takes as a `line_range` beside the last line's own place.
+pub(super) fn line_position(file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs) -> Value {
     let mut position = json!({
         "position_type": "text", "base_sha": refs.base_sha, "start_sha": refs.start_sha, "head_sha": refs.head_sha,
         "old_path": file.old_path, "new_path": file.new_path,
     });
-    // GitLab places a comment by the side it's on: new line for added, old for removed, both for context.
-    if let (Some(new), true) = (line.new_number, line.kind != LineKind::Removed) {
-        position["new_line"] = json!(new);
-    }
-    if let (Some(old), true) = (line.old_number, line.kind != LineKind::Added) {
-        position["old_line"] = json!(old);
+    place_line(&mut position, line);
+    if let Some(range) = from {
+        position["line_range"] = json!({ "start": range_end(file, &range.first), "end": range_end(file, line) });
     }
     position
+}
+
+/// GitLab places a comment by the side it's on: new line for added, old for removed, both for context.
+fn place_line(at: &mut Value, line: &DiffLine) {
+    if let (Some(new), true) = (line.new_number, line.kind != LineKind::Removed) {
+        at["new_line"] = json!(new);
+    }
+    if let (Some(old), true) = (line.old_number, line.kind != LineKind::Added) {
+        at["old_line"] = json!(old);
+    }
+}
+
+/// One end of a comment on several lines, as `position[line_range][start]` and `[end]` take
+/// it: the line's code, `type` "new" for an added line and "old" for a removed one (left out
+/// for an unchanged one), and its numbers. The API lists each as optional; the code is sent
+/// whenever it can be worked out, since GitLab's own pages find the range's lines by it.
+fn range_end(file: &FileDiff, line: &DiffLine) -> Value {
+    let mut end = json!({});
+    if let Some(code) = line_code(file, line) {
+        end["line_code"] = json!(code);
+    }
+    match line.kind {
+        LineKind::Added => end["type"] = json!("new"),
+        LineKind::Removed => end["type"] = json!("old"),
+        _ => {}
+    }
+    place_line(&mut end, line);
+    end
+}
+
+/// GitLab's name for a line of a file's diff: `<SHA-1 of the path>_<old>_<new>`, the two
+/// numbers being where the line is on each side. An added line has no old number of its own,
+/// nor a removed one a new: GitLab counts on from the hunk's header, so those come from walking
+/// the diff as it does. `None` when the diff doesn't show the line and it lacks a number.
+fn line_code(file: &FileDiff, line: &DiffLine) -> Option<String> {
+    let path = if file.new_path.is_empty() { &file.old_path } else { &file.new_path };
+    let (old, new) = match (line.old_number, line.new_number) {
+        (Some(old), Some(new)) => (old, new),
+        _ => {
+            let (mut old, mut new) = (0, 0);
+            let mut found = None;
+            for l in &file.lines {
+                match l.kind {
+                    LineKind::Hunk => {
+                        // @@ -343,8 +343,8 @@ context
+                        let mut starts = l
+                            .text
+                            .split(' ')
+                            .filter(|p| !p.is_empty())
+                            .skip(1)
+                            .map(|p| p.get(1..).and_then(|p| p.split(',').next()).and_then(|n| n.parse().ok()));
+                        (old, new) = (starts.next().flatten()?, starts.next().flatten()?);
+                    }
+                    LineKind::Note => {}
+                    kind => {
+                        let at = (l.old_number.unwrap_or(old), l.new_number.unwrap_or(new));
+                        if kind == line.kind && l.old_number == line.old_number && l.new_number == line.new_number {
+                            found = Some(at);
+                            break;
+                        }
+                        (old, new) = (at.0 + i64::from(kind != LineKind::Added), at.1 + i64::from(kind != LineKind::Removed));
+                    }
+                }
+            }
+            found?
+        }
+    };
+    Some(format!("{}_{old}_{new}", super::sha1::hex(path.as_bytes())))
 }
 
 pub fn reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Result<(), String> {
@@ -766,8 +833,8 @@ pub fn draft_comment(item: &MergeRequest, body: &str) -> Result<(), String> {
     item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body })).map(drop)
 }
 
-pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body, "position": line_position(file, line, refs) })).map(drop)
+pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body, "position": line_position(file, line, from, refs) })).map(drop)
 }
 
 pub fn edit_draft(item: &MergeRequest, note: &Note, body: &str) -> Result<(), String> {

@@ -782,6 +782,15 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_windows = !p.experimental_windows,
                 false,
             ),
+            check(
+                p,
+                k,
+                "Comment on several lines",
+                Some("Experimental. Drag down the line numbers in Changes, or Shift-click one, to leave one comment on the lines between."),
+                prefs.experimental_line_ranges,
+                |p| p.experimental_line_ranges = !p.experimental_line_ranges,
+                false,
+            ),
         ],
     )]
 }

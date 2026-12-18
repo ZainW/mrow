@@ -507,6 +507,36 @@ fn scene_find_discussion(s: &mut App) {
     ui::detail::find::scene(s, Tab::Conversation, "the", 1);
 }
 
+/// The experimental comment on several lines: three picked down their numbers, the box open
+/// under the last of them.
+fn scene_line_range(s: &mut App) {
+    scene_changes(s);
+    let mut p = prefs::get();
+    p.experimental_line_ranges = true;
+    prefs::set_ephemeral(Some(p));
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    let Some(file) = s.store.diffs.get(&id).and_then(|l| l.value()).and_then(|f| f.first()).cloned() else { return };
+    s.line_comment = s.line_range.pick(&id, &file, 12, 14);
+}
+
+/// A thread someone left on several lines, picked with N: its lines tinted, and named on it.
+fn scene_line_range_thread(s: &mut App) {
+    fixture(s);
+    let mut p = prefs::get();
+    p.experimental_line_ranges = true;
+    prefs::set_ephemeral(Some(p));
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    if let Some(threads) = s.store.discussions.get(&id).and_then(|l| l.value()).cloned() {
+        let mut threads = (*threads).clone();
+        for position in threads.iter_mut().filter(|t| t.id == "t1").flat_map(|t| &mut t.notes).filter_map(|n| n.position.as_mut()) {
+            let end = |line: i64| data::models::RangeEnd { line_code: None, kind: Some("new".into()), old_line: None, new_line: Some(line) };
+            position.line_range = Some(data::models::LineRange { start: end(24), end: end(28) });
+        }
+        s.store.discussions.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
+    }
+    s.pending_jump = ui::detail::pick_thread(s, Tab::Changes, "t1");
+}
+
 fn scene_big_diff(s: &mut App) {
     scene_changes(s);
     let id = s.store.selected_id.clone().unwrap_or_default();
@@ -533,6 +563,7 @@ fn scene_quick_filter(s: &mut App, paths: &[&str], hide: &[data::file_category::
                     new_line: Some(2),
                     old_line: None,
                     head_sha: None,
+                    line_range: None,
                 });
             }
         }
@@ -1343,6 +1374,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("tabs", scene_tabs),
     ("line-comment", scene_line_comment),
     ("composer-spellcheck", scene_composer_spellcheck),
+    ("line-range", scene_line_range),
+    ("line-range-thread", scene_line_range_thread),
     ("reviewed", scene_reviewed),
     ("done", scene_done),
     ("mine", scene_mine),

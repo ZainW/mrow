@@ -645,6 +645,10 @@ struct GhComment {
     line: Option<i64>,
     original_line: Option<i64>,
     side: Option<String>,
+    /// The first line of a comment on several, as `line`, `original_line` and `side` are its last.
+    start_line: Option<i64>,
+    original_start_line: Option<i64>,
+    start_side: Option<String>,
     original_commit_id: Option<String>,
     in_reply_to_id: Option<i64>,
     pull_request_review_id: Option<i64>,
@@ -800,7 +804,19 @@ fn line_position(c: &GhComment) -> Position {
         new_line: if c.line.is_some() { if left { None } else { c.line } } else { c.original_line },
         old_line: if c.line.is_some() && left { c.line } else { None },
         head_sha: if c.line.is_none() { Some(c.original_commit_id.clone().unwrap_or("outdated".into())) } else { None },
+        line_range: line_range(c),
     }
+}
+
+/// The lines of a comment on several, which GitHub says as a first line and its side beside
+/// the last's.
+fn line_range(c: &GhComment) -> Option<LineRange> {
+    let (first, last) = if c.line.is_some() { (c.start_line?, c.line?) } else { (c.original_start_line?, c.original_line?) };
+    let end = |number: i64, side: Option<&str>| {
+        let left = side == Some("LEFT");
+        RangeEnd { line_code: None, kind: Some(if left { "old" } else { "new" }.into()), old_line: left.then_some(number), new_line: (!left).then_some(number) }
+    };
+    Some(LineRange { start: end(first, c.start_side.as_deref().or(c.side.as_deref())), end: end(last, c.side.as_deref()) })
 }
 
 fn note(c: &GhComment, position: Option<Position>) -> Note {
@@ -904,15 +920,30 @@ pub fn comment(item: &MergeRequest, body: &str) -> Result<(), String> {
     item.cli().send(&format!("repos/{}/issues/{}/comments", item.project_path, item.iid), "POST", &json!({ "body": body })).map(drop)
 }
 
-pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    let (number, side) = side_of(line)?;
-    item.cli()
-        .send(
-            &format!("{}/comments", base(item)),
-            "POST",
-            &json!({ "body": body, "commit_id": refs.head_sha, "path": file.new_path, "line": number, "side": side }),
-        )
-        .map(drop)
+pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    item.cli().send(&format!("{}/comments", base(item)), "POST", &review_comment(file, line, from, refs, body)?).map(drop)
+}
+
+/// A review comment on `line`, as the REST API takes it. One on several lines says its first
+/// as `start_line` and `start_side`, `line` and `side` being its last.
+pub(super) fn review_comment(file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<Value, String> {
+    let (number, side) = side_in(line, from)?;
+    let mut comment = json!({ "body": body, "commit_id": refs.head_sha, "path": file.new_path, "line": number, "side": side });
+    if let Some(range) = from {
+        let (start, start_side) = side_in(&range.first, from)?;
+        comment["start_line"] = json!(start);
+        comment["start_side"] = json!(start_side);
+    }
+    Ok(comment)
+}
+
+/// `side_of` for an end of a comment on several lines (`range`), which are all on the side they
+/// were picked on: an unchanged line among the old side's is on the left there, by its old number.
+fn side_in(line: &DiffLine, range: Option<&CommentRange>) -> Result<(i64, &'static str), String> {
+    match (range, line.old_number) {
+        (Some(range), Some(old)) if range.old_side && line.kind != LineKind::Added => Ok((old, "LEFT")),
+        _ => side_of(line),
+    }
 }
 
 /// A line's number and side: a removed line lives on the left (old) side, everything else on the right.
@@ -966,27 +997,42 @@ fn pending_review(item: &MergeRequest) -> Result<Option<String>, String> {
 }
 
 /// Adds a thread on a line to my pending review, starting one if there's none.
-pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    let (number, side) = side_of(line)?;
-    let vars = [("path", Some(file.new_path.clone())), ("side", Some(side.to_string())), ("body", Some(body.to_string()))];
-    match pending_review(item)? {
-        Some(review) => {
-            let query = "mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!) {
-                addPullRequestReviewThread(input: { pullRequestReviewId: $review, path: $path, line: $line, side: $side, body: $body }) { clientMutationId }
-            }";
-            let mut all = vars.to_vec();
-            all.push(("review", Some(review)));
-            item.cli().graphql::<Value>(query, &all, &[("line", number)]).map(drop)
-        }
+pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    let (number, side) = side_in(line, from)?;
+    let mut vars = vec![("path", Some(file.new_path.clone())), ("side", Some(side.to_string())), ("body", Some(body.to_string()))];
+    let mut numbers = vec![("line", number)];
+    if let Some(range) = from {
+        let (start, start_side) = side_in(&range.first, from)?;
+        vars.push(("startSide", Some(start_side.to_string())));
+        numbers.push(("startLine", start));
+    }
+    let review = pending_review(item)?;
+    match &review {
+        Some(review) => vars.push(("review", Some(review.clone()))),
         None => {
-            let query = "mutation($pull: ID!, $commit: GitObjectID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!) {
-                addPullRequestReview(input: { pullRequestId: $pull, commitOID: $commit, threads: [{ path: $path, line: $line, side: $side, body: $body }] }) { clientMutationId }
-            }";
-            let mut all = vars.to_vec();
-            all.push(("pull", Some(item.id.clone())));
-            all.push(("commit", Some(refs.head_sha.clone())));
-            item.cli().graphql::<Value>(query, &all, &[("line", number)]).map(drop)
+            vars.push(("pull", Some(item.id.clone())));
+            vars.push(("commit", Some(refs.head_sha.clone())));
         }
+    }
+    item.cli().graphql::<Value>(&draft_thread(review.is_some(), from.is_some()), &vars, &numbers).map(drop)
+}
+
+/// The mutation that holds a thread on a line: into my pending review (`pending`), or as a new
+/// one. `ranged` adds the first line of a thread on several, as `startLine` and `startSide`.
+pub(super) fn draft_thread(pending: bool, ranged: bool) -> String {
+    let (start_vars, start) = if ranged { (", $startLine: Int!, $startSide: DiffSide!", ", startLine: $startLine, startSide: $startSide") } else { ("", "") };
+    if pending {
+        format!(
+            "mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!{start_vars}) {{
+                addPullRequestReviewThread(input: {{ pullRequestReviewId: $review, path: $path, line: $line, side: $side, body: $body{start} }}) {{ clientMutationId }}
+            }}"
+        )
+    } else {
+        format!(
+            "mutation($pull: ID!, $commit: GitObjectID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!{start_vars}) {{
+                addPullRequestReview(input: {{ pullRequestId: $pull, commitOID: $commit, threads: [{{ path: $path, line: $line, side: $side, body: $body{start} }}] }}) {{ clientMutationId }}
+            }}"
+        )
     }
 }
 

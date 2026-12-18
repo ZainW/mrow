@@ -959,7 +959,10 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             s.confirm = None;
             true
         }
-        // Under every sheet and panel above: Escape closes one layer at a time.
+        // Under every sheet and panel above, Escape takes one thing at a time, the most passing
+        // first: lines picked for a comment (a drag still picking them hears Escape itself), then
+        // the find bar.
+        rune::Key::Escape if crate::ui::detail::ranges::escape(s) => true,
         rune::Key::Escape if crate::ui::detail::find::is_open(s) => crate::ui::detail::find::close(s, tx),
         _ if letter.is_some() => letter.is_some_and(|run| run(s, tx)),
         _ if cfg!(not(target_os = "macos")) => match chorded(ev, tx) {

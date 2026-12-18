@@ -45,6 +45,7 @@ pub mod files;
 mod filter;
 pub(crate) mod find;
 pub(crate) mod guide;
+pub(crate) mod ranges;
 
 /// Files longer than this wait for a click before their lines are drawn.
 pub const LARGE_FILE: usize = 400;
@@ -611,6 +612,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         if prefs::read(|p| p.diff_mode) == DiffMode::Split {
             view = diff::clicks_pick_a_column(view);
         }
+        view = ranges::scrolls(s, view);
         // Only J and K read it, so reaching or leaving the bottom rebuilds nothing.
         view = view.on_at_bottom_if(move |s: &mut App, at| {
             s.spies.entry(id.clone()).or_default().bottom = at;
@@ -2389,21 +2391,9 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
             .child(guide::ask(s, p, page, f, l).mr(6.0));
     }
     let comment = commentable.then(|| DraftKey::Line(item.id.clone(), file.id(), l));
-    under_lines(
-        s,
-        p,
-        k,
-        page,
-        f,
-        &[l],
-        col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(find::marked(
-            s,
-            page,
-            f,
-            &[find::Site::Line(l)],
-            diff::line_view(p, line, styled, comment),
-        )),
-    )
+    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view(p, line, styled, comment.clone()));
+    let view = ranges::dress(s, p, page, f, false, view, || ranges::RowLines::line(&item.id, file, line, comment));
+    under_lines(s, p, k, page, f, &[l], col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view))
 }
 
 /// A diff row's card with what hangs under it: the threads on its lines (`lines` are their indices
@@ -2426,12 +2416,15 @@ fn under_lines(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[usize]
         if s.line_comment.as_ref() == Some(&key) {
             let line = &file.lines[l];
             let number = line.new_number.or(line.old_number).unwrap_or(0);
+            let says = ranges::placeholder(s, &key, number);
             c = c.child(
-                el().w_full()
+                col()
+                    .w_full()
                     .px(14.0)
                     .py(10.0)
                     .fill(p.well)
-                    .child(composer(s, p, k, key, &format!("Comment on line {number}. Markdown works."), "Comment", true).max_w(760.0)),
+                    .children(ranges::caption(s, p, &key))
+                    .child(composer(s, p, k, key, &says, "Comment", true).max_w(760.0)),
             );
         }
     }
@@ -2444,7 +2437,11 @@ fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new:
     let file = &page.files[f];
     let comment = (item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id)).then(|| DraftKey::Line(item.id.clone(), file.id(), new));
     let sites = [find::Site::Merged(old, new), find::Site::Line(old), find::Site::Line(new)];
-    let merged = find::marked(s, page, f, &sites, diff::merged_view(p, k, file, old, new, comment));
+    let merged = find::marked(s, page, f, &sites, diff::merged_view(p, k, file, old, new, comment.clone()));
+    let merged = ranges::dress(s, p, page, f, false, merged, || {
+        let line = |l: usize| (&file.lines[l], comment.is_some().then(|| DraftKey::Line(item.id.clone(), file.id(), l)));
+        ranges::RowLines::sides(&item.id, file, Some(line(old)), Some(line(new)))
+    });
     let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(merged);
     under_lines(s, p, k, page, f, &[old, new], card)
 }
@@ -2460,6 +2457,10 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
     lines.dedup();
     let sites: Vec<find::Site> = lines.iter().map(|&l| find::Site::Line(l)).collect();
     let halves = find::marked(s, page, f, &sites, diff::split_view(p, k, file, side(old), side(new), Some(s.selecting_old_side)));
+    let halves = ranges::dress(s, p, page, f, true, halves, || {
+        let line = |l: Option<usize>| side(l).map(|(l, key)| (&file.lines[l], key));
+        ranges::RowLines::sides(&item.id, file, line(old), line(new))
+    });
     let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(halves);
     under_lines(s, p, k, page, f, &lines, card)
 }
@@ -2556,12 +2557,14 @@ fn shown_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, new: i64, old: i6
     let spans = diff::text_spans(p, k, &format!("{head}|{}", file.new_path), &file.new_path, &lines, i);
     let key = DraftKey::Context(item.id.clone(), file.id(), new);
     let comment = (item.is_open() && item.kind().comments_outside_diff()).then(|| key.clone());
-    let view = if prefs::read(|p| p.diff_mode) == DiffMode::Split {
-        diff::split_context(p, &line, spans, comment, Some(s.selecting_old_side))
+    let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
+    let view = if split {
+        diff::split_context(p, &line, spans, comment.clone(), Some(s.selecting_old_side))
     } else {
-        diff::line_view(p, &line, spans, comment)
+        diff::line_view(p, &line, spans, comment.clone())
     };
     let view = find::marked(s, page, f, &[find::Site::Shown(new)], view);
+    let view = ranges::dress(s, p, page, f, split, view, || ranges::RowLines::line(&item.id, file, &line, comment));
     let mut c = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view);
     if s.line_comment.as_ref() == Some(&key) {
         c = c.child(
@@ -2660,7 +2663,7 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
     if shows != Head::Bare {
         if let Some(position) = notes.first().and_then(|n| n.position.as_ref()) {
             if let Some(path) = position.new_path.clone().or_else(|| position.old_path.clone()) {
-                let at = position.new_line.or(position.old_line).map(|l| format!(":{l}")).unwrap_or_default();
+                let at = ranges::place(position).or_else(|| position.new_line.or(position.old_line).map(|l| format!(":{l}"))).unwrap_or_default();
                 let mut head = row()
                     .w_full()
                     .px(14.0)
@@ -2689,6 +2692,8 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
                 c = c.child(head).child(rule(p));
             }
         }
+    } else if let Some(lines) = ranges::thread_caption(p, thread) {
+        c = c.child(lines);
     }
     for (index, note) in notes.iter().enumerate() {
         if index > 0 {
@@ -3029,6 +3034,7 @@ fn cancel(s: &mut App, key: &DraftKey) {
             if s.line_comment.as_ref() == Some(key) {
                 s.line_comment = None;
             }
+            s.line_range.forget(key);
         }
     }
 }
@@ -3045,6 +3051,7 @@ impl TextEditHolder {
 /// Opens the comment box under a diff line (a `DraftKey::Line` or `Context`) and puts the caret in it.
 pub fn comment_on_line(s: &mut App, tx: &mut Tx, key: DraftKey) {
     tx.focus(draft_field_key(&key), false);
+    s.line_range.alone();
     s.line_comment = Some(key);
 }
 
@@ -3509,6 +3516,7 @@ mod tests {
                 new_line: Some(2),
                 old_line: None,
                 head_sha: head_sha.map(String::from),
+                line_range: None,
             });
         }
         app.store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(vec![thread])));

@@ -66,6 +66,8 @@ pub struct Prefs {
     pub experimental_hover_cards: bool,
     /// Experimental: a request opens in a window of its own (Open in New Window).
     pub experimental_windows: bool,
+    /// Experimental: one comment on several lines of a diff, picked by their numbers.
+    pub experimental_line_ranges: bool,
     pub review_checkpoints: BTreeMap<String, String>,
     /// How the Changes tab lays out a diff.
     pub diff_mode: DiffMode,
@@ -191,6 +193,7 @@ impl Default for Prefs {
             experimental_insights: false,
             experimental_hover_cards: false,
             experimental_windows: false,
+            experimental_line_ranges: false,
             review_checkpoints: BTreeMap::new(),
             diff_mode: DiffMode::Unified,
             oldest_first: false,

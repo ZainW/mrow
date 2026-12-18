@@ -3439,3 +3439,237 @@ mod favourite_reviewers {
         assert!(serde_json::from_str::<Prefs>("{}").unwrap().favourite_reviewers.is_empty());
     }
 }
+
+/// Comments on several lines (experimental). Nothing here reaches a forge: what would be sent
+/// is checked against the shapes the forges' API references give, and what they send back
+/// against the examples there.
+mod line_ranges {
+    use serde_json::json;
+
+    use crate::data::cache::Disk;
+    use crate::data::diff::{DiffLine, LineKind};
+    use crate::data::models::*;
+    use crate::data::{github, gitlab};
+
+    /// `sha1sum` of "src/a.rs", which starts its lines' codes.
+    const PATH_SHA: &str = "c46b6f3386ba91fc8fcb5f960fd24012ff3c1460";
+
+    /// `src/a.rs` with one hunk: old 10 unchanged, old 11 removed, new 11 and 12 added, old 12
+    /// unchanged as new 13.
+    fn file(diff: &str) -> FileDiff {
+        let mut file = crate::fixtures::big_diff(1, 8).remove(0);
+        file.old_path = "src/a.rs".into();
+        file.new_path = "src/a.rs".into();
+        file.diff = diff.into();
+        file.lines = DiffLine::parse(diff);
+        file
+    }
+
+    const HUNK: &str = "@@ -10,3 +10,4 @@ fn a() {\n ten\n-eleven\n+ELEVEN\n+eleven and a half\n twelve\n";
+
+    fn refs() -> DiffRefs {
+        DiffRefs { base_sha: "base".into(), start_sha: "start".into(), head_sha: "head".into() }
+    }
+
+    fn line<'a>(file: &'a FileDiff, text: &str) -> &'a DiffLine {
+        file.lines.iter().find(|l| l.text == text).unwrap_or_else(|| panic!("no line {text:?}"))
+    }
+
+    #[test]
+    fn gitlab_takes_the_lines_as_a_line_range_beside_the_last_lines_place() {
+        let file = file(HUNK);
+        // One line: exactly what went before the experiment.
+        let one = gitlab::line_position(&file, line(&file, "twelve"), None, &refs());
+        let place = json!({
+            "position_type": "text", "base_sha": "base", "start_sha": "start", "head_sha": "head",
+            "old_path": "src/a.rs", "new_path": "src/a.rs", "new_line": 13, "old_line": 12,
+        });
+        assert_eq!(one, place);
+
+        // From an added line to an unchanged one, on the new side. `position[line_range][start]`
+        // and `[end]` each take `line_code`, `type` ("new" for an added line, "old" for a removed
+        // one, left out for an unchanged one), `old_line` and `new_line`.
+        let from = CommentRange { first: line(&file, "ELEVEN").clone(), old_side: false };
+        let several = gitlab::line_position(&file, line(&file, "twelve"), Some(&from), &refs());
+        let mut want = place.clone();
+        want["line_range"] = json!({
+            "start": { "line_code": format!("{PATH_SHA}_12_11"), "type": "new", "new_line": 11 },
+            "end": { "line_code": format!("{PATH_SHA}_12_13"), "new_line": 13, "old_line": 12 },
+        });
+        assert_eq!(several, want);
+
+        // From a removed line, on the old side.
+        let from = CommentRange { first: line(&file, "eleven").clone(), old_side: true };
+        let several = gitlab::line_position(&file, line(&file, "twelve"), Some(&from), &refs());
+        assert_eq!(several["line_range"]["start"], json!({ "line_code": format!("{PATH_SHA}_11_11"), "type": "old", "old_line": 11 }));
+        assert_eq!(several["line_range"]["end"], want["line_range"]["end"]);
+    }
+
+    #[test]
+    fn gitlab_line_codes_count_on_from_the_hunks_header_as_gitlab_does() {
+        // A line code is `<SHA-1 of the path>_<old>_<new>`. An added line has no old number of
+        // its own: GitLab says where the old side had got to, counting from the hunk's header.
+        let code = |file: &FileDiff, text: &str, from: &str| {
+            let range = CommentRange { first: line(file, from).clone(), old_side: false };
+            let position = gitlab::line_position(file, line(file, text), Some(&range), &refs());
+            position["line_range"]["end"]["line_code"].as_str().map(str::to_string)
+        };
+        let first = file(HUNK);
+        assert_eq!(code(&first, "ten", "ten").as_deref(), Some(format!("{PATH_SHA}_10_10").as_str()));
+        assert_eq!(code(&first, "eleven and a half", "ELEVEN").as_deref(), Some(format!("{PATH_SHA}_12_12").as_str()));
+        // A hunk that only adds starts its old side on the line before it ("-10,0"), and a second
+        // hunk starts over from its own header.
+        let two = file("@@ -10,0 +11,2 @@\n+a\n+b\n@@ -40,2 +42,2 @@\n forty\n-forty-one\n+FORTY-ONE\n");
+        assert_eq!(code(&two, "b", "a").as_deref(), Some(format!("{PATH_SHA}_10_12").as_str()));
+        assert_eq!(code(&two, "FORTY-ONE", "forty").as_deref(), Some(format!("{PATH_SHA}_42_43").as_str()));
+        // A line shown from a gap has both its numbers, and needs no diff to say them.
+        let shown = DiffLine { kind: LineKind::Context, text: "elsewhere".into(), old_number: Some(70), new_number: Some(72) };
+        let range = CommentRange { first: shown.clone(), old_side: false };
+        let position = gitlab::line_position(&two, &shown, Some(&range), &refs());
+        assert_eq!(position["line_range"]["start"]["line_code"], json!(format!("{PATH_SHA}_70_72")));
+        // A new file is named by its new path.
+        let mut added = file("@@ -0,0 +1,2 @@\n+one\n+two\n");
+        added.old_path = "/dev/null".into();
+        assert_eq!(code(&added, "two", "one").as_deref(), Some(format!("{PATH_SHA}_0_2").as_str()));
+    }
+
+    #[test]
+    fn github_takes_the_first_line_and_its_side_beside_the_last() {
+        let file = file(HUNK);
+        // One line: exactly what went before the experiment.
+        let one = github::review_comment(&file, line(&file, "twelve"), None, &refs(), "Why?").unwrap();
+        let place = json!({ "body": "Why?", "commit_id": "head", "path": "src/a.rs", "line": 13, "side": "RIGHT" });
+        assert_eq!(one, place);
+
+        // `start_line` and `start_side` are the first line, `line` and `side` the last.
+        let from = CommentRange { first: line(&file, "ELEVEN").clone(), old_side: false };
+        let several = github::review_comment(&file, line(&file, "twelve"), Some(&from), &refs(), "Why?").unwrap();
+        let mut want = place.clone();
+        want["start_line"] = json!(11);
+        want["start_side"] = json!("RIGHT");
+        assert_eq!(several, want);
+
+        // Lines picked on the old side are all on the left, the unchanged ones by their old numbers.
+        let from = CommentRange { first: line(&file, "ten").clone(), old_side: true };
+        let several = github::review_comment(&file, line(&file, "eleven"), Some(&from), &refs(), "Why?").unwrap();
+        assert_eq!(
+            several,
+            json!({ "body": "Why?", "commit_id": "head", "path": "src/a.rs", "line": 11, "side": "LEFT", "start_line": 10, "start_side": "LEFT" })
+        );
+        let several = github::review_comment(&file, line(&file, "twelve"), Some(&from), &refs(), "Why?").unwrap();
+        assert_eq!((several["line"].clone(), several["side"].clone()), (json!(12), json!("LEFT")));
+    }
+
+    #[test]
+    fn a_comment_held_in_a_github_review_says_its_first_line_too() {
+        let squeeze = |query: String| query.split_whitespace().collect::<Vec<_>>().join(" ");
+        // One line: the mutations as they were.
+        assert_eq!(
+            squeeze(github::draft_thread(true, false)),
+            "mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!) { addPullRequestReviewThread(input: { pullRequestReviewId: $review, path: $path, line: $line, side: $side, body: $body }) { clientMutationId } }"
+        );
+        assert_eq!(
+            squeeze(github::draft_thread(false, false)),
+            "mutation($pull: ID!, $commit: GitObjectID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!) { addPullRequestReview(input: { pullRequestId: $pull, commitOID: $commit, threads: [{ path: $path, line: $line, side: $side, body: $body }] }) { clientMutationId } }"
+        );
+        // `AddPullRequestReviewThreadInput` and `DraftPullRequestReviewThread` both take
+        // `startLine: Int` and `startSide: DiffSide`.
+        assert_eq!(
+            squeeze(github::draft_thread(true, true)),
+            "mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!, $startLine: Int!, $startSide: DiffSide!) { addPullRequestReviewThread(input: { pullRequestReviewId: $review, path: $path, line: $line, side: $side, body: $body, startLine: $startLine, startSide: $startSide }) { clientMutationId } }"
+        );
+        assert_eq!(
+            squeeze(github::draft_thread(false, true)),
+            "mutation($pull: ID!, $commit: GitObjectID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!, $startLine: Int!, $startSide: DiffSide!) { addPullRequestReview(input: { pullRequestId: $pull, commitOID: $commit, threads: [{ path: $path, line: $line, side: $side, body: $body, startLine: $startLine, startSide: $startSide }] }) { clientMutationId } }"
+        );
+    }
+
+    /// A thread as GitLab's discussions API shows one on several lines (its example's position),
+    /// one on a single line, which GitLab writes as a range of that line, and one whose range
+    /// isn't in a shape Mrow knows.
+    const GITLAB: &str = r#"[
+      {"id":"d1","individual_note":false,"notes":[
+        {"id":1,"body":"These three?","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"base_sha":"b","start_sha":"s","head_sha":"h","old_path":"package.json","new_path":"package.json",
+           "position_type":"text","old_line":null,"new_line":12,"line_range":{
+             "start":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_10_10","type":"new","old_line":null,"new_line":10},
+             "end":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_10_12","type":"new","old_line":null,"new_line":12}}}}]},
+      {"id":"d2","individual_note":false,"notes":[
+        {"id":2,"body":"This one.","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"old_path":"package.json","new_path":"package.json","old_line":27,"new_line":27,"head_sha":"h","line_range":{
+             "start":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_27_27","type":null,"old_line":27,"new_line":27},
+             "end":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_27_27","type":null,"old_line":27,"new_line":27}}}}]},
+      {"id":"d3","individual_note":false,"notes":[
+        {"id":3,"body":"Odd.","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"old_path":"a.rs","new_path":"a.rs","old_line":3,"new_line":null,"head_sha":"h","line_range":{"start":null,"end":7}}}]},
+      {"id":"d4","individual_note":false,"notes":[
+        {"id":4,"body":"Both gone.","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"old_path":"a.rs","new_path":"a.rs","old_line":9,"new_line":null,"head_sha":"h","line_range":{
+             "start":{"line_code":"x_7_7","type":"old","old_line":7,"new_line":null},"end":{"line_code":"x_9_7","type":"old","old_line":9,"new_line":null}}}}]}]"#;
+
+    #[test]
+    fn a_gitlab_thread_on_several_lines_reads_its_range() {
+        let threads = gitlab::discussions_from_json(GITLAB.as_bytes()).expect("threads decode");
+        let lines: Vec<_> = threads.iter().map(|t| t.position().and_then(Position::lines)).collect();
+        assert_eq!(lines, [Some((false, 10, 12)), None, None, Some((true, 7, 9))], "new lines 10–12; one line; a shape not known; old lines 7–9");
+        assert_eq!(threads[0].position().and_then(|p| p.new_line), Some(12), "the thread sits on its last line");
+        assert!(threads[1].position().is_some_and(|p| p.line_range.is_some()), "a range of one line is still read");
+        assert_eq!(threads[2].position().map(|p| (p.old_line, p.line_range.clone())), Some((Some(3), None)), "the thread still shows on its line");
+    }
+
+    #[test]
+    fn a_github_thread_on_several_lines_reads_its_range() {
+        // A review comment's `start_line`, `start_side`, `line` and `side`, and for one whose
+        // lines have since changed (`line` null) the `original_` ones.
+        let lines = r#"[
+          {"id":10,"body":"These?","user":{"login":"ann"},"created_at":"2026-01-01T00:00:00Z","path":"a.rs","start_line":3,"start_side":"RIGHT","line":5,"side":"RIGHT","node_id":"PRRC_10"},
+          {"id":11,"body":"And these.","user":{"login":"ann"},"created_at":"2026-01-01T01:00:00Z","path":"a.rs","start_line":7,"start_side":"LEFT","line":8,"side":"LEFT","node_id":"PRRC_11"},
+          {"id":12,"body":"Just this.","user":{"login":"ann"},"created_at":"2026-01-01T02:00:00Z","path":"a.rs","start_line":null,"start_side":null,"line":9,"side":"RIGHT","node_id":"PRRC_12"},
+          {"id":13,"body":"Long gone.","user":{"login":"ann"},"created_at":"2026-01-01T03:00:00Z","path":"a.rs","start_line":null,"original_start_line":20,"start_side":"RIGHT",
+           "line":null,"original_line":22,"side":"RIGHT","original_commit_id":"old","node_id":"PRRC_13"}]"#;
+        let threads = github::discussions_from_json("[]", lines, "[]", Default::default(), None).expect("comments decode");
+        let read: Vec<_> = threads.iter().map(|t| t.position().and_then(Position::lines)).collect();
+        assert_eq!(read, [Some((false, 3, 5)), Some((true, 7, 8)), None, Some((false, 20, 22))]);
+        assert_eq!(threads[1].position().map(|p| (p.old_line, p.new_line)), Some((Some(8), None)), "it sits on its last line, on the left");
+        assert_eq!(threads[3].position().and_then(|p| p.head_sha.clone()).as_deref(), Some("old"), "outdated, as before");
+    }
+
+    #[test]
+    fn a_range_is_kept_on_disk_and_what_was_kept_before_ranges_still_loads() {
+        let threads = gitlab::discussions_from_json(GITLAB.as_bytes()).expect("threads decode");
+        let turn = crate::test_support::serial();
+        let dir = std::env::temp_dir().join(format!("mrow-saved-{}-line-ranges", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let disk = Disk::at(&dir);
+        let at = chrono::Utc::now();
+        disk.write_detail("gitlab:a!1", at, &[], None, &threads);
+        // Written off the UI thread: wait for the file.
+        let mut read = None;
+        for _ in 0..200 {
+            read = disk.read_detail("gitlab:a!1", at);
+            if read.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let read = read.expect("the details were kept");
+        assert_eq!(read.threads, threads, "ranges and all");
+        assert_eq!(read.threads[0].position().and_then(Position::lines), Some((false, 10, 12)));
+
+        // The same file as a version before ranges wrote it: no `line_range` at all.
+        let file = std::fs::read_dir(dir.join("details")).unwrap().flatten().next().unwrap().path();
+        let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        for thread in saved["threads"].as_array_mut().unwrap() {
+            for note in thread["notes"].as_array_mut().unwrap() {
+                assert!(note["position"].as_object_mut().unwrap().remove("line_range").is_some());
+            }
+        }
+        std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let old = disk.read_detail("gitlab:a!1", at).expect("the older shape still loads");
+        assert_eq!(old.threads.len(), threads.len());
+        assert!(old.threads.iter().all(|t| t.position().is_some_and(|p| p.line_range.is_none())));
+        assert_eq!(old.threads[0].position().and_then(|p| p.new_line), Some(12));
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(turn);
+    }
+}

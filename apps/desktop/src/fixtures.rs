@@ -500,7 +500,7 @@ fn draft(id: i64, body: &str, position: Option<Position>) -> Note {
 }
 
 fn at(path: &str, line: i64) -> Position {
-    Position { new_path: Some(path.into()), old_path: Some(path.into()), new_line: Some(line), old_line: None, head_sha: None }
+    Position { new_path: Some(path.into()), old_path: Some(path.into()), new_line: Some(line), old_line: None, head_sha: None, line_range: None }
 }
 
 pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, HashMap<String, Vec<Discussion>>) {
@@ -786,6 +786,7 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
                 new_line: Some(23),
                 old_line: None,
                 head_sha: None,
+                line_range: None,
             };
             vec![
                 Discussion {
