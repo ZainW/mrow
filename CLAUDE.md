@@ -150,6 +150,7 @@ Start site, pnpm).
   stand on in the order drawn: rune-kit's `list_nav` decodes the arrows, Home, End and the paging
   keys, which stop on the heads of folds and stacks too; j and k step through requests alone. A
   head is a real button (`sidebar::head`) the arrows focus, so a new kind of head needs a `Stop`.
+  The inbox's list (`src/ui/inbox.rs`) takes the same keys with the keyboard on an event's row.
 - Toasts: `store.show(text)` says one and knows nothing of how it looks; `src/ui/toasts.rs` takes
   them each poll into rune-kit's `ToastStack` (stacking, one said again rings, timers held while
   the pointer or keyboard is on the stack or the window is hidden). A toast offers Undo only through
