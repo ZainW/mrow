@@ -28,6 +28,7 @@ pub mod store;
 pub mod styler;
 pub mod turn;
 pub mod update;
+pub mod window_frame;
 
 #[cfg(test)]
 mod tests;

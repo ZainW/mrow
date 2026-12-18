@@ -182,6 +182,8 @@ pub struct App {
     pub log_finds: crate::ui::pipeline::Finds,
     /// The experimental Insights sheet, while it's open.
     pub insights: Option<crate::ui::insights::Sheet>,
+    /// The window's frame while it moves, saved once it settles.
+    pub window_frame: crate::data::window_frame::Moving,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -310,6 +312,7 @@ impl Default for App {
             lightbox: Default::default(),
             toasts: Default::default(),
             insights: None,
+            window_frame: Default::default(),
             popup: None,
             snooze_date: Default::default(),
             log_finds: Default::default(),

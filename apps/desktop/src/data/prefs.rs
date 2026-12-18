@@ -151,6 +151,10 @@ pub struct Prefs {
     pub ask_effort_options: BTreeMap<String, Value>,
     /// The version whose "What's new" notes were last seen, blank before any (see `releases`).
     pub whats_new_seen: String,
+    /// The window's frame when it last moved, to open it there again. None before the first, and
+    /// on Wayland, which keeps a window's place to itself.
+    #[serde(deserialize_with = "super::window_frame::lenient")]
+    pub window_frame: Option<super::window_frame::WindowFrame>,
 }
 
 /// The queue's width until someone drags it: about a quarter of the default window.
@@ -218,6 +222,7 @@ impl Default for Prefs {
             ask_models_fetched: 0.0,
             ask_effort_options: BTreeMap::new(),
             whats_new_seen: String::new(),
+            window_frame: None,
         }
     }
 }
@@ -341,7 +346,13 @@ fn load() -> Prefs {
     prefs
 }
 
+/// How many times this process wrote the settings file, for the tests that say it never does.
+#[cfg(test)]
+pub(crate) static SAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn save(prefs: &Prefs) {
+    #[cfg(test)]
+    SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = std::fs::create_dir_all(folder());
     let Ok(json) = serde_json::to_vec_pretty(prefs) else { return };
     // Write beside and rename, so a crash mid-write never leaves half a file.
@@ -518,6 +529,25 @@ mod tests {
         let back: Prefs = serde_json::from_str(&saved).unwrap();
         assert!(back.experimental_shortcuts);
         assert_eq!(back.shortcuts, p.shortcuts);
+    }
+
+    #[test]
+    fn the_windows_frame_is_kept_and_settings_from_before_it_still_load() {
+        use crate::data::window_frame::WindowFrame;
+        let old: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com","sidebarWidth":320}"#).unwrap();
+        assert_eq!(old.window_frame, None);
+        assert_eq!(old.sidebar_width, 320.0, "and the rest of the file is read as before");
+        let frame = WindowFrame { position: (-1800, 240), size: (2480, 1640), scale: 2.0, maximized: true, full_screen: false };
+        let p = Prefs { window_frame: Some(frame), ..Prefs::default() };
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"windowFrame\""), "named as the file's other keys are");
+        let back: Prefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.window_frame, Some(frame));
+        // A frame written some other way loses the frame, not the settings around it.
+        for odd in [r#"null"#, r#""left""#, r#"{"position":[1,2]}"#, r#"{"position":"here","size":[9,9],"scale":1}"#] {
+            let p: Prefs = serde_json::from_str(&format!(r#"{{"hostname":"h","windowFrame":{odd}}}"#)).unwrap_or_else(|e| panic!("{odd}: {e}"));
+            assert_eq!((p.window_frame, p.hostname.as_str()), (None, "h"), "{odd}");
+        }
     }
 
     #[test]

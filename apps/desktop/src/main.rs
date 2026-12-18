@@ -68,6 +68,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     // Set where this poll asks to land at once, which a toast's own motion mustn't undo.
     let mut snapped = false;
     changed |= ui::whats_new::tick(s, clock, tx);
+    s.window_frame.settle(clock);
     let (landed, effects) = s.store.poll(clock);
     changed |= landed;
     changed |= ui::lightbox::poll(s, clock, tx);
@@ -1446,11 +1447,20 @@ fn dump_models() -> i32 {
     0
 }
 
+/// The smallest the window gets, in points.
+const MIN_SIZE: (f32, f32) = (760.0, 460.0);
+
+/// The window moved or resized. Nothing drawn reads its frame, so nothing is drawn again.
+fn window_moved(s: &mut App, placement: rune::WindowPlacement, tx: &mut Tx) -> bool {
+    s.window_frame.moved(&placement, tx);
+    false
+}
+
 /// The window and its hooks, which the pop-up menu tests drive too.
 fn window_app() -> rune::App<App> {
     let size = (1240.0, 820.0);
     let spec = AppSpec {
-        min_size: Some((760.0, 460.0)),
+        min_size: Some(MIN_SIZE),
         scenes: SCENES,
         fonts: ui::theme::FONTS,
         families: ui::theme::FAMILIES,
@@ -1469,12 +1479,16 @@ fn window_app() -> rune::App<App> {
         // Closing the window keeps the app (and its badge) around, like Mail.
         .keep_running()
         .on_reopen(reopen)
+        .on_placement(window_moved)
         .on_visibility(|s: &mut App, visible, tx: &mut Tx| {
             if !visible {
                 ui::popup::dismiss(s, tx);
+                // Closed or hidden a moment after it moved: where it was is kept all the same.
+                s.window_frame.save();
             }
         })
         .on_quit(|s: &mut App, _: &mut Tx| {
+            s.window_frame.save();
             s.ask.shutdown();
             // With the request on screen, so the next launch opens on it.
             s.store.save_now();
@@ -1555,8 +1569,12 @@ fn main() {
     // matches it to packaging/linux/com.zain.mrow.desktop and its icon. Same id as the macOS bundle.
     rune::set_app_id("com.zain.mrow");
     data::update::remember_exe();
-    let app = window_app();
+    let mut app = window_app();
     if !headless && !rune::is_headless() {
+        // Where the window was last time. Rune drops a place no display shows any more.
+        if let Some(placement) = prefs::read(|p| p.window_frame).and_then(|f| f.placement(MIN_SIZE)) {
+            app = app.window_placement(placement);
+        }
         let handle = app.handle();
         platform::set_handle(handle.clone());
         platform::register();
