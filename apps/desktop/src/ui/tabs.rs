@@ -306,6 +306,7 @@ mod tests {
 
     use super::*;
     use crate::data::prefs::Prefs;
+    use crate::ui::detail::Tab as Part;
 
     const WINDOW: (f32, f32) = (1240.0, 820.0);
 
@@ -726,5 +727,44 @@ mod tests {
         let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com","tabs":["a","b"]}"#).unwrap();
         assert!(!p.experimental_tab_reorder);
         assert_eq!(p.tabs, ["a", "b"]);
+    }
+
+    /// The other row of tabs, the ones over a review: its parts.
+    #[test]
+    fn the_arrow_keys_switch_the_parts_of_a_request() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(WINDOW, Strip::Drawn, crate::scene_to_review);
+        let id = shown(&rt).expect("a request").to_string();
+        let list = rt.elements().into_iter().find(|e| e.path.ends_with("bar/tabs")).expect("the bar's tabs");
+        assert_eq!(list.role, "tablist");
+        // What assistive technology is told: each tab's place, and which one is open.
+        let said = rt.a11y_json().to_string();
+        for (index, tab) in ["tab-0", "tab-1", "tab-2"].into_iter().enumerate() {
+            assert_eq!(element(&rt, tab).role, "tab");
+            let place = format!(r#""se":{},"n":[{},3],"o":"tab""#, index == 0, index + 1);
+            assert!(said.contains(&place), "{tab} says {place}");
+        }
+        assert!(rt.find("tab-3").is_none(), "Shape is an experiment that's off");
+        focus(&mut rt, "tab-0".into());
+        press(&mut rt, Key::Right, plain());
+        assert_eq!(rt.state.tab(&id), Part::Changes, "the arrow opens the tab it lands on");
+        assert_eq!(focused(&rt).as_deref(), Some("tab-1"));
+        press(&mut rt, Key::End, plain());
+        assert_eq!(rt.state.tab(&id), Part::Conversation);
+        press(&mut rt, Key::Right, plain());
+        assert_eq!(rt.state.tab(&id), Part::Overview, "and goes round");
+        press(&mut rt, Key::Left, plain());
+        assert_eq!(rt.state.tab(&id), Part::Conversation);
+        press(&mut rt, Key::Home, plain());
+        assert_eq!(rt.state.tab(&id), Part::Overview);
+        // A press still does, and the keys that switch tabs from anywhere.
+        let (x, y) = rt.find("tab-1").expect("Changes");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(&mut rt);
+        assert_eq!(rt.state.tab(&id), Part::Changes);
+        rt.update(|s, tx| crate::ui::detail::go(s, tx, crate::ui::detail::Jump::Tab(Part::Conversation)));
+        frames(&mut rt);
+        assert_eq!(rt.state.tab(&id), Part::Conversation);
     }
 }

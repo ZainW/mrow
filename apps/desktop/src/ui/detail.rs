@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use rune::text::Span;
 use rune::{El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
+use rune_kit::headless::{TabItem, Tabs};
 use rune_kit::{Callout, Kit, Placement, SegmentedControl, Skeleton, Spinner, TextArea};
 
 use crate::app::{App, DraftKey};
@@ -629,16 +630,13 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
     let narrow = room < Room::Wide;
     // The tabs give way before the buttons do: on a sliver of a card they're cut short (their
     // keys still switch them) and Approve stays in reach.
-    let mut tabs = row()
-        .key("tabs")
-        .role("tablist")
+    // Rune's headless tabs make them a tab list: each tab says which it is of how many, whether
+    // it's the open one and which page it shows, and the arrows, Home and End move among them,
+    // opening the one they land on.
+    let mut tabs = Tabs::new("tabs")
         .label(format!("Parts of the {}", item.kind().noun()))
-        .focus_group()
-        .gap(2.0)
-        .center_y()
-        .shrink()
-        .min_w(0.0)
-        .clip_rounded(0.0);
+        .tablist(row().key("tabs").gap(2.0).center_y().shrink().min_w(0.0).clip_rounded(0.0));
+    let mut shown = Vec::with_capacity(Tab::ALL.len());
     let shape = prefs::read(|p| p.experimental_shape);
     let room = if shape && narrow { Room::Tight } else { room };
     for (index, tab) in Tab::ALL.into_iter().enumerate() {
@@ -664,16 +662,14 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         if fresh {
             label.push_str(", with something new");
         }
-        tabs = tabs.child(
-            button
-                .build(p)
-                .role("tab")
-                .label(label)
-                .focus_selected(tab == open)
-                .help(actions::tab_tip(tab))
-                .on_press(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::Tab(tab))),
-        );
+        if tab == open {
+            tabs = tabs.selected(shown.len());
+        }
+        shown.push(tab);
+        let button = button.build(p).help(actions::tab_tip(tab));
+        tabs = tabs.tab(TabItem::new(tab.title(), label).controls(scroll_key(&item.id, tab)).trigger(button));
     }
+    let tabs = tabs.on_select_tx(move |s: &mut App, index: usize, _: &str, tx: &mut Tx| go(s, tx, Jump::Tab(shown[index]))).build_tablist();
     let mut r = row().key("bar").w_full().h(48.0).px(12.0).gap(8.0).center_y().child(tabs).child(el().grow(1.0));
     if let Some(busy) = &s.store.busy {
         r = r.child(Spinner::new().size(14.0).build(&page.look.k).help(busy.clone()));

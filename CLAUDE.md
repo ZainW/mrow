@@ -173,6 +173,7 @@ Start site, pnpm).
   moves them by a drag or ⌥← and ⌥→ and keeps the order (`Store::move_tab`). That strip reads its own
   kit (`tabs::kit`: Rune's title, dot and separators clear) and `movable_tab` lays Mrow's label, dot
   and close button over each tab, so the two look alike; change a tab's look in both.
+  A review's own tabs (`detail::bar`) are Rune's headless `Tabs` around `ChromeButton`s.
 - High-frequency changes (tab switches, list moves, per-line hover buttons) land instantly; keep
   motion for occasional transitions.
 
