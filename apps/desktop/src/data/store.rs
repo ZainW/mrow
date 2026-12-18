@@ -360,10 +360,10 @@ pub struct Store {
     pub expanded_notes: HashSet<String>,
     /// The action running on the selected merge request, e.g. "Approving…".
     pub busy: Option<String>,
-    /// A short message under the header, e.g. "Approved".
+    /// The last short message said, e.g. "Approved", for the self-tests. The window shows them
+    /// from `take_said`.
+    #[cfg(test)]
     pub toast: Option<String>,
-    /// When the toast goes, on the app clock.
-    pub toast_until: f64,
     /// Snapshots and benchmarks: never ask a forge.
     pub offline: bool,
     refreshing: bool,
@@ -385,8 +385,8 @@ pub struct Store {
     pub finished: HashMap<u64, bool>,
     next_ticket: u64,
     pub bg: Bg<Msg>,
-    /// Asked to show a toast at the next `poll`, with the clock.
-    pending_toast: Option<String>,
+    /// Short messages the window hasn't taken yet (see `show`).
+    said: Vec<Said>,
     /// The pipeline's jobs (or the checks) of the requests looked at, loaded when their overview shows.
     pub jobs: HashMap<String, Loadable<Rc<Vec<Job>>>>,
     /// Jobs' logs, by `log_key`.
@@ -452,8 +452,8 @@ impl Default for Store {
             scoped_files: None,
             expanded_notes: HashSet::new(),
             busy: None,
+            #[cfg(test)]
             toast: None,
-            toast_until: 0.0,
             offline: false,
             refreshing: false,
             refresh_again: false,
@@ -468,7 +468,7 @@ impl Default for Store {
             finished: HashMap::new(),
             next_ticket: 0,
             bg: Bg::default(),
-            pending_toast: None,
+            said: Vec::new(),
             jobs: HashMap::new(),
             job_logs: HashMap::new(),
             open_logs: HashSet::new(),
@@ -1892,13 +1892,26 @@ impl Store {
         self.accounts.get(&forge).and_then(|a| a.me.clone())
     }
 
-    /// Shows a short message; `poll` gives it its time on screen.
+    /// Says a short message. The window takes it from `take_said` and gives it its time on screen.
     pub fn show(&mut self, message: &str) {
-        self.toast = Some(message.into());
-        self.pending_toast = Some(message.into());
+        self.say(message, None);
     }
 
-    /// Lands background results and expires the toast. Returns what the shell should do.
+    /// A message that offers to take back what it reports.
+    fn say(&mut self, message: &str, undo: Option<Reversal>) {
+        #[cfg(test)]
+        {
+            self.toast = Some(message.into());
+        }
+        self.said.push(Said { text: message.into(), undo });
+    }
+
+    /// The messages said since the last call, oldest first.
+    pub fn take_said(&mut self) -> Vec<Said> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// Lands background results. Returns what the shell should do.
     pub fn poll(&mut self, now: f64) -> (bool, Effects) {
         let mut changed = false;
         let mut effects = Effects::default();
@@ -2076,19 +2089,6 @@ impl Store {
                     }
                 }
             }
-        }
-        if let Some(message) = self.pending_toast.take() {
-            // Long enough to read: "Copied" goes in a couple of seconds, an error stays longer.
-            let words = message.split_whitespace().count() as f64;
-            let seconds = (1.5 + words * 0.3).clamp(2.5, 8.0);
-            self.toast_until = now + seconds;
-            effects.wake_at = Some(self.toast_until);
-            effects.announce = Some(message);
-            changed = true;
-        }
-        if self.toast.is_some() && now >= self.toast_until && self.toast_until > 0.0 {
-            self.toast = None;
-            changed = true;
         }
         // A snooze until tomorrow ends on the clock, between refreshes too. Scenes and
         // benchmarks keep their snoozes as set.
@@ -2373,20 +2373,26 @@ impl Store {
         }
         let before = self.visible_items();
         let mine = self.is_mine(&item);
-        self.holds.insert(item.id.clone(), Snooze::new(&item, hold, mine, Utc::now()));
+        let held = Snooze::new(&item, hold, mine, Utc::now());
+        let set = Some((held.hold, held.since));
+        let was = self.holds.insert(item.id.clone(), held);
         self.save_holds();
+        let news = self.inbox.iter().filter(|e| e.request == item.id && !e.done).map(|e| e.id.clone()).collect();
         self.mark_request_done(&item.id);
         // Snoozed from a tab while another list shows, it stays on screen.
+        let mut moved_to = None;
         if let Some(at) = before.iter().position(|m| m.id == id).filter(|_| self.selected_id.as_deref() == Some(id)) {
             let next = before[at + 1..].iter().chain(before[..at].iter().rev()).find(|m| !self.is_held(m)).map(|m| m.id.clone());
+            moved_to = Some(next.clone());
             self.select(next);
         }
         let noun = item.kind().noun();
-        self.show(&match hold {
+        let message = match hold {
             Hold::Time(at) => format!("Snoozed until {}", snooze::until(at, &Local::now())),
             Hold::Change => "Snoozed until it changes".into(),
             Hold::Mute => format!("Muted this {noun}"),
-        });
+        };
+        self.say(&message, Some(Reversal::Hold { id: item.id, was, set, news, moved_to }));
         self.badge_stale = true;
     }
 
@@ -2394,11 +2400,43 @@ impl Store {
     pub fn unsnooze(&mut self, id: &str) {
         let Some(was) = self.holds.remove(id) else { return };
         self.save_holds();
-        self.show(if was.hold.muted() { "Unmuted" } else { "Unsnoozed" });
+        let message = if was.hold.muted() { "Unmuted" } else { "Unsnoozed" };
+        self.say(message, Some(Reversal::Hold { id: id.into(), was: Some(was), set: None, news: vec![], moved_to: None }));
         if self.holds.is_empty() {
             self.snoozed_open = false;
         }
         self.badge_stale = true;
+    }
+
+    /// Takes back a change a message offered to undo: the request is held, or not, as it was
+    /// before, its inbox events are news again, and the selection returns to it unless it has
+    /// gone somewhere else since. False when the change has moved on and nothing is done.
+    pub fn undo(&mut self, undo: &Reversal) -> bool {
+        let Reversal::Hold { id, was, set, news, moved_to } = undo;
+        if self.holds.get(id).map(|h| (h.hold, h.since)) != *set {
+            return false;
+        }
+        match was {
+            Some(was) => self.holds.insert(id.clone(), was.clone()),
+            None => self.holds.remove(id),
+        };
+        self.save_holds();
+        if self.holds.is_empty() {
+            self.snoozed_open = false;
+        }
+        if moved_to.as_ref().is_some_and(|to| *to == self.selected_id) {
+            self.select(Some(id.clone()));
+        }
+        // After the selection, which deals with them as a visit does.
+        let mut reopened = false;
+        for event in self.inbox.iter_mut().filter(|e| news.contains(&e.id)) {
+            reopened |= std::mem::take(&mut event.done);
+        }
+        if reopened {
+            self.save_inbox();
+        }
+        self.badge_stale = true;
+        true
     }
 
     /// Ends the holds that are due: on the clock, or because the request changed.
@@ -3302,7 +3340,6 @@ pub struct Effects {
     pub badge: Option<usize>,
     pub notify: Vec<Notice>,
     pub wake_at: Option<f64>,
-    pub announce: Option<String>,
 }
 
 impl Effects {
@@ -3310,8 +3347,34 @@ impl Effects {
         self.badge = other.badge.or(self.badge);
         self.notify.extend(other.notify);
         self.wake_at = other.wake_at.or(self.wake_at);
-        self.announce = other.announce.or(self.announce.take());
     }
+}
+
+/// A short message for the window to show, e.g. "Approved".
+#[derive(Clone, Debug, PartialEq)]
+pub struct Said {
+    pub text: String,
+    /// What takes it back, where that's a change to this device's own state.
+    pub undo: Option<Reversal>,
+}
+
+/// A change `Store::undo` can take back. Only ever one kept on this device: nothing a forge
+/// heard about is here.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reversal {
+    /// A snooze, a mute, or the end of one, on the request `id`.
+    Hold {
+        id: String,
+        /// The hold it had before, if it had one.
+        was: Option<Snooze>,
+        /// The hold the change left, by its kind and when it began. Once that has moved on
+        /// (snoozed again, woken) there's nothing left to take back.
+        set: Option<(Hold, Date)>,
+        /// The inbox events the snooze dealt with.
+        news: Vec<String>,
+        /// Where the selection went as the row left its list, if it moved.
+        moved_to: Option<Option<String>>,
+    },
 }
 
 pub fn matches(item: &MergeRequest, query: &str) -> bool {

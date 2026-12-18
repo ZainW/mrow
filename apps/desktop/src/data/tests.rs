@@ -2447,7 +2447,7 @@ mod snooze_store {
     use crate::data::forge::Forge;
     use crate::data::prefs;
     use crate::data::snooze::Hold;
-    use crate::data::store::{QueueMode, Store};
+    use crate::data::store::{QueueMode, Reversal, Store};
 
     fn store(mode: QueueMode) -> Store {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
@@ -2457,6 +2457,76 @@ mod snooze_store {
         store.forge = Forge::Gitlab;
         store.mode = mode;
         store
+    }
+
+    /// What the last message offers to take back.
+    fn offer(store: &mut Store) -> Reversal {
+        store.take_said().pop().and_then(|said| said.undo).expect("the message offers an undo")
+    }
+
+    fn ids(store: &Store) -> Vec<String> {
+        store.visible_items().into_iter().map(|m| m.id).collect()
+    }
+
+    #[test]
+    fn undoing_a_snooze_puts_the_row_and_the_selection_back() {
+        let _serial = crate::test_support::serial();
+        let mut store = store(QueueMode::ToReview);
+        let list = ids(&store);
+        let count = store.count(QueueMode::ToReview);
+        store.select(Some(list[0].clone()));
+        store.snooze(&list[0], crate::fixtures::tomorrow());
+        assert_eq!(store.selected_id.as_deref(), Some(list[1].as_str()));
+        let undo = offer(&mut store);
+        assert!(store.undo(&undo));
+        assert_eq!((ids(&store), store.count(QueueMode::ToReview)), (list.clone(), count));
+        assert_eq!(store.selected_id.as_deref(), Some(list[0].as_str()), "back on the row it left");
+        assert!(!store.undo(&undo), "a second press has nothing to take back");
+
+        // A selection that has gone somewhere else since stays there.
+        store.snooze(&list[0], Hold::Mute);
+        let undo = offer(&mut store);
+        store.select(Some(list[2].clone()));
+        assert!(store.undo(&undo));
+        assert_eq!(store.selected_id.as_deref(), Some(list[2].as_str()));
+        assert!(store.hold_of(&list[0]).is_none());
+    }
+
+    #[test]
+    fn undoing_a_snooze_makes_its_inbox_events_news_again() {
+        let _serial = crate::test_support::serial();
+        let mut store = store(QueueMode::Mine);
+        store.inbox = crate::fixtures::events();
+        let item = store.visible_items().into_iter().find(|m| store.has_news(&m.id) && store.can_snooze(m)).expect("one of mine with news");
+        store.snooze(&item.id, Hold::Change);
+        assert!(!store.has_news(&item.id), "snoozing deals with them");
+        let undo = offer(&mut store);
+        assert!(store.undo(&undo));
+        assert!(store.has_news(&item.id) && !store.is_held(&item));
+    }
+
+    #[test]
+    fn an_undo_is_refused_once_the_hold_has_moved_on() {
+        let _serial = crate::test_support::serial();
+        let mut store = store(QueueMode::ToReview);
+        let id = ids(&store)[0].clone();
+        store.snooze(&id, Hold::Change);
+        let snoozed = offer(&mut store);
+        // A snooze can be made a mute.
+        store.snooze(&id, Hold::Mute);
+        let muted = offer(&mut store);
+        assert!(!store.undo(&snoozed), "it isn't the snooze that message was about any more");
+        assert_eq!(store.hold_of(&id).map(|h| h.hold), Some(Hold::Mute));
+        assert!(store.undo(&muted));
+        assert_eq!(store.hold_of(&id).map(|h| h.hold), Some(Hold::Change), "the mute goes back to the snooze it replaced");
+
+        // Unsnoozing can be taken back too: the hold returns as it was.
+        let was = store.hold_of(&id).cloned();
+        store.unsnooze(&id);
+        let unsnoozed = offer(&mut store);
+        assert!(store.hold_of(&id).is_none());
+        assert!(store.undo(&unsnoozed));
+        assert_eq!(store.hold_of(&id).cloned(), was);
     }
 
     #[test]

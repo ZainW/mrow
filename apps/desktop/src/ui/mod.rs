@@ -22,13 +22,14 @@ pub mod settings;
 pub mod shape;
 pub mod sidebar;
 pub mod theme;
+pub mod toasts;
 pub mod whats_new;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use rune::text::Span;
-use rune::{Cursor, Cx, Drag, El, Phase, PointerPress, Spring, SpringPair, Transition, Tx, col, el, icon, rich, row, text};
+use rune::{Cursor, Cx, Drag, El, Phase, PointerPress, Transition, Tx, col, el, icon, rich, row, text};
 use rune_kit::Kit;
 
 use crate::app::App;
@@ -113,8 +114,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         }
         whats_new::window_focus(s, focused, tx)
     });
-    if let Some(message) = &s.store.toast {
-        root = root.child(toast(p, message));
+    if let Some(toasts) = toasts::layer(s, k, cx.window_size()) {
+        root = root.child(toasts);
     }
     // After the card, whose bar holds the button it hangs from.
     if let Some(panel) = detail::review_panel(s, p, k) {
@@ -371,32 +372,4 @@ fn resize_handle() -> El {
             }
         },
     )
-}
-
-fn toast(p: &Pal, message: &str) -> El {
-    let rise = Transition::offset(0.0, 8.0).combined(Transition::opacity());
-    let presence = Transition::asymmetric(rise, Transition::opacity()).springs(SpringPair::new(Spring::new(0.22, 0.0), Spring::new(0.15, 0.0)));
-    row()
-        .key("toast-layer")
-        .pin(Some(0.0), None, Some(0.0), Some(GUTTER + 20.0))
-        .px(16.0)
-        .justify_center()
-        .inert()
-        .instant_changes()
-        .transition(presence)
-        .enter_in_instant()
-        .child(
-            row()
-                .key("toast")
-                .role("status")
-                .h(30.0)
-                .max_w(480.0)
-                .px(14.0)
-                .radius(15.0)
-                .center_y()
-                .fill(p.elevated)
-                .border(1.0, p.line)
-                .shadow(4.0, 14.0, crate::ui::theme::shade(if p.dark { 0.4 } else { 0.1 }))
-                .child(text(message.to_string()).font(ui(13.0, MEDIUM)).color(p.text).single_line().truncate()),
-        )
 }

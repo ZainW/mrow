@@ -172,6 +172,8 @@ pub struct App {
     pub whats_new: Option<crate::ui::whats_new::Tour>,
     /// Pictures and diagrams opened large.
     pub lightbox: crate::ui::lightbox::Lightbox,
+    /// The short messages over the window's foot, which the store says and the window stacks.
+    pub toasts: crate::ui::toasts::Toasts,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -294,6 +296,7 @@ impl Default for App {
             palette: crate::ui::palette::Palette { query: TextEdit::new(""), pick: 0, open: false },
             whats_new: None,
             lightbox: Default::default(),
+            toasts: Default::default(),
             popup: None,
         }
     }

@@ -48,7 +48,6 @@ fn setup(s: &mut App, waker: Waker) {
 fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     s.now = clock;
     let mut changed = false;
-    let had_toast = s.store.toast.is_some();
     if let Some(mut driver) = s.bench.take() {
         changed |= driver.tick(s, clock, tx);
         s.bench = Some(driver);
@@ -121,9 +120,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if let Some(at) = effects.wake_at {
         tx.wake_at(at);
     }
-    if let Some(message) = &effects.announce {
-        tx.announce(message.clone(), rune::LiveRegion::Polite);
-    }
     let (updated, say, check_at) = s.updater.poll(clock, prefs::read(|p| p.auto_update));
     changed |= updated;
     if let Some(line) = say {
@@ -132,10 +128,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     }
     if let Some(at) = check_at {
         tx.wake_at(at);
-    }
-    // A toast coming or going plays its transition, unless this poll asked to land at once.
-    if !snapped && had_toast != s.store.toast.is_some() {
-        tx.animated();
     }
     if matches!(&s.copied, Some((_, until)) if *until <= clock) {
         s.copied = None;
@@ -175,6 +167,8 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
         tx.wake_at(s.next_refresh);
     }
+    // After everything that can say something, so it shows in this frame.
+    changed |= ui::toasts::poll(s, clock, tx, snapped);
     // Last, after everything that can move the selection.
     changed |= ui::lightbox::follow(s, landed);
     changed |= ui::popup::follow(s, tx);
@@ -965,6 +959,18 @@ fn scene_toast(s: &mut App) {
     s.store.show("Copied maya/batched-exports");
 }
 
+/// Three toasts stacked, the newest lowest: a snooze, which offers to take itself back, a mute on
+/// another request, and a plain one.
+fn scene_toast_stack(s: &mut App) {
+    fixture(s);
+    s.store.show("Copied maya/batched-exports");
+    let ids: Vec<String> = s.store.visible_items().iter().take(2).map(|m| m.id.clone()).collect();
+    if let [first, second] = &ids[..] {
+        s.store.snooze(second, Hold::Mute);
+        s.store.snooze(first, fixtures::tomorrow());
+    }
+}
+
 /// Gives the request `iid` a pipeline of fictional jobs and selects it, with the failed job's
 /// log open when `log`.
 fn with_jobs(s: &mut App, iid: &str, log: bool) {
@@ -1124,6 +1130,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-appearance", scene_settings_appearance),
     ("settings-updates", scene_settings_updates),
     ("toast", scene_toast),
+    ("toast-stack", scene_toast_stack),
     ("update", scene_update),
     ("changes-filtered", scene_changes_filtered),
     ("changes-filtered-thread", scene_changes_filtered_thread),

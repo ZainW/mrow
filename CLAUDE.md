@@ -25,7 +25,8 @@ Start site, pnpm).
     `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter),
     `settings-experimental`, `shape` (the experimental projections tab), `whats-new-latest` (the
     sheet as an update shows it, hero or not), `lightbox-thread` (a thread with screenshots and a
-    diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer)). `MROW_SCENE_THEME=<rex theme id>` draws one in
+    diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
+    `toast-stack` (one toast; three stacked, two offering Undo)). `MROW_SCENE_THEME=<rex theme id>` draws one in
     that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
   - Frame timings: `cargo build --profile perf --features profile`, then run with
@@ -89,6 +90,10 @@ Start site, pnpm).
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.
+- Toasts: `store.show(text)` says one and knows nothing of how it looks; `src/ui/toasts.rs` takes
+  them each poll into rune-kit's `ToastStack` (stacking, one said again rings, timers held while
+  the pointer or keyboard is on the stack or the window is hidden). A toast offers Undo only through
+  `store::Reversal`, which is for changes kept on this device (snooze, mute): never one a forge heard.
 - High-frequency changes (tab switches, list moves, per-line hover buttons) land instantly; keep
   motion for occasional transitions.
 
