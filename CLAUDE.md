@@ -167,6 +167,7 @@ Start site, pnpm).
   `store::Reversal`, which is for changes kept on this device (snooze, mute): never one a forge heard.
   The stack is drawn over the sheets and panels, and while one is open it's placed as part of that
   modal (`anchored_scope` on `overlay::front`'s key), so Undo is pressed over it instead of closing it.
+  People are told "messages", never "toasts".
 - Tips are Rune's `El::help` in rune-kit's compact tooltip look, set once for the window
   (`tips::look`, kept on `ui::Look`; `ui::view` hands it to `Cx::help_look`, and any other window's
   view must too). The look brings the timing: 600 ms, at once within 300 ms of one hiding and on

@@ -445,7 +445,7 @@ const COMMANDS: &[Command] = &[
     cmd(V, "new-chat", "New Chat", Some("cmd+shift+l"), new_chat),
     cmd(V, "choose-model", "Choose Model…", Some("cmd+alt+l"), choose_model),
     cmd(V, "inbox", "Inbox", Some("cmd+shift+i"), crate::ui::inbox::toggle),
-    cmd(V, "toasts", "Go to Toasts", None, crate::ui::toasts::focus),
+    cmd(V, "toasts", "Go to the Message", None, crate::ui::toasts::focus),
     cmd(V, "insights", "Insights", None, crate::ui::insights::show),
     cmd(V, "drafts", "Show Drafts", None, toggle_drafts),
     cmd(V, "diff-view", "Cycle Diff View", None, cycle_diff_view),
@@ -642,7 +642,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
             };
         }
         "next" | "previous" => return store.visible_items().is_empty().then(|| "The list is empty.".into()),
-        "toasts" => return s.toasts.is_empty().then(|| "No toast is showing.".into()),
+        "toasts" => return s.toasts.is_empty().then(|| "No message is showing.".into()),
         "next-tab" | "previous-tab" => {
             let previewing = store.selected().is_some_and(|m| !store.tabs.contains(&m.id));
             let room = store.tabs.len() > 1 || (previewing && !store.tabs.is_empty());

@@ -126,7 +126,7 @@ pub fn poll(s: &mut App, clock: f64, tx: &mut Tx, snapped: bool) -> bool {
     changed
 }
 
-/// Go to Toasts: the keyboard's way onto the stack, to the newest toast's Undo or its close
+/// Go to the Message: the keyboard's way onto the stack, to the newest toast's Undo or its close
 /// button. Its timers wait while the keyboard is there (the region hears the focus arrive, so a
 /// focus that doesn't land holds nothing), and Escape leaves.
 pub fn focus(s: &mut App, tx: &mut Tx) {
@@ -189,6 +189,8 @@ pub fn layer(s: &App, k: &Kit, window: (f32, f32)) -> Option<El> {
     // On the region, so the gaps between toasts hold the timers too.
     let region = region
         .build(k)
+        // Not the kit's "Notifications": those are Settings' and the inbox's.
+        .label("Messages")
         .on_hover_change(|s: &mut App, over, tx: &mut Tx| {
             s.toasts.hovered = over;
             s.toasts.attend(tx.clock());
@@ -412,7 +414,7 @@ mod tests {
         pass(&mut rt, 0.1);
         assert!(!rt.state.toasts.hovered);
 
-        // Go to Toasts puts the keyboard on the newest one, which holds the timers.
+        // Go to the Message puts the keyboard on the newest one, which holds the timers.
         rt.update(focus);
         pass(&mut rt, 6.0);
         assert!(rt.state.toasts.focused);
@@ -528,7 +530,7 @@ mod tests {
         assert!(!rt.state.inbox_open);
         assert_eq!(rt.state.store.selected_id.as_ref(), Some(&ids[1]), "the row under the panel's scrim isn't opened");
 
-        // Over Settings, Go to Toasts lands on the toast, and Escape leaves it before the sheet.
+        // Over Settings, Go to the Message lands on the toast, and Escape leaves it before the sheet.
         rt.update(crate::ui::actions::show_settings);
         pass(&mut rt, 0.5);
         rt.update(focus);
@@ -560,5 +562,22 @@ mod tests {
         pass(&mut rt, 0.1);
         assert!(rt.state.store.hold_of(&first).is_none(), "nothing is taken back: there is no snooze left to");
         assert_eq!(texts(&rt), ["Unsnoozed", MOVED_ON], "the toast goes, and the press is answered");
+    }
+
+    #[test]
+    fn the_region_and_its_command_are_named_for_messages() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window();
+        let listed = |rt: &Runtime<App>| crate::ui::actions::listed(&rt.state).into_iter().map(|c| c.title).collect::<Vec<_>>();
+        let unavailable = crate::ui::actions::unavailable(&rt.state);
+        assert!(unavailable.contains(&("Go to the Message".into(), "No message is showing.".into())), "{unavailable:?}");
+        say(&mut rt, &["Copied link"]);
+        assert!(listed(&rt).iter().any(|t| t == "Go to the Message"));
+        assert_eq!(rt.find_all_by_role("region", "Messages").len(), 1);
+        // Notifications are Settings' and the inbox's; "toast" is nobody's word but ours.
+        assert!(rt.find_all_by_role("region", "Notifications").is_empty());
+        let said: Vec<String> =
+            listed(&rt).into_iter().chain(crate::ui::actions::unavailable(&rt.state).into_iter().flat_map(|(title, why)| [title, why])).collect();
+        assert!(!said.iter().any(|t| t.to_lowercase().contains("toast")), "{said:?}");
     }
 }
