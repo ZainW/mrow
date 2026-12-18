@@ -367,6 +367,10 @@ pub struct Store {
     /// from `take_said`.
     #[cfg(test)]
     pub toast: Option<String>,
+    /// Each thread `set_resolved` was asked to resolve or reopen, for the self-tests: offline,
+    /// as they run, it changes nothing they could see.
+    #[cfg(test)]
+    pub asked_resolved: Vec<(String, bool)>,
     /// Snapshots and benchmarks: never ask a forge.
     pub offline: bool,
     refreshing: bool,
@@ -458,6 +462,8 @@ impl Default for Store {
             busy: None,
             #[cfg(test)]
             toast: None,
+            #[cfg(test)]
+            asked_resolved: Vec::new(),
             offline: false,
             refreshing: false,
             refresh_again: false,
@@ -1691,6 +1697,8 @@ impl Store {
 
     /// Resolves a thread, or reopens it. It shows so at once, and goes back if the forge refuses.
     pub fn set_resolved(&mut self, item: &MergeRequest, thread: &Discussion, resolved: bool) {
+        #[cfg(test)]
+        self.asked_resolved.push((thread.id.clone(), resolved));
         if self.offline || !self.show_resolved(&item.id, &thread.id, resolved) {
             return;
         }

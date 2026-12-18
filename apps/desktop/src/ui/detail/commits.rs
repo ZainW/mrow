@@ -237,7 +237,7 @@ fn toggle_mark(s: &mut App, item: &MergeRequest, sha: &str, want: CommitMark) {
 fn skip_button(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>) -> El {
     let (item, sha) = (item.clone(), sha.to_string());
     let label = skip_label(mark);
-    row()
+    let b = row()
         .key("skip")
         .role("button")
         .label(format!("{label} this commit"))
@@ -248,7 +248,8 @@ fn skip_button(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>
         .hover(p.hover)
         .help(if mark == Some(CommitMark::Skipped) { "Count it as not skipped" } else { "Set it aside: it folds, and counts as reviewed" })
         .child(text(label).font(ui(12.0, MEDIUM)).color(p.secondary).single_line())
-        .on_press(move |s: &mut App| toggle_mark(s, &item, &sha, CommitMark::Skipped))
+        .on_press(move |s: &mut App| toggle_mark(s, &item, &sha, CommitMark::Skipped));
+    reach(p, b)
 }
 
 /// A commit of the list: its mark, short sha and title, who wrote it and when, how much it
@@ -375,9 +376,9 @@ fn viewed_box(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>)
         .radius(6.0)
         .child(box_)
         .child(text("Viewed").font(ui(12.0, MEDIUM)).color(p.secondary).single_line())
-        .tip_for(if on { "Mark as not viewed" } else { "Mark as viewed and fold the commit" }, "toggle-viewed")
         .on_press(move |s: &mut App| toggle_mark(s, &item, &sha, CommitMark::Viewed));
-    if on { b.fill(p.accent_soft) } else { b.hover(p.hover) }
+    let tip = Tip::new(if on { "Mark as not viewed" } else { "Mark as viewed and fold the commit" }).command("toggle-viewed");
+    reach(p, down_the_page(tip, if on { b.fill(p.accent_soft) } else { b.hover(p.hover) }))
 }
 
 /// A file of a commit: its name and kind of change, and its lines. It doesn't fold.

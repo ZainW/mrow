@@ -22,7 +22,7 @@ use crate::app::App;
 use crate::data::models::{Job, JobLog, LOG_LINES, MergeRequest, PipelineStatus, duration_label};
 use crate::data::prefs;
 use crate::data::store::{Loadable, Store};
-use crate::ui::components::{action_button, filled_mark, rule};
+use crate::ui::components::{action_button, filled_mark, reach, rule};
 use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, serif, ui};
@@ -171,17 +171,19 @@ fn job_row(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, job: &Job, slot: bool
     if !job.web_url.is_empty() {
         let url = job.web_url.clone();
         let forge = item.kind().name();
-        name = name
-            .role("button")
-            .label(format!("Open {} on {forge}", job.name))
-            .help(format!("Open on {forge}"))
-            .hover_group()
-            .hover(p.hover)
-            .press(p.hover)
-            .child(icon(&I::ARROW_UP_RIGHT, 11.0).color(p.tertiary).group_color(p.text))
-            .on_press(move |_: &mut App, tx: &mut Tx| {
-                let _ = tx.open_url(&url);
-            });
+        name = reach(
+            p,
+            name.role("button")
+                .label(format!("Open {} on {forge}", job.name))
+                .help(format!("Open on {forge}"))
+                .hover_group()
+                .hover(p.hover)
+                .press(p.hover)
+                .child(icon(&I::ARROW_UP_RIGHT, 11.0).color(p.tertiary).group_color(p.text)),
+        )
+        .on_press(move |_: &mut App, tx: &mut Tx| {
+            let _ = tx.open_url(&url);
+        });
     }
     col().key(format!("job-{}", job.id)).w_full().child(row().key("line").w_full().gap(8.0).center_y().child(name).children(ends))
 }

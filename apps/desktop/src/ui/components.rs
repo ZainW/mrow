@@ -215,11 +215,18 @@ fn skin(fill: Color, hover: Color, press: Color, ink: Color) -> ButtonSkin {
     }
 }
 
-/// Every button's keyboard: in the Tab order wherever the system has buttons in it, without
-/// taking focus from a click, which stays with the list or field that had it. The ring is opaque:
-/// at the kit's 55% it lands under the 3:1 a focus ring needs on paper.
-fn reach(p: &Pal, b: El) -> El {
-    b.keyboard_focus_only().focus_ring(2.0, 1.0, p.accent)
+/// Every control's keyboard, rune-kit's buttons and the ones drawn by hand alike: in the Tab order
+/// wherever the system has buttons in it, pressed by Return as by Space, without taking focus
+/// from a click, which stays with the list or field that had it. The ring is opaque: at the kit's
+/// 55% it lands under the 3:1 a focus ring needs on paper. A disabled one stays out of reach.
+pub fn reach(p: &Pal, b: El) -> El {
+    b.focusable(true).keyboard_focus_only().press_on_return().focus_ring(2.0, 1.0, p.accent)
+}
+
+/// [`reach`] for a control that fills its row of a card (a file's fold head, a thread's Reply):
+/// the ring sits inside its edge, where the card's rounded clip can't cut it.
+pub fn reach_within(p: &Pal, b: El) -> El {
+    reach(p, b).focus_ring(2.0, -2.0, p.accent).focus_ring_radius(8.0)
 }
 
 /// A count in an accent pill `size` tall: what waits behind a button.
@@ -467,7 +474,7 @@ pub fn copy_button(s: &App, p: &Pal, key: &str, value: String, label: &'static s
             tx.wake_after(std::time::Duration::from_millis(1550));
         })
         .build(&p.kit());
-    reach(p, b.key(format!("copy-{key}")).size(22.0, 22.0).press_on_return())
+    reach(p, b.key(format!("copy-{key}")).size(22.0, 22.0))
 }
 
 /// "now", "4m", "3h", "2d", then "Oct 3": short enough for a sidebar row.
@@ -677,11 +684,31 @@ mod tests {
             if stops.first() == Some(&stop) {
                 break;
             }
+            // Every stop says what it is and has a name. (A review's own tabs walk theirs in
+            // `detail::walk`.)
+            let at = rt.elements().into_iter().find(|e| e.focused && !e.exiting).expect("Tab lands on something");
+            assert!(!at.role.is_empty() && at.role != "group", "{stop} has no role");
+            assert!(at.accessible_name.as_deref().is_some_and(|name| !name.trim().is_empty()), "{stop} has no name");
             stops.push(stop);
         }
         let at = |key: &str| stops.iter().position(|s| s == key).unwrap_or_else(|| panic!("Tab never reaches {key}: {stops:?}"));
         // The header, then the sidebar down to its foot, then the card's bar from its tabs to Approve.
-        let path = ["toggle-sidebar", "refresh", "more", "inbox-bell", "mode-0", "queue", "settings", "tab-0", "open-forge", "review-button", "approve"];
+        // Then the page under it: the overview's branch chip and the way into the changes.
+        let path = [
+            "toggle-sidebar",
+            "refresh",
+            "more",
+            "inbox-bell",
+            "mode-0",
+            "queue",
+            "settings",
+            "tab-0",
+            "open-forge",
+            "review-button",
+            "approve",
+            "branch",
+            "start-changes",
+        ];
         assert!(path.windows(2).all(|w| at(w[0]) < at(w[1])), "{stops:?}");
         // The header's tabs are keyed by their request; the card's by their place.
         let (header, card): (Vec<&String>, Vec<&String>) = stops.iter().filter(|s| s.starts_with("tab-")).partition(|s| s.len() > "tab-0".len());

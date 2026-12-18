@@ -975,8 +975,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         // nothing behind one takes the key.
         rune::Key::Escape if sheet || s.inbox_open || panel => false,
         rune::Key::Escape if s.confirm_delete.is_some() => {
-            tx.instant();
-            s.confirm_delete = None;
+            crate::ui::detail::cancel_delete(s, tx);
             true
         }
         rune::Key::Escape if s.confirm.is_some() => {

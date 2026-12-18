@@ -14,7 +14,7 @@ use crate::data::prefs::{self, Appearance, Prefs};
 use crate::data::reviewers::{self, Favourites};
 use crate::data::update::{self, Phase};
 use crate::ui::actions;
-use crate::ui::components::{Chrome, ChromeButton, action_button};
+use crate::ui::components::{Chrome, ChromeButton, action_button, reach};
 use crate::ui::icons as I;
 use crate::ui::overlay;
 use crate::ui::theme::{self, Pal, SEMIBOLD, SHEET_RADIUS, mono, serif, ui};
@@ -370,7 +370,7 @@ fn picker(p: &Pal, key: &'static str, name: &str, options: &[(&'static str, &'st
 
 /// A pop-up button's face; the caller opens its menu.
 fn popup_button(p: &Pal, key: impl Into<String>, label: String, title: String) -> El {
-    row()
+    let face = row()
         .key(key.into())
         .role("button")
         .label(label)
@@ -384,15 +384,10 @@ fn popup_button(p: &Pal, key: impl Into<String>, label: String, title: String) -
         .border(1.0, p.strong_line)
         .hover(p.hover)
         .press(p.selected)
-        // In the Tab order on every system, without taking focus from a click.
-        .focusable(true)
-        .keyboard_focus_only()
-        .tab_always(true)
-        .press_on_return()
-        // Opaque: at 60% the ring lands at 2.3:1 on paper, under the 3:1 a focus ring needs.
-        .focus_ring(2.0, 1.0, p.accent)
         .child(text(title).font(ui(13.0, 400.0)).color(p.text).single_line())
-        .child(icon(&I::CHEVRON_UP_DOWN, 10.0).color(p.secondary))
+        .child(icon(&I::CHEVRON_UP_DOWN, 10.0).color(p.secondary));
+    // In the Tab order on every system: a sheet of settings has little else to stop at.
+    reach(p, face).tab_always(true)
 }
 
 const REFRESH: &[(&str, &str)] = &[("0", "Never"), ("1", "Minute"), ("5", "5 minutes"), ("15", "15 minutes"), ("30", "30 minutes")];

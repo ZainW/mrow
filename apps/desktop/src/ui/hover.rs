@@ -372,6 +372,19 @@ pub fn person(e: El, slot: &str, person: &Person, item: &MergeRequest) -> El {
     trigger(e, Target { anchor: person_key(slot), subject: Subject::Person { person: person.clone(), on: item.id.clone() } })
 }
 
+/// [`person`] where the keyboard reaches it too: `e` is a Tab stop while the experiment is on,
+/// named `said`, and the card opens as focus lands on it. For the few people at the head of a
+/// review (who asked, the reviewers); the faces down its threads are the same people many times
+/// over, and stay the pointer's.
+pub fn person_stop(e: El, p: &Pal, slot: &str, said: String, about: &Person, item: &MergeRequest) -> El {
+    if !on() {
+        return e;
+    }
+    // Nothing to press: it's a picture that says more when the keyboard rests on it.
+    let stop = person(e, slot, about, item).role("img").label(said);
+    stop.focusable(true).keyboard_focus_only().focus_ring(2.0, 1.0, p.accent)
+}
+
 // MARK: The cards
 
 /// The card on screen, for the window's root: over the review, under the sheets.

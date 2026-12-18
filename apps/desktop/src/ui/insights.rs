@@ -377,15 +377,14 @@ fn who(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>, names: f32) -> Opt
     // The one person out in front gets a way to their requests; a tie has nobody to pick.
     let follow = r.who.leader().map(|leader| {
         let username = leader.person.username.clone();
-        action_button(p, "insights-show-leader", None, &format!("Show {}’s in To review", leader.first_name()), false, true)
-            .focusable(true)
-            .press_on_return()
-            .on_press(move |s: &mut App, tx: &mut Tx| {
+        action_button(p, "insights-show-leader", None, &format!("Show {}’s in To review", leader.first_name()), false, true).on_press(
+            move |s: &mut App, tx: &mut Tx| {
                 tx.animated();
                 s.insights = None;
                 s.store.author_filter = Some(username.clone());
                 s.store.set_mode(QueueMode::ToReview);
-            })
+            },
+        )
     });
     Some(section(p, "insights-who", about, finding, r.who.rest_line(), follow, Some(chart.instant_changes())))
 }

@@ -110,12 +110,8 @@ fn binding_row(s: &App, p: &Pal, k: &Kit, b: &Binding) -> El {
         ChromeButton::new(format!("shortcut-reset-{id}"), format!("Reset {} to {to}", b.title))
             .icon(&I::UNDO, 13.0)
             .build(p)
-            // In the Tab order on every system, without taking focus from a click.
-            .focusable(true)
-            .keyboard_focus_only()
+            // In the Tab order on every system, as the sheet's other controls are.
             .tab_always(true)
-            .press_on_return()
-            .focus_ring(2.0, 1.0, p.accent)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.shortcuts.resetting = false;

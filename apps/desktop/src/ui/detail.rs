@@ -31,7 +31,7 @@ use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed, relative};
 use crate::ui::components::{
     Chrome, ChromeButton, action_button, action_icon_button, avatar, chip, comment_count, filled_mark, keys, long_date, month_day, pipeline_dot, progress_bar,
-    rule, state_icon,
+    reach, reach_within, rule, state_icon,
 };
 use crate::ui::diff;
 use crate::ui::icons as I;
@@ -49,6 +49,7 @@ pub(crate) mod find;
 pub(crate) mod guide;
 pub(crate) mod image_diff;
 pub(crate) mod ranges;
+mod walk;
 
 /// Files longer than this wait for a click before their lines are drawn.
 pub const LARGE_FILE: usize = 400;
@@ -616,6 +617,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         });
     }
     let mut view = view.grow(1.0).role("tabpanel").label(tab.title()).child(list).scroll(ScrollSpec { stick_bottom: false });
+    view = walk::watch(view, &id, tab);
     if find::open_on(s, &id) {
         // A match stepped to never lands under the find bar.
         view = view.scroll_margin(find::ROOM);
@@ -1489,6 +1491,10 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     };
     let f = shown[at];
     let now = guide::viewed(s, &files[f], &item) != Viewed::Yes;
+    if now {
+        // The file folds: a control among its lines hands the keyboard to its head.
+        walk::fold_takes_focus(s, tx, &item.id, f);
+    }
     // Capture the chapter before marking the file removes it from the guide.
     if now && guide::enabled(s, &item) {
         let next = guide::plan(s, &item, &files, &filter).after(f);
@@ -1898,7 +1904,7 @@ fn opened_line(s: &App, p: &Pal, item: &MergeRequest) -> El {
     row()
         .gap(8.0)
         .center_y()
-        .child(crate::ui::hover::person(avatar(s, p, &item.author, 22.0), "author", &item.author, item))
+        .child(crate::ui::hover::person_stop(avatar(s, p, &item.author, 22.0), p, "author", item.author.name.clone(), &item.author, item))
         .child(rich(line, vec![Span::new(0, 3).weight(SEMIBOLD).color(p.text)]).font(ui(13.0, 400.0)).color(p.secondary).help(long_date(item.created_at)))
 }
 
@@ -1916,7 +1922,7 @@ fn request_line(s: &App, p: &Pal, item: &MergeRequest) -> El {
         .gap(8.0)
         .center_y()
         .flex_wrap()
-        .child(crate::ui::hover::person(avatar(s, p, &asker, 22.0), "asker", &asker, item))
+        .child(crate::ui::hover::person_stop(avatar(s, p, &asker, 22.0), p, "asker", asker.name.clone(), &asker, item))
         .child(rich(line, spans).font(ui(13.0, 400.0)).color(p.secondary).help(long_date(item.requested_at)));
     if item.requested_by.as_ref().map(|r| &r.username) != Some(&item.author.username) {
         r = r.child(text(format!("· by {}", item.author.name)).font(ui(13.0, 400.0)).color(p.tertiary));
@@ -1929,17 +1935,18 @@ fn request_line(s: &App, p: &Pal, item: &MergeRequest) -> El {
 
 fn chips(p: &Pal, item: &MergeRequest, mine: bool) -> El {
     let branch = item.source_branch.clone();
-    let mut r = row().w_full().gap(6.0).flex_wrap().child(
-        chip(p, Some(&I::BRANCH), &format!("{} → {}", item.source_branch, item.target_branch), p.secondary, None, true)
-            .key("branch")
-            .role("button")
-            .help("Click to copy the source branch")
-            .hover(p.hover)
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                tx.copy(branch.clone());
-                s.store.show(&format!("Copied {branch}"));
-            }),
-    );
+    // Its name says what a press does; the chip's own text, both branches, is read after it.
+    let copies = chip(p, Some(&I::BRANCH), &format!("{} → {}", item.source_branch, item.target_branch), p.secondary, None, true)
+        .key("branch")
+        .role("button")
+        .label(format!("Copy branch name {branch}"))
+        .help("Copy the source branch’s name")
+        .hover(p.hover)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            tx.copy(branch.clone());
+            s.store.show(&format!("Copied {branch}"));
+        });
+    let mut r = row().w_full().gap(6.0).flex_wrap().child(reach(p, copies));
     let files = if item.file_count == 1 { "file" } else { "files" };
     // The same green and red as the file list, so the totals read as the sum of its rows.
     r = r.child(
@@ -1994,7 +2001,9 @@ fn reviewers(s: &App, p: &Pal, item: &MergeRequest) -> El {
             .child(text(name).font(ui(12.0, MEDIUM)).color(p.text).single_line())
             .child(state_icon(p, reviewer.state, 12.0));
         // The whole line is what their card hangs from: it says the state the tooltip would.
-        r = r.child(crate::ui::hover::person(line, &format!("reviewer-{}", reviewer.person.username), &reviewer.person, item));
+        // And it is a Tab stop while the card is on: few of them, once, at the head of the page.
+        let said = format!("{}, {}", reviewer.person.name, reviewer.state.label());
+        r = r.child(crate::ui::hover::person_stop(line.radius(5.0), p, &format!("reviewer-{}", reviewer.person.username), said, &reviewer.person, item));
     }
     if item.is_open() && s.store.is_mine(item) {
         r = r.child(crate::ui::manage::reviewers_button(s, p, item).ml(-8.0).my(-5.0));
@@ -2260,6 +2269,7 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
         .key("fold")
         .role("button")
         .label(file.new_path.clone())
+        .expanded(open)
         .h(36.0)
         .pl(12.0)
         .pr(10.0)
@@ -2301,7 +2311,10 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
     name = name.child(counts(p, file.added, file.removed));
     let mr = item.id.clone();
     let fid = id.clone();
-    let name = name.on_press(move |s: &mut App| s.toggle_collapsed(&mr, &fid));
+    let name = reach_within(p, name).on_press(move |s: &mut App, tx: &mut Tx| {
+        tx.instant();
+        s.toggle_collapsed(&mr, &fid);
+    });
     let path = file.new_path.clone();
     let full =
         s.store.scoped(&item.id) && s.store.diffs.get(&item.id).and_then(Loadable::value).is_some_and(|files| files.iter().any(|f| f.path() == file.path()));
@@ -2367,11 +2380,11 @@ fn viewed_toggle(p: &Pal, page: &Page, f: usize, state: Viewed) -> El {
     let file = page.files[f].clone();
     let on = state == Viewed::Yes;
     let mark = if on { filled_mark(&I::ROUNDED_FILL, &I::SMALL_CHECK, p.accent, p.paper, 13.0) } else { icon(&I::SQUARE, 13.0).color(p.tertiary) };
-    let mut b = row()
-        .key("viewed")
-        .role("checkbox")
-        .checked(on)
-        .label("Viewed")
+    // Three states: viewed, not, and viewed before it changed, which a checkbox calls mixed.
+    let said = if state == Viewed::Changed { "Changed since viewed" } else { "Viewed" };
+    let b = row().key("viewed").role("checkbox").label(said);
+    let b = if state == Viewed::Changed { b.checked_mixed() } else { b.checked(on) };
+    let mut b = b
         .h(24.0)
         .px(7.0)
         .gap(5.0)
@@ -2390,8 +2403,8 @@ fn viewed_toggle(p: &Pal, page: &Page, f: usize, state: Viewed) -> El {
             .color(if state == Viewed::Changed { p.amber } else { p.secondary })
             .single_line(),
         )
-        .tip_for(if on { "Mark as not viewed" } else { "Mark as viewed and fold the file" }, "toggle-viewed")
-        .on_press(move |s: &mut App| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
             let now = guide::viewed(s, &file, &item) != Viewed::Yes;
             set_viewed(s, &item, &file, now);
         });
@@ -2400,7 +2413,15 @@ fn viewed_toggle(p: &Pal, page: &Page, f: usize, state: Viewed) -> El {
     } else {
         b = b.hover(p.hover);
     }
-    b
+    let tip = Tip::new(if on { "Mark as not viewed" } else { "Mark as viewed and fold the file" }).command("toggle-viewed");
+    reach(p, down_the_page(tip, b))
+}
+
+/// A tip on a stop every file or thread has (Viewed, a thread's place): the pointer's alone, as
+/// on what the arrows move through, so Tab from one to the next down a long page doesn't open
+/// the same card at each. A screen reader is still told its keys.
+fn down_the_page(tip: Tip, control: El) -> El {
+    tip.for_pointer(control)
 }
 
 fn notice(s: &App, p: &Pal, page: &Page, f: usize, message: &str, expands: bool) -> El {
@@ -2413,7 +2434,11 @@ fn notice(s: &App, p: &Pal, page: &Page, f: usize, message: &str, expands: bool)
         .child(text(message.to_string()).font(ui(12.0, 400.0)).color(if expands { p.accent } else { p.secondary }));
     if expands {
         let key = page.expand_key(s, f);
-        t = t.role("button").hover(p.hover).on_press(move |s: &mut App| {
+        let id = page.item.id.clone();
+        t = reach_within(p, t.key("show-diff").role("button").label(message.to_string()).hover(p.hover)).on_press(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            // Its lines take its place: the keyboard goes back to the file's head.
+            walk::fold_takes_focus(s, tx, &id, f);
             s.expanded_large.insert(key.clone());
         });
     }
@@ -2734,14 +2759,14 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
                 }
                 if shows == Head::Link {
                     let id = thread.id.clone();
-                    head = head
+                    let place = head
                         .key("show-line")
                         .role("button")
-                        .label(format!("{path}{at}"))
-                        .help("Show this line in the changes")
+                        .label(format!("Show {path}{at} in the changes"))
                         .hover_group()
                         .hover(p.hover)
-                        .child(icon(&I::CHEVRON_RIGHT, 10.0).color(p.tertiary).group_color(p.text))
+                        .child(icon(&I::CHEVRON_RIGHT, 10.0).color(p.tertiary).group_color(p.text));
+                    head = reach_within(p, down_the_page(Tip::new("Show this line in the changes"), place))
                         .on_press(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::Line(id.clone())));
                 }
                 c = c.child(head).child(rule(p));
@@ -2776,7 +2801,8 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
                 .child(icon(&I::UNDO, 11.0).color(p.secondary))
                 .child(text("Reply").font(ui(12.0, MEDIUM)).color(p.secondary));
             let reply = if here { reply.child(text(keys("R")).font(mono(12.0, 400.0)).color(p.tertiary).single_line()) } else { reply };
-            let reply = reply.on_press(move |s: &mut App, tx: &mut Tx| {
+            let reply = reach_within(p, reply).on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
                 s.replying.insert(open.clone());
                 // The button gives way to the box, which has the caret.
                 focus_draft(s, tx, &key);
@@ -2817,7 +2843,7 @@ fn takes_replies(thread: &Discussion) -> bool {
 fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: bool) -> El {
     let (it, th) = (item.clone(), thread.clone());
     let title = if resolved { "Unresolve" } else { "Resolve" };
-    row()
+    let face = row()
         .key("resolve")
         .role("button")
         .label(format!("{title} Thread"))
@@ -2827,8 +2853,11 @@ fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: b
         .center_y()
         .hover(p.hover)
         .child(icon(if resolved { &I::UNDO_CIRCLE } else { &I::CHECK }, 11.0).color(p.secondary))
-        .child(text(title).font(ui(12.0, MEDIUM)).color(p.secondary))
-        .on_press(move |s: &mut App| s.store.set_resolved(&it, &th, !resolved))
+        .child(text(title).font(ui(12.0, MEDIUM)).color(p.secondary));
+    reach_within(p, face).on_press(move |s: &mut App, tx: &mut Tx| {
+        tx.instant();
+        s.store.set_resolved(&it, &th, !resolved);
+    })
 }
 
 fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion, note: &Note, live: bool) -> El {
@@ -2913,6 +2942,10 @@ fn note_buttons(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, note
                 // Deleting can't be taken back, so it asks first, as merging does.
                 tx.instant();
                 s.confirm_delete = Some((id.clone(), th.clone(), n));
+                // The button goes as the question comes: the keyboard goes to its safe answer.
+                if tx.by_keys() {
+                    tx.focus_when_shown_in(confirm_delete_key(n), "cancel", true);
+                }
             });
         buttons = buttons.child(delete);
     }
@@ -2923,16 +2956,23 @@ fn confirm_delete_key(note: i64) -> String {
     format!("confirm-delete-{note}")
 }
 
+/// Takes back the question before a comment is deleted: its Cancel, and Escape. The keyboard,
+/// when it was on the question's buttons, goes back to the Delete that asked.
+pub fn cancel_delete(s: &mut App, tx: &mut Tx) {
+    tx.instant();
+    let Some((id, _, note)) = s.confirm_delete.take() else { return };
+    if tx.focus_within(&confirm_delete_key(note)) {
+        tx.focus_when_shown_in(s.tab(&id).list_key(), format!("delete-{note}"), true);
+    }
+}
+
 /// The second press that deletes a posted comment, under its text.
 fn delete_confirmation(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, note: &Note) -> El {
     let idle = s.store.busy.is_none();
     let (id, th, n) = (item.id.clone(), thread.id.clone(), note.id);
     let only = thread.notes.iter().filter(|n| !n.system).count() == 1 && !thread.individual_note;
     let question = if only { "Delete this comment and its thread? This can’t be undone." } else { "Delete this comment? This can’t be undone." };
-    let cancel = action_button(p, "cancel", None, "Cancel", false, true).on_press(|s: &mut App, tx: &mut Tx| {
-        tx.instant();
-        s.confirm_delete = None;
-    });
+    let cancel = action_button(p, "cancel", None, "Cancel", false, true).on_press(cancel_delete);
     let delete = action_button(p, "delete", Some(&I::TRASH), "Delete", true, idle);
     let delete = if idle { delete.fill(p.red) } else { delete };
     row()
