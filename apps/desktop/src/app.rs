@@ -227,6 +227,8 @@ pub struct SettingsDraft {
     pub hostname: TextEdit,
     pub gh_path: TextEdit,
     pub github_host: TextEdit,
+    /// What's being typed into Done's days; the setting itself is the value it shows.
+    pub done_days: rune_kit::NumberFieldState,
 }
 
 impl SettingsDraft {
@@ -237,6 +239,7 @@ impl SettingsDraft {
             hostname: TextEdit::new(p.hostname),
             gh_path: TextEdit::new(p.gh_path),
             github_host: TextEdit::new(p.github_host),
+            done_days: rune_kit::NumberFieldState::new(Some(p.done_days as f64)),
         }
     }
 }

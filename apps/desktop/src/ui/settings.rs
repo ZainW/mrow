@@ -2,8 +2,9 @@
 //! experiments. Changes apply as they're made;
 //! the queue refreshes when the sheet closes if an account changed.
 
-use rune::{El, PopupMenu, ScrollSpec, Transition, Tx, col, el, icon, row, text};
-use rune_kit::{Checkbox, Kit, SegmentedControl, TextInput};
+use rune::{El, Orientation, PopupMenu, ScrollSpec, TextEdit, Transition, Tx, col, el, icon, row, text};
+use rune_kit::headless::{RadioGroup, RadioItem, TabItem, Tabs};
+use rune_kit::{Checkbox, Kit, NumberField, SegmentedControl, TextInput};
 
 use crate::app::App;
 use crate::data::diff::DiffMode;
@@ -95,10 +96,7 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     let prefs = prefs::get();
     // A tab that's no longer offered (its experiment was switched off) shows the first one.
     let tab = if s.settings_tab.offered(&prefs) { s.settings_tab } else { Tab::default() };
-    let mut nav = col().key("settings-nav").w_full().gap(2.0);
-    for t in Tab::ALL.into_iter().filter(|t| t.offered(&prefs)) {
-        nav = nav.child(nav_item(p, t, t == tab));
-    }
+    let nav = nav(p, tab, &prefs);
     let sidebar = col()
         .w(SIDEBAR_WIDTH)
         .h_full()
@@ -110,7 +108,7 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         .child(nav);
     let (title, groups) = match tab {
         Tab::Accounts => ("Accounts", Forge::ALL.iter().map(|f| account(s, p, k, &prefs, *f)).collect()),
-        Tab::Queue => ("Queue", queue(p, k, &prefs)),
+        Tab::Queue => ("Queue", queue(s, p, k, &prefs)),
         Tab::Notifications => ("Notifications", notifications(p, k, &prefs)),
         Tab::Ask => ("Ask", ask(p, k, &prefs)),
         Tab::Appearance => ("Appearance", appearance(p, k, &prefs)),
@@ -185,13 +183,31 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     ]
 }
 
+/// The tabs as a tab list: one Tab stop, with the arrows, Home and End moving among them. The
+/// tab they land on shows at once, as a click's does.
+fn nav(p: &Pal, tab: Tab, prefs: &Prefs) -> El {
+    // Only the tabs on offer: an experiment's tab comes and goes with its switch.
+    let offered: Vec<Tab> = Tab::ALL.into_iter().filter(|t| t.offered(prefs)).collect();
+    Tabs::new("settings-nav")
+        .label("Settings sections")
+        .orientation(Orientation::Vertical)
+        .selected(offered.iter().position(|t| *t == tab).unwrap_or(0))
+        .tablist(col().key("settings-nav").w_full().gap(2.0))
+        .tabs(offered.iter().map(|&t| TabItem::new(t.key(), t.name()).trigger(nav_item(p, t, t == tab))))
+        .on_select_tx(move |s: &mut App, index: usize, _: &str, tx: &mut Tx| {
+            tx.instant();
+            if let Some(&t) = offered.get(index) {
+                s.settings_tab = t;
+            }
+        })
+        .build_tablist()
+}
+
+/// A tab's face. `nav` gives it its role, name and press.
 fn nav_item(p: &Pal, tab: Tab, active: bool) -> El {
     let tint = if active { p.text } else { p.secondary };
     let item = row()
         .key(tab.key())
-        .role("button")
-        .label(tab.name())
-        .checked(active)
         .w_full()
         .h(28.0)
         .px(8.0)
@@ -200,14 +216,7 @@ fn nav_item(p: &Pal, tab: Tab, active: bool) -> El {
         .radius(6.0)
         .child(icon(tab.icon(), 14.0).color(tint))
         .child(text(tab.name()).font(ui(13.0, 500.0)).color(tint).single_line());
-    if active {
-        item.fill(p.selected)
-    } else {
-        item.hover(p.hover).on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            s.settings_tab = tab;
-        })
-    }
+    if active { item.fill(p.selected) } else { item.hover(p.hover) }
 }
 
 /// Closes the sheet, every way it can close: a changed account refreshes the queue.
@@ -240,20 +249,23 @@ fn line(p: &Pal, label: &str, help: Option<&str>, content: El) -> El {
     row().w_full().gap(ROW_GAP).center_y().child(name).child(content.shrink().min_w(0.0))
 }
 
-/// A checkbox that spans the row, its help under the label.
+/// A checkbox that spans the row, its help under the label. Every on/off setting in the sheet is
+/// one of these: the labels are sentences with help that wraps under them, which a checkbox
+/// carries and a switch's short trailing track doesn't.
 fn check(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: impl Fn(&mut Prefs) + 'static, dirties: bool) -> El {
-    let c = Checkbox::new(on)
-        .label(label.to_string())
-        .on_toggle(move |s: &mut App| {
-            prefs::update(&f);
-            if dirties {
-                s.settings_dirty = true;
-            }
-        })
-        .build(k);
-    let mut out = col().w_full().gap(2.0).child(c);
+    let mut c = Checkbox::new(on).label(label.to_string()).on_toggle(move |s: &mut App| {
+        prefs::update(&f);
+        if dirties {
+            s.settings_dirty = true;
+        }
+    });
+    // The help is the checkbox's description to a screen reader; the line under it is for the eye.
     if let Some(help) = help {
-        out = out.child(text(help.to_string()).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap().pl(26.0));
+        c = c.description(help.to_string()).hide_description();
+    }
+    let mut out = col().w_full().gap(2.0).child(c.build(k));
+    if let Some(help) = help {
+        out = out.child(text(help.to_string()).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap().pl(26.0).a11y_hidden());
     }
     out
 }
@@ -299,37 +311,47 @@ fn account(s: &App, p: &Pal, k: &Kit, prefs: &Prefs, forge: Forge) -> El {
     group(p, Some(forge.name()), rows)
 }
 
-fn field(p: &Pal, k: &Kit, forge: Forge, host: bool, edit: &rune::TextEdit, placeholder: String) -> El {
+/// The draft behind an account's host or path field.
+fn draft(s: &mut App, forge: Forge, host: bool) -> &mut TextEdit {
+    match (forge, host) {
+        (Forge::Gitlab, true) => &mut s.settings.hostname,
+        (Forge::Gitlab, false) => &mut s.settings.glab_path,
+        (Forge::Github, true) => &mut s.settings.github_host,
+        (Forge::Github, false) => &mut s.settings.gh_path,
+    }
+}
+
+/// The setting that field writes.
+fn saved(p: &mut Prefs, forge: Forge, host: bool) -> &mut String {
+    match (forge, host) {
+        (Forge::Gitlab, true) => &mut p.hostname,
+        (Forge::Gitlab, false) => &mut p.glab_path,
+        (Forge::Github, true) => &mut p.github_host,
+        (Forge::Github, false) => &mut p.gh_path,
+    }
+}
+
+/// The edge of a field on the sheet, the one the pop-up buttons beside it draw: the kit's own
+/// is half a point of `line`, which is lost there.
+fn edged(p: &Pal, field: El) -> El {
+    field.border(1.0, p.strong_line)
+}
+
+fn field(p: &Pal, k: &Kit, forge: Forge, host: bool, edit: &TextEdit, placeholder: String) -> El {
     let input = TextInput::new(edit)
-        .plain()
         .width(None)
         .height(28.0)
         .text_style(mono(12.0, 400.0))
         .placeholder(placeholder)
         .label(if host { format!("{} host", forge.name()) } else { format!("{} path", forge.cli().name) })
-        .on_edit(move |s: &mut App| match (forge, host) {
-            (Forge::Gitlab, true) => &mut s.settings.hostname,
-            (Forge::Gitlab, false) => &mut s.settings.glab_path,
-            (Forge::Github, true) => &mut s.settings.github_host,
-            (Forge::Github, false) => &mut s.settings.gh_path,
-        })
+        .on_edit(move |s: &mut App| draft(s, forge, host))
         .on_change(move |s: &mut App, _: &mut Tx| {
-            let value = match (forge, host) {
-                (Forge::Gitlab, true) => s.settings.hostname.text.clone(),
-                (Forge::Gitlab, false) => s.settings.glab_path.text.clone(),
-                (Forge::Github, true) => s.settings.github_host.text.clone(),
-                (Forge::Github, false) => s.settings.gh_path.text.clone(),
-            };
-            prefs::update(|p| match (forge, host) {
-                (Forge::Gitlab, true) => p.hostname = value,
-                (Forge::Gitlab, false) => p.glab_path = value,
-                (Forge::Github, true) => p.github_host = value,
-                (Forge::Github, false) => p.gh_path = value,
-            });
+            let value = draft(s, forge, host).text.clone();
+            prefs::update(|p| *saved(p, forge, host) = value);
             s.settings_dirty = true;
         })
         .build(k);
-    row().grow(1.0).h(28.0).px(9.0).radius(7.0).fill(p.hover).center_y().child(input.grow(1.0))
+    edged(p, input).grow(1.0)
 }
 
 /// A pop-up button: the current choice and a chevron, opening a native menu.
@@ -377,14 +399,38 @@ fn popup_button(p: &Pal, key: impl Into<String>, label: String, title: String) -
 const REFRESH: &[(&str, &str)] = &[("0", "Never"), ("1", "Minute"), ("5", "5 minutes"), ("15", "15 minutes"), ("30", "30 minutes")];
 const SORT: &[(&str, &str)] = &[("newest", "Newest request first"), ("oldest", "Waiting longest first")];
 
-fn queue(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
-    let days = prefs.done_days;
-    let stepper = row()
-        .gap(8.0)
-        .center_y()
-        .child(text(format!("{days} days")).font(ui(13.0, 400.0).features("'tnum' 1")).color(p.text))
-        .child(step(p, "done-less", "−", days > 1, -1))
-        .child(step(p, "done-more", "+", days < 90, 1));
+/// The fewest and the most days Done looks back.
+const DONE_DAYS: std::ops::RangeInclusive<i64> = 1..=90;
+
+/// How far back Done looks, as a number to type or step: the arrows and the − and + buttons
+/// move it a day, Page Up and Down ten, and Return or leaving the field settles what was typed
+/// inside the range. The setting is the value shown; the field's own state is only the draft.
+fn done_days(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> El {
+    let field = NumberField::new(&s.settings.done_days)
+        .controlled_value(Some(prefs.done_days as f64))
+        .label("Days Done looks back")
+        .range(*DONE_DAYS.start() as f64..=*DONE_DAYS.end() as f64)
+        .integer()
+        .allow_empty(false)
+        .select_all_on_focus(true)
+        .suffix(if prefs.done_days == 1 { "day" } else { "days" })
+        .stepper(true)
+        .text_style(ui(13.0, 400.0).features("'tnum' 1"))
+        // The pop-up buttons above and below it are this tall.
+        .height(26.0)
+        .width(Some(116.0))
+        .on_edit(|s: &mut App| &mut s.settings.done_days)
+        .on_commit(|s: &mut App, days: Option<f64>| {
+            let Some(days) = days else { return };
+            prefs::update(|p| p.done_days = (days.round() as i64).clamp(*DONE_DAYS.start(), *DONE_DAYS.end()));
+            s.settings_dirty = true;
+        })
+        .build(k);
+    edged(p, field).key("done-days")
+}
+
+fn queue(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
+    let stepper = done_days(s, p, k, prefs);
     vec![
         group(
             p,
@@ -522,26 +568,6 @@ fn ask(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     )]
 }
 
-fn step(p: &Pal, key: &'static str, label: &'static str, enabled: bool, by: i64) -> El {
-    let b = el()
-        .key(key)
-        .role("button")
-        .label(if by < 0 { "Fewer days" } else { "More days" })
-        .size(22.0, 22.0)
-        .radius(6.0)
-        .center()
-        .fill(p.paper)
-        .border(1.0, p.strong_line)
-        .child(text(label).font(ui(13.0, 500.0)).color(if enabled { p.text } else { p.tertiary }));
-    if !enabled {
-        return b.disabled(true);
-    }
-    b.hover(p.hover).on_press(move |s: &mut App| {
-        prefs::update(|p| p.done_days = (p.done_days + by).clamp(1, 90));
-        s.settings_dirty = true;
-    })
-}
-
 fn appearance(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     let choices = [Appearance::System, Appearance::Light, Appearance::Dark];
     let labels: Vec<&str> = choices.iter().map(|a| a.name()).collect();
@@ -579,13 +605,20 @@ fn theme_group(p: &Pal, prefs: &Prefs, dark: bool, in_use: bool) -> El {
     let chosen = if dark { &prefs.dark_theme } else { &prefs.light_theme };
     let options = theme::theme_options(dark);
     let chosen = if options.iter().any(|(id, _)| id == chosen) { chosen.as_str() } else { theme::MROW_THEME };
-    let mut grid = col().w_full();
-    let mut cards = row().w_full().flex_wrap().gaps(8.0, 8.0);
-    for (id, name) in options {
-        cards = cards.child(swatch(p, dark, id, name, id == chosen));
-    }
-    grid = grid.child(cards);
-    let mut head = row().w_full().gap(8.0).center_y().child(text(if dark { "Dark themes" } else { "Light themes" }).font(ui(13.0, SEMIBOLD)).color(p.text));
+    let title = if dark { "Dark themes" } else { "Light themes" };
+    // A radio group: one Tab stop, and the arrows walk the swatches in reading order, choosing
+    // the one they land on, so the window shows each theme as it's passed.
+    let grid = RadioGroup::new(if dark { "theme-grid-dark" } else { "theme-grid-light" })
+        .label(title)
+        .container(row().w_full().flex_wrap().gaps(8.0, 8.0))
+        .items(options.into_iter().map(|(id, name)| RadioItem::new(id, name).checked(id == chosen).visual(swatch(p, dark, id, name, id == chosen))))
+        // A selected card still answers a click: with the other appearance forced, it switches to this one.
+        .on_select_tx(move |_: &mut App, _: usize, id: &str, tx: &mut Tx| {
+            tx.instant();
+            pick_theme(dark, id)
+        })
+        .build();
+    let mut head = row().w_full().gap(8.0).center_y().child(text(title).font(ui(13.0, SEMIBOLD)).color(p.text));
     if in_use {
         head = head.child(text("In use").font(ui(12.0, 400.0)).color(p.tertiary));
     }
@@ -593,7 +626,8 @@ fn theme_group(p: &Pal, prefs: &Prefs, dark: bool, in_use: bool) -> El {
 }
 
 /// One theme, drawn in its own colours: the window, a card on it, text bars and the accent
-/// with the status colours. Selecting it rings it in the current accent.
+/// with the status colours. Selecting it rings it in the current accent. `theme_group` makes it
+/// a radio.
 fn swatch(p: &Pal, dark: bool, id: &'static str, name: &'static str, selected: bool) -> El {
     let t = theme::pal_for(dark, id);
     let bar = |w: f32, color| el().w(w).h(4.0).radius(2.0).fill(color);
@@ -620,21 +654,13 @@ fn swatch(p: &Pal, dark: bool, id: &'static str, name: &'static str, selected: b
     }
     let card = col()
         .key(format!("theme-{}-{id}", if dark { "dark" } else { "light" }))
-        .role("button")
-        .label(name)
-        .checked(selected)
         .w(SWATCH_WIDTH + 8.0)
         .padding(4.0)
         .gap(6.0)
         .radius(12.0)
         .child(preview)
         .child(label);
-    let card = if selected { card.outline(2.0, 0.0, p.accent) } else { card.hover(p.hover) };
-    // A selected card still answers a click: with the other appearance forced, it switches to this one.
-    card.on_press(move |_: &mut App, tx: &mut Tx| {
-        tx.instant();
-        pick_theme(dark, id)
-    })
+    if selected { card.outline(2.0, 0.0, p.accent) } else { card.hover(p.hover) }
 }
 
 /// Sets the theme for its appearance. If the other appearance is forced, switches to this one,
@@ -833,5 +859,182 @@ mod tests {
         rune::tooling::headless(app, rune::tooling::Args::parse_from(args.map(String::from).to_vec()));
         let _ = std::fs::remove_dir_all(dir);
         assert_eq!(*PICKED.lock().unwrap(), [Some("maya".to_string()), None]);
+    }
+
+    fn frames(rt: &mut rune::Runtime<App>) {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn click(rt: &mut rune::Runtime<App>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(rt);
+    }
+
+    fn press(rt: &mut rune::Runtime<App>, key: rune::Key) {
+        rt.key(rune::KeyEvent::from(key));
+        frames(rt);
+    }
+
+    /// Replaces what the focused field holds, as Select All and typing do.
+    fn retype(rt: &mut rune::Runtime<App>, text: &str) {
+        rt.key(rune::KeyEvent { key: rune::Key::Command('a'), mods: rune::Mods { cmd: true, ..Default::default() } });
+        press(rt, rune::Key::Text(text.into()));
+    }
+
+    /// The window as `main` builds it, on a made-up scene and settings that are never saved.
+    fn window(scene: fn(&mut App)) -> rune::Runtime<App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| scene(s));
+        frames(&mut rt);
+        rt
+    }
+
+    fn focused(rt: &rune::Runtime<App>, role: &str, name: &str) -> bool {
+        rt.find_by_role(role, name).unwrap_or_else(|e| panic!("no {role} named {name}: {e:?}")).focused
+    }
+
+    #[test]
+    fn the_arrows_move_between_the_settings_tabs() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_settings);
+        assert!(rt.find_by_role("tablist", "Settings sections").is_ok(), "the tabs are a tab list");
+        click(&mut rt, Tab::Accounts.key());
+        assert!(focused(&rt, "tab", "Accounts"));
+
+        // The tab the arrows land on shows, with no Return needed.
+        press(&mut rt, rune::Key::Down);
+        assert_eq!(rt.state.settings_tab, Tab::Queue);
+        assert!(focused(&rt, "tab", "Queue"), "and focus goes with it");
+        assert!(rt.find("refresh-every").is_some(), "the Queue pane is drawn");
+        press(&mut rt, rune::Key::Down);
+        assert_eq!(rt.state.settings_tab, Tab::Notifications);
+        press(&mut rt, rune::Key::Up);
+        assert_eq!(rt.state.settings_tab, Tab::Queue);
+
+        // Home and End reach the ends, and the arrows wrap there.
+        press(&mut rt, rune::Key::End);
+        assert_eq!(rt.state.settings_tab, Tab::Experimental);
+        press(&mut rt, rune::Key::Down);
+        assert_eq!(rt.state.settings_tab, Tab::Accounts);
+        press(&mut rt, rune::Key::Up);
+        assert_eq!(rt.state.settings_tab, Tab::Experimental);
+        press(&mut rt, rune::Key::Home);
+        assert_eq!(rt.state.settings_tab, Tab::Accounts);
+
+        // A click still picks one.
+        click(&mut rt, Tab::Updates.key());
+        assert_eq!(rt.state.settings_tab, Tab::Updates);
+        assert!(rt.state.settings_open);
+    }
+
+    #[test]
+    fn done_days_can_be_typed_and_stepped_and_stay_in_range() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_settings_queue);
+        assert_eq!(prefs::get().done_days, 14);
+        assert!(rt.find_by_role("spinbutton", "Days Done looks back").is_ok());
+        click(&mut rt, "done-days");
+        assert!(focused(&rt, "spinbutton", "Days Done looks back"));
+
+        // The arrows step a day and the page keys ten.
+        press(&mut rt, rune::Key::Up);
+        assert_eq!(prefs::get().done_days, 15);
+        press(&mut rt, rune::Key::Down);
+        press(&mut rt, rune::Key::Down);
+        assert_eq!(prefs::get().done_days, 13);
+        press(&mut rt, rune::Key::PageUp);
+        assert_eq!(prefs::get().done_days, 23);
+        assert!(rt.state.settings_dirty, "the queue refreshes when the sheet closes");
+
+        // Typing waits for Return.
+        retype(&mut rt, "30");
+        assert_eq!(prefs::get().done_days, 23);
+        press(&mut rt, rune::Key::Enter);
+        assert_eq!(prefs::get().done_days, 30);
+
+        // What's typed outside the range settles on its nearest end.
+        retype(&mut rt, "500");
+        press(&mut rt, rune::Key::Enter);
+        assert_eq!(prefs::get().done_days, 90);
+        press(&mut rt, rune::Key::Up);
+        assert_eq!(prefs::get().done_days, 90, "and the arrows stop there");
+        retype(&mut rt, "0");
+        press(&mut rt, rune::Key::Enter);
+        assert_eq!(prefs::get().done_days, 1);
+        press(&mut rt, rune::Key::Down);
+        assert_eq!(prefs::get().done_days, 1);
+
+        // Nothing typed, or no number, leaves the setting as it was.
+        retype(&mut rt, "x");
+        press(&mut rt, rune::Key::Enter);
+        assert_eq!(prefs::get().done_days, 1);
+        rt.key(rune::KeyEvent { key: rune::Key::Command('a'), mods: rune::Mods { cmd: true, ..Default::default() } });
+        press(&mut rt, rune::Key::Backspace);
+        press(&mut rt, rune::Key::Enter);
+        assert_eq!(prefs::get().done_days, 1);
+
+        // Leaving the field settles what was typed, as Return does.
+        retype(&mut rt, "45");
+        assert_eq!(prefs::get().done_days, 1);
+        click(&mut rt, Tab::Queue.key());
+        assert_eq!(prefs::get().done_days, 45);
+
+        // The − and + buttons step it too.
+        click(&mut rt, "increment");
+        assert_eq!(prefs::get().done_days, 46);
+        click(&mut rt, "decrement");
+        click(&mut rt, "decrement");
+        assert_eq!(prefs::get().done_days, 44);
+
+        // Escape drops a number half typed as it closes the sheet, and the field shows the
+        // setting again when the sheet comes back.
+        let shown = |rt: &rune::Runtime<App>| rt.find_by_role("spinbutton", "Days Done looks back").ok().and_then(|field| field.text);
+        click(&mut rt, "done-days");
+        retype(&mut rt, "7");
+        assert_eq!(shown(&rt).as_deref(), Some("7"));
+        press(&mut rt, rune::Key::Escape);
+        assert!(!rt.state.settings_open);
+        assert_eq!(prefs::get().done_days, 44);
+        rt.update(|s, _| s.settings_open = true);
+        frames(&mut rt);
+        assert_eq!(shown(&rt).as_deref(), Some("44"));
+
+        // The Close button takes focus from the field, which settles it first.
+        click(&mut rt, "done-days");
+        retype(&mut rt, "21");
+        click(&mut rt, "close-settings");
+        assert!(!rt.state.settings_open);
+        assert_eq!(prefs::get().done_days, 21);
+    }
+
+    #[test]
+    fn the_arrows_choose_among_the_theme_swatches() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_settings_appearance);
+        let themes = theme::theme_options(true);
+        assert!(rt.find_by_role("radiogroup", "Dark themes").is_ok(), "the swatches are a radio group");
+        click(&mut rt, "theme-dark-mrow");
+        assert_eq!(prefs::get().dark_theme, theme::MROW_THEME);
+        let chosen = |rt: &rune::Runtime<App>, name: &str| rt.find_by_role_in("theme-grid-dark", "radio", name).is_ok_and(|swatch| swatch.focused);
+        assert!(chosen(&rt, "Mrow"));
+
+        press(&mut rt, rune::Key::Right);
+        assert_eq!(prefs::get().dark_theme, themes[1].0);
+        assert!(chosen(&rt, themes[1].1), "focus goes with the choice");
+        press(&mut rt, rune::Key::Down);
+        assert_eq!(prefs::get().dark_theme, themes[2].0);
+        press(&mut rt, rune::Key::Left);
+        press(&mut rt, rune::Key::Up);
+        assert_eq!(prefs::get().dark_theme, theme::MROW_THEME);
+        // The ends wrap.
+        press(&mut rt, rune::Key::Left);
+        assert_eq!(prefs::get().dark_theme, themes.last().unwrap().0);
+        assert_eq!(prefs::get().light_theme, Prefs::default().light_theme, "the other appearance's theme stays");
     }
 }
