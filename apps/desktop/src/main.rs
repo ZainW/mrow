@@ -30,6 +30,11 @@ use ui::detail::{Jump, Tab};
 /// Set for headless runs (snapshots, trees, scripts), which use fixtures and stay offline.
 static HEADLESS: AtomicBool = AtomicBool::new(false);
 
+/// Set for a run that starts from a scene (`--scene`). In a window, that's a developer's look at
+/// made-up data at the `--size` asked for: it neither opens where the person's own window was
+/// nor moves the frame theirs comes back to.
+static SCENE: AtomicBool = AtomicBool::new(false);
+
 fn setup(s: &mut App, waker: Waker) {
     s.store.bg.set_waker(waker.clone());
     s.images.connect(waker.clone());
@@ -1696,10 +1701,20 @@ fn dump_models() -> i32 {
 /// The smallest the window gets, in points.
 const MIN_SIZE: (f32, f32) = (760.0, 460.0);
 
+/// Where the window opens: where it was last time. Rune drops a place no display shows any more.
+/// None for a scene's window, which opens as a first launch does, at the size it was asked for.
+fn saved_placement() -> Option<rune::WindowPlacement> {
+    if SCENE.load(Ordering::Relaxed) {
+        return None;
+    }
+    prefs::read(|p| p.window_frame).and_then(|f| f.placement(MIN_SIZE))
+}
+
 /// The window moved or resized. Nothing drawn reads its frame, so nothing is drawn again.
 fn window_moved(s: &mut App, placement: rune::WindowPlacement, tx: &mut Tx) -> bool {
-    // The frame kept for the next launch is the main window's: a review window's isn't it.
-    if tx.window_key().is_some_and(|key| ui::windows::request_of(key).is_some()) {
+    // The frame kept for the next launch is the main window's: a review window's isn't it, nor
+    // is a scene's, which would write over the person's own.
+    if SCENE.load(Ordering::Relaxed) || tx.window_key().is_some_and(|key| ui::windows::request_of(key).is_some()) {
         return false;
     }
     s.window_frame.moved(&placement, tx);
@@ -1802,6 +1817,7 @@ fn main() {
     platform::log_rune_diagnostics();
     let headless = args.iter().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--strip"));
     HEADLESS.store(headless, Ordering::Relaxed);
+    SCENE.store(args.iter().any(|a| a == "--scene"), Ordering::Relaxed);
     if headless {
         // Snapshots draw from default settings and never write the person's.
         let mut p = prefs::Prefs::default();
@@ -1824,8 +1840,7 @@ fn main() {
     data::update::remember_exe();
     let mut app = window_app();
     if !headless && !rune::is_headless() {
-        // Where the window was last time. Rune drops a place no display shows any more.
-        if let Some(placement) = prefs::read(|p| p.window_frame).and_then(|f| f.placement(MIN_SIZE)) {
+        if let Some(placement) = saved_placement() {
             app = app.window_placement(placement);
         }
         let handle = app.handle();
@@ -1843,6 +1858,30 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `mrow --scene changes --size 900x600` in a window is a developer's: it opens at the size
+    /// asked for, and dragging it about leaves the person's own window where they left it.
+    #[test]
+    fn a_scene_in_a_window_leaves_the_saved_frame_alone() {
+        let _serial = test_support::serial();
+        HEADLESS.store(true, Ordering::Relaxed);
+        let at = |x: i32| rune::WindowPlacement { position: (x, 80), content_position: (x, 80), content_size: (2480, 1640), scale: 2.0, ..Default::default() };
+        let saved = data::window_frame::WindowFrame::after(None, &at(120));
+        prefs::set_ephemeral(Some(prefs::Prefs { window_frame: saved, ..Default::default() }));
+        assert_eq!(saved_placement().map(|p| p.position), Some((120, 80)), "the person's own window opens where it was");
+
+        // As `main` sets it for `--scene`.
+        SCENE.store(true, Ordering::Relaxed);
+        let opens_at = saved_placement();
+        let mut rt = window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, tx| {
+            window_moved(s, at(900), tx);
+            s.window_frame.save();
+        });
+        SCENE.store(false, Ordering::Relaxed);
+        assert_eq!(opens_at, None, "a scene's window opens as a first launch does");
+        assert_eq!(prefs::read(|p| p.window_frame), saved, "and where it's moved to isn't kept");
+    }
 
     /// A banner's click arrives as an update, between frames: the request it names is on screen
     /// by the next one, in the list it belongs to.
