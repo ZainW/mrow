@@ -522,7 +522,7 @@ fn footer(p: &Pal, k: &Kit, release: &Release) -> El {
         row()
             .gap(8.0)
             .child(action_button(p, "whats-new-changelog", Some(&I::ARROW_UP_RIGHT), "Full Changelog", false, true).on_press(open_changelog))
-            .child(action_button(p, "whats-new-continue", None, "Continue", true, true).default_button().on_press(close)),
+            .child(action_button(p, "whats-new-continue", None, "Continue", true, true).default_button().autofocus().on_press(close)),
     )
 }
 

@@ -2,14 +2,15 @@
 //! avatars and the short relative times. Measurements match the Swift app's `Components`.
 
 use chrono::{Datelike, Utc};
-use rune::{El, Icon, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Tx, col, el, icon, row, text};
+use rune_kit::{Button, ButtonSkin, IconButton};
 
 use crate::app::App;
 use crate::data::forge::Forge;
 use crate::data::models::Date;
 use crate::data::models::{Person, PipelineStatus, ReviewState};
 use crate::ui::icons as I;
-use crate::ui::theme::{BOLD, MEDIUM, Pal, SEMIBOLD, mono, ui};
+use crate::ui::theme::{ACTION_HEIGHT, BOLD, MEDIUM, Pal, SEMIBOLD, glow, mono, shade, ui};
 
 /// How a chrome button is drawn: a bare icon, a text label, or a field-like box.
 #[derive(Clone, Copy, PartialEq)]
@@ -192,6 +193,31 @@ impl ChromeButton {
     }
 }
 
+/// A button's colours as rune-kit paints them: its fill, what lies over that under the pointer
+/// and while held, and its ink. Rune lays a press over the hover where the kit swaps one for the
+/// other, so the kit is given the two as one.
+fn skin(fill: Color, hover: Color, press: Color, ink: Color) -> ButtonSkin {
+    ButtonSkin {
+        fill,
+        sheen: None,
+        shadows: Vec::new(),
+        ring: None,
+        hover,
+        pressed: press.alpha(1.0 - (1.0 - hover.a) * (1.0 - press.a)),
+        ink,
+        icon: ink,
+        // A disabled button has an ink of its own; it isn't a dimmed layer.
+        disabled_opacity: 1.0,
+    }
+}
+
+/// Every button's keyboard: in the Tab order wherever the system has buttons in it, without
+/// taking focus from a click, which stays with the list or field that had it. The ring is opaque:
+/// at the kit's 55% it lands under the 3:1 a focus ring needs on paper.
+fn reach(p: &Pal, b: El) -> El {
+    b.keyboard_focus_only().focus_ring(2.0, 1.0, p.accent)
+}
+
 /// A shortcut hint written with the Mac's glyphs ("⇧⌘A", "⌘↩ to post"), as this platform labels
 /// it: unchanged on macOS, "Ctrl+Shift+A" and "Ctrl+Enter to post" elsewhere, where Ctrl stands
 /// in for both ⌘ and ⌃ (see `actions::COMMANDS`).
@@ -235,50 +261,50 @@ fn off_mac(mac: &str) -> String {
     out
 }
 
-/// What [`action_button`] and [`action_icon_button`] share: the rounded box named `title`, filled
-/// with the accent when `prominent`, and the ink for what goes in it.
-fn action_box(p: &Pal, key: String, title: &str, prominent: bool, enabled: bool) -> (El, rune::Color) {
+/// What [`action_button`] and [`action_icon_button`] share: the colours, filled with the accent
+/// when `prominent`.
+fn action_skin(p: &Pal, prominent: bool, enabled: bool) -> ButtonSkin {
     // A disabled primary button goes neutral rather than a dimmed accent, which reads as muddy.
-    let prominent = prominent && enabled;
-    let ink = if prominent {
-        p.paper
-    } else if enabled {
-        p.text
+    if prominent && enabled {
+        let over = if p.dark { glow(0.10) } else { shade(0.08) };
+        skin(p.accent, over, over, p.paper)
     } else {
-        p.tertiary
-    };
-    let mut b = row().key(key).role("button").label(title.to_string()).h(30.0).center_y().radius(8.0).fill(if prominent { p.accent } else { p.elevated });
-    if !prominent {
-        b = b.border(1.0, p.line);
+        skin(p.elevated, p.hover, p.hover, if enabled { p.text } else { p.tertiary })
     }
-    if enabled {
-        let over = if !prominent {
-            p.hover
-        } else if p.dark {
-            crate::ui::theme::glow(0.10)
-        } else {
-            crate::ui::theme::shade(0.08)
-        };
-        (b.hover(over).press(over).press_scale(0.98), ink)
-    } else {
-        (b.disabled(true), ink)
-    }
+}
+
+/// And what rune-kit's button leaves to us: Mrow's height, the hairline round a button that
+/// isn't filled, and the give under a press.
+fn action_finish(p: &Pal, b: El, key: String, filled: bool, enabled: bool) -> El {
+    let b = if filled { b } else { b.border(1.0, p.line) };
+    let b = if enabled { b.press_scale(0.98) } else { b };
+    reach(p, b.key(key).h(ACTION_HEIGHT))
 }
 
 /// A rounded button with an icon and title; `prominent` fills it with the accent.
 pub fn action_button(p: &Pal, key: impl Into<String>, glyph: Option<&'static Icon>, title: &str, prominent: bool, enabled: bool) -> El {
-    let (mut b, ink) = action_box(p, key.into(), title, prominent, enabled);
-    b = b.px(12.0).gap(6.0);
+    let face = title.to_string();
+    let mut b = Button::new(title)
+        .label_with(move |_, ink| text(face).font(ui(13.0, SEMIBOLD)).color(ink).single_line())
+        .skin(action_skin(p, prominent, enabled))
+        .disabled(!enabled)
+        .press_on_return(true);
     if let Some(i) = glyph {
-        b = b.child(icon(i, 13.0).color(ink));
+        b = b.leading_with(move |ink| icon(i, 13.0).color(ink));
     }
-    b.child(text(title.to_string()).font(ui(13.0, SEMIBOLD)).color(ink).single_line())
+    action_finish(p, b.build(&p.kit()), key.into(), prominent && enabled, enabled)
 }
 
 /// [`action_button`] with its icon alone, for a tight row: its title is its label and its tip.
 pub fn action_icon_button(p: &Pal, key: impl Into<String>, glyph: &'static Icon, title: &str, prominent: bool, enabled: bool) -> El {
-    let (b, ink) = action_box(p, key.into(), title, prominent, enabled);
-    b.w(30.0).center().help(title.to_string()).child(icon(glyph, 13.0).color(ink))
+    let b = IconButton::from_el_with(move |ink| icon(glyph, 13.0).color(ink))
+        .side(ACTION_HEIGHT)
+        .help(title)
+        .skin(action_skin(p, prominent, enabled))
+        .disabled(!enabled)
+        .press_on_return(true)
+        .build(&p.kit());
+    action_finish(p, b, key.into(), prominent && enabled, enabled)
 }
 
 /// A small rounded tag: branches, labels, states.
@@ -474,6 +500,31 @@ pub fn message(p: &Pal, glyph: Option<&'static Icon>, lines: &[&str]) -> El {
 
 #[cfg(test)]
 mod tests {
+    use rune::{Env, Key, KeyEvent, Runtime};
+
+    /// The whole window on a made-up scene, with settings that are never saved.
+    fn app(scene: fn(&mut crate::app::App)) -> Runtime<crate::app::App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        rt.update(|s, _| scene(s));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt
+    }
+
+    #[test]
+    fn return_still_continues_past_whats_new() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(crate::scene_whats_new);
+        assert!(rt.state.whats_new.is_some());
+        assert_eq!(rt.presented_focus_key(), Some("whats-new-continue"), "the sheet opens on its default button, not the first one");
+        rt.key(KeyEvent::from(Key::Enter));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.whats_new.is_none());
+    }
+
     #[test]
     fn mac_key_glyphs_read_as_words_off_mac() {
         assert_eq!(super::off_mac("Approve  ⇧⌘A"), "Approve  Ctrl+Shift+A");
