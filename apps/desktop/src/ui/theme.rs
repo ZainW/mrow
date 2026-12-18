@@ -26,6 +26,8 @@ pub const TRAFFIC_LIGHTS_WIDTH: f32 = if cfg!(target_os = "macos") { 76.0 } else
 pub const READING_WIDTH: f32 = 640.0;
 /// An action button: Approve, Post, Merge.
 pub const ACTION_HEIGHT: f32 = 30.0;
+/// A borderless button in the window's chrome.
+pub const CHROME_HEIGHT: f32 = 28.0;
 /// A progress bar's track.
 pub const BAR_HEIGHT: f32 = 4.0;
 

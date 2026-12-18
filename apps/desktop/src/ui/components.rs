@@ -10,7 +10,7 @@ use crate::data::forge::Forge;
 use crate::data::models::Date;
 use crate::data::models::{Person, PipelineStatus, ReviewState};
 use crate::ui::icons as I;
-use crate::ui::theme::{ACTION_HEIGHT, BAR_HEIGHT, BOLD, MEDIUM, Pal, SEMIBOLD, glow, mono, shade, ui};
+use crate::ui::theme::{ACTION_HEIGHT, BAR_HEIGHT, BOLD, CHROME_HEIGHT, MEDIUM, Pal, SEMIBOLD, glow, mono, shade, ui};
 
 /// How a chrome button is drawn: a bare icon, a text label, or a field-like box.
 #[derive(Clone, Copy, PartialEq)]
@@ -110,6 +110,7 @@ impl ChromeButton {
     }
 
     pub fn build(self, p: &Pal) -> El {
+        let k = p.kit();
         let field = self.style == Chrome::Field;
         let rest = if !self.enabled {
             p.tertiary
@@ -119,29 +120,46 @@ impl ChromeButton {
             p.text
         };
         let hovered = if self.enabled && !field { p.text } else { rest };
-        let mut b = row().key(self.key).role("button").label(self.title.clone()).h(28.0).gap(7.0).center_y().radius(7.0).hover_group();
-        if let Some(i) = self.icon {
-            let mut glyph = icon(i, self.icon_size).color(rest).group_color(hovered);
-            if self.spinning {
-                glyph = glyph.key("spin").looping(rune::LoopSpec::rotation(1.0));
-            }
-            let badged = self.style == Chrome::Icon && self.badge.is_some();
-            let slot_w = if self.style == Chrome::Icon && !badged { 28.0 } else { self.icon_size };
-            b = b.child(el().w(slot_w).h(28.0).center().child(glyph));
-        }
-        match self.style {
-            Chrome::Icon => match self.badge {
-                // The glyph keeps the inset it has in a bare 28 pt button; the pill sits a
-                // little closer to it than to the button's edge, so the two read as one.
-                Some(n) => {
-                    let shown = if n > 99 { "99+".to_string() } else { n.to_string() };
-                    let pill = count_pill(p, &shown, 16.0).px(4.5).key("count").inert();
-                    b = b.gap(4.0).pl(((28.0 - self.icon_size) / 2.0).max(0.0)).pr(6.0).child(pill);
+        let fill = if field || (self.on && self.enabled) { p.hover } else { Color::TRANSPARENT };
+        let skin = skin(fill, if field { p.selected } else { p.hover }, p.hover, rest);
+        let tip = match &self.hint {
+            Some(h) => format!("{}  {h}", self.title),
+            None => self.title.clone(),
+        };
+        let glyph = self.icon.map(|i| {
+            let glyph = icon(i, self.icon_size).color(rest).group_color(hovered);
+            if self.spinning { glyph.key("spin").looping(rune::LoopSpec::rotation(1.0)) } else { glyph }
+        });
+        let b = match (self.style, self.badge) {
+            (Chrome::Icon, None) => IconButton::from_el(glyph.unwrap_or_else(el))
+                .side(CHROME_HEIGHT)
+                .label(self.title)
+                .help(tip)
+                .skin(skin)
+                .disabled(!self.enabled)
+                .press_on_return(true)
+                .build(&k),
+            // The glyph keeps the inset it has in a bare 28 pt button; the pill sits a little
+            // closer to it than to the button's edge, so the two read as one.
+            (Chrome::Icon, Some(n)) => {
+                let shown = if n > 99 { "99+".to_string() } else { n.to_string() };
+                let mut face = row().gap(4.0).center_y();
+                if let Some(glyph) = glyph {
+                    face = face.child(glyph);
                 }
-                None => b = b.w(28.0),
-            },
-            Chrome::Text | Chrome::Field => {
-                b = b.px(self.pad).child(
+                face = face.child(count_pill(p, &shown, 16.0).px(4.5).key("count").inert());
+                Button::new(self.title)
+                    .label_with(move |_, _| face)
+                    .help(tip)
+                    .skin(skin)
+                    .disabled(!self.enabled)
+                    .press_on_return(true)
+                    .build(&k)
+                    .pl(((CHROME_HEIGHT - self.icon_size) / 2.0).max(0.0))
+                    .pr(6.0)
+            }
+            (Chrome::Text | Chrome::Field, _) => {
+                let mut face = row().gap(7.0).center_y().child(
                     text(self.title.clone())
                         .font(ui(13.0, if field { 400.0 } else { MEDIUM }).features("'tnum' 1"))
                         .color(rest)
@@ -149,38 +167,27 @@ impl ChromeButton {
                         .single_line(),
                 );
                 if let Some(n) = self.count {
-                    b = b.child(text(n.to_string()).font(ui(13.0, MEDIUM).features("'tnum' 1")).color(p.tertiary).single_line());
+                    face = face.child(text(n.to_string()).font(ui(13.0, MEDIUM).features("'tnum' 1")).color(p.tertiary).single_line());
                 }
                 if self.dot {
-                    b = b.child(el().size(5.0, 5.0).radius(2.5).fill(p.accent));
+                    face = face.child(el().size(5.0, 5.0).radius(2.5).fill(p.accent));
                 }
                 if let Some(h) = &self.hint {
-                    b = b.child(el().grow(1.0).min_w(14.0)).child(text(h.clone()).font(mono(12.0, 400.0)).color(p.tertiary));
+                    face = face.grow(1.0).child(el().grow(1.0).min_w(14.0)).child(text(h.clone()).font(mono(12.0, 400.0)).color(p.tertiary));
                 }
+                let mut b = Button::new(self.title).label_with(move |_, _| face).help(tip).skin(skin).disabled(!self.enabled).press_on_return(true);
+                if let Some(glyph) = glyph {
+                    b = b.leading(glyph);
+                }
+                b.build(&k).gap(7.0).px(self.pad)
             }
-        }
-        if let Some(w) = self.width.filter(|_| self.badge.is_none()) {
-            b = b.w(w);
-        }
-        let fill = match self.style {
-            Chrome::Field => Some(p.hover),
-            _ if self.on && self.enabled => Some(p.hover),
-            _ => None,
         };
-        if let Some(f) = fill {
-            b = b.fill(f);
-        }
-        let tip = match self.hint {
-            Some(h) => format!("{}  {h}", self.title),
-            None => self.title,
+        let b = match self.width.filter(|_| self.badge.is_none()) {
+            Some(w) => b.w(w),
+            None => b,
         };
-        b = b.help(tip);
-        if self.enabled {
-            b = b.hover(if field { p.selected } else { p.hover }).press(p.hover);
-        } else {
-            b = b.disabled(true);
-        }
-        b
+        // The kit's sizes are its own bars'; the chrome's row is a little taller and rounder.
+        reach(p, b.key(self.key).h(CHROME_HEIGHT).radius(7.0).hover_group())
     }
 }
 
@@ -505,7 +512,117 @@ pub fn message(p: &Pal, glyph: Option<&'static Icon>, lines: &[&str]) -> El {
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, Key, KeyEvent, Runtime};
+    use rune::{Cx, El, Env, Key, KeyEvent, Runtime, row};
+
+    use super::{Chrome, ChromeButton, action_button, action_icon_button, progress_bar};
+    use crate::ui::icons as I;
+    use crate::ui::theme::Pal;
+
+    /// How often each button of the row below was pressed.
+    #[derive(Default)]
+    struct Presses {
+        go: usize,
+        icon: usize,
+        chrome: usize,
+        tab: usize,
+        off: usize,
+    }
+
+    /// One of each kind of button, then the same kinds disabled, each with a press attached
+    /// after it is built, as every caller does.
+    fn buttons(_: &Presses, _: &mut Cx<Presses>) -> El {
+        let p = &Pal::new(true);
+        let off = |s: &mut Presses| s.off += 1;
+        row()
+            .padding(20.0)
+            .gap(8.0)
+            .child(action_button(p, "go", Some(&I::CHECK), "Go", true, true).on_press(|s: &mut Presses| s.go += 1))
+            .child(action_icon_button(p, "icon", &I::CHECK, "Go", false, true).on_press(|s: &mut Presses| s.icon += 1))
+            .child(ChromeButton::new("chrome", "Refresh").icon(&I::REFRESH, 14.0).build(p).on_press(|s: &mut Presses| s.chrome += 1))
+            .child(ChromeButton::new("tab", "Changes").style(Chrome::Text).count(3).build(p).on_press(|s: &mut Presses| s.tab += 1))
+            .child(action_button(p, "go-off", None, "Go", true, false).on_press(off))
+            .child(action_icon_button(p, "icon-off", &I::CHECK, "Go", false, false).on_press(off))
+            .child(ChromeButton::new("chrome-off", "Refresh").icon(&I::REFRESH, 14.0).enabled(false).build(p).on_press(off))
+            .child(progress_bar(p, 0.25, 90.0).key("progress"))
+    }
+
+    fn window() -> Runtime<Presses> {
+        let mut rt = Runtime::new(Presses::default(), buttons, (640.0, 120.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn key(rt: &mut Runtime<Presses>, key: Key) {
+        rt.key(KeyEvent::from(key));
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn click(rt: &mut Runtime<Presses>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn tab_walks_the_buttons_in_order_and_return_and_space_press_them() {
+        let mut rt = window();
+        for (at, name) in ["go", "icon", "chrome", "tab"].into_iter().enumerate() {
+            key(&mut rt, Key::Tab);
+            assert_eq!(rt.presented_focus_key(), Some(name), "stop {at}");
+            key(&mut rt, Key::Enter);
+            key(&mut rt, Key::Text(" ".into()));
+        }
+        let s = &rt.state;
+        assert_eq!([s.go, s.icon, s.chrome, s.tab], [2; 4], "each took Return and Space");
+        key(&mut rt, Key::Tab);
+        assert_eq!(rt.presented_focus_key(), Some("go"), "the disabled ones are no stop: Tab wraps");
+        assert_eq!(rt.state.off, 0);
+    }
+
+    #[test]
+    fn a_click_presses_a_button_without_taking_the_keyboard() {
+        let mut rt = window();
+        for name in ["go", "icon", "chrome", "tab"] {
+            click(&mut rt, name);
+            assert_eq!(rt.presented_focus_key(), None, "{name} leaves focus where it was");
+        }
+        let s = &rt.state;
+        assert_eq!([s.go, s.icon, s.chrome, s.tab], [1; 4]);
+    }
+
+    #[test]
+    fn a_disabled_button_takes_no_press_though_its_caller_attached_one() {
+        let mut rt = window();
+        for name in ["go-off", "icon-off", "chrome-off"] {
+            click(&mut rt, name);
+            rt.update(|_, tx| tx.focus(name, true));
+            rt.frame(1.0 / 60.0);
+            key(&mut rt, Key::Enter);
+            key(&mut rt, Key::Text(" ".into()));
+            let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(name)).expect(name);
+            assert!(e.disabled && !e.focused, "{name} reads as disabled and holds no focus");
+        }
+        assert_eq!(rt.state.off, 0);
+    }
+
+    #[test]
+    fn buttons_and_the_progress_bar_say_what_they_are() {
+        let rt = window();
+        let all = rt.elements();
+        let named = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no element {key}"));
+        for (key, name) in [("go", "Go"), ("icon", "Go"), ("chrome", "Refresh"), ("tab", "Changes")] {
+            let e = named(key);
+            assert_eq!((e.role, e.accessible_name.as_deref()), ("button", Some(name)), "{key}");
+            assert!(e.focusable, "{key}");
+        }
+        assert_eq!(named("go").rect[3], 30.0);
+        assert_eq!(named("icon").rect[2..], [30.0, 30.0]);
+        assert_eq!(named("chrome").rect[2..], [28.0, 28.0]);
+        let bar = named("progress");
+        assert_eq!((bar.role, bar.rect[2], bar.rect[3]), ("progressbar", 90.0, 4.0));
+    }
 
     /// The whole window on a made-up scene, with settings that are never saved.
     fn app(scene: fn(&mut crate::app::App)) -> Runtime<crate::app::App> {
@@ -528,6 +645,27 @@ mod tests {
         rt.key(KeyEvent::from(Key::Enter));
         rt.frame(1.0 / 60.0);
         assert!(rt.state.whats_new.is_none());
+    }
+
+    #[test]
+    fn tab_goes_through_the_window_in_reading_order() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(crate::scene_to_review);
+        let mut stops = Vec::new();
+        for _ in 0..40 {
+            rt.key(KeyEvent::from(Key::Tab));
+            rt.frame(1.0 / 60.0);
+            let stop = rt.presented_focus_key().unwrap_or_default().to_string();
+            if stops.first() == Some(&stop) {
+                break;
+            }
+            stops.push(stop);
+        }
+        let at = |key: &str| stops.iter().position(|s| s == key).unwrap_or_else(|| panic!("Tab never reaches {key}: {stops:?}"));
+        // The header, then the sidebar down to its foot, then the card's bar from its tabs to Approve.
+        let path = ["toggle-sidebar", "refresh", "more", "inbox-bell", "mode-0", "queue", "settings", "tab-0", "open-forge", "review-button", "approve"];
+        assert!(path.windows(2).all(|w| at(w[0]) < at(w[1])), "{stops:?}");
+        assert_eq!(stops.iter().filter(|s| s.starts_with("tab-")).count(), 1, "the tabs are one stop; arrows move among them");
     }
 
     #[test]
