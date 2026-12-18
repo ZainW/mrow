@@ -34,7 +34,7 @@ Start site, pnpm).
     sheet as an update shows it, hero or not), `lightbox-thread` (a thread with screenshots and a
     diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
     `toast-stack` (one toast; three stacked, two offering Undo), `hover-reference` and
-    `hover-person` (the experimental hover cards: a request named in a comment, a reviewer)). `MROW_SCENE_THEME=<rex theme id>` draws one in
+    `hover-person` (the experimental hover cards: a request named in a comment, a reviewer), `queue-loading` (the queue's outline on a first load)). `MROW_SCENE_THEME=<rex theme id>` draws one in
     that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
     The header's tabs have three more: `tabs-overflow` (more tabs than fit; draw it at `--size 900x700`),
@@ -151,6 +151,7 @@ Start site, pnpm).
   keys, which stop on the heads of folds and stacks too; j and k step through requests alone. A
   head is a real button (`sidebar::head`) the arrows focus, so a new kind of head needs a `Stop`.
   The inbox's list (`src/ui/inbox.rs`) takes the same keys with the keyboard on an event's row.
+  A first load draws `sidebar::loading`, rune-kit `Skeleton` rows as tall as the list's row estimate.
 - Toasts: `store.show(text)` says one and knows nothing of how it looks; `src/ui/toasts.rs` takes
   them each poll into rune-kit's `ToastStack` (stacking, one said again rings, timers held while
   the pointer or keyboard is on the stack or the window is hidden). A toast offers Undo only through

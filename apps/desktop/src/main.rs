@@ -1112,6 +1112,12 @@ fn scene_empty(s: &mut App) {
     s.store.offline = true;
 }
 
+/// The very first load, before any list has arrived: the queue's outline in place of its rows.
+fn scene_queue_loading(s: &mut App) {
+    s.store.offline = true;
+    s.store.is_loading = true;
+}
+
 fn scene_no_sidebar(s: &mut App) {
     fixture(s);
     s.sidebar_visible = false;
@@ -1442,6 +1448,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("palette-query", scene_palette_query),
     ("github", scene_github),
     ("empty", scene_empty),
+    ("queue-loading", scene_queue_loading),
     ("no-sidebar", scene_no_sidebar),
     ("settings", scene_settings),
     ("settings-queue", scene_settings_queue),

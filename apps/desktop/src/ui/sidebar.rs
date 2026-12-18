@@ -6,7 +6,7 @@ use std::rc::Rc;
 use rune::{El, GrowthSpec, Key, KeyEvent, PointerPress, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::headless::listbox::aria_option;
 use rune_kit::list_nav::{self, NavAction, NavPolicy, NavStep};
-use rune_kit::{Kit, Spinner, TextInput};
+use rune_kit::{Kit, Skeleton, TextInput};
 
 use crate::app::App;
 use crate::data::models::{Date, MergeRequest, PipelineStatus, ReviewState};
@@ -21,8 +21,11 @@ use crate::ui::{actions, menus};
 
 /// The list's key: it holds the keyboard while the keys move through its rows.
 const LIST: &str = "queue";
-/// How tall the list takes a row to be before it's measured: a page of it is as many rows.
+/// How tall the list takes a row to be before it's measured, and how tall each row of the outline
+/// a first load draws is: the list is as long either way, and a page of it as many rows.
 const ROW_HEIGHT: f32 = 62.0;
+/// The rows a first load outlines.
+const OUTLINED: usize = 6;
 
 /// A line in the list: a section's title, a merge request, or a line of the snoozed fold.
 enum Line {
@@ -57,7 +60,7 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
             c = c.child(el().px(10.0).pt(8.0).child(author_chip(s, p, &name)));
         }
     }
-    c = c.child(list(s, p));
+    c = c.child(list(s, p, k));
     c.child(footer(s, p, dark))
 }
 
@@ -256,8 +259,11 @@ fn author_chip(s: &App, p: &Pal, name: &str) -> El {
         )
 }
 
-fn list(s: &App, p: &Pal) -> El {
+fn list(s: &App, p: &Pal, k: &Kit) -> El {
     let store = &s.store;
+    if first_load(store) {
+        return loading(store, p, k);
+    }
     let empty = || el().key(LIST).grow(1.0).min_h(0.0).w_full().center().focusable(true).child(empty_state(s, p));
     if store.mode == QueueMode::Mine {
         return match crate::ui::mine::rows(s, p) {
@@ -557,6 +563,51 @@ pub fn section_header(p: &Pal, title: &str) -> El {
         .pt(14.0)
         .pb(4.0)
         .child(text(title.to_string()).font(ui(12.0, MEDIUM)).color(p.tertiary).single_line().a11y_hidden())
+}
+
+// MARK: A first load
+
+/// Whether the account's lists have never arrived: nothing loaded, nothing saved from the last
+/// run. A refresh of lists already here keeps them on screen, under the header's turning arrow.
+fn first_load(store: &Store) -> bool {
+    store.is_loading && store.last_refreshed().is_none()
+}
+
+/// The outline of a list on its way: a section's title and a few rows, each as tall as the list
+/// takes a row to be, so the first request lands where the first outlined row was.
+/// It says what it's waiting on aloud, and pulses unless the system asks for less motion.
+fn loading(store: &Store, p: &Pal, k: &Kit) -> El {
+    let row_height = row_height(store);
+    // The sidebar's quiet well, as its filter field is: the kit's own placeholder colour is for
+    // the page's paper, and all but vanishes on the sidebar's ground in a light theme.
+    let bar = |width: f32, height: f32| Skeleton::new().size(width, height).radius(3.0).color(p.hover).build(k);
+    let fill = |height: f32| Skeleton::new().height(height).radius(3.0).color(p.hover).build(k);
+    // The title's own line, unseen, keeps the outline's title as tall as a real one.
+    let title = el().w_full().px(18.0).pt(14.0).pb(4.0).child(text("\u{a0}").font(ui(12.0, MEDIUM)).single_line().a11y_hidden()).child(bar(64.0, 9.0).pin(
+        Some(18.0),
+        None,
+        None,
+        Some(7.0),
+    ));
+    // No two neighbours alike, so the outline reads as titles and not as a table.
+    const SHAPES: [(f32, f32, f32); 3] = [(0.62, 74.0, 96.0), (0.84, 58.0, 72.0), (0.44, 86.0, 110.0)];
+    let mut rows = col().key("rows").w_full().pb(8.0).child(title);
+    for i in 0..OUTLINED {
+        let (second, reference, author) = SHAPES[i % SHAPES.len()];
+        let lines = col()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h_full()
+            .justify_between()
+            .child(row().gap(10.0).center_y().child(fill(10.0).grow(1.0).shrink().min_w(0.0)).child(bar(18.0, 9.0)))
+            .child(el().w_frac(second).child(fill(10.0)))
+            .child(row().gap(8.0).center_y().child(bar(reference, 9.0)).child(bar(author, 9.0)));
+        let card = row().w_full().h_full().gap(8.0).pl(10.0).pr(12.0).py(11.0).child(el().size(6.0, 6.0)).child(lines);
+        rows = rows.child(el().key(format!("outline-{i}")).w_full().h(row_height).px(8.0).pb(1.0).child(card));
+    }
+    let status = col().key("queue-loading").role("status").label(format!("Asking {}…", store.forge.name())).w_full().child(rows);
+    col().key(LIST).grow(1.0).min_h(0.0).w_full().focusable(true).no_focus_ring().clip_y().child(status)
 }
 
 /// A request's row as an option of the list box: named in one breath, and saying whether it's
@@ -972,13 +1023,6 @@ fn badges(p: &Pal, item: &MergeRequest) -> El {
 fn empty_state(s: &App, p: &Pal) -> El {
     let store = &s.store;
     let forge = store.forge;
-    if store.is_loading && store.last_refreshed().is_none() {
-        return col()
-            .gap(10.0)
-            .items_center()
-            .child(Spinner::new().size(16.0).build(&p.kit()))
-            .child(text(format!("Asking {}…", forge.name())).font(ui(13.0, 400.0)).color(p.secondary));
-    }
     if let (Some(error), None) = (store.error(), store.last_refreshed()) {
         return message(p, Some(&I::WARNING), &[&error]).child(
             ChromeButton::new("try-again", "Try Again").icon(&I::REFRESH, 13.0).style(Chrome::Field).build(p).on_press(|s: &mut App| s.store.refresh()),
@@ -1388,6 +1432,42 @@ mod tests {
         let mine = |key: &str| key == LIST || key == HEAD || key.starts_with("h-") || all.iter().any(|id| id == key);
         let issues: Vec<_> = rt.a11y_audit().into_iter().filter(|issue| issue.key.as_deref().is_some_and(mine)).collect();
         assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn a_first_load_outlines_the_queue_where_its_rows_land() {
+        let _serial = crate::test_support::serial();
+        for mode in [QueueMode::ToReview, QueueMode::Mine] {
+            let mut rt = window(crate::scene_queue_loading);
+            rt.update(|s, _| s.store.set_mode(mode));
+            frames(&mut rt);
+            let status = rt.find_by_role("status", "Asking GitLab…").expect("it says what it's waiting on");
+            assert!(status.path.contains("/queue/"));
+            let outlined: Vec<rune::ElementInfo> =
+                rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|key| key.starts_with("outline-"))).collect();
+            assert_eq!(outlined.len(), OUTLINED);
+            let tall = if mode == QueueMode::Mine { crate::ui::mine::ROW_HEIGHT } else { ROW_HEIGHT };
+            assert!(outlined.iter().all(|row| row.rect[3] == tall), "each as tall as the list takes a row to be");
+            assert!(rt.elements().iter().all(|e| e.role != "option"), "no request yet");
+            let first = outlined[0].rect[1];
+
+            // The lists arrive: the first request is where the first outlined row was.
+            rt.update(|s, _| {
+                crate::fixture(s);
+                s.store.set_mode(mode);
+                s.store.is_loading = false;
+            });
+            frames(&mut rt);
+            assert!(rt.find_by_role("status", "Asking GitLab…").is_err());
+            let row = rt.elements().into_iter().find(|e| e.role == "option").expect("a request");
+            assert_eq!(row.rect[1], first, "{mode:?}: nothing jumps");
+
+            // A refresh of lists already here keeps them on screen.
+            rt.update(|s, _| s.store.is_loading = true);
+            frames(&mut rt);
+            assert!(rt.find_by_role("status", "Asking GitLab…").is_err());
+            assert!(rt.elements().iter().any(|e| e.role == "option"));
+        }
     }
 
     #[test]
