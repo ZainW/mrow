@@ -132,7 +132,7 @@ pub struct Prefs {
     /// Experimental: the snooze menus offer a calendar, to snooze until the morning of a picked
     /// day (Settings → Experimental).
     pub experimental_snooze_date: bool,
-    /// Experimental: an open job log can be searched (Settings → Experimental).
+    /// Experimental: Find in an open job log (Settings → Experimental → Find in job logs).
     pub experimental_log_search: bool,
     /// Experimental: my own keys for commands (Settings → Experimental, then Settings →
     /// Shortcuts). Off, every command answers to its own keys, whatever `shortcuts` holds.

@@ -27,7 +27,7 @@ Start site, pnpm).
     `snooze-date-command` (the experimental calendar of the snooze menus' Pick a Date…, hung from a
     row and centred as the menu bar opens it), `pipeline` and
     `pipeline-mine` (a request's jobs, a failed job's log open in its colours), `pipeline-log-search`
-    (the experimental search in that log; the jobs sit under the overview, so draw these three at
+    (the experimental find in that log; the jobs sit under the overview, so draw these three at
     `--size 1240x2300`), `composer-spellcheck` (the
     experimental spelling check in a comment box; its marks need the system's dictionaries, so draw it
     with `--at 2 --settle` and, on Linux, Hunspell dictionaries installed or `DICPATH` set), `whats-new-latest` (the

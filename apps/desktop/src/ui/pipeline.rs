@@ -5,7 +5,7 @@
 //!
 //! A log is drawn by rune-kit's log viewer, from lines the data layer read once as the log
 //! arrived (`JobLog`): only the rows on screen are built, in the colours the job wrote them in.
-//! With Settings → Experimental → Search in job logs on, an open log can be searched (`Find`).
+//! With Settings → Experimental → Find in job logs on, an open log has a find bar (`Find`).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -308,14 +308,14 @@ fn log_card(s: &App, p: &Pal, k: &Kit, job: &Job, key: &str, log: &JobLog) -> El
     if searchable {
         let (at, id) = (key.to_string(), job.id);
         foot = foot.child(
-            Button::new("Search")
+            Button::new("Find")
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .icon(&I::SEARCH)
                 .pressed(find.is_some())
                 // Escape hands the keyboard back here: Return opens the search again.
                 .press_on_return(true)
-                .help(if find.is_some() { "Stop searching this log" } else { "Search in this log" })
+                .help(if find.is_some() { "Close Find" } else { "Find in this log" })
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
                     if s.log_finds.remove(&at).is_none() {
@@ -364,9 +364,9 @@ fn log_lines(s: &App, p: &Pal, k: &Kit, job: &Job, key: &str, log: &JobLog, find
         .build(s, k)
 }
 
-// MARK: Search (experimental)
+// MARK: Find (experimental)
 
-/// Whether an open log can be searched: Settings → Experimental → Search in job logs.
+/// Whether an open log can be searched: Settings → Experimental → Find in job logs.
 fn search_on() -> bool {
     prefs::read(|p| p.experimental_log_search)
 }
@@ -525,8 +525,8 @@ fn find_bar(k: &Kit, find: &Find, key: &str, job: i64) -> El {
         .key(FIND)
         .input_key(QUERY)
         .autofocus()
-        .label("Search in this log")
-        .placeholder("Search in this log")
+        .label("Find in this log")
+        .placeholder("Find in this log")
         .matches(find.at, find.matches.len())
         .next_shortcut("enter")
         .previous_shortcut("shift+enter")
@@ -677,7 +677,11 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = pipeline(true);
         assert!(rt.find(SEARCH).is_some() && rt.find(QUERY).is_none(), "closed until asked for");
+        // One word for it everywhere: the button, its tip and the field say Find, as the commands do.
+        let said = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label);
+        assert_eq!(said(&rt, SEARCH).as_deref(), Some("Find"));
         press(&mut rt, SEARCH);
+        assert!(rt.find_by_role("textbox", "Find in this log").is_ok());
         assert_eq!(rt.state.log_finds.len(), 1);
         type_in(&mut rt, "failed");
         let key = rt.state.store.open_logs.iter().next().cloned().expect("the open log");

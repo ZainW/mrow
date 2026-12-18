@@ -1274,7 +1274,7 @@ fn scene_pipeline(s: &mut App) {
     with_jobs(s, "88", true);
 }
 
-/// The experimental search in the failed job's open log, a query typed and its second match
+/// The experimental find in the failed job's open log, a query typed and its second match
 /// gone to.
 fn scene_pipeline_log_search(s: &mut App) {
     scene_pipeline(s);
