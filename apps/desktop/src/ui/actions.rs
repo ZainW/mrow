@@ -512,7 +512,7 @@ fn title(s: &App, c: &Command) -> String {
         "inbox" => return "Show Inbox".into(),
         "insights" => return "Show Insights".into(),
         "filter" => return "Filter the List".into(),
-        "find" if crate::ui::detail::find::offered(s) => return "Find in Review".into(),
+        "find" if crate::ui::detail::find::offered_from_palette(s) => return "Find in Review".into(),
         "find" => return "Find in the List".into(),
         _ => return crate::ui::windows::command_title(s, c.id).unwrap_or(c.title).to_string(),
     };

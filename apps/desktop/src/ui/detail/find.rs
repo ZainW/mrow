@@ -255,10 +255,22 @@ fn open_tab(s: &App, id: &str) -> Tab {
     }
 }
 
-/// Whether ⌘F would find in the review now: the experiment is on, a review is open on a tab
-/// with something to read, and no sheet covers it. Otherwise ⌘F is the queue's filter.
+/// Whether the review has something to find in: the experiment is on, and a review is open on a
+/// tab with something to read.
+fn searchable(s: &App) -> bool {
+    enabled() && s.store.selected_id.as_deref().is_some_and(|id| open_tab(s, id) != Tab::Shape)
+}
+
+/// Whether ⌘F would find in the review now: it has something to find in, and nothing floats
+/// over it (a sheet, a panel, the palette, a menu: `hover::covered`), behind which the bar could
+/// be neither seen nor typed in. Otherwise ⌘F is the queue's filter.
 pub fn offered(s: &App) -> bool {
-    enabled() && !s.settings_open && s.store.selected_id.as_deref().is_some_and(|id| open_tab(s, id) != Tab::Shape)
+    searchable(s) && !crate::ui::hover::covered(s)
+}
+
+/// The same for a command the palette lists: the palette is gone by the time its pick runs.
+pub fn offered_from_palette(s: &App) -> bool {
+    searchable(s) && !crate::ui::hover::covered_behind_palette(s)
 }
 
 /// Whether the bar is open, which is when Find Next and Find Previous have somewhere to go.
@@ -799,6 +811,43 @@ mod tests {
 
     fn title_of_find(rt: &Runtime<App>) -> String {
         actions::listed(&rt.state).into_iter().find(|c| c.id == "find").expect("⌘F is always a command").title
+    }
+
+    #[test]
+    fn find_doesnt_open_behind_what_floats_over_the_review() {
+        let _serial = crate::test_support::serial();
+        let covers: [(&str, fn(&mut App)); 5] = [
+            ("the inbox", |s| s.inbox_open = true),
+            ("the review panel", |s| s.review_panel = s.store.selected_id.clone()),
+            ("the palette", |s| s.palette.open = true),
+            ("What’s New", |s| crate::scene_whats_new(s)),
+            ("a picture opened large", |s| crate::scene_lightbox(s)),
+        ];
+        for (what, open) in covers {
+            let mut rt = window(true, crate::scene_changes);
+            assert!(offered(&rt.state), "find is the review's until something covers it");
+            rt.update(move |s, _| {
+                open(s);
+                let mut p = prefs::get();
+                p.experimental_find = true;
+                prefs::set_ephemeral(Some(p));
+            });
+            settle(&mut rt);
+            // ⌘F from the menu bar, which reaches the window whatever has the keyboard.
+            rt.update(|s, tx| actions::find(s, tx));
+            settle(&mut rt);
+            assert!(rt.state.find.is_none() && !rt.elements().iter().any(|e| e.path.contains(BAR)), "no bar behind {what}");
+        }
+
+        // The palette is gone before what's picked in it runs: there, Find is still the review's.
+        let mut rt = window(true, crate::scene_changes);
+        rt.update(|s, tx| crate::ui::palette::toggle(s, tx));
+        settle(&mut rt);
+        assert!(rt.state.palette.open && !offered(&rt.state));
+        assert_eq!(title_of_find(&rt), "Find in Review");
+        rt.update(|s, tx| crate::ui::palette::toggle(s, tx));
+        run(&mut rt, "find");
+        assert!(rt.state.find.is_some(), "and it opens once the palette has closed");
     }
 
     #[test]

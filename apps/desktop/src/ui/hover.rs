@@ -178,13 +178,19 @@ fn place(s: &App) -> Option<(String, Tab)> {
 
 /// Whether something else already floats over the review: a sheet, a panel, a menu, the calendar,
 /// the palette, the lightbox. A card never opens beside one, and goes when one opens, however it
-/// was opened (the menu bar's commands reach the window as neither a press nor a key).
-fn covered(s: &App) -> bool {
+/// was opened (the menu bar's commands reach the window as neither a press nor a key). Find in a
+/// review asks the same before it opens its bar (`find::offered`).
+pub fn covered(s: &App) -> bool {
+    s.palette.open || covered_behind_palette(s)
+}
+
+/// The same, looking past the palette: it closes before a command picked in it runs, so what
+/// that command finds is whatever else is open.
+pub fn covered_behind_palette(s: &App) -> bool {
     s.settings_open
         || s.inbox_open
         || s.review_panel.is_some()
         || s.reviewer_picker.is_some()
-        || s.palette.open
         || s.popup.is_some()
         || s.whats_new.is_some()
         || s.lightbox.shown.is_some()
