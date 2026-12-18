@@ -552,6 +552,17 @@ impl Store {
         self.accounts.values().flat_map(|a| a.open.iter().chain(&a.done).chain(&a.mine))
     }
 
+    /// Every loaded request's id, once each, for a scene that opens them all in tabs.
+    pub fn every_id(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for item in self.every_item() {
+            if !ids.contains(&item.id) {
+                ids.push(item.id.clone());
+            }
+        }
+        ids
+    }
+
     pub fn item(&self, id: &str) -> Option<&MergeRequest> {
         self.every_item().find(|m| m.id == id)
     }

@@ -468,6 +468,17 @@ fn scene_tabs(s: &mut App) {
     s.details.insert(format!("{}#1", ids[0]), true);
 }
 
+/// More tabs than a narrow window has room for (draw it at `--size 900x700`): they give up their
+/// titles down to the glyph and the reference, then the strip scrolls.
+fn scene_tabs_overflow(s: &mut App) {
+    fixture(s);
+    let ids = s.store.every_id();
+    for id in &ids {
+        s.store.open_tab(id, false);
+    }
+    s.store.select(ids.get(1).cloned());
+}
+
 fn scene_line_comment(s: &mut App) {
     scene_changes(s);
     let id = s.store.selected_id.clone().unwrap_or_default();
@@ -1372,6 +1383,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("edit-comment", scene_edit_comment),
     ("delete-comment", scene_delete_comment),
     ("tabs", scene_tabs),
+    ("tabs-overflow", scene_tabs_overflow),
     ("line-comment", scene_line_comment),
     ("composer-spellcheck", scene_composer_spellcheck),
     ("line-range", scene_line_range),

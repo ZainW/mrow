@@ -677,7 +677,11 @@ mod tests {
         // The header, then the sidebar down to its foot, then the card's bar from its tabs to Approve.
         let path = ["toggle-sidebar", "refresh", "more", "inbox-bell", "mode-0", "queue", "settings", "tab-0", "open-forge", "review-button", "approve"];
         assert!(path.windows(2).all(|w| at(w[0]) < at(w[1])), "{stops:?}");
-        assert_eq!(stops.iter().filter(|s| s.starts_with("tab-")).count(), 1, "the tabs are one stop; arrows move among them");
+        // The header's tabs are keyed by their request; the card's by their place.
+        let (header, card): (Vec<&String>, Vec<&String>) = stops.iter().filter(|s| s.starts_with("tab-")).partition(|s| s.len() > "tab-0".len());
+        assert_eq!(card.len(), 1, "the card's tabs are one stop; arrows move among them");
+        assert_eq!(header.len(), 1, "and so are the header's");
+        assert!(at("refresh") < at(header[0]) && at(header[0]) < at("more"), "{stops:?}");
     }
 
     #[test]

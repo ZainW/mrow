@@ -28,6 +28,7 @@ pub mod shape;
 pub mod sidebar;
 pub mod snooze_date;
 pub mod spelling;
+mod tabs;
 pub mod theme;
 pub mod toasts;
 pub mod whats_new;
@@ -36,17 +37,15 @@ pub mod windows;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rune::text::Span;
-use rune::{Cursor, Cx, Drag, El, Phase, PointerPress, Transition, Tx, col, el, icon, rich, row, text};
+use rune::{Cursor, Cx, Drag, El, Phase, Transition, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::App;
-use crate::data::models::MergeRequest;
 use crate::data::prefs::{self, Appearance};
 use crate::ui::components::{Chrome, ChromeButton};
 use crate::ui::icons as I;
 use crate::ui::motion::DISCLOSURE;
-use crate::ui::theme::{CARD_RADIUS, GUTTER, HEADER_HEIGHT, MEDIUM, Pal, SEMIBOLD, TRAFFIC_LIGHTS_WIDTH, serif, ui};
+use crate::ui::theme::{CARD_RADIUS, GUTTER, HEADER_HEIGHT, Pal, SEMIBOLD, TRAFFIC_LIGHTS_WIDTH, serif, ui};
 
 /// The palette and rune-kit theme for one appearance, built once.
 pub struct Look {
@@ -115,15 +114,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let ask_column =
         motion::dock("ask-column", s.ask_width + GUTTER, true, ask.map(|item| row().h_full().pr(GUTTER).pb(GUTTER).child(ask::panel(s, p, k, item, reduced))));
     let body = row().key("body").w_full().grow(1.0).min_h(0.0).child(sidebar).child(card_wrap).child(ask_column);
-    let mut root = col().key("root").w_full().h_full().fill(p.chrome).child(header(s, p)).child(body).on_window_focus(|s: &mut App, focused, tx: &mut Tx| {
-        // Rune has already answered an in-window menu with nothing; take it off the screen.
-        if !focused {
-            popup::dismiss(s, tx);
-            hover::dismiss(s);
-        }
-        windows::main_focus(s, focused);
-        whats_new::window_focus(s, focused, tx)
-    });
+    let mut root =
+        col().key("root").w_full().h_full().fill(p.chrome).child(header(s, p, cx)).child(body).on_window_focus(|s: &mut App, focused, tx: &mut Tx| {
+            // Rune has already answered an in-window menu with nothing; take it off the screen.
+            if !focused {
+                popup::dismiss(s, tx);
+                hover::dismiss(s);
+            }
+            windows::main_focus(s, focused);
+            whats_new::window_focus(s, focused, tx)
+        });
     // Over the page it describes, and under everything else that floats: the toasts, the panels,
     // the sheets. None of those is open with it (`hover::covered`).
     for layer in hover::layers(s, p, k) {
@@ -172,7 +172,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     hover::watch(s, root)
 }
 
-fn header(s: &App, p: &Pal) -> El {
+fn header(s: &App, p: &Pal, cx: &Cx<App>) -> El {
     let store = &s.store;
     let card_start = if s.sidebar_visible { s.sidebar_width } else { GUTTER };
     let buttons_end = TRAFFIC_LIGHTS_WIDTH + 2.0 * 28.0 + 2.0 * 2.0;
@@ -203,7 +203,7 @@ fn header(s: &App, p: &Pal) -> El {
                 .build(p)
                 .on_press(actions::refresh),
         )
-        .child(tab_strip(s, p).ml((card_start - buttons_end).max(10.0)).motion(DISCLOSURE).grow(1.0).shrink().min_w(0.0).pr(12.0))
+        .child(tabs::strip(s, p, cx).ml((card_start - buttons_end).max(10.0)).motion(DISCLOSURE).grow(1.0).shrink().min_w(0.0))
         .child(
             ChromeButton::new("find", "Filter")
                 .icon(&I::SEARCH, 12.0)
@@ -232,95 +232,6 @@ fn header(s: &App, p: &Pal) -> El {
                 .on_press(actions::toggle_ask),
         )
         .child(ChromeButton::new("more", "More").icon(&I::ELLIPSIS, 15.0).build(p).on_press(menus::more))
-}
-
-/// The kept tabs, then the previewed merge request (selected, not kept) in a dashed outline.
-fn tab_strip(s: &App, p: &Pal) -> El {
-    let store = &s.store;
-    let mut r = row().instant_changes().gap(3.0).center_y().shrink().min_w(0.0);
-    for item in store.tab_items() {
-        let active = store.selected_id.as_deref() == Some(item.id.as_str());
-        r = r.child(tab_chip(p, &item, active, false, store.unread(&item)));
-    }
-    if let Some(item) = store.selected() {
-        if !store.tabs.contains(&item.id) {
-            r = r.child(tab_chip(p, item, true, true, false));
-        }
-    }
-    row().key("tabs").clip_rounded(0.0).child(r)
-}
-
-fn tab_chip(p: &Pal, item: &MergeRequest, active: bool, preview: bool, unread: bool) -> El {
-    let reference = format!("{}{}", item.kind().reference_mark(), item.iid);
-    let label = format!("{reference}  {}", item.title);
-    let spans = vec![
-        Span::new(0, reference.len()).mono().size(12.0).weight(MEDIUM).color(if active { p.text } else { p.secondary }),
-        Span::new(reference.len(), label.len()).color(if active { p.secondary } else { p.tertiary }),
-    ];
-    let close_id = item.id.clone();
-    let close = el()
-        .key("close")
-        .role("button")
-        .label(if preview { "Close Preview" } else { "Close Tab" })
-        .size(16.0, 16.0)
-        .radius(4.0)
-        .center()
-        .fill(p.well)
-        .group_opacity(0.0, 1.0)
-        .help(if preview { "Close Preview".to_string() } else { actions::tip("Close Tab", "close-tab") })
-        .child(icon(&I::SMALL_X, 11.0).color(p.secondary))
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            s.store.close_tab(&close_id);
-        })
-        .absolute(0.0, 0.0);
-    let glyph =
-        el().size(16.0, 16.0).center().child(icon(&I::PULL, 12.0).color(if active { p.secondary } else { p.tertiary }).group_opacity(1.0, 0.0)).child(close);
-    let mut chip = row()
-        .key(format!("tab-{}", item.id))
-        .role("tab")
-        .label(item.full_reference())
-        // Squeezed by a narrow window, tabs give up their titles instead of running under the
-        // filter field; the glyph and the reference stay.
-        .shrink()
-        .min_w(88.0)
-        .h(28.0)
-        .pl(6.0)
-        .pr(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(8.0)
-        .hover_group()
-        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
-        .child(glyph)
-        .child(rich(label, spans).font(ui(13.0, 400.0)).single_line().truncate().max_w(200.0));
-    if unread && !active {
-        chip = chip.child(el().size(5.0, 5.0).radius(2.5).fill(p.accent));
-    }
-    if active {
-        chip = chip.fill(p.elevated).border(1.0, if preview { p.strong_line } else { p.line });
-        if preview {
-            chip = chip.border_dash(3.0, 2.5);
-        }
-    } else {
-        chip = chip.hover(p.well);
-    }
-    let help = if preview { actions::tip(&format!("{}\nDouble-click to keep it open", item.full_reference()), "keep") } else { item.full_reference() };
-    let id = item.id.clone();
-    let id2 = item.id.clone();
-    let id3 = item.id.clone();
-    chip.help(help)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            s.store.select(Some(id.clone()));
-        })
-        .on_double_press(move |s: &mut App, tx: &mut Tx| {
-            if preview {
-                tx.instant();
-                s.store.open_tab(&id2, true)
-            }
-        })
-        .on_secondary_press(move |s: &mut App, at: PointerPress, tx: &mut Tx| menus::tab(s, &id3, preview, at, tx))
 }
 
 fn card(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {
