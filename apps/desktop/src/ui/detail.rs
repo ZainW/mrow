@@ -720,15 +720,7 @@ fn review_button(s: &App, p: &Pal, item: &MergeRequest, room: Room, pending: usi
         1 => "Review, 1 pending comment".to_string(),
         n => format!("Review, {n} pending comments"),
     };
-    let count = |size: f32| {
-        el().h(size)
-            .min_w(size)
-            .px(4.0)
-            .radius(size / 2.0)
-            .fill(p.accent)
-            .center()
-            .child(text(pending.to_string()).font(ui(11.0, SEMIBOLD).features("'tnum' 1")).color(p.paper).single_line())
-    };
+    let count = |size: f32| crate::ui::components::count_pill(p, &pending.to_string(), size);
     let mut b = if room == Room::Wide {
         let b = action_button(p, REVIEW_BUTTON, Some(&I::BUBBLE_TEXT), "Review", false, true);
         if pending > 0 { b.child(count(17.0)) } else { b }

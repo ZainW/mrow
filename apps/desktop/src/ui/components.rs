@@ -3,14 +3,14 @@
 
 use chrono::{Datelike, Utc};
 use rune::{Color, El, Icon, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonSkin, IconButton};
+use rune_kit::{Badge, Button, ButtonSkin, IconButton, Progress};
 
 use crate::app::App;
 use crate::data::forge::Forge;
 use crate::data::models::Date;
 use crate::data::models::{Person, PipelineStatus, ReviewState};
 use crate::ui::icons as I;
-use crate::ui::theme::{ACTION_HEIGHT, BOLD, MEDIUM, Pal, SEMIBOLD, glow, mono, shade, ui};
+use crate::ui::theme::{ACTION_HEIGHT, BAR_HEIGHT, BOLD, MEDIUM, Pal, SEMIBOLD, glow, mono, shade, ui};
 
 /// How a chrome button is drawn: a bare icon, a text label, or a field-like box.
 #[derive(Clone, Copy, PartialEq)]
@@ -135,16 +135,7 @@ impl ChromeButton {
                 // little closer to it than to the button's edge, so the two read as one.
                 Some(n) => {
                     let shown = if n > 99 { "99+".to_string() } else { n.to_string() };
-                    let pill = el()
-                        .key("count")
-                        .h(16.0)
-                        .min_w(16.0)
-                        .px(4.5)
-                        .radius(8.0)
-                        .fill(p.accent)
-                        .center()
-                        .inert()
-                        .child(text(shown).font(ui(11.0, SEMIBOLD).features("'tnum' 1")).color(p.paper).single_line());
+                    let pill = count_pill(p, &shown, 16.0).px(4.5).key("count").inert();
                     b = b.gap(4.0).pl(((28.0 - self.icon_size) / 2.0).max(0.0)).pr(6.0).child(pill);
                 }
                 None => b = b.w(28.0),
@@ -216,6 +207,18 @@ fn skin(fill: Color, hover: Color, press: Color, ink: Color) -> ButtonSkin {
 /// at the kit's 55% it lands under the 3:1 a focus ring needs on paper.
 fn reach(p: &Pal, b: El) -> El {
     b.keyboard_focus_only().focus_ring(2.0, 1.0, p.accent)
+}
+
+/// A count in an accent pill `size` tall: what waits behind a button.
+pub fn count_pill(p: &Pal, count: &str, size: f32) -> El {
+    Badge::new(count)
+        .non_live()
+        .font(ui(11.0, SEMIBOLD).features("'tnum' 1"))
+        .colors(p.accent, p.paper, None)
+        .build(&p.kit())
+        .h(size)
+        .min_w(size)
+        .radius(size / 2.0)
 }
 
 /// A shortcut hint written with the Mac's glyphs ("⇧⌘A", "⌘↩ to post"), as this platform labels
@@ -309,12 +312,12 @@ pub fn action_icon_button(p: &Pal, key: impl Into<String>, glyph: &'static Icon,
 
 /// A small rounded tag: branches, labels, states.
 pub fn chip(p: &Pal, glyph: Option<&'static Icon>, label: &str, tint: rune::Color, fill: Option<rune::Color>, is_mono: bool) -> El {
-    let mut c = row().h(22.0).px(8.0).gap(5.0).center_y().radius(6.0).fill(fill.unwrap_or(p.hover));
-    if let Some(i) = glyph {
-        c = c.child(icon(i, 11.0).color(tint));
-    }
     let font = if is_mono { mono(12.0, 400.0) } else { ui(12.0, MEDIUM) };
-    c.child(text(label.to_string()).font(font).color(tint).single_line())
+    let mut c = Badge::new(label).non_live().font(font).colors(fill.unwrap_or(p.hover), tint, None);
+    if let Some(i) = glyph {
+        c = c.leading(icon(i, 11.0).color(tint));
+    }
+    c.build(&p.kit()).h(22.0).px(8.0).gap(5.0).radius(6.0)
 }
 
 /// A person's initials on a soft accent disc.
@@ -429,7 +432,9 @@ pub fn rule(p: &Pal) -> El {
 /// A thin rounded bar filled to `fraction`; green when full.
 pub fn progress_bar(p: &Pal, fraction: f32, width: f32) -> El {
     let f = fraction.clamp(0.0, 1.0);
-    el().w(width).h(4.0).radius(2.0).fill(p.strong_line).child(el().key("bar").w(width * f).h(4.0).radius(2.0).fill(if f >= 1.0 { p.green } else { p.accent }))
+    let bar = Progress::new(Some(f)).color(if f >= 1.0 { p.green } else { p.accent }).track_color(p.strong_line).build(&p.kit());
+    // As wide as asked and as tall as its track, wherever it is put.
+    bar.w(width).h(BAR_HEIGHT)
 }
 
 /// A small copy button: copies `value`, then shows a green check for a moment.
