@@ -14,6 +14,8 @@ use crate::ui::theme::GUTTER;
 const WIDTH: f32 = 360.0;
 /// A message with something to press stays at least this long.
 const ACTION_SECS: f64 = 6.0;
+/// What Undo says when the change it offered to take back is no longer how things stand.
+const MOVED_ON: &str = "It’s changed since. There’s nothing to undo.";
 
 /// A message said again while it's in front rings its toast once, as rune-kit rings a tab: a
 /// line around it, in over 120 ms and gone by 600.
@@ -139,7 +141,8 @@ fn close(s: &mut App, id: u64) {
 }
 
 /// Undo on a toast: the change is taken back and the toast goes with it, at once, as the row
-/// left its list.
+/// left its list. A change that has moved on since (unsnoozed by hand, snoozed again, woken)
+/// can't be taken back: the toast still goes, and the press is answered in words.
 fn take_back(s: &mut App, id: u64, undo: &Reversal, tx: &mut Tx) {
     tx.instant();
     close(s, id);
@@ -148,6 +151,8 @@ fn take_back(s: &mut App, id: u64, undo: &Reversal, tx: &mut Tx) {
         if let Some(selected) = &s.store.selected_id {
             tx.scroll_into_view(format!("rows/{selected}"));
         }
+    } else {
+        s.store.show(MOVED_ON);
     }
 }
 
@@ -442,5 +447,25 @@ mod tests {
         assert_eq!(texts(&rt), ["Snoozed until it changes", "Snoozed until it changes"]);
         rt.click("toast-2/actions/undo");
         assert!(rt.state.store.hold_of(&first).is_none() && rt.state.store.hold_of(&second).is_some());
+    }
+
+    #[test]
+    fn an_undo_that_came_too_late_says_so() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window();
+        let first = rt.state.store.selected_id.clone().expect("a request is open");
+        rt.update(|s, tx| {
+            crate::ui::menus::run_snooze(s, tx, &first, "snooze-change");
+        });
+        pass(&mut rt, 0.1);
+        // Unsnoozed from its menu while the first toast still offers to take the snooze back.
+        rt.update(|s, _| s.store.unsnooze(&first));
+        pass(&mut rt, 0.1);
+        assert_eq!(texts(&rt), ["Snoozed until it changes", "Unsnoozed"]);
+
+        rt.click("toast-1/actions/undo");
+        pass(&mut rt, 0.1);
+        assert!(rt.state.store.hold_of(&first).is_none(), "nothing is taken back: there is no snooze left to");
+        assert_eq!(texts(&rt), ["Unsnoozed", MOVED_ON], "the toast goes, and the press is answered");
     }
 }
