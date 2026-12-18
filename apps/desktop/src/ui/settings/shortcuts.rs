@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use rune::{El, Shortcut, Tx, col, el, row, text};
-use rune_kit::{Keybind, Kit, ShortcutRecorder, ShortcutRecorderState, shortcut_error_message};
+use rune_kit::{Keybind, Kit, ShortcutRecorder, ShortcutRecorderState, ShortcutRejection, popover, shortcut_error_message, shortcut_rejection_message};
 
 use crate::app::App;
 use crate::ui::actions::{self, Binding};
@@ -19,6 +19,9 @@ const RECORDER_WIDTH: f32 = 190.0;
 /// A row's Reset button, and the room kept for it on rows with nothing to reset.
 const RESET_WIDTH: f32 = 28.0;
 const ROW_HEIGHT: f32 = 32.0;
+/// A refusal's note under its recorder: how far under, and how tall.
+const NOTE_GAP: f32 = 3.0;
+const NOTE_HEIGHT: f32 = 24.0;
 
 /// The recorders that have been pressed, by command, and whether Reset All waits on a second
 /// press.
@@ -87,6 +90,10 @@ fn binding_row(s: &App, p: &Pal, k: &Kit, b: &Binding) -> El {
         .child(text(b.title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0).help_when_truncated(b.title.clone()));
     let state = s.shortcuts.shown(id, b.keys.as_ref());
     let holder = state.refused().and_then(|keys| actions::holder(s, id, keys));
+    let said = state.rejection().map(|rejection| match rejection {
+        ShortcutRejection::Error(error) => refusal(holder.as_deref(), error, state.refused()),
+        ShortcutRejection::Message(_) => shortcut_rejection_message(rejection, state.refused()),
+    });
     let recorder = ShortcutRecorder::new(recorder_key(id), &state, move |s: &mut App| s.shortcuts.recorder(id))
         .label(b.title.clone())
         .width(RECORDER_WIDTH)
@@ -96,6 +103,7 @@ fn binding_row(s: &App, p: &Pal, k: &Kit, b: &Binding) -> El {
         })
         .error_message(move |error, keys| refusal(holder.as_deref(), error, keys))
         .build(k);
+    let recorder = refusing(p, k, id, recorder, said);
     let reset = if b.changed() {
         let to = b.own.as_ref().map_or_else(|| "no shortcut".to_string(), Shortcut::menu_display);
         ChromeButton::new(format!("shortcut-reset-{id}"), format!("Reset {} to {to}", b.title))
@@ -120,6 +128,29 @@ fn binding_row(s: &App, p: &Pal, k: &Kit, b: &Binding) -> El {
         el().w(RESET_WIDTH).h(RESET_WIDTH).a11y_hidden()
     };
     row().key(format!("shortcut-row-{id}")).w_full().gap(8.0).items_start().child(title).child(recorder).child(el().h(ROW_HEIGHT).center_y().child(reset))
+}
+
+/// A recorder in a box as tall as its row whatever it says, with what it refused in a note that
+/// floats under it. The kit writes a refusal as a line under the field, which made the recorder
+/// taller and pushed every row below down while keys were still being tried. That line is still
+/// there for a screen reader, which hears it as the alert it is; the eye gets the note, which
+/// takes no room.
+fn refusing(p: &Pal, k: &Kit, id: &str, recorder: El, said: Option<String>) -> El {
+    let cell = format!("shortcut-cell-{id}");
+    // A little taller than the field each way, for its focus ring; the line under it starts past that.
+    let kept = el().w(RECORDER_WIDTH).h(ROW_HEIGHT + 2.0 * NOTE_GAP).my(-NOTE_GAP).py(NOTE_GAP).clip_y().child(recorder);
+    let mut out = el().key(cell.clone()).w(RECORDER_WIDTH).h(ROW_HEIGHT).child(kept);
+    // Raised over the rows below, so not while it would hang out of the pane it scrolls in.
+    let room = match (rune::memo::layout(&cell), rune::memo::layout("settings-pane-Shortcuts")) {
+        (Some(at), Some(pane)) => at[1] >= pane[1] && at[1] + at[3] + NOTE_GAP + NOTE_HEIGHT <= pane[1] + pane[3],
+        _ => true,
+    };
+    if let Some(said) = said.filter(|_| room) {
+        let words = text(said).font(ui(12.0, MEDIUM)).color(p.red).single_line();
+        let note = popover::raised(k, row().h(NOTE_HEIGHT).px(8.0).center_y().child(words), 6.0);
+        out = out.child(note.key(format!("shortcut-note-{id}")).pin(None, Some(ROW_HEIGHT + NOTE_GAP), Some(0.0), None).raise().inert().a11y_hidden());
+    }
+    out
 }
 
 /// A review letter: its title and its key, which isn't mine to change.
@@ -319,9 +350,22 @@ mod tests {
     fn keys_another_command_has_are_refused_by_name_and_change_nothing() {
         let _serial = crate::test_support::serial();
         let mut rt = window(on());
+        let rows = |rt: &Runtime<App>| -> Vec<[f32; 4]> {
+            rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("shortcut-row-"))).map(|e| e.rect).collect()
+        };
+        let before = rows(&rt);
         click(&mut rt, &recorder_key("find"));
         key(&mut rt, Code::KeyK, 'k', CTRL, false);
         assert!(shows(&rt, "Ctrl+K already runs Filter the List."));
+        // The refusal is a note under its recorder, and no row moves to make room for it.
+        assert_eq!(rows(&rt), before);
+        let note = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("shortcut-note-find")).expect("the note").rect;
+        let field = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("shortcut-cell-find")).expect("its recorder").rect;
+        assert!(
+            (note[1] - (field[1] + field[3] + NOTE_GAP)).abs() < 0.5 && (note[0] + note[2] - (field[0] + field[2])).abs() < 0.5,
+            "under the field, to its right edge"
+        );
+        assert!(rt.a11y_json().contains("Ctrl+K already runs Filter the List."), "and a screen reader is told");
         assert_eq!(actions::keys_for("find"), Some(keys("ctrl+f")));
         assert!(prefs::read(|p| p.shortcuts.is_empty()));
         release(&mut rt, Code::KeyK);
