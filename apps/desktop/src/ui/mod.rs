@@ -30,6 +30,7 @@ pub mod spelling;
 pub mod theme;
 pub mod toasts;
 pub mod whats_new;
+pub mod windows;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -119,6 +120,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             popup::dismiss(s, tx);
             hover::dismiss(s);
         }
+        windows::main_focus(s, focused);
         whats_new::window_focus(s, focused, tx)
     });
     // Over the page it describes, and under everything else that floats: the toasts, the panels,

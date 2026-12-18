@@ -407,6 +407,7 @@ const COMMANDS: &[Command] = &[
     cmd(F, "find-previous", "Find Previous", Some("cmd+shift+g"), find_previous),
     sep("File"),
     cmd(F, "keep", "Keep Open in Tab", Some("cmd+t"), keep_in_tab),
+    cmd(F, "open-window", "Open in New Window", Some("cmd+alt+o"), crate::ui::windows::open_selected),
     cmd(F, "close-tab", "Close Tab", Some("cmd+w"), close_tab),
     cmd(F, "close-others", "Close Other Tabs", Some("cmd+alt+w"), close_other_tabs),
     cmd(V, "palette", "Command Palette…", Some("cmd+shift+p"), crate::ui::palette::toggle),
@@ -513,7 +514,7 @@ fn title(s: &App, c: &Command) -> String {
         "filter" => return "Filter the List".into(),
         "find" if crate::ui::detail::find::offered(s) => return "Find in Review".into(),
         "find" => return "Find in the List".into(),
-        _ => return c.title.to_string(),
+        _ => return crate::ui::windows::command_title(s, c.id).unwrap_or(c.title).to_string(),
     };
     s.store.forges().get(account).map_or_else(|| c.title.to_string(), |f| format!("Switch to {}", f.name()))
 }
@@ -640,6 +641,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
             return (!room).then(|| "There’s no other tab to show.".into());
         }
         "keep"
+        | "open-window"
         | "close-tab"
         | "close-others"
         | "open"
@@ -686,6 +688,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
     let only_mine = || format!("That works on your own {noun}s only.");
     match id {
         "keep" if store.tabs.contains(&item.id) => Some("It’s open in a tab already.".into()),
+        "open-window" => crate::ui::windows::not_now(s),
         "close-others" if !store.tabs.iter().any(|t| *t != item.id) => Some("No other tabs are open.".into()),
         "approve" if store.pending_count(item) > 0 => None,
         "approve" | "review" if !item.is_open() => Some(closed()),
@@ -743,7 +746,12 @@ pub fn menu_items() -> Vec<MenuItem<App>> {
             let item = if c.id.is_empty() {
                 MenuItem::separator()
             } else {
-                let mut item = MenuItem::new(c.title, c.run).id(c.id);
+                let mut item = MenuItem::with_action(c.title, move |s: &mut App, tx: &mut Tx| {
+                    if !crate::ui::windows::route(s, tx, c.id, c.run, true) {
+                        (c.run)(s, tx);
+                    }
+                })
+                .id(c.id);
                 if let Some(keys) = keys {
                     item = item.key_equivalent(keys);
                 }
@@ -758,9 +766,9 @@ pub fn menu_items() -> Vec<MenuItem<App>> {
 }
 
 /// The command whose keys `ev` is, where there's no native menu bar to carry them.
-fn chorded(ev: &rune::KeyEvent, tx: &Tx) -> Option<fn(&mut App, &mut Tx)> {
+fn chorded(ev: &rune::KeyEvent, tx: &Tx) -> Option<&'static Command> {
     let platform = rune::KeyPlatform::current();
-    prefs::read(|p| COMMANDS.iter().find(|c| bound(c, mine(p), platform).is_some_and(|keys| keys.to_chord().matches_tx(ev, tx))).map(|c| c.run))
+    prefs::read(|p| COMMANDS.iter().find(|c| bound(c, mine(p), platform).is_some_and(|keys| keys.to_chord().matches_tx(ev, tx))))
 }
 
 /// A command as Settings → Shortcuts lists it.
@@ -858,6 +866,14 @@ pub fn reset_shortcuts() {
     crate::platform::rebuild_menu();
 }
 
+/// Runs the command `id` from the keyboard or the palette: in the window that has them, unless
+/// it's a review window and the command is the main window's (see `windows::route`).
+pub fn dispatch(s: &mut App, tx: &mut Tx, id: &'static str, run: fn(&mut App, &mut Tx)) {
+    if !crate::ui::windows::route(s, tx, id, run, false) {
+        run(s, tx);
+    }
+}
+
 /// The keys through a review: J and K file by file (commit by commit in commit mode, where ] and [ go too), N and P from open thread to open thread (as
 /// GitLab's own N and P go through unresolved ones), ⇧N and ⇧P through every thread, V to mark
 /// the file viewed and go on, R to reply to the thread, C to comment. Plain letters: Rune offers
@@ -925,9 +941,9 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     match &ev.key {
         rune::Key::Tab if ev.mods.ctrl => {
             if ev.mods.shift {
-                previous_tab(s, tx)
+                dispatch(s, tx, "previous-tab", previous_tab)
             } else {
-                next_tab(s, tx)
+                dispatch(s, tx, "next-tab", next_tab)
             }
             true
         }
@@ -947,8 +963,8 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         rune::Key::Escape if crate::ui::detail::find::is_open(s) => crate::ui::detail::find::close(s, tx),
         _ if letter.is_some() => letter.is_some_and(|run| run(s, tx)),
         _ if cfg!(not(target_os = "macos")) => match chorded(ev, tx) {
-            Some(run) => {
-                run(s, tx);
+            Some(command) => {
+                dispatch(s, tx, command.id, command.run);
                 true
             }
             None => false,

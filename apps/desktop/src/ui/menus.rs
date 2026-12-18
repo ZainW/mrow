@@ -46,6 +46,15 @@ pub fn accounts(s: &mut App, tx: &mut Tx) {
     });
 }
 
+/// Open in New Window, on a row's and a tab's menu while the experiment is on.
+fn window_item() -> PopupItem {
+    let item = PopupItem::new("open-window", "Open in New Window");
+    match actions::keys_for("open-window") {
+        Some(key) => item.key_equivalent(key),
+        None => item,
+    }
+}
+
 /// Copy items shared by the row, tab and More menus.
 fn copy_items(menu: PopupMenu) -> PopupMenu {
     menu.item(PopupItem::new("copy-link", "Copy Link"))
@@ -146,6 +155,9 @@ pub fn row(s: &mut App, id: &str, at: PointerPress, tx: &mut Tx) {
     } else {
         menu.item(PopupItem::new("open-tab", "Open in New Tab"))
     };
+    if crate::ui::windows::on() {
+        menu = menu.item(window_item());
+    }
     menu = menu.item(PopupItem::new("open", format!("Open in {}", item.kind().name()))).separator();
     if s.store.waits(item) {
         menu = menu.item(PopupItem::new("review-again", "Review Again")).separator();
@@ -176,6 +188,7 @@ pub fn row(s: &mut App, id: &str, at: PointerPress, tx: &mut Tx) {
                 tx.instant();
                 s.store.open_tab(&id, false);
             }
+            "open-window" => crate::ui::windows::open(s, tx, &id),
             "review-again" => {
                 tx.instant();
                 s.store.review_again(&id);
@@ -202,7 +215,11 @@ pub fn tab(s: &mut App, id: &str, preview: bool, at: PointerPress, tx: &mut Tx) 
     if !preview {
         menu = menu.item(PopupItem::new("close-others", "Close Other Tabs"));
     }
-    menu = menu.separator().item(PopupItem::new("open", format!("Open in {}", item.kind().name())));
+    menu = menu.separator();
+    if crate::ui::windows::on() {
+        menu = menu.item(window_item());
+    }
+    menu = menu.item(PopupItem::new("open", format!("Open in {}", item.kind().name())));
     let id = id.to_string();
     popup::menu(tx, menu, PopupAnchor::Point(at.x, at.y), move |s: &mut App, picked, tx| match picked {
         Some("keep") => {
@@ -217,6 +234,7 @@ pub fn tab(s: &mut App, id: &str, preview: bool, at: PointerPress, tx: &mut Tx) 
             tx.instant();
             s.store.close_other_tabs(&id);
         }
+        Some("open-window") => crate::ui::windows::open(s, tx, &id),
         Some("open") => {
             if let Some(item) = s.store.item(&id) {
                 let _ = tx.open_url(&item.web_url);

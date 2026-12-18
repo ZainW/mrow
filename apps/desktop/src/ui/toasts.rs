@@ -106,7 +106,9 @@ pub fn poll(s: &mut App, clock: f64, tx: &mut Tx, snapped: bool) -> bool {
         toasts.step(ToastEvent::Page { page, now: clock }, clock);
     }
     let mut changed = false;
-    for said in s.store.take_said() {
+    // What the store said goes on the stack of the window that asked: the one in front.
+    let said = if s.windows.hears() { s.store.take_said() } else { Vec::new() };
+    for said in said {
         tx.announce(said.text.clone(), LiveRegion::Polite);
         let (key, secs) = (key(&said), seconds(&said));
         let rung = toasts.stack.front().filter(|e| e.key == key).map_or(0, |e| e.options.rung + 1);

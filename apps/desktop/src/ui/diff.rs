@@ -69,20 +69,27 @@ fn retain<T>(cache: &RefCell<Lru<T>>, keep: impl Fn(&str) -> bool) -> usize {
 }
 
 /// Lets go of what's kept for every file but those in `keep` (by `file_key`), and of every whole
-/// text but those at the commit `head`. What's let go is styled again the next time it's drawn,
+/// text but those at the commits `heads`. What's let go is styled again the next time it's drawn,
 /// in that frame, so nothing on screen changes for it. How many entries went.
-pub fn forget_all_but(keep: &std::collections::HashSet<String>, head: Option<&str>) -> usize {
+pub fn forget_all_but(keep: &std::collections::HashSet<String>, heads: &[&str]) -> usize {
     let styled = STYLED.with(|s| retain(s, |key| keep.contains(key)));
     // A layout's key ends in its mode.
     let layouts = LAYOUTS.with(|l| retain(l, |key| key.rsplit_once('|').is_some_and(|(file, _)| keep.contains(file))));
     let texts = TEXTS.with(|t| {
         let mut t = t.borrow_mut();
         let before = t.len();
-        t.retain(|key, _| head.is_some_and(|sha| key.strip_prefix(sha).is_some_and(|rest| rest.starts_with('|'))));
+        t.retain(|key, _| heads.iter().any(|sha| key.strip_prefix(sha).is_some_and(|rest| rest.starts_with('|'))));
         t.shrink_to_fit();
         before - t.len()
     });
     styled + layouts + texts
+}
+
+/// Whether `file`'s styles are kept, for the tests of what rests.
+#[cfg(test)]
+pub fn is_kept(file: &FileDiff) -> bool {
+    let key = file_key(file);
+    STYLED.with(|s| s.borrow().0.contains_key(&key))
 }
 
 /// How many files' styles, files' layouts and whole texts are kept, for the tests of what rests.
@@ -624,7 +631,7 @@ mod tests {
 
     #[test]
     fn letting_go_keeps_the_files_asked_for_and_the_texts_at_their_commit() {
-        forget_all_but(&Default::default(), None);
+        forget_all_but(&Default::default(), &[]);
         let look = crate::ui::look(true);
         let (p, k) = (&look.p, &*look.k);
         let kept_file = job();
@@ -640,7 +647,7 @@ mod tests {
         assert_eq!(kept(), (2, 4, 2));
 
         let keep = std::collections::HashSet::from([file_key(&kept_file)]);
-        assert_eq!(forget_all_but(&keep, Some("abc123")), 1 + 2 + 1, "the other file's styles, its two layouts and the other commit's text");
+        assert_eq!(forget_all_but(&keep, &["abc123"]), 1 + 2 + 1, "the other file's styles, its two layouts and the other commit's text");
         assert_eq!(kept(), (1, 2, 1));
         // What's left is the kept file's: asking for it again makes nothing new.
         let again = styles(&kept_file);
@@ -652,7 +659,7 @@ mod tests {
         assert_eq!(styles(&other).len(), other.lines.len());
         assert_eq!(kept().0, 2);
         // The oldest still go first once the limit is passed.
-        assert_eq!(forget_all_but(&Default::default(), None), 2 + 2 + 1);
+        assert_eq!(forget_all_but(&Default::default(), &[]), 2 + 2 + 1);
         assert_eq!(kept(), (0, 0, 0));
     }
 

@@ -166,7 +166,7 @@ fn run(s: &mut App, tx: &mut Tx, index: usize) {
     let Some(entry) = entries(s).into_iter().nth(index) else { return };
     close(s, tx);
     match entry {
-        Entry::Command(c) => (c.run)(s, tx),
+        Entry::Command(c) => crate::ui::actions::dispatch(s, tx, c.id, c.run),
         Entry::Request { id, .. } => {
             // Picked over a sheet, it shows rather than opening behind it.
             crate::ui::settings::close(s, tx);

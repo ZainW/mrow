@@ -4,7 +4,7 @@
 //! by then has given back what its renderer and its own caches kept for frames to come. What Mrow
 //! keeps beside them is every file it has coloured since launch (up to four hundred, with their
 //! Inline and Split layouts) and the whole files a diff's gaps were read from. At rest, only the
-//! request on screen keeps its own: the others are coloured again when they're next drawn, in the
+//! requests on screen (the selected one, and any in a window of its own) keep their own: the others are coloured again when they're next drawn, in the
 //! frame that draws them, so coming back to the window changes nothing in it.
 //!
 //! A request with a very large diff gives its share back as soon as it's left for another, and
@@ -37,22 +37,27 @@ pub fn rest(s: &mut App, _: &mut Tx) -> bool {
 /// Lets go of what's kept for requests that aren't on screen. How many entries went.
 pub fn trim(s: &App) -> usize {
     markdown::forget_links();
-    let id = s.store.selected_id.as_deref();
-    let head = id.and_then(|id| s.store.diff_refs.get(id)).map(|refs| refs.head_sha.as_str());
-    diff::forget_all_but(&showing(s), head)
+    let heads: Vec<&str> = on_screen(s).into_iter().filter_map(|id| s.store.diff_refs.get(id)).map(|refs| refs.head_sha.as_str()).collect();
+    diff::forget_all_but(&showing(s), &heads)
 }
 
-/// The keys of every file the selected request can draw: its changes, those of a comparison
-/// between two checkpoints, and each of its commits' own.
+/// The requests on screen: the selected one, and each in a review window of its own.
+fn on_screen(s: &App) -> Vec<&str> {
+    crate::ui::windows::on_screen(s)
+}
+
+/// The keys of every file the requests on screen can draw: their changes, those of a comparison
+/// between two checkpoints, and each of their commits' own.
 fn showing(s: &App) -> HashSet<String> {
     let mut keys = HashSet::new();
-    let Some(id) = s.store.selected_id.as_deref() else { return keys };
-    let lists = [s.store.diffs.get(id), s.store.review_files(id)];
-    for files in lists.into_iter().flatten().filter_map(|l| l.value()) {
-        keys.extend(files.iter().map(diff::file_key));
-    }
-    if let Some(set) = s.store.commits.get(id).and_then(|l| l.value()) {
-        keys.extend(set.files.iter().map(diff::file_key));
+    for id in on_screen(s) {
+        let lists = [s.store.diffs.get(id), s.store.review_files(id)];
+        for files in lists.into_iter().flatten().filter_map(|l| l.value()) {
+            keys.extend(files.iter().map(diff::file_key));
+        }
+        if let Some(set) = s.store.commits.get(id).and_then(|l| l.value()) {
+            keys.extend(set.files.iter().map(diff::file_key));
+        }
     }
     keys
 }
@@ -71,7 +76,8 @@ pub fn follow(s: &mut App, tx: &mut Tx) {
     let left = std::mem::replace(&mut s.rest.showing, s.store.selected_id.clone());
     let Some(left) = left else { return };
     // Still in a tab, it's a click away, and what's kept for it is why that click lands at once.
-    if s.store.tabs.contains(&left) || lines(s, &left) < LARGE {
+    // In a window of its own, it's still on screen.
+    if s.store.tabs.contains(&left) || s.store.windowed.contains(&left) || lines(s, &left) < LARGE {
         return;
     }
     trim(s);
@@ -125,7 +131,7 @@ mod tests {
     #[test]
     fn at_rest_only_the_request_on_screen_keeps_its_colours() {
         let _serial = crate::test_support::serial();
-        diff::forget_all_but(&HashSet::new(), None);
+        diff::forget_all_but(&HashSet::new(), &[]);
         let mut rt = window(crate::scene_changes);
         let first = diff::kept().0;
         assert!(first > 0, "the files on screen were coloured as they were drawn");
@@ -148,7 +154,7 @@ mod tests {
     #[test]
     fn a_very_large_diff_is_given_back_as_its_left_unless_its_in_a_tab() {
         let _serial = crate::test_support::serial();
-        diff::forget_all_but(&HashSet::new(), None);
+        diff::forget_all_but(&HashSet::new(), &[]);
         let mut rt = window(crate::scene_big_diff);
         let big = rt.state.store.selected_id.clone().expect("a request");
         assert!(lines(&rt.state, &big) >= LARGE, "{} lines", lines(&rt.state, &big));
@@ -183,7 +189,7 @@ mod tests {
     #[test]
     fn a_small_diff_is_kept_until_the_window_rests() {
         let _serial = crate::test_support::serial();
-        diff::forget_all_but(&HashSet::new(), None);
+        diff::forget_all_but(&HashSet::new(), &[]);
         let mut rt = window(crate::scene_changes);
         let small = rt.state.store.selected_id.clone().expect("a request");
         assert!(lines(&rt.state, &small) < LARGE);
@@ -195,7 +201,7 @@ mod tests {
     #[test]
     fn a_requests_commits_count_as_on_screen() {
         let _serial = crate::test_support::serial();
-        diff::forget_all_but(&HashSet::new(), None);
+        diff::forget_all_but(&HashSet::new(), &[]);
         let mut rt = window(crate::scene_commits_fresh);
         let keys = showing(&rt.state);
         let id = rt.state.store.selected_id.clone().expect("a request");

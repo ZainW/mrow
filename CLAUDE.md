@@ -39,6 +39,11 @@ Start site, pnpm).
     dir, never into the repo.
     The experimental Insights sheet has three more: `insights` (a fuller queue), `insights-hover` (a
     bar under the pointer) and `insights-empty` (nothing loaded).
+  - Review-window scenes (`window-review`, `window-review-changes`, `window-review-find`,
+    `window-review-gone`) put a
+    request in a second window. Add `--window 'review:gitlab:fieldnotes/ledger!214' --size 1040x780`
+    to draw that window (`--list-windows --scene window-review` prints its key); without `--window`
+    they draw the main one.
   - Frame timings: `cargo build --profile perf --features profile`, then run with
     `RUNE_FRAME_LOG=frames.jsonl` and `--script`/`--frames`. `MROW_ACP_LOG=<file>` logs the agent protocol.
   - Benchmarks: `target/perf/mrow --bench <folder> [label]` (perf profile, `profile` feature) replays
@@ -132,6 +137,18 @@ Start site, pnpm).
   surface hanging from a control: the inbox, the review panel, the reviewer picker). Their surface,
   hairline, scrim and shadows are mapped once in `Pal::kit()`. Each closes itself on Escape through
   its modal, the topmost first, so `actions::on_key` only steps aside for them.
+- `src/ui/windows.rs` is the experimental review windows (Settings → Experimental → Review
+  windows, `prefs.experimental_windows`): a request in a Rune shared window of its own. Each has a
+  `Seat` (its request as the selection, its own palette, lightbox, drawn menu, review panel,
+  reviewer picker, find, hover card, snooze calendar and stack of toasts, and its own clock) that `App::turn_scope_with_key` swaps into `App` for that
+  window's turns, so everything that reads `store.selected()` acts on the window's request. A new
+  field on `App` that's one-per-window belongs in `windows::Stage`; one keyed by request stays
+  shared. Commands run through `actions::dispatch` whatever keys they have, which hands the
+  queue's, Ask's and the sheets' (Settings, Insights) to the main window (`windows::place`);
+  what the store says goes on the stack of the window in front (`Windows::hears`);
+  `store.windowed` keeps a windowed request's changes and threads across a refresh, and
+  `windows::on_screen` is every request some window shows, for anything that lets go of what's
+  off screen (`ui::rest`). The saved window frame is the main window's alone.
 - High-frequency changes (tab switches, list moves, per-line hover buttons) land instantly; keep
   motion for occasional transitions.
 

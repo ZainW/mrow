@@ -317,6 +317,9 @@ pub struct Store {
     /// Stacks being merged part by part.
     pub walks: Vec<Walk>,
     pub selected_id: Option<String>,
+    /// Requests showing in windows of their own (the experimental review windows). A refresh
+    /// keeps and loads their changes and threads again as it does the selected one's.
+    pub windowed: Vec<String>,
     /// Merge requests kept open in tabs, in order. The selected one may be outside it, as a
     /// preview (a single click), the way VS Code previews a file.
     pub tabs: Vec<String>,
@@ -427,6 +430,7 @@ impl Default for Store {
             open_stacks: HashSet::new(),
             walks: Vec::new(),
             selected_id: None,
+            windowed: Vec::new(),
             tabs: p.tabs,
             last_seen: p.last_seen,
             inbox: p.inbox,
@@ -923,6 +927,26 @@ impl Store {
         self.fetch_ahead();
     }
 
+    /// Shows a merge request in a window of its own: seen, its news dealt with and its changes
+    /// and threads loading, as selecting it would, with the selection left where it is.
+    pub fn show_in_window(&mut self, id: &str) {
+        let Some(item) = self.item(id).cloned() else { return };
+        if !self.windowed.iter().any(|w| w == id) {
+            self.windowed.push(id.to_string());
+        }
+        if self.selected_id.as_deref() != Some(id) {
+            self.start_visit(id);
+        }
+        self.mark_seen(&item);
+        self.mark_request_done(&item.id);
+        self.load_details_if_needed(&item);
+    }
+
+    /// Its window closed: a refresh keeps its details only while it's selected.
+    pub fn leave_window(&mut self, id: &str) {
+        self.windowed.retain(|w| w != id);
+    }
+
     /// A project's people that failed to load are asked for again when its request is reopened.
     fn forget_failed_people(&mut self, id: &str) {
         let Some((project, _)) = self.item(id).map(|item| Store::people_key(item, "")) else { return };
@@ -1279,8 +1303,9 @@ impl Store {
             self.start_request(format!("diffs {id}"));
             self.start_request(format!("threads {id}"));
         }
-        self.diffs.retain(|k, _| Some(k) == selected.as_ref());
-        self.discussions.retain(|k, _| Some(k) == selected.as_ref());
+        let windowed = self.windowed.clone();
+        self.diffs.retain(|k, _| Some(k) == selected.as_ref() || windowed.contains(k));
+        self.discussions.retain(|k, _| Some(k) == selected.as_ref() || windowed.contains(k));
         self.saved.forget(selected.as_deref());
         self.forget_jobs(selected.as_deref());
         self.forget_file_texts(selected.as_deref());
@@ -1289,6 +1314,14 @@ impl Store {
             self.mark_seen(&item);
             self.load_diffs(&item);
             self.load_discussions(&item);
+        }
+        // A window of its own is on screen too.
+        for id in windowed.iter().filter(|id| Some(*id) != selected.as_ref()) {
+            if let Some(item) = self.item(id).cloned() {
+                self.mark_seen(&item);
+                self.load_diffs(&item);
+                self.load_discussions(&item);
+            }
         }
         // Before the inbox looks, so a change that ends a snooze is told like any other.
         self.wake_holds();
@@ -3259,12 +3292,13 @@ impl Store {
         diff::gaps(&file.lines, len)
     }
 
-    /// After a refresh: keeps only the selected request's file texts at its current head, and
-    /// how much of its gaps show.
+    /// After a refresh: keeps only the file texts of the selected request (and of those in
+    /// windows of their own) at their current heads, and how much of their gaps show.
     fn forget_file_texts(&mut self, selected: Option<&str>) {
-        let head = selected.and_then(|id| self.diff_refs.get(id)).map(|r| format!("{}|", r.head_sha));
-        self.file_texts.retain(|k, _| head.as_ref().is_some_and(|h| k.starts_with(h.as_str())));
-        self.shown.retain(|k, _| selected.is_some_and(|id| k.starts_with(&format!("{id}|"))));
+        let kept: Vec<&str> = selected.into_iter().chain(self.windowed.iter().map(String::as_str)).collect();
+        let heads: Vec<String> = kept.iter().filter_map(|id| self.diff_refs.get(*id)).map(|r| format!("{}|", r.head_sha)).collect();
+        self.file_texts.retain(|k, _| heads.iter().any(|h| k.starts_with(h.as_str())));
+        self.shown.retain(|k, _| kept.iter().any(|id| k.starts_with(&format!("{id}|"))));
         self.context_version += 1;
     }
 

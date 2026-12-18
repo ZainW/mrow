@@ -69,6 +69,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let mut snapped = false;
     changed |= ui::whats_new::tick(s, clock, tx);
     s.window_frame.settle(clock);
+    if ui::windows::poll_main(s, tx) {
+        snapped = true;
+        changed = true;
+    }
     let (landed, effects) = s.store.poll(clock);
     changed |= landed;
     changed |= ui::lightbox::poll(s, clock, tx);
@@ -1267,6 +1271,53 @@ fn scene_hover_person(s: &mut App) {
     s.hover.pin(ui::hover::Target { anchor, subject: ui::hover::Subject::Person { person, on: item.id } });
 }
 
+/// The experimental review windows: the queue's first request (returned) in a window of its own,
+/// and the main window on another. `--window <key>` draws that one; `--list-windows
+/// --scene window-review` prints its key.
+fn review_window(s: &mut App) -> Option<data::models::MergeRequest> {
+    fixture(s);
+    let mut p = prefs::get();
+    p.experimental_windows = true;
+    prefs::set_ephemeral(Some(p));
+    // The first request, the one with changes and threads, goes in the window; the main window
+    // moves on to another.
+    let item = s.store.selected().cloned()?;
+    let other = s.store.visible_items().into_iter().find(|m| m.iid == "88").map(|m| m.id);
+    s.store.select(other);
+    ui::windows::scene(s, &item);
+    Some(item)
+}
+
+fn scene_window_review(s: &mut App) {
+    review_window(s);
+}
+
+/// The window on its Changes tab, while the main window stays on its own request's overview.
+fn scene_window_review_changes(s: &mut App) {
+    if let Some(item) = review_window(s) {
+        s.detail_tabs.insert(item.id, Tab::Changes);
+    }
+}
+
+/// Find open in the window, on its own review's changes, and none in the main window.
+fn scene_window_review_find(s: &mut App) {
+    let Some(item) = review_window(s) else { return };
+    ui::windows::staged(s, &ui::windows::key_of(&item.id), |s| {
+        ui::detail::find::scene(s, Tab::Changes, "cursor", 2);
+        // The jump it asks for is the main window's poll's; the window's tab is set below.
+        s.pending_jump = None;
+    });
+    s.detail_tabs.insert(item.id, Tab::Changes);
+}
+
+/// The window of a request that has since left every list.
+fn scene_window_review_gone(s: &mut App) {
+    let Some(item) = review_window(s) else { return };
+    for account in s.store.accounts.values_mut() {
+        account.open.retain(|m| m.id != item.id);
+    }
+}
+
 const SCENES: &[(&str, fn(&mut App))] = &[
     ("to-review", scene_to_review),
     ("changes", scene_changes),
@@ -1374,6 +1425,10 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("insights-empty", scene_insights_empty),
     ("hover-reference", scene_hover_reference),
     ("hover-person", scene_hover_person),
+    ("window-review", scene_window_review),
+    ("window-review-changes", scene_window_review_changes),
+    ("window-review-find", scene_window_review_find),
+    ("window-review-gone", scene_window_review_gone),
 ];
 
 /// `--queue gitlab|github`: a live, read-only look at what a forge's mapping makes of your queue.
@@ -1557,6 +1612,10 @@ const MIN_SIZE: (f32, f32) = (760.0, 460.0);
 
 /// The window moved or resized. Nothing drawn reads its frame, so nothing is drawn again.
 fn window_moved(s: &mut App, placement: rune::WindowPlacement, tx: &mut Tx) -> bool {
+    // The frame kept for the next launch is the main window's: a review window's isn't it.
+    if tx.window_key().is_some_and(|key| ui::windows::request_of(key).is_some()) {
+        return false;
+    }
     s.window_frame.moved(&placement, tx);
     false
 }
@@ -1581,6 +1640,8 @@ fn window_app() -> rune::App<App> {
         .chrome(Chrome { full_size_content: true, traffic_lights: Some((13.0, 13.0)), drag_regions: true })
         .standard_menus()
         .on_popup_menu(ui::popup::open)
+        // A review window's own selection and overlays, for as long as its turn lasts.
+        .turn_scope_with_key(ui::windows::enter, ui::windows::leave)
         // Closing the window keeps the app (and its badge) around, like Mail.
         .keep_running()
         .on_reopen(reopen)

@@ -29,6 +29,12 @@ pub fn rebuild_menu() {
     });
 }
 
+/// Shows the main window, closed or behind another, and brings it forward. False in a headless
+/// run, which has no handle.
+pub fn open_window() -> bool {
+    HANDLE.get().inspect(|handle| handle.open()).is_some()
+}
+
 /// The waiting count on the Dock icon, or none.
 pub fn set_badge(count: usize) {
     // Off macOS Rune has no app-wide badge and says so; nothing to do about it.

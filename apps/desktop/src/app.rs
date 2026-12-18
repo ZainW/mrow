@@ -192,6 +192,8 @@ pub struct App {
     pub find: Option<crate::ui::detail::find::Find>,
     /// The experimental hover card: what it hangs from, and its timer.
     pub hover: crate::ui::hover::Hover,
+    /// Requests open in windows of their own (experimental).
+    pub windows: crate::ui::windows::Windows,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -328,6 +330,7 @@ impl Default for App {
             popup: None,
             snooze_date: Default::default(),
             log_finds: Default::default(),
+            windows: Default::default(),
         }
     }
 }
@@ -634,6 +637,7 @@ impl App {
                     if self.review_panel.as_ref() == Some(id) {
                         self.review_panel = None;
                     }
+                    self.windows.review_landed(id);
                 }
                 DraftKey::Comment(_) | DraftKey::Revise(..) => {}
             }

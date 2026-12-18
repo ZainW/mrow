@@ -773,6 +773,15 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_file_filter = !p.experimental_file_filter,
                 false,
             ),
+            check(
+                p,
+                k,
+                "Review windows",
+                Some(&crate::ui::windows::about()),
+                prefs.experimental_windows,
+                |p| p.experimental_windows = !p.experimental_windows,
+                false,
+            ),
         ],
     )]
 }

@@ -31,6 +31,7 @@ pub fn menu(tx: &mut Tx, menu: PopupMenu, anchor: impl Into<PopupAnchor>, on_pic
     #[cfg(test)]
     assert_eq!(problem(&menu), None, "Rune refuses the whole menu");
     tx.popup_menu(menu, anchor, move |s: &mut App, picked, tx| {
+        crate::ui::windows::menu_answered(s, picked.is_some());
         s.popup = None;
         on_pick(s, picked, tx);
     });
