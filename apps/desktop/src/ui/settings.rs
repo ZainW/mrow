@@ -830,6 +830,17 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_image_diff = !p.experimental_image_diff,
                 false,
             ),
+            check(
+                p,
+                k,
+                "Rune’s diff view",
+                Some(
+                    "Experimental. Draws the Changes tab’s diffs with Rune’s own diff view, under the file list, to compare with Mrow’s. Unified and Split only: Inline, Commits, a comparison between checkpoints, the guided review and the quick filter keep Mrow’s.",
+                ),
+                prefs.experimental_kit_diff,
+                |p| p.experimental_kit_diff = !p.experimental_kit_diff,
+                false,
+            ),
         ],
     )]
 }

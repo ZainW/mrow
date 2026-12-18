@@ -48,6 +48,7 @@ mod filter;
 pub(crate) mod find;
 pub(crate) mod guide;
 pub(crate) mod image_diff;
+pub(crate) mod kit_diff;
 pub(crate) mod ranges;
 mod walk;
 
@@ -520,7 +521,11 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         .grow(1.0)
         .min_h(0.0)
         .child(tab_page(s, &page, Tab::Overview, (overview_keys, overview, None), open))
-        .child(tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open))
+        // Experimental: Rune's diff view draws the files' lines, under Mrow's own file list.
+        .child(match kit_diff::page(s, &changes_page, &lists, open) {
+            Some(changes) => changes,
+            None => tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open),
+        })
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open))
         .child(crate::ui::shape::page(s, &item.id, diffs, open, &page.look.p, &page.look.k));
     let review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room)).child(pages);
@@ -895,6 +900,8 @@ struct Inputs {
     scoped: bool,
     /// Whether changed pictures are compared (experimental).
     pictures: bool,
+    /// Experimental: Rune's diff view draws the files' lines, so the page lists none of them.
+    kit: bool,
 }
 
 impl Inputs {
@@ -927,6 +934,7 @@ impl Inputs {
             && self.guided == other.guided
             && self.scoped == other.scoped
             && self.pictures == other.pictures
+            && self.kit == other.kit
     }
 }
 
@@ -994,6 +1002,7 @@ fn page_rows(
         revealed,
         find: files::narrowing(s, &item.id),
         pictures: image_diff::enabled(),
+        kit: commits.is_none() && kit_diff::shows(s, item),
     };
     let cached = PAGE_ROWS.with(|c| c.borrow().as_ref().and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
     if let Some(rows) = cached {
@@ -1026,7 +1035,7 @@ fn page_rows(
                 rows.push(Row::AllHidden);
             }
             rows.push(Row::ListEnd);
-            let order = guided.unwrap_or_else(|| filter.shown());
+            let order = if inputs.kit { Vec::new() } else { guided.unwrap_or_else(|| filter.shown()) };
             for f in order {
                 let file = &files[f];
                 rows.push(Row::FileHeader(f));
@@ -1239,12 +1248,17 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
             let spy = s.spies.entry(id.clone()).or_default();
             spy.aimed = f;
             spy.file = f.filter(|&f| f < files.len()).map(|f| Picked::new(f, Row::FileHeader(f)));
-            match f.and_then(|f| files.get(f)) {
-                Some(file) => {
+            match f.and_then(|f| Some((f, files.get(f)?))) {
+                Some((f, file)) => {
                     s.collapsed.remove(&s.fold_key(&id, &file.id()));
-                    land(tx, Tab::Changes, format!("file:{}", file.id()), 0.0);
+                    if !kit_diff::to_file(s, tx, &id, f) {
+                        land(tx, Tab::Changes, format!("file:{}", file.id()), 0.0);
+                    }
                 }
-                None => tx.scroll_to_instant(scroll_key(&id, Tab::Changes), 0.0, 0.0),
+                None => {
+                    kit_diff::to_top(s, tx, &id);
+                    tx.scroll_to_instant(scroll_key(&id, Tab::Changes), 0.0, 0.0);
+                }
             }
         }
         Jump::Commit(c) => {
@@ -1267,7 +1281,9 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
             if waits_for_click(&files[f]) {
                 s.expanded_large.insert(key);
             }
-            land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
+            if !kit_diff::to_line(s, tx, &id, f, l) {
+                land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
+            }
         }
         Jump::Thread(thread) => land(tx, Tab::Conversation, format!("thread:{thread}"), 0.0),
         Jump::Composer => {
@@ -1299,7 +1315,9 @@ pub fn open_source(s: &mut App, tx: &mut Tx, f: usize, line: Option<i64>) {
     if waits_for_click(file) {
         s.expanded_large.insert(key);
     }
-    land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
+    if !kit_diff::to_line(s, tx, &id, f, l) {
+        land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
+    }
 }
 
 /// Scrolls `tab`'s row `key` to `at` points under the top of the page. A row far down a big diff
@@ -1630,6 +1648,11 @@ fn frame(tab: Tab, count: usize, i: usize, content: El) -> El {
 }
 
 fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
+    frame(tab, rows.len(), i, row_content(s, page, tab, rows, i))
+}
+
+/// Row `i` of a tab's page, before the page's margins go round it.
+fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
     let p = &page.look.p;
     let k = &*page.look.k;
     let item = &page.item;
@@ -1716,7 +1739,7 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
         )),
         Row::Pipeline => crate::ui::pipeline::section(s, p, k, item),
     };
-    frame(tab, rows.len(), i, content)
+    content
 }
 
 /// A tab whose load failed: what the forge said, and the way to ask it again. The key is one
@@ -2275,11 +2298,11 @@ fn count_columns(p: &Pal, added: usize, removed: usize) -> El {
     row().gap(6.0).child(cell((added > 0).then(|| format!("+{added}")), p.green)).child(cell((removed > 0).then(|| format!("−{removed}")), p.removed))
 }
 
-fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
+/// A file's bar: its name (a press on it is `fold`, which folds or unfolds the file), what kind
+/// of change it is, its threads and counts, and the Viewed checkbox. `open` is how it's drawn.
+fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&mut App) + 'static) -> El {
     let item = &page.item;
     let file = &page.files[f];
-    let id = file.id();
-    let open = !s.is_collapsed(item, &id);
     let state = guide::viewed(s, file, item);
     let mut name = row()
         .key("fold")
@@ -2325,11 +2348,9 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
         name = name.child(count);
     }
     name = name.child(counts(p, file.added, file.removed));
-    let mr = item.id.clone();
-    let fid = id.clone();
     let name = reach_within(p, name).on_press(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
-        s.toggle_collapsed(&mr, &fid);
+        fold(s);
     });
     let path = file.new_path.clone();
     let full =
@@ -2360,15 +2381,24 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
                 );
             },
         );
-    box_ = if open {
-        box_.corners([10.0, 10.0, 0.0, 0.0]).border_sides([1.0, 1.0, 0.0, 1.0], p.strong_line)
-    } else {
-        box_.radius(10.0).border(1.0, p.strong_line)
-    };
     // The file J, K or V put the reader on wears the selected row's tint, as the queue's does.
     if s.spies.get(&item.id).and_then(|spy| spy.file.as_ref()).is_some_and(|picked| picked.what == f) {
         box_ = box_.fill(p.selected);
     }
+    box_
+}
+
+fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
+    let item = &page.item;
+    let file = &page.files[f];
+    let (mr, fid) = (item.id.clone(), file.id());
+    let open = !s.is_collapsed(item, &fid);
+    let box_ = file_bar(s, p, page, f, open, move |s: &mut App| s.toggle_collapsed(&mr, &fid));
+    let box_ = if open {
+        box_.corners([10.0, 10.0, 0.0, 0.0]).border_sides([1.0, 1.0, 0.0, 1.0], p.strong_line)
+    } else {
+        box_.radius(10.0).border(1.0, p.strong_line)
+    };
     if open && guide::enabled(s, item) {
         let mut content = col().w_full().child(box_);
         if let Some((_, note)) = page.steps.get(file.path()).filter(|(_, note)| !note.is_empty()) {
@@ -3083,7 +3113,9 @@ fn draft_buttons(s: &App, p: &Pal, item: &MergeRequest, note: &Note) -> El {
 /// the box's first control: rune-kit's text area keeps the field itself inside a keyed scroller,
 /// so no path of keys names it.
 pub(crate) fn focus_draft(s: &App, tx: &mut Tx, key: &DraftKey) {
-    tx.focus_when_shown_in(s.tab(key.item()).list_key(), composer_key(key), false);
+    // Experimental: in Rune's diff view a box is under its line there, not in the page's list.
+    let within = kit_diff::holds(s, key.item()).unwrap_or_else(|| s.tab(key.item()).list_key());
+    tx.focus_when_shown_in(within, composer_key(key), false);
 }
 
 fn composer_key(key: &DraftKey) -> String {

@@ -71,6 +71,8 @@ pub struct Prefs {
     pub experimental_windows: bool,
     /// Experimental: one comment on several lines of a diff, picked by their numbers.
     pub experimental_line_ranges: bool,
+    /// Experimental: the Changes tab's diffs drawn by rune-kit's `DiffView` (`ui::detail::kit_diff`).
+    pub experimental_kit_diff: bool,
     pub review_checkpoints: BTreeMap<String, String>,
     /// How the Changes tab lays out a diff.
     pub diff_mode: DiffMode,
@@ -230,6 +232,7 @@ impl Default for Prefs {
             experimental_hover_cards: false,
             experimental_windows: false,
             experimental_line_ranges: false,
+            experimental_kit_diff: false,
             review_checkpoints: BTreeMap::new(),
             diff_mode: DiffMode::Unified,
             oldest_first: false,

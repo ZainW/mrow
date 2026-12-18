@@ -557,7 +557,7 @@ fn prose(pages: Rc<Pages>, query: &str) -> Prose {
 
 /// Where the current match is: the row to scroll to, and what has to unfold for it to be drawn.
 enum Target {
-    Code { f: usize, row: String, files: Rc<Vec<FileDiff>>, by_commit: bool },
+    Code { f: usize, row: String, files: Rc<Vec<FileDiff>>, by_commit: bool, line: Option<usize> },
     Prose { tab: Tab, row: String, inside: Vec<(String, bool)> },
 }
 
@@ -587,7 +587,11 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
             if code.hay.commits {
                 row.push_str(&format!("@{f}"));
             }
-            Target::Code { f, row, files, by_commit: code.hay.commits }
+            let line = match cell.site {
+                Site::Line(l) => Some(l),
+                _ => None,
+            };
+            Target::Code { f, row, files, by_commit: code.hay.commits, line }
         }
         Found::Prose(prose) => {
             let Some(part) = prose.hits.get(at).map(|(p, _)| &prose.pages.parts[*p]) else { return };
@@ -595,7 +599,7 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
         }
     };
     let (tab, row) = match target {
-        Target::Code { f, row, files, by_commit } => {
+        Target::Code { f, row, files, by_commit, line } => {
             // The commits' rows are searched as they're drawn, so theirs are all there.
             if !by_commit {
                 let file = &files[f];
@@ -611,6 +615,15 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
                     if waits {
                         s.expanded_large.insert(fold);
                     }
+                }
+                // Experimental: Rune's diff view scrolls itself to the line.
+                if let Some(l) = line
+                    && super::kit_diff::to_found(s, tx, &id, f, l)
+                {
+                    if let Some(find) = &mut s.find {
+                        find.landed = true;
+                    }
+                    return;
                 }
             }
             (Tab::Changes, row)
@@ -659,6 +672,17 @@ pub(super) fn marked(s: &App, page: &Page, f: usize, sites: &[Site], row: El) ->
         }
         highlights
     })
+}
+
+/// The matches on line `l` of file `f`, for the experimental Rune's diff view, which paints
+/// them on its own rows.
+pub(super) fn on_line(s: &App, page: &Page, f: usize, l: usize) -> Vec<TextHighlight> {
+    let Some(Find { found: Found::Code(code), current, item, .. }) = &s.find else { return Vec::new() };
+    if *item != page.item.id || !Rc::ptr_eq(&code.hay.files, &page.files) {
+        return Vec::new();
+    }
+    let Some(&(first, count)) = code.by_site.get(&(f, Site::Line(l))) else { return Vec::new() };
+    (first..first + count).map(|i| highlight(&page.look.k, code.hits.hits[i].range.clone(), Some(i) == *current)).collect()
 }
 
 fn highlight(k: &Kit, range: Range<usize>, current: bool) -> TextHighlight {

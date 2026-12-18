@@ -44,6 +44,10 @@ Start site, pnpm).
     loaded with nothing in it).
     Tips have two: `tooltip` (a header button's tip held open, its keys as keycaps) and
     `tooltip-custom` (the same once the command has keys of my own).
+    The experimental Rune's diff view has six: `kit-diff` (unified, at a thread's line with a
+    pending reply under it), `kit-diff-top` (as `changes` is), `kit-diff-split`, `kit-diff-picture`
+    (a changed picture compared in it), and `kit-diff-big` and `kit-diff-huge` (`big-diff` and
+    `huge-diff` in it, for timing one renderer against the other).
   - Review-window scenes (`window-review`, `window-review-changes`, `window-review-find`,
     `window-review-gone`) put a
     request in a second window. Add `--window 'review:gitlab:fieldnotes/ledger!214' --size 1040x780`
@@ -176,6 +180,16 @@ Start site, pnpm).
   `Forge::file_bytes` through the CLI, up to `PICTURE_CAP`), asked for once its row has been on
   screen and never offline; `ui::images` says what it came to (`Side`). The row is one height in
   every state. It's in file mode only: by commit, a picture keeps its notice.
+- `src/ui/detail/kit_diff.rs` is the experimental Rune's diff view (Settings → Experimental →
+  Rune's diff view, `prefs.experimental_kit_diff`): the Changes tab's lines drawn by one rune-kit
+  `DiffView` under Mrow's own file list, as a trial beside Mrow's renderer. Its module doc is the
+  comparison (what each does that the other can't, and what only half works). `data/kit_diff.rs`
+  turns Mrow's files into the kit's through `rune_kit::diff::parse`; `kit_diff::follow` (in `poll`)
+  builds a request's `DiffState` once per version of its diff and keeps its folds, threads and
+  comment box in step; `detail::go` drives it for J, K, N, P and V. Inline, Commits, a comparison
+  between checkpoints, the guided review and the quick filter keep Mrow's renderer (`kit_diff::shows`).
+  A comment box there is found through `kit_diff::holds` (`detail::focus_draft`), and the page's
+  Tab walk (`detail::walk`) isn't on it: Tab stops at what the kit's view has built.
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.
