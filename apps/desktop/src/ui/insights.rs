@@ -8,7 +8,7 @@
 //! Behind Settings → Experimental → Insights, so the command does nothing for anyone else.
 
 use chrono::{DateTime, Local};
-use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune::{El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::{BarChart, Dialog, Kit, LineChart};
 
 use crate::app::App;
@@ -195,19 +195,16 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, sheet: &Sheet) -> Vec<El> {
         .child(ChromeButton::new("close-insights", "Close").icon(&I::CLOSE, 13.0).build(p).on_press(close));
 
     let hovered = |chart: Chart| sheet.hover.filter(|(c, _)| *c == chart).map(|(_, i)| i);
+    let names = names_width(k, &r);
     let mut page = col().key("insights-page").w_full().shrink().min_h(0.0).px(PAD).scroll(ScrollSpec { stick_bottom: false });
     if let Some(why) = &r.unloaded {
         page = page.child(rune::rule(1.0, p.line)).child(waiting_for_queue(p, why));
         return overlay::sheet(k, Dialog::new("insights", "Insights").content_key("insights").width(WIDTH).fit().child(head).child(page).on_close_tx(close));
     }
-    for part in [
-        waiting(p, k, &r, hovered(Chart::Ages)),
-        who(p, k, &r, hovered(Chart::Authors)),
-        mine(p, k, &r, hovered(Chart::Mine)),
-        pace(p, k, &r, hovered(Chart::Pace)),
-    ]
-    .into_iter()
-    .flatten()
+    for part in
+        [waiting(p, k, &r), who(p, k, &r, hovered(Chart::Authors), names), mine(p, k, &r, hovered(Chart::Mine), names), pace(p, k, &r, hovered(Chart::Pace))]
+            .into_iter()
+            .flatten()
     {
         page = page.child(rune::rule(1.0, p.line)).child(part);
     }
@@ -260,6 +257,76 @@ fn spoken(about: &str, finding: &str) -> String {
     format!("{about}. {finding}")
 }
 
+/// A chart's numbers in words, read after its name: "Today 0, 1–2 days 4".
+fn figures<N: std::fmt::Display>(pairs: impl IntoIterator<Item = (N, usize)>) -> String {
+    pairs.into_iter().map(|(name, n)| format!("{name} {n}")).collect::<Vec<_>>().join(", ")
+}
+
+/// The font the kit's charts write their names and numbers in, for words set to line up with them.
+fn chart_font(k: &Kit) -> TextStyle {
+    let font = k.ty.small.lh(k.text_size(16.0));
+    if font.features.is_empty() { font.features("'tnum' 1") } else { font }
+}
+
+fn width_of(k: &Kit, words: &str) -> f32 {
+    rune::text::measure(words, &[], chart_font(k), None).0
+}
+
+/// The widest name in the two charts that list names beside their bars, so both start their
+/// bars at the same place.
+fn names_width(k: &Kit, r: &Reading) -> f32 {
+    let people = r.who.top.iter().map(|a| a.person.name.as_str());
+    let standings = r.mine.counts.iter().map(|(standing, _)| standing.label());
+    people.chain(standings).map(|name| width_of(k, name)).fold(0.0, f32::max)
+}
+
+/// `names` with the widest padded out to `width`. The kit sizes a chart's name column to its
+/// widest name and takes no width, so two charts one over the other start their bars at two
+/// different places; spaces that don't break, then hair spaces, bring the narrower column to
+/// within a point of the other. A screen reader reads the name as it was.
+fn padded(k: &Kit, mut names: Vec<String>, width: f32) -> Vec<String> {
+    let widest = names.iter().enumerate().map(|(i, name)| (i, width_of(k, name))).max_by(|a, b| a.1.total_cmp(&b.1));
+    let Some((at, mut now)) = widest else { return names };
+    for space in ['\u{a0}', '\u{200a}'] {
+        loop {
+            let longer = format!("{}{space}", names[at]);
+            let then = width_of(k, &longer);
+            // Stop at the width, and at a space the font doesn't measure.
+            if then > width + 0.25 || then <= now {
+                break;
+            }
+            (names[at], now) = (longer, then);
+        }
+    }
+    names
+}
+
+/// The room over an upright bar for its count.
+const COUNT_GAP: f32 = 2.0;
+
+/// The kit's upright bars with each count printed over its bar, as its bars on their side print
+/// theirs: a count nobody has to hover for. The kit draws no such label, so they're laid over
+/// its plot, found where the last layout put it (so they follow whatever width its axis takes).
+/// They draw and nothing more: the pointer goes through them to the chart.
+fn counted(k: &Kit, key: &str, chart: El, counts: &[usize], top: usize) -> El {
+    let font = chart_font(k);
+    let room = font.line_height + COUNT_GAP;
+    let outer = format!("{key}-counted");
+    // The room a count needs over a bar that reaches the top of the plot.
+    let mut wrap = el().key(outer.clone()).w_full().pt(room).child(chart);
+    if let (Some(wrap_at), Some(plot)) = (rune::memo::layout(&outer), rune::memo::layout(&format!("{key}-plot"))) {
+        let mut labels =
+            row().key(format!("{key}-counts")).absolute(plot[0] - wrap_at[0], plot[1] - wrap_at[1] - room).w(plot[2]).h(plot[3] + room).inert().a11y_hidden();
+        for (i, &count) in counts.iter().enumerate() {
+            let clear = (1.0 - count as f32 / top.max(1) as f32) * plot[3];
+            let label = text(count.to_string()).key(format!("{key}-count-{i}")).font(font).color(k.c.text_base).single_line();
+            labels = labels.child(col().w_frac(1.0 / counts.len().max(1) as f32).h_full().items_center().child(el().h(clear)).child(label));
+        }
+        wrap = wrap.child(labels);
+    }
+    wrap
+}
+
 /// Keeps the bar or day under the pointer for `chart`. Leaving one chart only clears its own.
 fn hover(chart: Chart) -> impl Fn(&mut App, Option<usize>) + 'static {
     move |s: &mut App, at: Option<usize>| {
@@ -272,38 +339,41 @@ fn hover(chart: Chart) -> impl Fn(&mut App, Option<usize>) + 'static {
     }
 }
 
-fn waiting(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
+fn waiting(p: &Pal, k: &Kit, r: &Reading) -> Option<El> {
     let about = "Waiting on you";
     let Some(finding) = r.ages.headline(r.noun) else {
         return Some(section(p, "insights-waiting", about, "Nothing is waiting on your review.".into(), None, None, None));
     };
-    let most = r.ages.counts.iter().copied().max().unwrap_or(0);
+    let top = insights::axis_top(r.ages.counts.iter().copied().max().unwrap_or(0));
+    // Every count is printed, so the pointer has nothing to bring out here.
     let chart = BarChart::new(Chart::Ages.key())
         .label(spoken(about, &finding))
         .bars(Age::ALL.iter().zip(r.ages.counts).map(|(age, n)| (age.label(), n as f32)))
-        .range(0.0, insights::axis_top(most) as f32)
+        .range(0.0, top as f32)
         .height(PLOT_HEIGHT)
         .format(whole)
-        .hovered(hovered)
-        .on_hover(hover(Chart::Ages))
-        .build(k);
-    Some(section(p, "insights-waiting", about, finding, None, None, Some(chart.instant_changes())))
+        .build(k)
+        .description(figures(Age::ALL.iter().map(|age| age.label()).zip(r.ages.counts)));
+    let chart = counted(k, Chart::Ages.key(), chart.instant_changes(), &r.ages.counts, top);
+    Some(section(p, "insights-waiting", about, finding, None, None, Some(chart)))
 }
 
-fn who(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
+fn who(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>, names: f32) -> Option<El> {
     let about = "Who is waiting";
     // With nothing waiting, the reading above has said so.
     let finding = r.who.headline(r.noun)?;
     let most = r.who.top.first().map_or(0, |a| a.count);
+    let people = padded(k, r.who.top.iter().map(|a| a.person.name.clone()).collect(), names);
     let chart = BarChart::new(Chart::Authors.key())
         .label(spoken(about, &finding))
-        .bars(r.who.top.iter().map(|a| (a.person.name.clone(), a.count as f32)))
+        .bars(people.into_iter().zip(r.who.top.iter().map(|a| a.count as f32)))
         .horizontal()
         .range(0.0, most as f32)
         .format(whole)
         .hovered(hovered)
         .on_hover(hover(Chart::Authors))
-        .build(k);
+        .build(k)
+        .description(figures(r.who.top.iter().map(|a| (a.person.name.as_str(), a.count))));
     // The one person out in front gets a way to their requests; a tie has nobody to pick.
     let follow = r.who.leader().map(|leader| {
         let username = leader.person.username.clone();
@@ -320,7 +390,7 @@ fn who(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
     Some(section(p, "insights-who", about, finding, r.who.rest_line(), follow, Some(chart.instant_changes())))
 }
 
-fn mine(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
+fn mine(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>, names: f32) -> Option<El> {
     let about = "Your own";
     let Some(finding) = r.mine.headline(r.noun) else {
         let missing = match &r.mine_error {
@@ -330,15 +400,17 @@ fn mine(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
         return Some(section(p, "insights-mine-row", about, missing, None, None, None));
     };
     let most = r.mine.counts.iter().map(|(_, n)| *n).max().unwrap_or(0);
+    let standings = padded(k, r.mine.counts.iter().map(|(standing, _)| standing.label().to_string()).collect(), names);
     let chart = BarChart::new(Chart::Mine.key())
         .label(spoken(about, &finding))
-        .bars(r.mine.counts.iter().map(|(standing, n)| (standing.label(), *n as f32)))
+        .bars(standings.into_iter().zip(r.mine.counts.iter().map(|(_, n)| *n as f32)))
         .horizontal()
         .range(0.0, most as f32)
         .format(whole)
         .hovered(hovered)
         .on_hover(hover(Chart::Mine))
-        .build(k);
+        .build(k)
+        .description(figures(r.mine.counts.iter().map(|(standing, n)| (standing.label(), *n))));
     Some(section(p, "insights-mine-row", about, finding, None, None, Some(chart.instant_changes())))
 }
 
@@ -366,7 +438,22 @@ fn pace(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
         .hovered(hovered)
         .on_hover(hover(Chart::Pace))
         .build(k);
-    Some(section(p, "insights-pace-row", about, finding, None, None, Some(chart.instant_changes())))
+    // The line gives a day's number only under the pointer, so the ones worth knowing are
+    // printed under it: the most and the fewest in a day, and the last day's.
+    let fewest = pace.days.iter().map(|(_, n)| *n).min().unwrap_or(0);
+    let last = pace.days.last().map(|(day, n)| (day.format("%a %-d %b").to_string(), *n));
+    let said: Vec<(String, usize)> = [("Most in a day".to_string(), most), ("Fewest".to_string(), fewest)].into_iter().chain(last).collect();
+    let font = chart_font(k);
+    let mut printed = row().key("insights-pace-figures").w_full().gap(16.0).center_y().a11y_hidden();
+    for (name, n) in &said {
+        let pair = row()
+            .gap(5.0)
+            .child(text(name.clone()).font(font).color(k.c.text_weak).single_line())
+            .child(text(n.to_string()).font(font).color(k.c.text_base).single_line());
+        printed = printed.child(pair);
+    }
+    let chart = chart.instant_changes().description(figures(said));
+    Some(section(p, "insights-pace-row", about, finding, None, None, Some(col().w_full().gap(8.0).child(chart).child(printed))))
 }
 
 /// What the counts can and cannot see. Context, set as a colophon, not a warning.
@@ -465,6 +552,23 @@ mod tests {
         let bars = labels(&rt, "insights-ages-band-");
         let expected: Vec<String> = Age::ALL.iter().zip(r.ages.counts).map(|(age, n)| format!("{}: {n}", age.label())).collect();
         assert_eq!(bars, expected);
+        // And its counts stand over its bars, each over its own, clear of the bar's top.
+        let plot = rect(&rt, "insights-ages-plot");
+        let top = insights::axis_top(r.ages.counts.iter().copied().max().unwrap()) as f32;
+        for (i, n) in r.ages.counts.iter().enumerate() {
+            let count = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(&format!("insights-ages-count-{i}")))
+                .unwrap_or_else(|| panic!("bar {i} has its count"));
+            assert_eq!(count.text.as_deref(), Some(n.to_string().as_str()));
+            let band = rect(&rt, &format!("insights-ages-band-{i}"));
+            let middle = count.rect[0] + count.rect[2] / 2.0;
+            assert!((middle - (band[0] + band[2] / 2.0)).abs() < 1.0, "count {i} is over its bar");
+            let bar_top = plot[1] + (1.0 - *n as f32 / top) * plot[3];
+            let foot = count.rect[1] + count.rect[3];
+            assert!((bar_top - foot - COUNT_GAP).abs() < 1.0, "count {i} sits on its bar: {foot} over {bar_top}");
+        }
 
         assert_eq!(labels(&rt, "insights-authors")[0], "Who is waiting. Maya Lindqvist has the most waiting on you: three merge requests.");
         assert_eq!(labels(&rt, "insights-authors-band-")[0], "Maya Lindqvist: 3");
@@ -472,11 +576,50 @@ mod tests {
 
         let own = labels(&rt, "insights-mine-band-");
         assert_eq!(own.len(), r.mine.counts.len());
-        assert!(own[0].starts_with("Ready to merge: "), "{own:?}");
+        // The widest name of the narrower column is padded out to the other chart's.
+        assert!(own[0].starts_with("Ready to merge") && own[0].trim_start_matches("Ready to merge").trim_start().starts_with(": "), "{own:?}");
 
         let days = labels(&rt, "insights-pace-band-");
         assert_eq!(days.len(), 14);
         assert!(days[13].ends_with(&format!("Reviewed {}", r.pace.as_ref().unwrap().days[13].1)), "{days:?}");
+    }
+
+    #[test]
+    fn nothing_a_chart_shows_needs_the_pointer() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_insights);
+        let r = read(&rt.state.store, &Local::now());
+        let said: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        // The line's most, fewest and last day are printed under it.
+        let pace = r.pace.as_ref().unwrap();
+        let most = pace.days.iter().map(|(_, n)| *n).max().unwrap();
+        let fewest = pace.days.iter().map(|(_, n)| *n).min().unwrap();
+        let printed: Vec<String> = {
+            let at = said.iter().position(|t| t == "Most in a day").expect("the line's figures are printed");
+            said[at..at + 6].to_vec()
+        };
+        let last = pace.days[13].0.format("%a %-d %b").to_string();
+        assert_eq!(printed, ["Most in a day", &most.to_string(), "Fewest", &fewest.to_string(), &last, &pace.days[13].1.to_string()]);
+        // Each chart's numbers are in what a screen reader is told of it, after its name.
+        let tree = rt.a11y_json();
+        let ages = figures(Age::ALL.iter().map(|age| age.label()).zip(r.ages.counts));
+        assert!(ages.starts_with("Today "), "{ages}");
+        for figures in [ages, "Maya Lindqvist 3, ".to_string(), "Ready to merge ".to_string(), format!("Most in a day {most}, Fewest {fewest}, {last} ")] {
+            assert!(tree.contains(&figures), "{figures:?} isn't told");
+        }
+    }
+
+    #[test]
+    fn the_two_charts_of_names_start_their_bars_at_the_same_place() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_insights);
+        // A row's bar starts where its row does: after the names beside it.
+        let (people, standings) = (rect(&rt, "insights-authors-band-0"), rect(&rt, "insights-mine-band-0"));
+        assert!((people[0] - standings[0]).abs() <= 1.0, "bars start at {} and {}", people[0], standings[0]);
+        assert!((people[2] - standings[2]).abs() <= 1.0, "and run as far");
+        // Unpadded, the two columns were a name's width apart.
+        let k = crate::ui::look(true).k.clone();
+        assert!(width_of(&k, "Samuel Achterberg") - width_of(&k, "Ready to merge") > 4.0);
     }
 
     #[test]
@@ -488,10 +631,15 @@ mod tests {
         settle(&mut rt);
         assert_eq!(rt.state.insights.as_ref().unwrap().hover, Some((Chart::Authors, 1)));
         // Straight onto another chart: its bar takes over, whichever of the two events lands first.
+        let (x, y) = middle(&rt, "insights-mine-band-2");
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.state.insights.as_ref().unwrap().hover, Some((Chart::Mine, 2)));
+        // The upright bars print their counts and keep nothing for the pointer.
         let (x, y) = middle(&rt, "insights-ages-band-2");
         rt.pointer_move(x, y);
         settle(&mut rt);
-        assert_eq!(rt.state.insights.as_ref().unwrap().hover, Some((Chart::Ages, 2)));
+        assert_eq!(rt.state.insights.as_ref().unwrap().hover, None);
         // Hovering moves nothing: the readout's line is there whether or not it has words.
         let before = middle(&rt, "insights-authors-band-0");
         let (x, y) = middle(&rt, "close-insights");

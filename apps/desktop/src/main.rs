@@ -348,10 +348,11 @@ fn scene_insights(s: &mut App) {
     s.insights = Some(ui::insights::Sheet::default());
 }
 
-/// The Insights sheet with the pointer on a bar: the others dim and its count reads out above.
+/// The Insights sheet with the pointer on a day of the line: a guide marks it and its count reads
+/// out above.
 fn scene_insights_hover(s: &mut App) {
     scene_insights(s);
-    s.insights = Some(ui::insights::Sheet { hover: Some((ui::insights::Chart::Ages, 2)) });
+    s.insights = Some(ui::insights::Sheet { hover: Some((ui::insights::Chart::Pace, 9)) });
 }
 
 /// The Insights sheet before any queue has loaded: one line says so, and no reading is drawn.
