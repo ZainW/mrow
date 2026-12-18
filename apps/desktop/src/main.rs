@@ -606,6 +606,17 @@ fn scene_changes_tree_cursor(s: &mut App) {
     s.file_list.show(&id, "src/export/cursor.rs");
 }
 
+/// The experimental filter narrowing the big diff's file list to the paths with "export" in
+/// them: their folders open, the word marked, the diffs under the list whole.
+fn scene_changes_file_filter(s: &mut App) {
+    scene_big_diff(s);
+    let mut p = prefs::get();
+    p.experimental_file_filter = true;
+    prefs::set_ephemeral(Some(p));
+    let Some(id) = s.store.selected_id.clone() else { return };
+    s.file_list.narrow(&id, "export");
+}
+
 /// The first request's Changes tab by commit: five commits, the first viewed and the second
 /// (the generated query metadata) skipped, so both fold to their headers.
 fn scene_commits(s: &mut App) {
@@ -1334,6 +1345,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("big-diff", scene_big_diff),
     ("big-diff-viewed", scene_big_diff_viewed),
     ("changes-tree-cursor", scene_changes_tree_cursor),
+    ("changes-file-filter", scene_changes_file_filter),
     ("huge-diff", scene_huge_diff),
     ("commits", scene_commits),
     ("commits-fresh", scene_commits_fresh),

@@ -136,6 +136,9 @@ pub struct Prefs {
     /// Experimental: ⌘F with a review open finds in the review instead of going to the queue's
     /// filter (Settings → Experimental).
     pub experimental_find: bool,
+    /// Experimental: a field over the Changes tab's file list narrows it to the paths typed
+    /// (Settings → Experimental). Off, the list is as it always was.
+    pub experimental_file_filter: bool,
     /// Commits viewed or skipped: merge request, then commit sha, then which. A sha never
     /// changes, so there is nothing to notice changing.
     pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
@@ -216,6 +219,7 @@ impl Default for Prefs {
             experimental_quick_filter: false,
             experimental_shortcuts: false,
             shortcuts: BTreeMap::new(),
+            experimental_file_filter: false,
             quick_filter_hidden: Vec::new(),
             experimental_snooze_date: false,
             experimental_log_search: false,

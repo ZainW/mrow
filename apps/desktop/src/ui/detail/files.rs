@@ -1,4 +1,5 @@
-//! The keyboard in the Changes tab's file list.
+//! The keyboard in the Changes tab's file list, and the experimental filter that narrows it
+//! (Settings → Experimental → Filter changed files).
 //!
 //! The list is rows of the page's one virtual list, so nothing stands around it to hold the
 //! keyboard the way rune-kit's `Tree` view holds its own. Focus roves instead: every row can take
@@ -6,25 +7,41 @@
 //! move it as a tree's do. What a key means is rune-kit's (`headless::tree::decode_tree_key`), and
 //! so is how a row tells a screen reader what it is (`TreeItemAria`). Which rows there are is
 //! still `data::file_tree`'s, and what's open stays where it was, in `App::folders`.
+//!
+//! The filter narrows the list only. The diffs under it stay whole, and so do the viewed count
+//! and the keys through the files. Off, none of it is drawn or read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use rune::{El, Key, KeyEvent, Tx};
+use rune::text::Span;
+use rune::{El, Key, KeyEvent, LiveRegion, Mods, TextEdit, Tx, el, rich, row, text};
 use rune_kit::headless::tree::{TreeItemAria, TreeNavAction, TreeNodeState, decode_tree_key};
+use rune_kit::search::Fold;
+use rune_kit::{Kit, TextInput};
 
-use super::{Jump, PAGE_ROWS, Page, Row, Tab, folder_key, folder_open, go, guide, set_viewed};
+use super::{Jump, PAGE_ROWS, Page, Row, Tab, commits, filter, folder_key, folder_open, go, guide, list_edge, set_viewed};
 use crate::app::App;
 use crate::data::file_tree::{FileTree, Node};
 use crate::data::models::{FileDiff, MergeRequest};
+use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed};
-use crate::ui::theme::Pal;
+use crate::ui::icons as I;
+use crate::ui::theme::{Pal, ui};
 
-/// Where the keyboard is in each request's file list.
+/// The key of the filter's field, which the keys go to and come back from.
+const FIELD: &str = "file-filter";
+
+/// Where the keyboard is in each request's file list, and what each list is narrowed to.
 #[derive(Default)]
 pub struct State {
     /// For each request, the path of the row the keyboard was last on. A folder's ends in a slash.
     cursor: HashMap<String, String>,
+    /// For each request, what the filter's field holds.
+    find: HashMap<String, TextEdit>,
+    /// For each request, the folders closed by hand while its list is narrowed. Other words open
+    /// them again: a filter shows what it found.
+    closed: HashMap<String, HashSet<String>>,
     /// A scene asked for the keyboard on the cursor's row, to draw it there.
     show: bool,
 }
@@ -36,12 +53,87 @@ impl State {
         self.cursor.insert(id.to_string(), path.to_string());
         self.show = true;
     }
+
+    /// Narrows request `id`'s list to `words`, as typing them in the field would.
+    pub fn narrow(&mut self, id: &str, words: &str) {
+        self.find.insert(id.to_string(), TextEdit::new(words.to_string()));
+        self.closed.remove(id);
+    }
 }
 
-/// Opens or closes the folder at `path` of request `id`'s list, at once and for good.
+/// What a narrowed list is made of, for the page's rows to be worked out again when it changes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Narrowing {
+    words: String,
+    closed: Vec<String>,
+}
+
+/// Whether the experiment is on where it has a say: Commits mode lists no files.
+fn on() -> bool {
+    !commits::on() && prefs::read(|p| p.experimental_file_filter)
+}
+
+/// The words request `id`'s list is narrowed by, if any.
+fn words<'a>(s: &'a App, id: &str) -> Option<&'a str> {
+    let words = s.file_list.find.get(id)?.text.trim();
+    (!words.is_empty() && on()).then_some(words)
+}
+
+pub(super) fn narrowing(s: &App, id: &str) -> Option<Narrowing> {
+    let words = words(s, id)?.to_string();
+    let mut closed: Vec<String> = s.file_list.closed.get(id).into_iter().flatten().cloned().collect();
+    closed.sort();
+    Some(Narrowing { words, closed })
+}
+
+/// Which of `files` have `words` somewhere in their path, whatever the case.
+fn matching(files: &[FileDiff], words: &str) -> Vec<bool> {
+    let fold = Fold::default();
+    files.iter().map(|file| !fold.find(file.path(), words).is_empty()).collect()
+}
+
+/// The file list's rows between its head and its end: the walkthrough's `guided` order when it
+/// has one, else the tree's rows as its folders are open; narrowed to what `find` matches, and
+/// one row saying so when that's nothing.
+pub(super) fn rows(s: &App, item: &MergeRequest, files: &[FileDiff], tree: &FileTree, guided: Option<&[usize]>, find: Option<&Narrowing>) -> Vec<Row> {
+    let keep = find.map(|n| matching(files, &n.words));
+    let kept = |f: usize| keep.as_ref().is_none_or(|keep| keep[f]);
+    let rows: Vec<Row> = match guided {
+        Some(order) => order.iter().copied().filter(|&f| kept(f)).map(Row::Entry).collect(),
+        None => tree
+            .rows_of(|d| folder_open(s, item, tree, d), kept)
+            .into_iter()
+            .map(|node| match node {
+                Node::Folder(d) => Row::Folder(d),
+                Node::File(f) => Row::Entry(f),
+            })
+            .collect(),
+    };
+    // With every file hidden by the quick filter, that says so in its own row.
+    if rows.is_empty() && find.is_some() && !tree.roots.is_empty() { vec![Row::NoMatch] } else { rows }
+}
+
+/// Whether the folder at `path` shows open in a narrowed list: every folder that leads to a match
+/// does until it's closed by hand. None when the list isn't narrowed, and `App::folders` decides.
+pub(super) fn narrowed_open(s: &App, id: &str, path: &str) -> Option<bool> {
+    words(s, id)?;
+    Some(!s.file_list.closed.get(id).is_some_and(|closed| closed.contains(path)))
+}
+
+/// Opens or closes the folder at `path` of request `id`'s list, at once: by hand for good, or in
+/// a narrowed list until the words change.
 pub(super) fn set_open(s: &mut App, tx: &mut Tx, id: &str, path: &str, open: bool) {
     tx.instant();
-    s.folders.insert(folder_key(id, path), open);
+    if words(s, id).is_some() {
+        let closed = s.file_list.closed.entry(id.to_string()).or_default();
+        if open {
+            closed.remove(path);
+        } else {
+            closed.insert(path.to_string());
+        }
+    } else {
+        s.folders.insert(folder_key(id, path), open);
+    }
     // A row the keyboard was on inside a folder that closes is gone: the folder takes its place.
     if !open && s.file_list.cursor.get(id).is_some_and(|at| at.len() > path.len() && at.starts_with(path)) {
         s.file_list.cursor.insert(id.to_string(), path.to_string());
@@ -93,6 +185,25 @@ pub(super) fn item(e: El, p: &Pal, seat: Seat, depth: usize, expanded: Option<bo
         .focus_ring(2.0, -3.0, p.accent)
         .focus_ring_radius(5.0)
         .on_key(on_key)
+}
+
+/// A row's name, `path` from `label_at` on, with what the filter found of its words marked.
+pub(super) fn name(s: &App, p: &Pal, id: &str, path: &str, label_at: usize) -> El {
+    let label = path[label_at..].to_string();
+    let spans: Vec<Span> = words(s, id)
+        .into_iter()
+        .flat_map(|words| Fold::default().find(path, words))
+        // A match can start in the folders above the row: the row marks the part it shows.
+        .filter(|found| found.end > label_at)
+        .map(|found| Span {
+            color: Some(p.text),
+            weight: Some(650.0),
+            bg: Some(p.accent.alpha(0.22)),
+            bg_pad: 1.0,
+            ..Span::new(found.start.max(label_at) - label_at, found.end - label_at)
+        })
+        .collect();
+    if spans.is_empty() { text(label) } else { rich(label, spans) }
 }
 
 /// The rows of the list as the page last drew them, for the keys to walk.
@@ -172,8 +283,17 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(item) = s.store.selected().cloned() else { return false };
     let id = &item.id;
     let Some(list) = Listing::now(id) else { return false };
-    if matches!(ev.key, Key::PageUp | Key::PageDown) {
-        return false;
+    match &ev.key {
+        Key::PageUp | Key::PageDown => return false,
+        Key::Escape if ev.mods == Mods::NONE && words(s, id).is_some() => {
+            clear(s, tx, id);
+            return true;
+        }
+        Key::Text(t) if t == "/" && ev.mods == Mods::NONE && on() => {
+            tx.focus(FIELD, true);
+            return true;
+        }
+        _ => {}
     }
     let at = list.at(s, id);
     match decode_tree_key(ev, list.nodes.len(), Some(at), 1, false, false, |r| list.state(s, &item, r)) {
@@ -237,13 +357,90 @@ pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
+/// The words changed: the list narrows at once, the folders closed under the old words open, and
+/// a screen reader hears how many files are left.
+fn changed(s: &mut App, tx: &mut Tx, id: &str) {
+    tx.instant();
+    s.file_list.closed.remove(id);
+    let Some(item) = s.store.selected().filter(|item| item.id == id).cloned() else { return };
+    let Some(files) = s.store.review_files(id).and_then(Loadable::value).cloned() else { return };
+    let said = match words(s, id) {
+        None => "Showing every file".to_string(),
+        Some(words) => {
+            let keep = matching(&files, words);
+            match filter::current(s, &item, &files).shown().into_iter().filter(|&f| keep[f]).count() {
+                0 => "No file matches".to_string(),
+                1 => "1 file matches".to_string(),
+                n => format!("{n} files match"),
+            }
+        }
+    };
+    tx.announce(said, LiveRegion::Polite);
+}
+
+fn clear(s: &mut App, tx: &mut Tx, id: &str) {
+    if let Some(field) = s.file_list.find.get_mut(id) {
+        field.clear();
+    }
+    changed(s, tx, id);
+}
+
+/// From the field into the list: the row the keyboard was last on, or the first.
+fn into_list(s: &mut App, tx: &mut Tx, id: &str) {
+    if let Some(list) = Listing::now(id) {
+        list.go(s, tx, id, list.at(s, id));
+    }
+}
+
+/// The filter's field in the list's head, with the experiment on: what's typed narrows the list
+/// to the paths that have it. Escape empties it, Down and Return go on into the list.
+pub(super) fn field(s: &App, k: &Kit, page: &Page) -> Option<El> {
+    if !on() || page.files.is_empty() {
+        return None;
+    }
+    let id = page.item.id.clone();
+    let blank = TextEdit::default();
+    let (edits, changes, clears, keys, submits) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+    let input = TextInput::new(s.file_list.find.get(&id).unwrap_or(&blank))
+        .label("Filter changed files")
+        .placeholder("Filter files")
+        .leading_icon(&I::FILTER)
+        .clear_button()
+        .clear_button_label("Clear the filter")
+        .width(Some(190.0))
+        .height(26.0)
+        .text_style(ui(12.0, 400.0))
+        .on_edit(move |s: &mut App| s.file_list.find.entry(edits.clone()).or_default())
+        .on_change(move |s: &mut App, tx: &mut Tx| changed(s, tx, &changes))
+        .on_action(move |s: &mut App, tx: &mut Tx| changed(s, tx, &clears))
+        .on_key(move |s: &mut App, ev: &KeyEvent, tx: &mut Tx| match ev.key {
+            Key::Escape if s.file_list.find.get(&keys).is_some_and(|field| !field.text.is_empty()) => {
+                clear(s, tx, &keys);
+                true
+            }
+            Key::Down => {
+                into_list(s, tx, &keys);
+                true
+            }
+            _ => false,
+        })
+        .on_submit(move |s: &mut App, tx: &mut Tx| into_list(s, tx, &submits))
+        .build(k);
+    Some(el().key(FIELD).child(input))
+}
+
+/// In place of the list when the filter's words are in no file's path.
+pub(super) fn no_match(s: &App, p: &Pal, page: &Page) -> El {
+    let words = words(s, &page.item.id).unwrap_or_default();
+    let said = text(format!("No changed file has \u{201c}{words}\u{201d} in its path.")).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate();
+    list_edge(p, false).child(row().key("files-no-match").role("status").h(26.0).px(12.0).center_y().child(said.shrink().min_w(0.0)))
+}
+
 #[cfg(test)]
 mod tests {
     use rune::Runtime;
 
     use super::*;
-    use crate::data::prefs;
-    use rune::Mods;
 
     /// The window on the first review's changes: forty files in folders, short enough to draw fast.
     fn window(prefs: prefs::Prefs, files: Vec<FileDiff>) -> (Runtime<App>, String) {
@@ -262,6 +459,10 @@ mod tests {
 
     fn big() -> Vec<FileDiff> {
         crate::fixtures::big_diff(40, 20)
+    }
+
+    fn filtering() -> prefs::Prefs {
+        prefs::Prefs { experimental_file_filter: true, ..Default::default() }
     }
 
     fn frames(rt: &mut Runtime<App>) {
@@ -487,5 +688,110 @@ mod tests {
         assert_eq!(focused(&rt, &id).as_ref(), Some(&rows[1]), "no row is in a folder there");
         key(&mut rt, Key::End);
         assert_eq!(focused(&rt, &id).as_ref(), Some(&rows[11]));
+    }
+
+    #[test]
+    fn the_filter_is_not_there_until_it_is_turned_on() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = window(prefs::Prefs::default(), big());
+        assert!(rt.find(FIELD).is_none());
+        // Words left from when it was on narrow nothing.
+        rt.update(|s, _| s.file_list.narrow(&id, "export"));
+        frames(&mut rt);
+        assert_eq!(listed(&id), AT_REST);
+        assert!(narrowing(&rt.state, &id).is_none());
+        on_row(&mut rt, &id, "Cargo.toml");
+        key(&mut rt, Key::Text("/".into()));
+        assert_eq!(focused(&rt, &id).as_deref(), Some("Cargo.toml"), "and no key goes looking for its field");
+    }
+
+    #[test]
+    fn typed_words_narrow_the_list_and_leave_the_diffs_whole() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = window(filtering(), big());
+        assert!(rt.find(FIELD).is_some());
+        assert_eq!(listed(&id), AT_REST, "empty, it narrows nothing");
+        // Slash on a row goes to the field; what's typed there narrows the list.
+        on_row(&mut rt, &id, "Cargo.toml");
+        key(&mut rt, Key::Text("/".into()));
+        key(&mut rt, Key::Text("Ledger".into()));
+        assert_eq!(rt.state.file_list.find[&id].text, "Ledger");
+        let rows = listed(&id);
+        assert_eq!(
+            rows,
+            [
+                "src/",
+                "src/ledger/",
+                "src/ledger/entry.rs",
+                "src/ledger/mod.rs",
+                "src/ledger/paging.rs",
+                "src/ledger/totals.rs",
+                "tests/",
+                "tests/fixtures/",
+                "tests/fixtures/ledger_small.csv",
+                "tests/fixtures/ledger_wide.csv",
+            ],
+            "the matches, whatever their case, under the folders that lead to them, open"
+        );
+        assert!(rt.state.folders.is_empty(), "nothing is remembered as opened by hand");
+        let headers = PAGE_ROWS.with(|cache| cache.borrow().as_ref().map(|(_, page)| page.rows.iter().filter(|r| matches!(r, Row::FileHeader(_))).count()));
+        assert_eq!(headers, Some(40), "every file's diff is still under the list");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("0 of 40 viewed")), "and the count is of every file");
+        // Down from the field goes into the list; Escape there empties the field.
+        key(&mut rt, Key::Down);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("src/"));
+        key(&mut rt, Key::Down);
+        key(&mut rt, Key::Down);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("src/ledger/entry.rs"));
+        key(&mut rt, Key::Escape);
+        assert_eq!(rt.state.file_list.find[&id].text, "");
+        assert_eq!(listed(&id), AT_REST);
+    }
+
+    #[test]
+    fn a_folder_closed_in_a_narrowed_list_opens_again_with_other_words() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = window(filtering(), big());
+        rt.update(|s, _| s.file_list.narrow(&id, "ledger"));
+        frames(&mut rt);
+        on_row(&mut rt, &id, "src/");
+        key(&mut rt, Key::Left);
+        assert_eq!(listed(&id), ["src/", "tests/", "tests/fixtures/", "tests/fixtures/ledger_small.csv", "tests/fixtures/ledger_wide.csv"]);
+        assert!(rt.state.folders.is_empty(), "closed for these words, not for good");
+        rt.update(|s, tx| {
+            s.file_list.find.insert(id.clone(), TextEdit::new("ledger_".to_string()));
+            changed(s, tx, &id);
+        });
+        frames(&mut rt);
+        assert_eq!(listed(&id), ["tests/", "tests/fixtures/", "tests/fixtures/ledger_small.csv", "tests/fixtures/ledger_wide.csv"]);
+        rt.update(|s, tx| clear(s, tx, &id));
+        frames(&mut rt);
+        assert_eq!(listed(&id), AT_REST);
+    }
+
+    #[test]
+    fn words_in_no_path_say_so() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = window(filtering(), big());
+        rt.update(|s, _| s.file_list.narrow(&id, "zebra"));
+        frames(&mut rt);
+        assert!(listed(&id).is_empty());
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("No changed file has \u{201c}zebra\u{201d} in its path.")));
+        assert!(
+            rt.find("file:Cargo.toml→Cargo.toml").is_some() || rt.elements().iter().any(|e| e.text.as_deref() == Some("Cargo.toml")),
+            "the diffs are still there"
+        );
+    }
+
+    #[test]
+    fn a_match_is_marked_in_the_part_of_the_path_a_row_shows() {
+        let spans = |path: &str, label_at: usize, words: &str| -> Vec<(usize, usize)> {
+            Fold::default().find(path, words).into_iter().filter(|f| f.end > label_at).map(|f| (f.start.max(label_at) - label_at, f.end - label_at)).collect()
+        };
+        assert_eq!(spans("src/ledger/entry.rs", 0, "ledger"), [(4, 10)]);
+        assert_eq!(spans("src/ledger/entry.rs", "src/ledger/".len(), "ledger"), [], "the folder's row shows it");
+        assert_eq!(spans("src/ledger/entry.rs", "src/ledger/".len(), "ENTRY"), [(0, 5)]);
+        assert_eq!(spans("src/ledger/entry.rs", "src/ledger/".len(), "ger/en"), [(0, 2)], "a match across the slash marks each row's part");
+        assert_eq!(matching(&crate::fixtures::filter_files(&["src/Export.rs", "docs/notes.md"]), "export"), [true, false]);
     }
 }

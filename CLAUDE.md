@@ -96,7 +96,10 @@ Start site, pnpm).
 - The Changes tab's file list is rows of the page's one virtual list, so no element stands around
   it: `src/ui/detail/files.rs` roves focus over the rows instead (one Tab stop, rune-kit's headless
   tree keys and `treeitem` semantics). Which rows there are is still `src/data/file_tree.rs`'s;
-  what's open is still `App::folders`. Scene: `changes-tree-cursor` (the keyboard on a row).
+  what's open is still `App::folders`. It also holds the experimental filter over the list (Settings
+  → Experimental → Filter changed files, `prefs.experimental_file_filter`), which narrows the list
+  to the paths typed and never the diffs. Scenes: `changes-tree-cursor` (the keyboard on a row),
+  `changes-file-filter` (the filter narrowing the list).
 - `src/data/shape.rs` reads a request's change as *projections* — files added/changed/removed, and
   `use crate::…` imports — and `src/ui/shape.rs` draws them as the Shape tab's ledger. Experimental:
   behind Settings → Experimental → Shape (`prefs.experimental_shape`); the projections see only the

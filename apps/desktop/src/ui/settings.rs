@@ -764,6 +764,15 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_hover_cards = !p.experimental_hover_cards,
                 false,
             ),
+            check(
+                p,
+                k,
+                "Filter changed files",
+                Some("Adds a field to a review\u{2019}s Changes tab that narrows its file list to the paths you type. The diffs stay whole."),
+                prefs.experimental_file_filter,
+                |p| p.experimental_file_filter = !p.experimental_file_filter,
+                false,
+            ),
         ],
     )]
 }

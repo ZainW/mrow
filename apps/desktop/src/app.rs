@@ -90,7 +90,7 @@ pub struct App {
     /// Folders of the Changes tab's file list opened or closed by hand, as "merge request id|path",
     /// open or not. The others are as the list's length decides (`FileTree::opens`).
     pub folders: HashMap<String, bool>,
-    /// Where the keyboard is in that list.
+    /// Where the keyboard is in that list, and what the experimental filter narrows it to.
     pub file_list: crate::ui::detail::files::State,
     pub drafts: HashMap<DraftKey, TextEdit>,
     /// The diff line with its comment box open.

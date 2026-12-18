@@ -24,7 +24,7 @@ use rune_kit::{Callout, Kit, Placement, SegmentedControl, Skeleton, Spinner, Tex
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
 use crate::data::file_category::{Filtered, Hide};
-use crate::data::file_tree::{FileTree, Node};
+use crate::data::file_tree::FileTree;
 use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, Note, Verdict};
 use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed, relative};
@@ -282,6 +282,8 @@ enum Row {
     Entry(usize),
     /// In place of the file list when the quick filter hides every file.
     AllHidden,
+    /// In place of it when the experimental filter's words are in no file's path.
+    NoMatch,
     ListEnd,
     FileHeader(usize),
     Notice(usize, String, bool),
@@ -338,6 +340,7 @@ impl Row {
             Row::Folder(d) => format!("folder:{d}"),
             Row::Entry(f) => format!("entry:{}", files[*f].id()),
             Row::AllHidden => "all-hidden".into(),
+            Row::NoMatch => "files-none".into(),
             Row::ListEnd => "files-end".into(),
             Row::FileHeader(f) => format!("file:{}", files[*f].id()),
             Row::Notice(f, ..) => format!("notice:{}", files[*f].id()),
@@ -861,6 +864,8 @@ struct Inputs {
     quick: Option<Hide>,
     /// The files it hides that a jump asked for.
     revealed: Vec<usize>,
+    /// What the experimental filter narrows the file list to: none while it's off or empty.
+    find: Option<files::Narrowing>,
     // Reorder only when the walkthrough or viewed marks change.
     guided: Option<(Rc<guide::Steps>, u64)>,
     scoped: bool,
@@ -892,6 +897,7 @@ impl Inputs {
             && self.commit_view == other.commit_view
             && self.quick == other.quick
             && self.revealed == other.revealed
+            && self.find == other.find
             && self.guided == other.guided
             && self.scoped == other.scoped
     }
@@ -959,6 +965,7 @@ fn page_rows(
         guided: (commits.is_none() && guide::enabled(s, item)).then(|| (guide::steps(item), s.store.viewed_revision)),
         scoped,
         revealed,
+        find: files::narrowing(s, &item.id),
     };
     let cached = PAGE_ROWS.with(|c| c.borrow().as_ref().and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
     if let Some(rows) = cached {
@@ -985,14 +992,7 @@ fn page_rows(
         Some(Loadable::Loaded(_)) => {
             rows.push(Row::ListHead);
             let guided = diff.filter(|_| inputs.guided.is_some()).map(|files| guide::order(s, item, files, &filter));
-            if let Some(order) = &guided {
-                rows.extend(order.iter().copied().map(Row::Entry));
-            } else {
-                rows.extend(tree.rows(|d| folder_open(s, item, &tree, d)).into_iter().map(|node| match node {
-                    Node::Folder(d) => Row::Folder(d),
-                    Node::File(f) => Row::Entry(f),
-                }));
-            }
+            rows.extend(files::rows(s, item, files, &tree, guided.as_deref(), inputs.find.as_ref()));
             if hidden == files.len() {
                 rows.push(Row::AllHidden);
             }
@@ -1634,6 +1634,7 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
         Row::Folder(d) => folder_row(s, p, page, *d, files::seat(s, page, rows, i)),
         Row::Entry(f) => entry_row(s, p, page, *f, files::seat(s, page, rows, i)),
         Row::AllHidden => filter::all_hidden(p, page),
+        Row::NoMatch => files::no_match(s, p, page),
         Row::ListEnd => {
             el().w_full().pb(14.0).child(el().w_full().h(6.0).fill(p.well).corners([0.0, 0.0, 10.0, 10.0]).border_sides([0.0, 1.0, 1.0, 1.0], p.line))
         }
@@ -1980,6 +1981,7 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
         .flex_wrap()
         .child(commits::mode_switch(&page.look.k, false))
         .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }))
+        .children(files::field(s, &page.look.k, page))
         .child(el().grow(1.0));
     let toolbar = if compact {
         let now = prefs::read(|p| p.diff_mode);
@@ -2045,9 +2047,10 @@ fn folder_key(id: &str, path: &str) -> String {
 }
 
 /// Whether folder `d` of `item`'s file list is open: as it was left, or as the list's length
-/// decides.
+/// decides; in a list the experimental filter narrows, as that says.
 fn folder_open(s: &App, item: &MergeRequest, tree: &FileTree, d: usize) -> bool {
-    s.folders.get(&folder_key(&item.id, &tree.folders[d].path)).copied().unwrap_or_else(|| tree.opens(d))
+    let path = &tree.folders[d].path;
+    files::narrowed_open(s, &item.id, path).unwrap_or_else(|| s.folders.get(&folder_key(&item.id, path)).copied().unwrap_or_else(|| tree.opens(d)))
 }
 
 /// How far a row of the file list sits in for each folder it's in: a child's icon lines up
@@ -2096,7 +2099,7 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize, seat: files::Seat) -> El 
         .hover(p.hover)
         .child(el().w(14.0).center().child(icon(if open { &I::CHEVRON_DOWN } else { &I::CHEVRON_RIGHT }, 11.0).color(p.tertiary)))
         .child(
-            text(folder.path[folder.label_at..].to_string())
+            files::name(s, p, &item.id, &folder.path, folder.label_at)
                 .font(mono(12.0, MEDIUM))
                 .color(if state == Viewed::Yes { p.tertiary } else { p.text })
                 .single_line()
@@ -2133,7 +2136,8 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
     let path = file.path();
     let guided = guide::enabled(s, &page.item);
     let (label_at, depth) = if guided { (0, 0) } else { (page.tree.label_at[f], page.tree.depth[f]) };
-    let label = text(path[label_at..].to_string()).font(mono(12.0, 400.0)).color(if state == Viewed::Yes { p.tertiary } else { p.text }).single_line();
+    let label =
+        files::name(s, p, &page.item.id, path, label_at).font(mono(12.0, 400.0)).color(if state == Viewed::Yes { p.tertiary } else { p.text }).single_line();
     // A whole path loses its folders first; a name in a folder keeps its start and its extension.
     let label = if label_at > 0 { label.truncate_middle() } else { label.truncate_head() }.grow(1.0).shrink().min_w(0.0);
     let whole = if file.renamed_file && file.old_path != file.new_path { format!("{} → {path}", file.old_path) } else { path.to_string() };
