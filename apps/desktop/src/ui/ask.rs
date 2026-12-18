@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rune::text::Span;
 use rune::{Cursor, Drag, El, FileDialogOptions, Phase as DragPhase, PopupItem, PopupMenu, ScrollSpec, Transition, Tx, col, el, icon, rich, row, text};
-use rune_kit::{Collapsible, ControlSize, Kit, Link, TextArea};
+use rune_kit::{Callout, Collapsible, ControlSize, Kit, Link, TextArea};
 
 use crate::app::{App, DraftKey, ProposalState, ProposalTarget};
 use crate::data::ask::agents::{AgentKind, Reach};
@@ -329,7 +329,7 @@ fn transcript(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat) -> El
                 answer(s, p, k, item, chat, e, working && last, copy, last && !working)
             }
             Item::Note(e) => note(p, e),
-            Item::Failure(e) => failure(p, item, e, last && !working),
+            Item::Failure(e) => failure(p, k, item, e, last && !working),
         });
     }
     let shows_working = working && !matches!(items.last(), Some(Item::Activity(_) | Item::Answer(_)));
@@ -578,16 +578,7 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         .child(rule(p))
         .child(body);
     if let Some(warning) = warning.filter(|_| state != Some(ProposalState::Posted)) {
-        card = card.child(
-            row()
-                .w_full()
-                .px(12.0)
-                .pb(8.0)
-                .gap(6.0)
-                .items_start()
-                .child(icon(&I::WARNING, 11.0).color(p.amber).mt(2.0))
-                .child(text(warning).font(ui(12.0, 400.0).lines(1.4)).color(p.secondary).wrap().grow(1.0).shrink().min_w(0.0)),
-        );
+        card = card.child(el().w_full().px(12.0).pb(10.0).child(Callout::warning().description(warning).description_font(ui(12.0, 400.0).lines(1.4)).build(k)));
     }
     if proposal.open || matches!(state, Some(ProposalState::Posting | ProposalState::Posted)) {
         return card;
@@ -669,39 +660,21 @@ fn note(p: &Pal, e: &Entry) -> El {
         .child(text(e.text.clone()).font(ui(12.0, 400.0)).color(p.tertiary).wrap())
 }
 
-fn failure(p: &Pal, item: &MergeRequest, e: &Entry, retry: bool) -> El {
-    let mut c = col().key(format!("f-{}", e.id)).w_full().padding(11.0).gap(9.0).radius(10.0).fill(p.red.alpha(0.07)).border(1.0, p.red.alpha(0.22)).child(
-        row()
-            .w_full()
-            .gap(8.0)
-            .items_start()
-            .child(icon(&I::WARNING, 12.0).color(p.red).mt(2.0))
-            .child(text(e.text.clone()).font(ui(13.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).grow(1.0).shrink().min_w(0.0)),
-    );
+/// What went wrong, where the answer would have been. The one the chat stopped on is said aloud
+/// and offers another try; the ones above it are history.
+fn failure(p: &Pal, k: &Kit, item: &MergeRequest, e: &Entry, retry: bool) -> El {
+    let said = text(e.text.clone()).font(ui(13.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).w_full();
+    let mut c = Callout::danger().role(if retry { "alert" } else { "note" }).child(said);
     if retry {
         let id = item.id.clone();
-        c = c.child(
-            row()
-                .key("ask-retry")
-                .role("button")
-                .label("Try again")
-                .self_start()
-                .ml(20.0)
-                .h(26.0)
-                .px(10.0)
-                .gap(5.0)
-                .center_y()
-                .radius(7.0)
-                .fill(p.elevated)
-                .border(1.0, p.line)
-                .hover(p.hover)
-                .press_scale(0.97)
-                .child(icon(&I::REFRESH, 11.0).color(p.text))
-                .child(text("Try again").font(ui(12.0, MEDIUM)).color(p.text))
+        c = c.action(
+            action_button(p, "ask-retry", Some(&I::REFRESH), "Try again", false, true)
+                .focusable(true)
+                .press_on_return()
                 .on_press(move |s: &mut App| s.ask.retry(&id)),
         );
     }
-    c
+    c.build(k).key(format!("f-{}", e.id))
 }
 
 // MARK: Activity
@@ -1382,6 +1355,20 @@ mod tests {
         assert_eq!((less.expanded, less.focused, less.label.as_deref()), (Some(true), true, Some("Show less")));
         key_on(&mut rt, &key, Key::Enter);
         assert_eq!(keyed(&rt, &key, "").and_then(|e| e.expanded), Some(false));
+    }
+
+    #[test]
+    fn a_failure_is_said_aloud_and_offers_another_try() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_load_failed);
+        let failure = keyed(&rt, "f-", "").expect("the answer that stopped");
+        assert_eq!(failure.role, "alert");
+        let again = keyed(&rt, "ask-retry", "").expect("a way to try again");
+        assert_eq!((again.role, again.focusable, again.label.as_deref()), ("button", true, Some("Try again")));
+        // The conversation that didn't load says so the same way, in the card.
+        let said = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Couldn’t load the conversation")));
+        assert!(said.is_some());
+        assert_eq!(rt.elements().iter().filter(|e| e.role == "alert").count(), 2);
     }
 
     fn step(kind: &str, text: &str) -> Entry {

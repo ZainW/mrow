@@ -331,6 +331,25 @@ fn scene_discussion(s: &mut App) {
     s.pending_jump = Some(Jump::Tab(Tab::Conversation));
 }
 
+/// What a load that failed says: the conversation that didn't come, and an answer that stopped.
+fn scene_load_failed(s: &mut App) {
+    use ask::EntryKind as K;
+    fixture(s);
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    s.store.discussions.insert(id.clone(), data::store::Loadable::Failed("the forge answered 502 Bad Gateway.".into()));
+    s.ask_visible = true;
+    s.ask.insert_fixture(
+        &id,
+        Some("/Users/robin/code/ledger".into()),
+        vec![
+            (K::Question, "What could break, and where should I look first?", 60.0),
+            (K::Failure, "Cursor stopped answering: the connection closed before the reply ended.", 50.0),
+        ],
+        ask::Phase::Idle,
+    );
+    s.pending_jump = Some(Jump::Tab(Tab::Conversation));
+}
+
 /// From the overview to the first file not viewed yet, as its "Start with" button goes: the
 /// first file is viewed, so it lands on the second.
 fn scene_start_file(s: &mut App) {
@@ -1119,6 +1138,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("diff-inline", scene_diff_inline),
     ("diff-split", scene_diff_split),
     ("discussion", scene_discussion),
+    ("load-failed", scene_load_failed),
     ("start-file", scene_start_file),
     ("thread-line", scene_thread_line),
     ("thread-keys", scene_thread_keys),

@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use rune::text::Span;
 use rune::{Align, El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Side, Tx, col, el, icon, rich, row, text};
-use rune_kit::{Kit, SegmentedControl, Spinner, TextArea};
+use rune_kit::{Callout, Kit, SegmentedControl, Spinner, TextArea};
 
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
@@ -1620,12 +1620,7 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
             .center_y()
             .child(Spinner::new().size(14.0).build(k))
             .child(text(format!("Loading the {what}…")).font(ui(13.0, 400.0)).color(p.secondary)),
-        Row::Failed(message) => row()
-            .gap(6.0)
-            .items_start()
-            .child(icon(&I::WARNING, 13.0).color(p.red))
-            .max_w(READING_WIDTH)
-            .child(text(format!("Couldn’t load the {what}: {message}")).font(ui(13.0, 400.0)).color(p.red).wrap().grow(1.0).shrink().min_w(0.0)),
+        Row::Failed(message) => Callout::danger().role("alert").description(format!("Couldn’t load the {what}: {message}")).build(k).max_w(READING_WIDTH),
         Row::Empty(message) => el().child(text(*message).font(ui(13.0, 400.0)).color(p.tertiary)),
         Row::ListHead => list_head(s, p, page),
         Row::ModeBar => commits::mode_bar(page),
@@ -2499,12 +2494,17 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
                 .child(text("Loading the file…").font(ui(12.0, 400.0)).color(p.secondary).single_line());
         }
         Some(Loadable::Failed(e)) => {
-            controls = controls
-                .gap(6.0)
-                .pl(6.0)
-                .child(icon(&I::WARNING, 12.0).color(p.red))
-                .child(text(format!("Couldn’t load the file: {e}")).font(ui(12.0, 400.0)).color(p.red).single_line().shrink().min_w(0.0))
-                .child(reveal(Reveal::Down, &I::REFRESH, "Try again".into(), "Load the file again"));
+            // Said whole, however long, with the way to try again in it; the row grows to hold it.
+            let again = reveal(Reveal::Down, &I::REFRESH, "Try again".into(), "Load the file again").focusable(true).press_on_return();
+            let said = Callout::danger().role("alert").description(format!("Couldn’t load the file: {e}")).trailing(again).build(k);
+            return row()
+                .w_full()
+                .py(6.0)
+                .pr(14.0)
+                .fill(p.well)
+                .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
+                .child(el().w(90.0))
+                .child(el().grow(1.0).shrink().min_w(0.0).child(said));
         }
         _ => match hidden {
             Some(n) if n <= SMALL_GAP => {
@@ -3702,6 +3702,17 @@ mod tests {
         assert_eq!(room([0.0, 0.0, 600.0, 600.0]), Room::Narrow);
         // The Ask panel open beside the default sidebar in an 1100pt window.
         assert_eq!(room([0.0, 0.0, 384.0, 600.0]), Room::Tight);
+    }
+
+    #[test]
+    fn a_conversation_that_didnt_load_is_said_aloud() {
+        let _serial = crate::test_support::serial();
+        let rt = changes(Vec::new(), |app, item| {
+            app.store.discussions.insert(item.id.clone(), Loadable::Failed("no network.".into()));
+            app.detail_tabs.insert(item.id.clone(), Tab::Conversation);
+        });
+        assert!(says(&rt, "Couldn’t load the conversation: no network."));
+        assert!(rt.elements().iter().any(|e| e.role == "alert"));
     }
 
     #[test]

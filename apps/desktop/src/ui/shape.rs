@@ -11,9 +11,9 @@ use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{El, GrowthSpec, ScrollSpec, Tx, col, icon, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::headless::Disclosure;
-use rune_kit::{Kit, Spinner};
+use rune_kit::{Callout, Kit, Spinner};
 
 use crate::app::App;
 use crate::data::diff::LineKind;
@@ -94,7 +94,7 @@ pub fn page(s: &App, id: &str, diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>, open
     // The same three states the Changes tab has: on its way, failed, or here.
     let files = match diffs {
         Some(Loadable::Loaded(files)) => files,
-        Some(Loadable::Failed(e)) => return view.child(failed(p, e)),
+        Some(Loadable::Failed(e)) => return view.child(failed(k, e)),
         _ => return view.child(loading(p, k)),
     };
 
@@ -423,16 +423,9 @@ fn loading(p: &Pal, k: &Kit) -> El {
 }
 
 /// The diff failed to load. Says what happened and how back, rather than waiting forever.
-fn failed(p: &Pal, error: &str) -> El {
-    row().key("shape-failed").w_full().px(16.0).py(22.0).gap(6.0).items_start().max_w(560.0).child(icon(&I::WARNING, 13.0).color(p.red)).child(
-        text(format!("Couldn’t load the changes: {}. Switch to Files and back to try again.", error.trim_end_matches('.')))
-            .font(ui(13.0, 400.0))
-            .color(p.red)
-            .wrap()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0),
-    )
+fn failed(k: &Kit, error: &str) -> El {
+    let said = format!("Couldn’t load the changes: {}. Switch to Files and back to try again.", error.trim_end_matches('.'));
+    el().key("shape-failed").w_full().max_w(592.0).px(16.0).py(22.0).child(Callout::danger().role("alert").description(said).build(k))
 }
 
 /// What this projection can and cannot see. Context, set as a colophon, not a warning.
@@ -559,5 +552,20 @@ mod tests {
         rt.key(KeyEvent::from(Key::Escape));
         settle(&mut rt);
         assert!(rt.state.shape.open.is_none());
+    }
+
+    #[test]
+    fn a_diff_that_didnt_load_is_said_to_a_screen_reader() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, Ordering::Relaxed);
+        prefs::set_ephemeral(Some(Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1000.0, 600.0), Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_shape(s));
+        rt.update(|s, _| {
+            s.store.diffs.insert(s.store.selected_id.clone().unwrap(), Loadable::Failed("no network.".into()));
+        });
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.role == "alert"));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("Couldn’t load the changes: no network. Switch to Files and back to try again.")));
     }
 }

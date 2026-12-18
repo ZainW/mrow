@@ -3,7 +3,7 @@
 //! title and description, edited in place on the overview.
 
 use rune::{Align, El, LiveRegion, PopupItem, PopupMenu, ScrollSpec, Side, Tx, col, el, icon, row, text};
-use rune_kit::{Kit, Spinner, TextArea, TextInput};
+use rune_kit::{Callout, Kit, Spinner, TextArea, TextInput};
 
 use crate::app::{App, Confirm, RequestEdit};
 use crate::data::mine::{self, Standing};
@@ -565,16 +565,7 @@ pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<El> {
     let mut options = col().role("listbox").label("People who can review").w_full();
     match &found {
         Err(e) => {
-            body = body.child(
-                row()
-                    .w_full()
-                    .px(8.0)
-                    .py(8.0)
-                    .gap(6.0)
-                    .items_start()
-                    .child(icon(&I::WARNING, 13.0).color(p.red))
-                    .child(text(format!("Couldn’t load people: {e}")).font(ui(13.0, 400.0)).color(p.red).wrap().grow(1.0).shrink().min_w(0.0)),
-            )
+            body = body.child(el().w_full().px(8.0).py(8.0).child(Callout::danger().role("alert").description(format!("Couldn’t load people: {e}")).build(k)))
         }
         Ok(None) => {
             body = body.child(
