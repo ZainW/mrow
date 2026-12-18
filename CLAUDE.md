@@ -33,7 +33,7 @@ Start site, pnpm).
     with `--at 2 --settle` and, on Linux, Hunspell dictionaries installed or `DICPATH` set), `whats-new-latest` (the
     sheet as an update shows it, hero or not), `lightbox-thread` (a thread with screenshots and a
     diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
-    `toast-stack` (one toast; three stacked, two offering Undo), `hover-reference` and
+    `toast-stack` (one toast; three stacked, two offering Undo), `toast-over-sheet` and `toast-over-panel` (the stack over Settings and over the inbox), `hover-reference` and
     `hover-person` (the experimental hover cards: a request named in a comment, a reviewer), `queue-loading` (the queue's outline on a first load)). `MROW_SCENE_THEME=<rex theme id>` draws one in
     that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
@@ -156,11 +156,15 @@ Start site, pnpm).
   them each poll into rune-kit's `ToastStack` (stacking, one said again rings, timers held while
   the pointer or keyboard is on the stack or the window is hidden). A toast offers Undo only through
   `store::Reversal`, which is for changes kept on this device (snooze, mute): never one a forge heard.
+  The stack is drawn over the sheets and panels, and while one is open it's placed as part of that
+  modal (`anchored_scope` on `overlay::front`'s key), so Undo is pressed over it instead of closing it.
 - What floats over the window goes through `src/ui/overlay.rs`: `overlay::sheet` (rune-kit's
   `Dialog`, centred over a scrim: Settings, What's New) and `overlay::Panel` (rune-kit's popover
   surface hanging from a control: the inbox, the review panel, the reviewer picker). Their surface,
   hairline, scrim and shadows are mapped once in `Pal::kit()`. Each closes itself on Escape through
   its modal, the topmost first, so `actions::on_key` only steps aside for them.
+  `overlay::front` names the one in front (a new sheet or panel goes in it), and `overlay::follow`
+  closes the review panel or the reviewer picker once its request is no longer the one on the card.
 - `src/ui/windows.rs` is the experimental review windows (Settings → Experimental → Review
   windows, `prefs.experimental_windows`): a request in a Rune shared window of its own. Each has a
   `Seat` (its request as the selection, its own palette, lightbox, drawn menu, review panel,

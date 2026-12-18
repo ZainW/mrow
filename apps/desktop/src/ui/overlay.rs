@@ -93,6 +93,28 @@ pub fn follow(s: &mut App) -> bool {
     closed
 }
 
+/// The sheet or panel in front, by the key of its surface, while one is on screen: the topmost
+/// first, as the window stacks them. Each is a modal, so this is what the toasts join to stay
+/// within reach over it (`toasts::layer`), and half of what covers the review (`hover::covered`).
+/// A new sheet or panel goes here, under the key its modal surface has.
+pub fn front(s: &App) -> Option<&'static str> {
+    if s.whats_new.is_some() {
+        Some("whats-new")
+    } else if s.settings_open {
+        Some("settings")
+    } else if crate::ui::insights::is_open(s) {
+        Some("insights")
+    } else if s.inbox_open && s.sidebar_visible {
+        Some("inbox")
+    } else if crate::ui::manage::picker_request(s).is_some() {
+        Some("reviewer-picker")
+    } else if crate::ui::detail::reviewing(s).is_some() {
+        Some("review-panel")
+    } else {
+        None
+    }
+}
+
 /// The point of a panel nearest the control it hangs from, which it grows from.
 fn origin(placement: Placement) -> Vec2 {
     let (side, align) = placement.split();

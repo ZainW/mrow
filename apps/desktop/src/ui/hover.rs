@@ -187,15 +187,7 @@ pub fn covered(s: &App) -> bool {
 /// The same, looking past the palette: it closes before a command picked in it runs, so what
 /// that command finds is whatever else is open.
 pub fn covered_behind_palette(s: &App) -> bool {
-    s.settings_open
-        || s.inbox_open
-        || s.review_panel.is_some()
-        || s.reviewer_picker.is_some()
-        || s.popup.is_some()
-        || s.whats_new.is_some()
-        || s.lightbox.shown.is_some()
-        || s.snooze_date.is_open()
-        || crate::ui::insights::is_open(s)
+    crate::ui::overlay::front(s).is_some() || s.popup.is_some() || s.lightbox.shown.is_some() || s.snooze_date.is_open()
 }
 
 /// Asks for the clock when the card's timer next needs it: `poll` steps it then.

@@ -3,7 +3,7 @@
 //! stacks them, folds a message said again into the one in front, and holds every timer while
 //! the pointer or the keyboard is on the stack or the window is out of sight.
 
-use rune::{Beat, Easing, El, Key, KeyEvent, LiveRegion, MotionIntent, Sequence, Spring, SpringPair, Transition, Tx, el, row};
+use rune::{Align, Beat, Easing, El, Key, KeyEvent, LiveRegion, MotionIntent, Sequence, Side, Spring, SpringPair, Transition, Tx, el, row};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Toast, ToastEntry, ToastEvent, ToastPage, ToastRegion, ToastStack, toast_stack};
 
 use crate::app::App;
@@ -173,7 +173,15 @@ pub fn layer(s: &App, k: &Kit, window: (f32, f32)) -> Option<El> {
     if entries.is_empty() {
         return None;
     }
-    let mut region = ToastRegion::new().pin(Some(((window.0 - WIDTH) / 2.0).max(0.0)), None, None, Some(GUTTER + 20.0));
+    let (left, foot) = (((window.0 - WIDTH) / 2.0).max(0.0), GUTTER + 20.0);
+    // A sheet or a panel is a modal: what's outside it hears nothing, and a press there closes
+    // it. So while one is open the stack is placed as one of its own (`anchored_scope`), in the
+    // same spot, and Undo over it is still Undo.
+    let front = crate::ui::overlay::front(s);
+    let mut region = ToastRegion::new();
+    if front.is_none() {
+        region = region.pin(Some(left), None, None, Some(foot));
+    }
     // The newest few; older ones wait behind them, their time still running.
     for entry in &entries[entries.len().saturating_sub(toast_stack::VISIBLE)..] {
         region = region.toast(toast(k, entry, s.now));
@@ -204,7 +212,11 @@ pub fn layer(s: &App, k: &Kit, window: (f32, f32)) -> Option<El> {
             s.toasts.arm(tx);
             true
         });
-    Some(region)
+    Some(match front {
+        // Its foot on the same line over the window's foot, growing upwards from there.
+        Some(front) => region.anchored_rect([left, window.1 - foot, WIDTH, 0.0], Side::Top, Align::Start, 0.0).anchored_margin(0.0).anchored_scope(front),
+        None => region,
+    })
 }
 
 fn toast(k: &Kit, entry: &ToastEntry<Shown>, now: f64) -> El {
@@ -447,6 +459,79 @@ mod tests {
         assert_eq!(texts(&rt), ["Snoozed until it changes", "Snoozed until it changes"]);
         rt.click("toast-2/actions/undo");
         assert!(rt.state.store.hold_of(&first).is_none() && rt.state.store.hold_of(&second).is_some());
+    }
+
+    /// A toast's offer stands for a few seconds, whatever is opened meanwhile: Undo is pressed
+    /// over a panel or a sheet as over the page, and leaves it open. It used to count as a
+    /// press outside, which closed the panel and took nothing back.
+    #[test]
+    fn undo_is_pressed_over_a_panel_or_a_sheet_and_leaves_it_open() {
+        let _serial = crate::test_support::serial();
+        let covers: [(&str, fn(&mut App, &mut Tx), fn(&App) -> bool); 4] = [
+            ("the inbox", crate::ui::inbox::toggle, |s| s.inbox_open),
+            ("the review panel", crate::ui::actions::review, |s| s.review_panel.is_some()),
+            ("Settings", crate::ui::actions::show_settings, |s| s.settings_open),
+            ("What’s New", crate::ui::whats_new::show, |s| s.whats_new.is_some()),
+        ];
+        for (what, open, is_open) in covers {
+            let mut rt = window();
+            // Another row than the one on the card, which stays where it is.
+            let other = rt.state.store.visible_items()[1].id.clone();
+            rt.update(|s, _| s.store.snooze(&other, crate::data::snooze::Hold::Change));
+            pass(&mut rt, 0.5);
+            let at = rt.presented("toast-1").expect("the toast");
+            rt.update(open);
+            // On the frame the panel arrives the toast is as it was, not arriving again.
+            rt.frame(1.0 / 60.0);
+            let now = rt.presented("toast-1").expect("the toast");
+            assert!(now.0 == at.0 && now.1 > 0.99, "{what} opening doesn't move the toast or bring it in afresh: {now:?}");
+            pass(&mut rt, 0.5);
+            assert!(is_open(&rt.state) && rt.state.store.hold_of(&other).is_some(), "{what} is open with the toast still up");
+            assert_eq!(rt.presented("toast-1").map(|(rect, _)| rect), Some(at.0), "the toast is where it was");
+            rt.click("undo");
+            pass(&mut rt, 0.1);
+            assert!(rt.state.store.hold_of(&other).is_none(), "Undo is pressed over {what}");
+            assert!(is_open(&rt.state), "{what} stays open");
+        }
+    }
+
+    #[test]
+    fn a_toast_takes_only_its_own_presses_and_the_keyboard_reaches_it_over_a_sheet() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window();
+        let ids: Vec<String> = rt.state.store.visible_items().iter().map(|m| m.id.clone()).collect();
+        let row = |rt: &Runtime<App>, id: &str| rt.find(&format!("rows/{id}")).expect("its row");
+        let press = |rt: &mut Runtime<App>, (x, y): (f32, f32)| {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            pass(rt, 0.1);
+        };
+        say(&mut rt, &["Copied link"]);
+        // The page under the toasts' layer is pressed as ever.
+        let at = row(&rt, &ids[1]);
+        press(&mut rt, at);
+        assert_eq!(rt.state.store.selected_id.as_ref(), Some(&ids[1]));
+
+        // With the inbox open, a press outside both still closes it and goes no further.
+        rt.update(crate::ui::inbox::toggle);
+        pass(&mut rt, 0.3);
+        let at = row(&rt, &ids[0]);
+        press(&mut rt, at);
+        assert!(!rt.state.inbox_open);
+        assert_eq!(rt.state.store.selected_id.as_ref(), Some(&ids[1]), "the row under the panel's scrim isn't opened");
+
+        // Over Settings, Go to Toasts lands on the toast, and Escape leaves it before the sheet.
+        rt.update(crate::ui::actions::show_settings);
+        pass(&mut rt, 0.5);
+        rt.update(focus);
+        pass(&mut rt, 0.1);
+        assert!(rt.state.toasts.focused, "the keyboard is on the toast");
+        rt.key(rune::KeyEvent::from(rune::Key::Escape));
+        pass(&mut rt, 0.1);
+        assert!(!rt.state.toasts.focused && rt.state.settings_open, "Escape leaves the toast, and the sheet stays");
+        rt.key(rune::KeyEvent::from(rune::Key::Escape));
+        pass(&mut rt, 0.1);
+        assert!(!rt.state.settings_open, "the next one closes the sheet");
     }
 
     #[test]

@@ -132,9 +132,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     for layer in hover::layers(s, p, k) {
         root = root.child(layer);
     }
-    if let Some(toasts) = toasts::layer(s, k, cx.window_size()) {
-        root = root.child(toasts);
-    }
     // After the card, whose bar holds the button it hangs from.
     root = root.children(detail::review_panel(s, p, k).into_iter().flatten());
     // After the card, whose overview holds the reviewers button it hangs from.
@@ -154,6 +151,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     if let Some(tour) = &s.whats_new {
         root = root.children(whats_new::sheet(s, p, k, tour, cx.is_reduced_motion()));
+    }
+    // Over the panels and the sheets, scrims and all: a toast is read, and its Undo pressed,
+    // whatever was opened since it was said.
+    if let Some(toasts) = toasts::layer(s, k, cx.window_size()) {
+        root = root.child(toasts);
     }
     // Over the sheets, under the palette and menus.
     let (w, h) = cx.window_size();

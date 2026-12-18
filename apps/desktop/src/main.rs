@@ -1202,6 +1202,18 @@ fn scene_toast_stack(s: &mut App) {
     }
 }
 
+/// The toasts with Settings open: over its scrim, where they can still be read and Undo pressed.
+fn scene_toast_over_sheet(s: &mut App) {
+    scene_toast_stack(s);
+    s.settings_open = true;
+}
+
+/// The toasts with the inbox's panel open.
+fn scene_toast_over_panel(s: &mut App) {
+    scene_toast_stack(s);
+    s.inbox_open = true;
+}
+
 /// Gives the request `iid` a pipeline of fictional jobs and selects it, with the failed job's
 /// log open when `log`.
 fn with_jobs(s: &mut App, iid: &str, log: bool) {
@@ -1474,6 +1486,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-updates", scene_settings_updates),
     ("toast", scene_toast),
     ("toast-stack", scene_toast_stack),
+    ("toast-over-sheet", scene_toast_over_sheet),
+    ("toast-over-panel", scene_toast_over_panel),
     ("update", scene_update),
     ("changes-filtered", scene_changes_filtered),
     ("changes-filtered-thread", scene_changes_filtered_thread),

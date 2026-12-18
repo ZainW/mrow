@@ -634,12 +634,13 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     for layer in hover::layers(s, p, k) {
         root = root.child(layer);
     }
-    if let Some(toasts) = toasts::layer(s, k, cx.window_size()) {
-        root = root.child(toasts);
-    }
     if item.is_some() {
         root = root.children(detail::review_panel(s, p, k).into_iter().flatten());
         root = root.children(manage::picker(s, p, k).into_iter().flatten());
+    }
+    // Over the panels, as in the main window.
+    if let Some(toasts) = toasts::layer(s, k, cx.window_size()) {
+        root = root.child(toasts);
     }
     let (w, h) = cx.window_size();
     for layer in lightbox::layers(s, p, k, [w, h], reduced) {
