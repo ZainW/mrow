@@ -3,7 +3,7 @@
 //! title and description, edited in place on the overview.
 
 use rune::{Align, El, LiveRegion, PopupItem, PopupMenu, ScrollSpec, Side, Tx, col, el, icon, row, text};
-use rune_kit::{Callout, Kit, Spinner, TextArea, TextInput};
+use rune_kit::{Callout, Field, Kit, Spinner, TextArea, TextInput};
 
 use crate::app::{App, Confirm, RequestEdit};
 use crate::data::mine::{self, Standing};
@@ -675,37 +675,28 @@ fn editor_keys(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 pub fn title_field(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> Option<El> {
     let edit = s.editing_request(&item.id)?;
     let prefix = mine::title_parts(item).0.trim_end();
-    let input = TextInput::new(&edit.title)
-        .plain()
+    // Prefilled, so it's only ever empty because it was just emptied: saying so at once is also
+    // what explains Save going quiet.
+    let empty = edit.title.text.trim().is_empty();
+    let mut input = TextInput::new(&edit.title)
         .width(None)
-        .height(40.0)
+        .height(48.0)
         .text_style(serif(24.0, SEMIBOLD))
         .placeholder("Title")
         .label(format!("Title of the {}", item.kind().noun()))
+        .required(true)
+        .invalid(empty)
         .on_edit(|s: &mut App| &mut edit_mut(s).title)
         .on_key(editor_keys)
-        .on_submit(|s: &mut App, _: &mut Tx| s.save_request_edit())
-        .build(k);
-    let empty = edit.title.text.trim().is_empty();
-    let mut field =
-        row().key("edit-title").w_full().h(48.0).px(4.0).gap(2.0).center_y().radius(8.0).fill(p.paper).border(1.0, if empty { p.red } else { p.strong_line });
+        .on_submit(|s: &mut App, _: &mut Tx| s.save_request_edit());
     if !prefix.is_empty() {
-        field = field.child(
-            text(prefix.to_string()).font(serif(24.0, SEMIBOLD)).color(p.tertiary).single_line().pl(10.0).help("Stays a draft: the prefix is kept as it is"),
-        );
+        input = input
+            .leading(text(prefix.to_string()).font(serif(24.0, SEMIBOLD)).color(p.tertiary).single_line().help("Stays a draft: the prefix is kept as it is"));
     }
-    field = field.child(input.grow(1.0).shrink().min_w(0.0));
-    let mut c = col().w_full().max_w(READING_WIDTH).gap(6.0).child(field);
-    if empty {
-        c = c.child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .child(icon(&I::WARNING, 12.0).color(p.red))
-                .child(text(format!("A {} needs a title.", item.kind().noun())).font(ui(12.0, 400.0)).color(p.red).single_line()),
-        );
-    }
-    Some(c)
+    // The description's edge under it, in red while the kit rings the empty field.
+    let input = input.build(k).key("edit-title").border(1.0, if empty { p.red } else { p.strong_line });
+    let field = Field::new().control(input).error_opt(empty.then(|| format!("A {} needs a title.", item.kind().noun()))).build(k);
+    Some(field.max_w(READING_WIDTH))
 }
 
 /// The description as a text box, with Cancel and Save, while it's being edited.
@@ -855,5 +846,40 @@ mod tests {
         s.request_edit = None;
         edit_mut(&mut s).title.text = "reopened".into();
         assert!(s.request_edit.is_none());
+    }
+
+    #[test]
+    fn an_emptied_title_says_why_it_cant_be_saved() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_edit_request(s));
+        let frames = |rt: &mut rune::Runtime<App>| {
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        frames(&mut rt);
+        assert!(rt.find("error").is_none(), "a title that's there has nothing to say");
+
+        let (x, y) = rt.find("edit-title").expect("the title field");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(&mut rt);
+        assert!(rt.find_by_role("textbox", "Title of the merge request").is_ok_and(|field| field.focused), "a press anywhere in the box edits the title");
+        rt.key(rune::KeyEvent { key: rune::Key::Command('a'), mods: rune::Mods { cmd: true, ..Default::default() } });
+        rt.key(rune::KeyEvent::from(rune::Key::Backspace));
+        frames(&mut rt);
+        assert_eq!(rt.state.request_edit.as_ref().map(|e| e.title.text.as_str()), Some(""));
+        assert!(rt.find("error").is_some(), "the reason sits under the field");
+        // Return doesn't save a request without a title.
+        rt.key(rune::KeyEvent::from(rune::Key::Enter));
+        frames(&mut rt);
+        assert!(rt.state.request_edit.as_ref().is_some_and(|e| e.saving.is_none()));
+
+        rt.key(rune::KeyEvent::from(rune::Key::Text("Drop v1".into())));
+        frames(&mut rt);
+        assert!(rt.find("error").is_none(), "and goes as soon as there's a title again");
     }
 }
