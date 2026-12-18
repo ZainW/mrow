@@ -84,7 +84,7 @@ fn binding_row(s: &App, p: &Pal, k: &Kit, b: &Binding) -> El {
         .shrink()
         .min_w(0.0)
         .center_y()
-        .child(text(b.title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0).help(b.title.clone()));
+        .child(text(b.title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0).help_when_truncated(b.title.clone()));
     let state = s.shortcuts.shown(id, b.keys.as_ref());
     let holder = state.refused().and_then(|keys| actions::holder(s, id, keys));
     let recorder = ShortcutRecorder::new(recorder_key(id), &state, move |s: &mut App| s.shortcuts.recorder(id))

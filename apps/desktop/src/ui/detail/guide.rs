@@ -455,18 +455,14 @@ pub(super) fn annotations(s: &App, p: &Pal, page: &Page, f: usize) -> Option<El>
                 Some(n) if !note.caller => format!("{}  ·  {}:{n}", note.label, note.path),
                 _ => note.label.clone(),
             };
-            let mut link = row()
-                .key(format!("note-{f}-{i}"))
-                .h(26.0)
-                .px(12.0)
-                .radius(5.0)
-                .center_y()
-                .child(text(title.clone()).font(mono(12.0, 400.0)).color(p.text).single_line().truncate_middle().shrink());
+            let mut link =
+                row().key(format!("note-{f}-{i}")).h(26.0).px(12.0).radius(5.0).center_y().child(
+                    text(title.clone()).font(mono(12.0, 400.0)).color(p.text).single_line().truncate_middle().shrink().help_when_truncated(title.clone()),
+                );
             if let Some(target) = target {
                 link = link
                     .role("button")
-                    .label(title.clone())
-                    .help(title)
+                    .label(title)
                     .focusable(true)
                     .press_on_return()
                     .hover(p.hover)

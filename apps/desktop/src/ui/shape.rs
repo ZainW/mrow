@@ -155,7 +155,7 @@ fn ledger_row(s: &App, p: &Pal, request: &str, ledger: &Ledger, i: usize) -> El 
     let mut fold = Disclosure::new(format!("shape-{}", change.id), opened)
         .trigger_key(format!("shape-toggle-{}", change.id))
         .label(format!("{} {}", change.kind.name(), change.title))
-        .trigger(col().w_full().help(change.title.clone()).child(row_of(p, change, selected, opened)))
+        .trigger(col().w_full().child(row_of(p, change, selected, opened)))
         .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.shape.row = Some(target.clone());
@@ -278,7 +278,8 @@ fn row_of(p: &Pal, change: &Change, selected: bool, opened: bool) -> El {
                 .single_line()
                 .truncate()
                 .grow(1.0)
-                .min_w(0.0),
+                .min_w(0.0)
+                .help_when_truncated(change.title.clone()),
         );
 
     for field in &change.fields {

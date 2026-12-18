@@ -614,12 +614,10 @@ fn swatch(p: &Pal, dark: bool, id: &'static str, name: &'static str, selected: b
         .child(bar(66.0, t.secondary))
         .child(row().gap(4.0).center_y().pt(3.0).child(el().w(18.0).h(6.0).radius(3.0).fill(t.accent)).child(dot(t.green)).child(dot(t.red)));
     let preview = col().w_full().h(64.0).padding(8.0).radius(8.0).fill(t.chrome).border(1.0, p.line).child(card);
-    let mut label = row()
-        .w_full()
-        .gap(4.0)
-        .center_y()
-        .px(2.0)
-        .child(text(name).font(ui(12.0, 400.0)).color(if selected { p.text } else { p.secondary }).truncate().shrink().min_w(0.0).help(name));
+    let mut label =
+        row().w_full().gap(4.0).center_y().px(2.0).child(
+            text(name).font(ui(12.0, 400.0)).color(if selected { p.text } else { p.secondary }).truncate().shrink().min_w(0.0).help_when_truncated(name),
+        );
     if selected {
         label = label.child(el().grow(1.0)).child(icon(&I::SMALL_CHECK, 12.0).color(p.accent));
     }
@@ -830,7 +828,7 @@ fn updates(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
         .child(text(update::VERSION).font(ui(13.0, 400.0).features("'tnum' 1")).color(p.text).single_line());
     if !status.is_empty() {
         let tint = if failed { p.red } else { p.tertiary };
-        version = version.child(text(status.clone()).font(ui(13.0, 400.0)).color(tint).truncate().shrink().min_w(0.0).help(status));
+        version = version.child(text(status.clone()).font(ui(13.0, 400.0)).color(tint).truncate().shrink().min_w(0.0).help_when_truncated(status));
     }
     let button = if u.ready().is_some() {
         action_button(p, "restart-update", None, "Restart to Update", true, true).on_press(actions::restart_to_update)

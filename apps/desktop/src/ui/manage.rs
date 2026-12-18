@@ -234,7 +234,11 @@ pub fn reviewers_button(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let title = if item.reviewers.is_empty() { "Add Reviewers" } else { "Edit" };
     let id = item.id.clone();
     let mut b = ChromeButton::new(REVIEWERS_BUTTON, title).style(crate::ui::components::Chrome::Text).icon(&I::PERSON, 13.0).pad(8.0).on(open).build(p);
-    b = b.label("Edit Reviewers").expanded(open).help("Edit Reviewers");
+    b = b.label("Edit Reviewers").expanded(open);
+    // "Edit" alone doesn't say what; "Add Reviewers" has said it.
+    if !item.reviewers.is_empty() {
+        b = b.help("Edit Reviewers");
+    }
     b.on_press(move |s: &mut App| {
         if s.reviewer_picker.take().is_none() {
             s.pick_reviewers(&id);
