@@ -28,7 +28,7 @@ pub fn accounts(s: &mut App, tx: &mut Tx) {
             title.push_str(&format!("  ({waiting} waiting)"));
         }
         let mut item = PopupItem::new(forge.raw(), title).checked(forge == s.store.forge);
-        if let Some(key) = actions::shortcut(&format!("account-{index}")) {
+        if let Some(key) = actions::keys_for(&format!("account-{index}")) {
             item = item.key_equivalent(key);
         }
         menu = menu.item(item);

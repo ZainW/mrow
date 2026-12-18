@@ -16,6 +16,19 @@ pub fn set_handle(handle: AppHandle<App>) {
     let _ = HANDLE.set(handle);
 }
 
+/// Builds the menu bar again from the commands' keys as they are now, after one changed. It
+/// happens once the change being made has landed, so it's safe to ask from inside
+/// `prefs::update`. Where there's no menu bar to rebuild (or no window yet) there's nothing to
+/// do: off macOS `on_key` reads the keys afresh on every press.
+pub fn rebuild_menu() {
+    let Some(handle) = HANDLE.get() else { return };
+    let menus = handle.clone();
+    handle.update_if(move |_, _| {
+        let _ = menus.set_menu(crate::ui::actions::menu_items());
+        false
+    });
+}
+
 /// The waiting count on the Dock icon, or none.
 pub fn set_badge(count: usize) {
     // Off macOS Rune has no app-wide badge and says so; nothing to do about it.

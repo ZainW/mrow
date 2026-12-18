@@ -85,16 +85,6 @@ impl Tab {
         }
     }
 
-    /// The keys that open the tab, in the Mac's glyphs: those of its command in `actions`.
-    pub fn hint(self) -> &'static str {
-        match self {
-            Tab::Overview => "⌥⌘1",
-            Tab::Changes => "⌥⌘2",
-            Tab::Conversation => "⌥⌘3",
-            Tab::Shape => "⌥⌘4",
-        }
-    }
-
     /// The key of the tab's list of rows, the scope its rows are found in.
     fn list_key(self) -> &'static str {
         match self {
@@ -663,7 +653,7 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
                 .role("tab")
                 .label(label)
                 .focus_selected(tab == open)
-                .help(keys(&format!("{}  {}", tab.title(), tab.hint())))
+                .help(actions::tab_tip(tab))
                 .on_press(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::Tab(tab))),
         );
     }
@@ -739,7 +729,7 @@ fn review_button(s: &App, p: &Pal, item: &MergeRequest, room: Room, pending: usi
     if open {
         b = b.fill(p.hover);
     }
-    b.label(label).expanded(open).help(keys("Review  ⇧⌘R")).on_press(actions::review)
+    b.label(label).expanded(open).help(actions::tip("Review", "review")).on_press(actions::review)
 }
 
 /// The panel under the review button: the summary, and the three ways to end the review.
@@ -1805,7 +1795,7 @@ fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
             _ => action_button(p, "approve", Some(&I::CHECK), "Approve", true, idle),
         };
         // With comments held, it opens the review panel, where they go out with the approval.
-        approve.help(keys("Approve  ⇧⌘A")).on_press(actions::approve)
+        approve.help(actions::tip("Approve", "approve")).on_press(actions::approve)
     }
 }
 

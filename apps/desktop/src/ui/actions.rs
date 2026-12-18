@@ -1,6 +1,8 @@
 //! The window's commands, as plain functions so the menu bar, the buttons and the keyboard all
 //! run the same code.
 
+use std::collections::BTreeMap;
+
 use rune::{MenuItem, Tx};
 
 use crate::app::App;
@@ -457,7 +459,7 @@ pub fn listed(s: &App) -> Vec<Listed> {
     COMMANDS
         .iter()
         .filter(|c| !c.id.is_empty() && c.id != "palette" && not_now(s, c.id).is_none())
-        .map(|c| Listed { id: c.id, title: title(s, c), keys: hint(c).and_then(here), run: c.run })
+        .map(|c| Listed { id: c.id, title: title(s, c), keys: keys_for(c.id), run: c.run })
         .collect()
 }
 
@@ -479,9 +481,10 @@ fn title(s: &App, c: &Command) -> String {
     s.store.forges().get(account).map_or_else(|| c.title.to_string(), |f| format!("Switch to {}", f.name()))
 }
 
-/// The keys `on_key` or the menu bar answers to for `c` on this platform, as a chord.
-fn hint(c: &Command) -> Option<&'static str> {
-    match c.id {
+/// The plain keys through a review (see `LETTERS`), by command. They take no modifier, so a
+/// menu or a recorded shortcut can't carry them: they're the same for everyone.
+fn letter_keys(id: &str) -> Option<&'static str> {
+    match id {
         "next-file" => Some("j"),
         "previous-file" => Some("k"),
         "next-commit" => Some("bracketright"),
@@ -493,15 +496,71 @@ fn hint(c: &Command) -> Option<&'static str> {
         "toggle-viewed" => Some("v"),
         "reply" => Some("r"),
         "comment" => Some("c"),
-        _ if cfg!(not(target_os = "macos")) => c.other.or(c.keys),
-        _ => c.keys,
+        _ => None,
     }
 }
 
-/// A chord from the table as the keys it is on this platform: ⌘ where there is one, Ctrl for
-/// it elsewhere. Their keycaps then read as the platform writes them.
-fn here(chord: &str) -> Option<rune::Shortcut> {
-    if cfg!(target_os = "macos") { chord.parse().ok() } else { chord.replace("cmd", "mod").parse().ok() }
+/// My own keys by command id ("" for none), or None while Settings → Experimental → Custom
+/// shortcuts is off: then whatever the settings hold is ignored.
+fn mine(p: &prefs::Prefs) -> Option<&BTreeMap<String, String>> {
+    p.experimental_shortcuts.then_some(&p.shortcuts)
+}
+
+/// The command's own keys on `platform`: its menu shortcut on macOS; elsewhere `other`, or the
+/// same keys with Ctrl for ⌘.
+fn own_keys(c: &Command, platform: rune::KeyPlatform) -> Option<rune::Shortcut> {
+    let keys =
+        if platform == rune::KeyPlatform::Mac { c.keys?.to_string() } else { c.other.map(str::to_string).or_else(|| Some(c.keys?.replace("cmd", "mod")))? };
+    Some(rune::Shortcut::parse_on(&keys, platform).expect("shortcut"))
+}
+
+/// The keys the menu bar (macOS) or `on_key` (elsewhere) answers to for `c`: mine when I've
+/// set them, else its own. Keys of mine that no longer read as a shortcut (a settings file
+/// edited by hand) count as not set. None for the review letters, which `LETTERS` matches.
+fn bound(c: &Command, mine: Option<&BTreeMap<String, String>>, platform: rune::KeyPlatform) -> Option<rune::Shortcut> {
+    if letter_keys(c.id).is_some() {
+        return None;
+    }
+    match mine.and_then(|m| m.get(c.id)).map(|keys| (keys.is_empty(), rune::Shortcut::parse_on(keys, platform))) {
+        Some((true, _)) => None,
+        Some((false, Ok(keys))) => Some(keys),
+        _ => own_keys(c, platform),
+    }
+}
+
+/// The keys the command `id` answers to on this platform, mine or its own. Everything that
+/// runs a command by its keys or shows them asks here: the menu bar, `on_key`, the palette,
+/// the tips.
+pub fn keys_for(id: &str) -> Option<rune::Shortcut> {
+    let command = COMMANDS.iter().find(|c| c.id == id)?;
+    match letter_keys(id) {
+        Some(keys) => keys.parse().ok(),
+        None => prefs::read(|p| bound(command, mine(p), rune::KeyPlatform::current())),
+    }
+}
+
+/// The command's keys as this platform writes them ("⇧⌘A", "Ctrl+Shift+A"); empty with none.
+pub fn keys_label(id: &str) -> String {
+    keys_for(id).map(|keys| keys.menu_display()).unwrap_or_default()
+}
+
+/// A tip that ends in the command's keys ("Approve  ⇧⌘A"), or `title` alone when it has none.
+pub fn tip(title: &str, id: &str) -> String {
+    match keys_for(id) {
+        Some(keys) => format!("{title}  {}", keys.menu_display()),
+        None => title.to_string(),
+    }
+}
+
+/// A detail tab's tip: its title and the keys of the command that shows it.
+pub fn tab_tip(tab: Tab) -> String {
+    let id = match tab {
+        Tab::Overview => "go-overview",
+        Tab::Changes => "go-changes",
+        Tab::Conversation => "go-conversation",
+        Tab::Shape => "go-shape",
+    };
+    tip(tab.title(), id)
 }
 
 /// Why the command `id` would do nothing in this state, or None when it would run. Most act on
@@ -609,17 +668,35 @@ pub fn unavailable(s: &App) -> Vec<(String, String)> {
     COMMANDS.iter().filter(|c| !c.id.is_empty() && c.id != "palette").filter_map(|c| Some((title(s, c), not_now(s, c.id)?))).collect()
 }
 
-/// The menu bar, built from `COMMANDS`.
+/// The key equivalent a command's menu item carries. On macOS the menu bar is what answers
+/// to a command's keys, so it's `bound`. Elsewhere `on_key` answers, but a desktop that shows
+/// the menu bar itself (KDE's global menu) also runs an item by its equivalent: there each
+/// item keeps the one it always had, and loses it once I've given the command other keys, so
+/// the menu never answers to keys I took away or runs a command a second time.
+fn menu_keys(c: &Command, mine: Option<&BTreeMap<String, String>>, platform: rune::KeyPlatform) -> Option<rune::Shortcut> {
+    if platform == rune::KeyPlatform::Mac {
+        return bound(c, mine, platform);
+    }
+    if mine.is_some_and(|m| m.contains_key(c.id)) {
+        return None;
+    }
+    c.keys.map(|keys| rune::Shortcut::parse_on(keys, platform).expect("shortcut"))
+}
+
+/// The menu bar, built from `COMMANDS` and the keys each answers to now.
 pub fn menu_items() -> Vec<MenuItem<App>> {
+    let platform = rune::KeyPlatform::current();
+    let keys: Vec<Option<rune::Shortcut>> = prefs::read(|p| COMMANDS.iter().map(|c| menu_keys(c, mine(p), platform)).collect());
     COMMANDS
         .iter()
-        .map(|c| {
+        .zip(keys)
+        .map(|(c, keys)| {
             let item = if c.id.is_empty() {
                 MenuItem::separator()
             } else {
                 let mut item = MenuItem::new(c.title, c.run).id(c.id);
-                if let Some(keys) = c.keys {
-                    item = item.key_equivalent(keys.parse::<rune::Shortcut>().expect("shortcut"));
+                if let Some(keys) = keys {
+                    item = item.key_equivalent(keys);
                 }
                 item
             };
@@ -631,25 +708,100 @@ pub fn menu_items() -> Vec<MenuItem<App>> {
         .collect()
 }
 
-/// The command's keys on this platform, for a menu to show beside it.
-pub fn shortcut(id: &str) -> Option<rune::Shortcut> {
-    let command = COMMANDS.iter().find(|c| c.id == id)?;
-    let keys = if cfg!(target_os = "macos") { command.keys } else { command.other.or(command.keys) };
-    keys?.parse().ok()
+/// The command whose keys `ev` is, where there's no native menu bar to carry them.
+fn chorded(ev: &rune::KeyEvent, tx: &Tx) -> Option<fn(&mut App, &mut Tx)> {
+    let platform = rune::KeyPlatform::current();
+    prefs::read(|p| COMMANDS.iter().find(|c| bound(c, mine(p), platform).is_some_and(|keys| keys.to_chord().matches_tx(ev, tx))).map(|c| c.run))
 }
 
-/// The keys each command answers to where there's no native menu bar to carry them.
-fn chords() -> &'static [(rune::Chord, fn(&mut App, &mut Tx))] {
-    static CHORDS: std::sync::OnceLock<Vec<(rune::Chord, fn(&mut App, &mut Tx))>> = std::sync::OnceLock::new();
-    CHORDS.get_or_init(|| {
-        COMMANDS
-            .iter()
-            .filter_map(|c| {
-                let keys = c.other.map(str::to_string).or_else(|| c.keys.map(|k| k.replace("cmd", "mod")))?;
-                Some((rune::Chord::parse(&keys).expect("chord"), c.run))
-            })
-            .collect()
-    })
+/// A command as Settings → Shortcuts lists it.
+pub struct Binding {
+    pub id: &'static str,
+    /// The menu it sits in; None for the application's own.
+    pub menu: Option<&'static str>,
+    pub title: String,
+    /// The keys it answers to now, and the ones it came with.
+    pub keys: Option<rune::Shortcut>,
+    pub own: Option<rune::Shortcut>,
+    /// A review letter: shown, never changed.
+    pub fixed: bool,
+}
+
+impl Binding {
+    /// Whether its keys are mine rather than the ones it came with.
+    pub fn changed(&self) -> bool {
+        self.keys != self.own
+    }
+}
+
+/// Every command with the keys it answers to, in the table's order.
+pub fn bindings(s: &App) -> Vec<Binding> {
+    let platform = rune::KeyPlatform::current();
+    COMMANDS
+        .iter()
+        .filter(|c| !c.id.is_empty())
+        .map(|c| {
+            let fixed = letter_keys(c.id).is_some();
+            let own = if fixed { keys_for(c.id) } else { own_keys(c, platform) };
+            // The menu's title, less its ellipsis, saying which account, list or tab as the palette does.
+            let title = if c.id == "snooze-morning" { c.title.to_string() } else { title(s, c) };
+            Binding { id: c.id, menu: c.menu, title: title.trim_end_matches('…').to_string(), keys: keys_for(c.id), own, fixed }
+        })
+        .collect()
+}
+
+/// Keys that already mean something everywhere in Mrow, which no command may take: the
+/// clipboard's and undo's, quitting, and ⌃Tab between tabs (see `on_key`).
+const KEPT: &[(&str, &str)] = &[
+    ("mod+c", "Copy"),
+    ("mod+x", "Cut"),
+    ("mod+v", "Paste"),
+    ("mod+a", "Select All"),
+    ("mod+z", "Undo"),
+    ("mod+shift+z", "Redo"),
+    ("mod+q", "Quit"),
+    ("ctrl+tab", "Show Next Tab"),
+    ("ctrl+shift+tab", "Show Previous Tab"),
+];
+
+/// macOS keeps these for every app's own menus.
+const KEPT_ON_MAC: &[(&str, &str)] = &[("cmd+h", "Hide Mrow"), ("cmd+alt+h", "Hide Others"), ("cmd+m", "Minimize"), ("cmd+ctrl+f", "Enter Full Screen")];
+
+/// What already answers to `keys`, other than the command `id`: another command, or something
+/// Mrow or the system keeps. None when they're free.
+pub fn holder(s: &App, id: &str, keys: &rune::Shortcut) -> Option<String> {
+    let platform = rune::KeyPlatform::current();
+    let kept = KEPT.iter().chain(if platform == rune::KeyPlatform::Mac { KEPT_ON_MAC } else { &[] });
+    if let Some((_, name)) = kept.into_iter().find(|(kept, _)| rune::Shortcut::parse_on(kept, platform).is_ok_and(|kept| kept == *keys)) {
+        return Some(name.to_string());
+    }
+    bindings(s).into_iter().find(|b| b.id != id && b.keys.as_ref() == Some(keys)).map(|b| b.title)
+}
+
+/// Gives the command `id` the keys `keys` (None for no keys at all), and puts them to work at
+/// once. Keys that are the command's own leave nothing of mine behind. Refused as a conflict
+/// when something else answers to them (`holder` names it).
+pub fn rebind(s: &App, id: &str, keys: Option<&rune::Shortcut>) -> Result<(), rune::ShortcutError> {
+    let command = COMMANDS.iter().find(|c| c.id == id && letter_keys(id).is_none()).ok_or(rune::ShortcutError::UnknownId)?;
+    if keys.is_some_and(|keys| holder(s, id, keys).is_some()) {
+        return Err(rune::ShortcutError::Conflict);
+    }
+    let own = own_keys(command, rune::KeyPlatform::current());
+    prefs::update(|p| {
+        if keys == own.as_ref() {
+            p.shortcuts.remove(id);
+        } else {
+            p.shortcuts.insert(id.to_string(), keys.map(ToString::to_string).unwrap_or_default());
+        }
+    });
+    crate::platform::rebuild_menu();
+    Ok(())
+}
+
+/// Gives every command back the keys it came with.
+pub fn reset_shortcuts() {
+    prefs::update(|p| p.shortcuts.clear());
+    crate::platform::rebuild_menu();
 }
 
 /// The keys through a review: J and K file by file (commit by commit in commit mode, where ] and [ go too), N and P from open thread to open thread (as
@@ -740,8 +892,8 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         _ if letter.is_some() => letter.is_some_and(|run| run(s, tx)),
-        _ if cfg!(not(target_os = "macos")) => match chords().iter().find(|(chord, _)| chord.matches_tx(ev, tx)) {
-            Some((_, run)) => {
+        _ if cfg!(not(target_os = "macos")) => match chorded(ev, tx) {
+            Some(run) => {
                 run(s, tx);
                 true
             }
@@ -755,40 +907,181 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 mod tests {
     use super::*;
 
+    // Tests that read the keys through settings name the ones commands have off macOS; the
+    // tables above them are checked for both.
+
+    /// Commands as (id, keys) on `platform`, with `mine` over their own.
+    fn table(mine: Option<&BTreeMap<String, String>>, platform: rune::KeyPlatform) -> Vec<(&'static str, rune::Shortcut)> {
+        COMMANDS.iter().filter_map(|c| Some((c.id, bound(c, mine, platform)?))).collect()
+    }
+
+    fn overrides(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs.iter().map(|(id, keys)| (id.to_string(), keys.to_string())).collect()
+    }
+
+    fn keys(text: &str) -> rune::Shortcut {
+        text.parse().expect("a shortcut")
+    }
+
     #[test]
-    fn linux_keys_parse_and_never_clash() {
-        let chords = chords();
-        assert_eq!(chords.len(), COMMANDS.iter().filter(|c| c.keys.is_some()).count());
-        for (i, (a, _)) in chords.iter().enumerate() {
-            for (b, _) in &chords[i + 1..] {
-                assert!(!a.same_keys(b, rune::KeyPlatform::Linux), "{a} and {b} are the same keys on Linux");
+    fn every_commands_keys_parse_and_never_clash() {
+        for platform in [rune::KeyPlatform::Mac, rune::KeyPlatform::Linux] {
+            let table = table(None, platform);
+            assert_eq!(table.len(), COMMANDS.iter().filter(|c| c.keys.is_some()).count());
+            for (i, (a, mine)) in table.iter().enumerate() {
+                for (b, theirs) in &table[i + 1..] {
+                    assert_ne!(mine, theirs, "{a} and {b} are the same keys on {platform:?}");
+                    assert!(!mine.to_chord().same_keys(&theirs.to_chord(), platform), "{a} and {b} match the same keys on {platform:?}");
+                }
+                let kept = KEPT.iter().chain(KEPT_ON_MAC).find(|(kept, _)| rune::Shortcut::parse_on(kept, platform).unwrap() == *mine);
+                assert_eq!(kept, None, "{a} has keys Mrow keeps");
             }
         }
     }
 
     #[test]
-    fn the_tabs_tips_name_their_commands_keys() {
-        for tab in Tab::ALL {
-            let command = COMMANDS.iter().find(|c| c.title == tab.title()).expect("a command for each tab");
-            let glyphs = command.keys.unwrap().replace("cmd+alt+", "⌥⌘");
-            assert_eq!(glyphs, tab.hint(), "{}", tab.title());
+    fn off_macos_ctrl_stands_in_for_cmd_and_the_accounts_take_alt() {
+        let linux = table(None, rune::KeyPlatform::Linux);
+        let of = |id: &str| linux.iter().find(|(i, _)| *i == id).map(|(_, k)| k.to_string());
+        assert_eq!(of("approve").as_deref(), Some("ctrl+shift+a"));
+        assert_eq!(of("sidebar").as_deref(), Some("ctrl+s"));
+        assert_eq!(of("settings").as_deref(), Some("ctrl+comma"));
+        assert_eq!(of("account-0").as_deref(), Some("alt+1"));
+        let mac = table(None, rune::KeyPlatform::Mac);
+        let of = |id: &str| mac.iter().find(|(i, _)| *i == id).map(|(_, k)| k.to_string());
+        assert_eq!(of("approve").as_deref(), Some("shift+super+a"));
+        assert_eq!(of("sidebar").as_deref(), Some("ctrl+super+s"));
+        assert_eq!(of("account-0").as_deref(), Some("ctrl+1"));
+    }
+
+    #[test]
+    fn my_keys_replace_a_commands_own_and_blank_ones_take_them_away() {
+        let mine = overrides(&[("approve", "ctrl+shift+y"), ("refresh", ""), ("mute", "ctrl+alt+m"), ("open", "not a key")]);
+        for platform in [rune::KeyPlatform::Mac, rune::KeyPlatform::Linux] {
+            let (before, after) = (table(None, platform), table(Some(&mine), platform));
+            let of = |table: &[(&str, rune::Shortcut)], id: &str| table.iter().find(|(i, _)| *i == id).map(|(_, k)| k.clone());
+            assert_eq!(of(&after, "approve"), Some(keys("ctrl+shift+y")));
+            assert_eq!(of(&after, "refresh"), None, "blank keys are no keys");
+            assert_eq!(of(&before, "mute"), None);
+            assert_eq!(of(&after, "mute"), Some(keys("ctrl+alt+m")), "a command with none of its own can be given some");
+            assert_eq!(of(&after, "open"), of(&before, "open"), "keys that don't read as a shortcut count as not set");
+            assert_eq!(of(&after, "review"), of(&before, "review"), "the rest keep their own");
         }
     }
 
-    // The labels are the ones off macOS, where the tests run.
     #[cfg(not(target_os = "macos"))]
     #[test]
-    fn the_palette_writes_keys_as_the_platform_does() {
-        let label = |chord: &str| here(chord).expect("a shortcut").menu_display();
-        assert_eq!(label("cmd+shift+a"), "Ctrl+Shift+A");
-        assert_eq!(label("cmd+alt+bracketright"), "Ctrl+Alt+]");
-        assert_eq!(label("cmd+ctrl+s"), "Ctrl+S");
-        assert_eq!(label("cmd+comma"), "Ctrl+,");
-        assert_eq!(label("j"), "J");
-        assert_eq!(label("shift+n"), "Shift+N");
-        for c in COMMANDS.iter().filter(|c| !c.id.is_empty()) {
-            assert_eq!(hint(c).is_some(), hint(c).and_then(here).is_some(), "{}'s keys read as a shortcut", c.id);
+    fn the_review_letters_are_never_mine_to_change() {
+        let mine = overrides(&[("next-file", "ctrl+j")]);
+        assert!(table(Some(&mine), rune::KeyPlatform::Linux).iter().all(|(id, _)| *id != "next-file"), "LETTERS matches it, not the table");
+        let _serial = crate::test_support::serial();
+        prefs::set_ephemeral(Some(prefs::Prefs { experimental_shortcuts: true, shortcuts: mine, ..Default::default() }));
+        assert_eq!(keys_for("next-file"), Some(keys("j")));
+        assert_eq!(rebind(&App::default(), "next-file", Some(&keys("ctrl+j"))), Err(rune::ShortcutError::UnknownId));
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn with_custom_shortcuts_off_my_keys_are_ignored() {
+        let _serial = crate::test_support::serial();
+        let mine = overrides(&[("approve", "ctrl+shift+y"), ("refresh", "")]);
+        prefs::set_ephemeral(Some(prefs::Prefs { shortcuts: mine.clone(), ..Default::default() }));
+        let own = keys_for("approve");
+        assert_eq!(own.as_ref().map(ToString::to_string).as_deref(), Some("ctrl+shift+a"));
+        assert!(keys_for("refresh").is_some());
+        assert_eq!(keys_label("approve"), "Ctrl+Shift+A");
+        assert_eq!(tip("Approve", "approve"), "Approve  Ctrl+Shift+A");
+
+        prefs::set_ephemeral(Some(prefs::Prefs { experimental_shortcuts: true, shortcuts: mine, ..Default::default() }));
+        assert_eq!(keys_for("approve"), Some(keys("ctrl+shift+y")));
+        assert_eq!(keys_for("refresh"), None);
+        assert_eq!(keys_label("refresh"), "");
+        assert_eq!(tip("Refresh", "refresh"), "Refresh", "a tip without keys is the title alone");
+        assert_eq!(tip("Approve", "approve"), "Approve  Ctrl+Shift+Y");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn keys_something_else_answers_to_are_refused_with_its_name() {
+        let _serial = crate::test_support::serial();
+        prefs::set_ephemeral(Some(prefs::Prefs { experimental_shortcuts: true, ..Default::default() }));
+        let s = App::default();
+        // Another command's keys, and keys Mrow keeps.
+        assert_eq!(holder(&s, "approve", &keys("ctrl+r")).as_deref(), Some("Refresh"));
+        assert_eq!(rebind(&s, "approve", Some(&keys("ctrl+r"))), Err(rune::ShortcutError::Conflict));
+        assert_eq!(holder(&s, "approve", &keys("ctrl+c")).as_deref(), Some("Copy"));
+        assert_eq!(holder(&s, "approve", &keys("ctrl+shift+tab")).as_deref(), Some("Show Previous Tab"));
+        // Every command can be given back its own keys while nothing else has taken them.
+        for b in bindings(&s).into_iter().filter(|b| !b.fixed) {
+            assert_eq!(b.own.as_ref().and_then(|own| holder(&s, b.id, own)), None, "{}", b.id);
         }
+        assert_eq!(keys_for("approve"), Some(keys("ctrl+shift+a")), "a refused change leaves the keys as they were");
+        // Its own keys are no conflict, and free ones are taken.
+        assert_eq!(holder(&s, "approve", &keys("ctrl+shift+a")), None);
+        assert_eq!(rebind(&s, "approve", Some(&keys("ctrl+shift+y"))), Ok(()));
+        assert_eq!(keys_for("approve"), Some(keys("ctrl+shift+y")));
+        // The keys it gave up are free for another command, and its new ones aren't.
+        assert_eq!(rebind(&s, "mute", Some(&keys("ctrl+shift+a"))), Ok(()));
+        assert_eq!(holder(&s, "refresh", &keys("ctrl+shift+y")).as_deref(), Some("Approve"));
+        // Cleared, then given back its own: nothing of mine is left behind.
+        assert_eq!(rebind(&s, "mute", None), Ok(()));
+        assert_eq!(rebind(&s, "approve", None), Ok(()));
+        assert_eq!(keys_for("approve"), None);
+        assert_eq!(prefs::read(|p| p.shortcuts.clone()), overrides(&[("approve", "")]));
+        assert_eq!(rebind(&s, "approve", Some(&keys("ctrl+shift+a"))), Ok(()));
+        assert!(prefs::read(|p| p.shortcuts.is_empty()));
+        // Reset All drops every one of mine.
+        rebind(&s, "approve", Some(&keys("ctrl+shift+y"))).unwrap();
+        rebind(&s, "refresh", None).unwrap();
+        reset_shortcuts();
+        assert_eq!(keys_for("approve"), Some(keys("ctrl+shift+a")));
+        assert!(keys_for("refresh").is_some());
+    }
+
+    #[test]
+    fn the_menu_bar_carries_my_keys_on_macos_and_drops_changed_ones_elsewhere() {
+        let mine = overrides(&[("approve", "ctrl+shift+y"), ("refresh", "")]);
+        let item = |id: &str, mine: Option<&BTreeMap<String, String>>, platform| {
+            menu_keys(COMMANDS.iter().find(|c| c.id == id).unwrap(), mine, platform).map(|k| k.to_string())
+        };
+        let (mac, linux) = (rune::KeyPlatform::Mac, rune::KeyPlatform::Linux);
+        // Untouched, each platform's items are as they always were.
+        assert_eq!(item("approve", None, mac).as_deref(), Some("shift+super+a"));
+        assert_eq!(item("approve", None, linux).as_deref(), Some("shift+super+a"));
+        assert_eq!(item("review", Some(&mine), linux).as_deref(), Some("shift+super+r"));
+        // On macOS the menu bar is what answers to my keys.
+        assert_eq!(item("approve", Some(&mine), mac).as_deref(), Some("ctrl+shift+y"));
+        assert_eq!(item("refresh", Some(&mine), mac), None);
+        // Elsewhere `on_key` answers to them, and the item gives up the keys I took away.
+        assert_eq!(item("approve", Some(&mine), linux), None);
+        assert_eq!(item("refresh", Some(&mine), linux), None);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_tabs_tips_name_their_commands_keys() {
+        let _serial = crate::test_support::serial();
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        for (index, tab) in Tab::ALL.into_iter().enumerate() {
+            let command = COMMANDS.iter().find(|c| c.title == tab.title()).expect("a command for each tab");
+            assert_eq!(command.keys, Some(format!("cmd+alt+{}", index + 1).as_str()), "{}", tab.title());
+            assert_eq!(tab_tip(tab), format!("{}  Ctrl+Alt+{}", tab.title(), index + 1));
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_palette_and_the_tips_write_keys_as_the_platform_does() {
+        let _serial = crate::test_support::serial();
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        for (id, label) in [("approve", "Ctrl+Shift+A"), ("next", "Ctrl+Alt+]"), ("sidebar", "Ctrl+S"), ("settings", "Ctrl+,"), ("palette", "Ctrl+Shift+P")] {
+            assert_eq!(keys_label(id), label);
+        }
+        // The review letters read as the keys they are.
+        for (id, label) in [("next-file", "J"), ("next-commit", "]"), ("next-thread", "Shift+N")] {
+            assert_eq!(keys_label(id), label);
+        }
+        assert_eq!(keys_label("mute"), "", "a command without keys has no hint");
     }
 
     #[test]

@@ -124,7 +124,7 @@ fn mode_bar(store: &Store, p: &Pal) -> El {
             .pad(7.0)
             .on(store.mode == mode)
             .build(p)
-            .help(crate::ui::components::keys(&format!("{}  ⌘{}", mode.title(), index + 1)))
+            .help(actions::tip(mode.title(), &format!("mode-{index}")))
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 // Switched often, from the keyboard too: the list changes at once.
                 tx.instant();
@@ -729,7 +729,7 @@ fn footer(s: &App, p: &Pal, dark: bool) -> El {
     let mut settings = ChromeButton::new("settings", "Settings").icon(&I::GEAR, 13.0).style(Chrome::Text);
     // Dragged narrow, the key gives way to when the queue last updated.
     if s.sidebar_width >= 280.0 {
-        settings = settings.hint(crate::ui::components::keys("⌘,"));
+        settings = settings.hint(actions::keys_label("settings"));
     }
     let mut r = row().key("footer").padding(8.0).gap(4.0).center_y().child(settings.build(p).on_press(actions::show_settings)).child(el().grow(1.0));
     if let Some(ready) = s.updater.ready() {

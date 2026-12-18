@@ -66,7 +66,8 @@ impl ChromeButton {
         self
     }
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
-        self.hint = Some(hint.into());
+        // Blank for a command with no keys (`actions::keys_label`): then there's no hint.
+        self.hint = Some(hint.into()).filter(|h| !h.is_empty());
         self
     }
     pub fn on(mut self, on: bool) -> Self {

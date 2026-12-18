@@ -122,6 +122,12 @@ pub struct Prefs {
     pub experimental_snooze_date: bool,
     /// Experimental: an open job log can be searched (Settings → Experimental).
     pub experimental_log_search: bool,
+    /// Experimental: my own keys for commands (Settings → Experimental, then Settings →
+    /// Shortcuts). Off, every command answers to its own keys, whatever `shortcuts` holds.
+    pub experimental_shortcuts: bool,
+    /// My keys by command id (`actions::COMMANDS`), as `rune::Shortcut` writes them
+    /// ("ctrl+shift+a"); blank for a command I took the keys from.
+    pub shortcuts: BTreeMap<String, String>,
     /// Commits viewed or skipped: merge request, then commit sha, then which. A sha never
     /// changes, so there is nothing to notice changing.
     pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
@@ -192,6 +198,8 @@ impl Default for Prefs {
             viewed_files: BTreeMap::new(),
             commits_mode: false,
             experimental_quick_filter: false,
+            experimental_shortcuts: false,
+            shortcuts: BTreeMap::new(),
             quick_filter_hidden: Vec::new(),
             experimental_snooze_date: false,
             experimental_log_search: false,
@@ -489,6 +497,24 @@ mod tests {
         p.experimental_quick_filter = true;
         let back: Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
         assert_eq!(back.quick_hide(), Hide::default().toggled(Category::Tests));
+    }
+
+    #[test]
+    fn settings_from_before_custom_shortcuts_load_with_none_and_mine_come_back() {
+        let old: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com","experimentalShape":true}"#).unwrap();
+        assert!(!old.experimental_shortcuts);
+        assert!(old.shortcuts.is_empty());
+        assert!(old.experimental_shape, "what the old file did say still counts");
+
+        let mut p = old;
+        p.experimental_shortcuts = true;
+        p.shortcuts.insert("approve".into(), "ctrl+shift+y".into());
+        p.shortcuts.insert("refresh".into(), String::new());
+        let saved = serde_json::to_string(&p).unwrap();
+        assert!(saved.contains(r#""experimentalShortcuts":true"#) && saved.contains(r#""shortcuts":{"approve":"ctrl+shift+y","refresh":""}"#), "{saved}");
+        let back: Prefs = serde_json::from_str(&saved).unwrap();
+        assert!(back.experimental_shortcuts);
+        assert_eq!(back.shortcuts, p.shortcuts);
     }
 
     #[test]

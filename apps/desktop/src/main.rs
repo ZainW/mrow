@@ -505,6 +505,19 @@ fn scene_settings_experimental(s: &mut App) {
     scene_settings_tab(s, ui::settings::Tab::Experimental);
 }
 
+/// Settings → Shortcuts (experimental): Settings given keys of my own, and Find's recorder
+/// refusing the keys that already run Filter.
+fn scene_settings_shortcuts(s: &mut App) {
+    let mut p = prefs::get();
+    p.experimental_shortcuts = true;
+    p.shortcuts.insert("settings".into(), "ctrl+alt+comma".into());
+    prefs::set_ephemeral(Some(p));
+    scene_settings_tab(s, ui::settings::Tab::Shortcuts);
+    if let Some(taken) = ui::actions::keys_for("filter") {
+        s.shortcuts.refuse("find", taken);
+    }
+}
+
 /// The big diff's file list partly read: `src/` and two folders in it open, some files viewed.
 fn scene_big_diff_viewed(s: &mut App) {
     scene_big_diff(s);
@@ -1196,6 +1209,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("changes-filter-open", scene_changes_filter_open),
     ("changes-filtered-empty", scene_changes_filtered_empty),
     ("settings-experimental", scene_settings_experimental),
+    ("settings-shortcuts", scene_settings_shortcuts),
     ("big-diff", scene_big_diff),
     ("big-diff-viewed", scene_big_diff_viewed),
     ("huge-diff", scene_huge_diff),

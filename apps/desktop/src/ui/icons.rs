@@ -287,3 +287,8 @@ icon!(
     "play",
     r#"<path d="M5.2 3.6v8.8a.6.6 0 0 0 .9.5l6.8-4.4a.6.6 0 0 0 0-1L6.1 3.1a.6.6 0 0 0-.9.5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#
 );
+icon!(
+    KEYBOARD,
+    "keyboard",
+    r#"<rect x="1.8" y="4" width="12.4" height="8" rx="1.8" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M4.5 6.7h.01M6.85 6.7h.01M9.15 6.7h.01M11.5 6.7h.01M5.6 9.4h4.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#
+);

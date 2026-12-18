@@ -178,14 +178,14 @@ fn header(s: &App, p: &Pal) -> El {
         .child(
             ChromeButton::new("toggle-sidebar", "Toggle Sidebar")
                 .icon(&I::SIDEBAR, 15.0)
-                .hint(crate::ui::components::keys("⌃⌘S"))
+                .hint(actions::keys_label("sidebar"))
                 .build(p)
                 .on_press(actions::toggle_sidebar),
         )
         .child(
             ChromeButton::new("refresh", "Refresh")
                 .icon(&I::REFRESH, 14.0)
-                .hint(crate::ui::components::keys("⌘R"))
+                .hint(actions::keys_label("refresh"))
                 .spinning(store.is_loading)
                 .enabled(!store.is_loading)
                 .build(p)
@@ -196,7 +196,7 @@ fn header(s: &App, p: &Pal) -> El {
             ChromeButton::new("find", "Filter")
                 .icon(&I::SEARCH, 12.0)
                 .style(Chrome::Field)
-                .hint(crate::ui::components::keys("⌘K"))
+                .hint(actions::keys_label("filter"))
                 .width(200.0)
                 .build(p)
                 .mr(6.0)
@@ -205,7 +205,7 @@ fn header(s: &App, p: &Pal) -> El {
         .child(
             ChromeButton::new("open", open_title)
                 .icon(&I::OPEN_EXTERNAL, 15.0)
-                .hint(crate::ui::components::keys("⌘O"))
+                .hint(actions::keys_label("open"))
                 .enabled(selected.is_some())
                 .build(p)
                 .on_press(actions::open_in_browser),
@@ -213,7 +213,7 @@ fn header(s: &App, p: &Pal) -> El {
         .child(
             ChromeButton::new("ask-toggle", format!("Ask {}", selected.map_or(s.ask.agent, |item| s.ask.agent_for(&item.id)).name()))
                 .icon(&I::BUBBLE_TEXT, 14.0)
-                .hint(crate::ui::components::keys("⌘L"))
+                .hint(actions::keys_label("ask"))
                 .on(s.ask_visible)
                 .enabled(selected.is_some())
                 .build(p)
@@ -255,7 +255,7 @@ fn tab_chip(p: &Pal, item: &MergeRequest, active: bool, preview: bool, unread: b
         .center()
         .fill(p.well)
         .group_opacity(0.0, 1.0)
-        .help(if preview { "Close Preview".to_string() } else { crate::ui::components::keys("Close Tab (⌘W)") })
+        .help(if preview { "Close Preview".to_string() } else { actions::tip("Close Tab", "close-tab") })
         .child(icon(&I::SMALL_X, 11.0).color(p.secondary))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
@@ -293,8 +293,7 @@ fn tab_chip(p: &Pal, item: &MergeRequest, active: bool, preview: bool, unread: b
     } else {
         chip = chip.hover(p.well);
     }
-    let help =
-        if preview { crate::ui::components::keys(&format!("{}\nDouble-click to keep it open (⌘T)", item.full_reference())) } else { item.full_reference() };
+    let help = if preview { actions::tip(&format!("{}\nDouble-click to keep it open", item.full_reference()), "keep") } else { item.full_reference() };
     let id = item.id.clone();
     let id2 = item.id.clone();
     let id3 = item.id.clone();

@@ -39,7 +39,7 @@ pub fn bell(s: &App, p: &Pal) -> El {
     ChromeButton::new(BELL, "Inbox")
         .icon(&I::BELL, 15.0)
         .badge(count)
-        .hint(keys("⇧⌘I"))
+        .hint(crate::ui::actions::keys_label("inbox"))
         .on(open)
         .build(p)
         .label(if count > 0 { format!("Inbox, {count} new") } else { "Inbox".to_string() })

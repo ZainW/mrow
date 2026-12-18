@@ -18,6 +18,8 @@ use crate::ui::icons as I;
 use crate::ui::motion::PRESENCE;
 use crate::ui::theme::{self, Pal, SEMIBOLD, mono, serif, ui};
 
+pub mod shortcuts;
+
 /// The sheet's tabs, down its left edge.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -27,13 +29,20 @@ pub enum Tab {
     Notifications,
     Ask,
     Appearance,
+    /// My own keys for commands: there only while Experimental → Custom shortcuts is on.
+    Shortcuts,
     Updates,
     /// Features still being tried: each is off until switched on here.
     Experimental,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 7] = [Tab::Accounts, Tab::Queue, Tab::Notifications, Tab::Ask, Tab::Appearance, Tab::Updates, Tab::Experimental];
+    pub const ALL: [Tab; 8] = [Tab::Accounts, Tab::Queue, Tab::Notifications, Tab::Ask, Tab::Appearance, Tab::Shortcuts, Tab::Updates, Tab::Experimental];
+
+    /// Whether the sheet offers the tab with these settings.
+    fn offered(self, prefs: &Prefs) -> bool {
+        self != Tab::Shortcuts || prefs.experimental_shortcuts
+    }
 
     fn name(self) -> &'static str {
         match self {
@@ -42,6 +51,7 @@ impl Tab {
             Tab::Notifications => "Notifications",
             Tab::Ask => "Ask",
             Tab::Appearance => "Appearance",
+            Tab::Shortcuts => "Shortcuts",
             Tab::Updates => "Updates",
             Tab::Experimental => "Experimental",
         }
@@ -54,6 +64,7 @@ impl Tab {
             Tab::Notifications => "settings-tab-notifications",
             Tab::Ask => "settings-tab-ask",
             Tab::Appearance => "settings-tab-appearance",
+            Tab::Shortcuts => "settings-tab-shortcuts",
             Tab::Updates => "settings-tab-updates",
             Tab::Experimental => "settings-tab-experimental",
         }
@@ -66,6 +77,7 @@ impl Tab {
             Tab::Notifications => &I::BELL,
             Tab::Ask => &I::BRAIN,
             Tab::Appearance => &I::APPEARANCE,
+            Tab::Shortcuts => &I::KEYBOARD,
             Tab::Updates => &I::ARROW_UP,
             Tab::Experimental => &I::FLASK,
         }
@@ -81,9 +93,10 @@ const LABEL_WIDTH: f32 = 156.0;
 /// The scrim and the sheet, as layers over the window.
 pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     let prefs = prefs::get();
-    let tab = s.settings_tab;
+    // A tab that's no longer offered (its experiment was switched off) shows the first one.
+    let tab = if s.settings_tab.offered(&prefs) { s.settings_tab } else { Tab::default() };
     let mut nav = col().key("settings-nav").w_full().gap(2.0);
-    for t in Tab::ALL {
+    for t in Tab::ALL.into_iter().filter(|t| t.offered(&prefs)) {
         nav = nav.child(nav_item(p, t, t == tab));
     }
     let sidebar = col()
@@ -101,6 +114,7 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         Tab::Notifications => ("Notifications", notifications(p, k, &prefs)),
         Tab::Ask => ("Ask", ask(p, k, &prefs)),
         Tab::Appearance => ("Appearance", appearance(p, k, &prefs)),
+        Tab::Shortcuts => ("Shortcuts", shortcuts::pane(s, p, k)),
         Tab::Updates => ("Updates", updates(s, p, k, &prefs)),
         Tab::Experimental => ("Experimental", experimental(p, k, &prefs)),
     };
@@ -695,6 +709,18 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 Some("Adds a search to a job’s open log that marks each match and steps between them."),
                 prefs.experimental_log_search,
                 |p| p.experimental_log_search = !p.experimental_log_search,
+                false,
+            ),
+            check(
+                p,
+                k,
+                "Custom shortcuts",
+                Some("Choose your own keys for commands in a Shortcuts tab here. Off, every command answers to its own keys again."),
+                prefs.experimental_shortcuts,
+                |p| {
+                    p.experimental_shortcuts = !p.experimental_shortcuts;
+                    crate::platform::rebuild_menu();
+                },
                 false,
             ),
         ],

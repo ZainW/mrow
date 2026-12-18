@@ -23,7 +23,7 @@ Start site, pnpm).
     (jumps into the Changes tab), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `commits`, `commits-fresh` (review by commit), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter),
-    `settings-experimental`, `shape` (the experimental projections tab), `snooze-date` and
+    `settings-experimental`, `settings-shortcuts` (the experimental custom shortcuts), `shape` (the experimental projections tab), `snooze-date` and
     `snooze-date-command` (the experimental calendar of the snooze menus' Pick a Date…, hung from a
     row and centred as the menu bar opens it), `pipeline` and
     `pipeline-mine` (a request's jobs, a failed job's log open in its colours), `pipeline-log-search`

@@ -448,6 +448,26 @@ mod tests {
     }
 
     #[test]
+    fn a_command_lists_the_keys_it_answers_to_now() {
+        let _serial = crate::test_support::serial();
+        let keys = |s: &App, id: &str| {
+            entries(s).into_iter().find_map(|e| matches!(&e, Entry::Command(c) if c.id == id).then_some(e)).map(|e| match e {
+                Entry::Command(c) => c.keys.map(|k| k.to_string()),
+                Entry::Request { .. } => None,
+            })
+        };
+        let s = app("");
+        let own = actions::keys_for("refresh").expect("Refresh has keys").to_string();
+        assert_eq!(keys(&s, "refresh"), Some(Some(own)));
+        assert_eq!(keys(&s, "mark-read"), Some(None), "a command without keys shows none");
+        // Keys of my own show in place of the command's, and a command I took them from shows none.
+        let mine = [("refresh", "ctrl+alt+g"), ("inbox", "")].map(|(id, keys)| (id.to_string(), keys.to_string()));
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs { experimental_shortcuts: true, shortcuts: mine.into(), ..Default::default() }));
+        assert_eq!(keys(&s, "refresh"), Some(Some("ctrl+alt+g".to_string())));
+        assert_eq!(keys(&s, "inbox"), Some(None));
+    }
+
+    #[test]
     fn a_field_edit_leaves_a_closed_palette_closed() {
         let _serial = crate::test_support::serial();
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));

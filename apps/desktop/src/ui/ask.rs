@@ -117,7 +117,7 @@ fn header(s: &App, p: &Pal, item: &MergeRequest, empty: bool) -> El {
         .child(
             ChromeButton::new("ask-new", "New Chat")
                 .icon(&I::PENCIL_SQUARE, 13.0)
-                .hint(crate::ui::components::keys("⇧⌘L"))
+                .hint(crate::ui::actions::keys_label("new-chat"))
                 .enabled(has_entries)
                 .build(p)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -128,7 +128,7 @@ fn header(s: &App, p: &Pal, item: &MergeRequest, empty: bool) -> El {
         .child(
             ChromeButton::new("ask-close", "Close")
                 .icon(&I::CLOSE, 12.0)
-                .hint(crate::ui::components::keys("⌘L"))
+                .hint(crate::ui::actions::keys_label("ask"))
                 .build(p)
                 .on_press(|s: &mut App| s.set_ask_visible(false)),
         )
@@ -1152,7 +1152,7 @@ fn model_chip(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let effort = roster.effort(&roster.model).map(|e| e.name.clone());
     let id = item.id.clone();
     composer_chip(p, "ask-model", None, title, effort, p.secondary)
-        .help(crate::ui::components::keys("Choose the model and effort  ⌥⌘L"))
+        .help(crate::ui::actions::tip("Choose the model and effort", "choose-model"))
         .label("Model")
         .on_press(move |s: &mut App, tx: &mut Tx| open_model_menu(s, tx, &id))
 }
