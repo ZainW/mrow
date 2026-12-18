@@ -35,18 +35,16 @@ pub struct Doc<'a> {
     pub in_thread: bool,
 }
 
+/// The text's colour, the muted one, a link's and a rule's are the kit's own, which `Pal::kit`
+/// takes from the palette.
 pub fn style(p: &Pal, k: &Kit, size: f32, reading: bool) -> MarkdownStyle {
     let face = |s: f32, w: f32| if reading { serif(s, w) } else { ui(s, w) };
     MarkdownStyle::from_kit(k)
-        .text(p.text)
-        .muted(p.secondary)
-        .link(p.accent)
         .link_underline(p.accent.alpha(0.35))
         .inline_code_bg(p.hover)
         .code_block(p.well, p.line)
         .code_block_padding(12.0, 10.0)
         .quote(p.strong_line, 2.0, 12.0, p.secondary)
-        .rule(p.line)
         .body_font(face(size, 400.0).lines(1.5))
         .heading_font(1, face((size * 1.5).round(), SEMIBOLD).lines(1.25))
         .heading_font(2, face((size * 1.3).round(), SEMIBOLD).lines(1.25))
@@ -614,6 +612,20 @@ mod tests {
         }
         let whole = arrive(answer(&|dest| resolve_link(dest, Some(&base))), &[]);
         assert_eq!(drawn(&rt), drawn(&whole));
+    }
+
+    #[test]
+    fn the_text_link_and_rule_colours_are_the_kits_own_in_every_theme() {
+        use crate::ui::theme::{pal_for, theme_options};
+        for dark in [true, false] {
+            for (id, _) in theme_options(dark) {
+                let p = pal_for(dark, id);
+                let k = p.kit();
+                // Setting a link's colour sets its underline too, which `style` makes fainter.
+                let spelled = style(&p, &k, 15.0, true).text(p.text).muted(p.secondary).link(p.accent).link_underline(p.accent.alpha(0.35)).rule(p.line);
+                assert_eq!(format!("{:?}", style(&p, &k, 15.0, true)), format!("{spelled:?}"), "the {id} theme, dark: {dark}");
+            }
+        }
     }
 
     fn found(prose: &str) -> Vec<(usize, char, &str)> {
