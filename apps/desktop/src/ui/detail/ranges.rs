@@ -385,7 +385,7 @@ fn drag(s: &mut App, d: &mut Drag, tx: &mut Tx) {
 /// The press ended: several lines open the one box under the last of them, the caret in it.
 fn released(s: &mut App, tx: &mut Tx) {
     let Some(written) = s.line_range.release() else { return };
-    tx.focus(super::draft_field_key(&written.key), false);
+    super::focus_draft(s, tx, &written.key);
     s.line_comment = Some(written.key.clone());
     s.line_range.written = Some(written);
 }

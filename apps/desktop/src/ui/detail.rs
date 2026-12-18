@@ -1270,7 +1270,7 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
         Jump::Thread(thread) => land(tx, Tab::Conversation, format!("thread:{thread}"), 0.0),
         Jump::Composer => {
             tx.scroll_into_view_in(Tab::Conversation.list_key(), "composer");
-            tx.focus_when_shown(draft_field_key(&DraftKey::Comment(id)), false);
+            focus_draft(s, tx, &DraftKey::Comment(id));
         }
     }
 }
@@ -1567,7 +1567,7 @@ pub fn reply_to_picked(s: &mut App, tx: &mut Tx) -> bool {
     }
     tx.instant();
     s.replying.insert(format!("{}|{}", item.id, thread.id));
-    tx.focus_when_shown(draft_field_key(&DraftKey::Reply(item.id.clone(), thread.id.clone())), false);
+    focus_draft(s, tx, &DraftKey::Reply(item.id.clone(), thread.id.clone()));
     true
 }
 
@@ -2710,6 +2710,9 @@ enum Head {
 fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion, shows: Head, here: bool) -> El {
     let notes: Vec<&Note> = thread.notes.iter().filter(|n| !n.system).collect();
     let resolved = resolved(thread) == Some(true);
+    // A thread on a line has a card on both tabs, and a box being written in is one text model:
+    // only the card on the open tab builds it, so the caret has one field to be in.
+    let live = s.tab(&item.id) == if shows == Head::Bare { Tab::Changes } else { Tab::Conversation };
     let edge = if here { here_line(p) } else { p.strong_line };
     let mut c = col().key(format!("thread-{}", thread.id)).w_full().radius(10.0).fill(p.paper).border(1.0, edge).clip_rounded(10.0);
     if shows != Head::Bare {
@@ -2751,16 +2754,15 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
         if index > 0 {
             c = c.child(el().w_full().pl(46.0).child(rule(p)));
         }
-        c = c.child(note_view(s, p, k, item, thread, note));
+        c = c.child(note_view(s, p, k, item, thread, note, live));
     }
     if takes_replies(thread) {
         c = c.child(rule(p));
         let key = DraftKey::Reply(item.id.clone(), thread.id.clone());
-        if s.is_replying(item, thread) {
+        if s.is_replying(item, thread) && live {
             c = c.child(el().w_full().padding(10.0).child(composer(s, p, k, key, "Reply…", "Reply", true)));
         } else {
             let open = format!("{}|{}", item.id, thread.id);
-            let focus_key = draft_field_key(&key);
             let reply = row()
                 .key("reply")
                 .role("button")
@@ -2776,7 +2778,8 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
             let reply = if here { reply.child(text(keys("R")).font(mono(12.0, 400.0)).color(p.tertiary).single_line()) } else { reply };
             let reply = reply.on_press(move |s: &mut App, tx: &mut Tx| {
                 s.replying.insert(open.clone());
-                tx.focus(focus_key.clone(), false);
+                // The button gives way to the box, which has the caret.
+                focus_draft(s, tx, &key);
             });
             let mut foot = row().w_full().center_y().child(reply);
             if let Some(done) = self::resolved(thread).filter(|_| item.is_open()) {
@@ -2828,7 +2831,7 @@ fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: b
         .on_press(move |s: &mut App| s.store.set_resolved(&it, &th, !resolved))
 }
 
-fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion, note: &Note) -> El {
+fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion, note: &Note, live: bool) -> El {
     let mut meta = row().w_full().gap(6.0).center_y().child(text(note.author.name.clone()).font(ui(13.0, SEMIBOLD)).color(p.text).single_line());
     meta = if note.pending {
         meta.child(pending_mark(p))
@@ -2848,8 +2851,8 @@ fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion
     }
     let edit = if note.pending { DraftKey::Edit(item.id.clone(), note.id) } else { DraftKey::Revise(item.id.clone(), thread.id.clone(), note.id) };
     let mine = s.store.wrote(item, note);
-    let editing = (note.pending || mine) && s.editing.as_ref() == Some(&edit);
-    let confirming = mine && s.confirm_delete.as_ref().is_some_and(|(id, th, n)| id == &item.id && th == &thread.id && *n == note.id);
+    let editing = (note.pending || mine) && s.editing.as_ref() == Some(&edit) && live;
+    let confirming = mine && live && s.confirm_delete.as_ref().is_some_and(|(id, th, n)| id == &item.id && th == &thread.id && *n == note.id);
     if note.pending && item.is_open() && !editing {
         meta = meta.child(el().grow(1.0)).child(draft_buttons(s, p, item, note));
     } else if mine && !editing && !confirming {
@@ -2900,7 +2903,7 @@ fn note_buttons(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, note
         move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             s.edit_posted(&id, &th, n);
-            tx.focus(draft_field_key(&DraftKey::Revise(id.clone(), th.clone(), n)), false);
+            focus_draft(s, tx, &DraftKey::Revise(id.clone(), th.clone(), n));
         }
     });
     let mut buttons = row().gap(2.0).mt(-6.0).mb(-6.0).group_opacity(0.0, 1.0).child(edit);
@@ -2962,7 +2965,7 @@ fn draft_buttons(s: &App, p: &Pal, item: &MergeRequest, note: &Note) -> El {
     let edit = ChromeButton::new(format!("edit-{}", note.id), "Edit").icon(&I::PENCIL_SQUARE, 13.0).enabled(idle).build(p).on_press(
         move |s: &mut App, tx: &mut Tx| {
             s.edit_pending(&id, &editing);
-            tx.focus(draft_field_key(&DraftKey::Edit(id.clone(), editing.id)), false);
+            focus_draft(s, tx, &DraftKey::Edit(id.clone(), editing.id));
         },
     );
     let delete =
@@ -2974,9 +2977,12 @@ fn draft_buttons(s: &App, p: &Pal, item: &MergeRequest, note: &Note) -> El {
     row().gap(2.0).mt(-6.0).mb(-6.0).child(edit).child(delete)
 }
 
-/// The key path of a draft's text field, for focusing it.
-pub fn draft_field_key(key: &DraftKey) -> String {
-    format!("{}/input", composer_key(key))
+/// Puts the caret in `key`'s comment box once it's drawn. The box is found on the tab that's
+/// open, since a thread stands on two (under its line, and in the conversation), and its field as
+/// the box's first control: rune-kit's text area keeps the field itself inside a keyed scroller,
+/// so no path of keys names it.
+pub(crate) fn focus_draft(s: &App, tx: &mut Tx, key: &DraftKey) {
+    tx.focus_when_shown_in(s.tab(key.item()).list_key(), composer_key(key), false);
 }
 
 fn composer_key(key: &DraftKey) -> String {
@@ -3102,7 +3108,7 @@ impl TextEditHolder {
 
 /// Opens the comment box under a diff line (a `DraftKey::Line` or `Context`) and puts the caret in it.
 pub fn comment_on_line(s: &mut App, tx: &mut Tx, key: DraftKey) {
-    tx.focus(draft_field_key(&key), false);
+    focus_draft(s, tx, &key);
     s.line_range.alone();
     s.line_comment = Some(key);
 }
@@ -3820,6 +3826,40 @@ mod tests {
         let open = fold(&rt);
         assert_eq!((open.expanded, open.label.as_deref()), (Some(true), Some("Hide files")));
         assert_eq!(rt.state.commits_open.len(), 1);
+    }
+
+    #[test]
+    fn c_and_r_put_the_caret_in_the_comment_box_on_the_open_tab() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        // Where the caret is after `key`, on a scene with `thread` picked on `tab` as N would.
+        let caret = |scene: fn(&mut App), picked: Option<(Tab, &'static str)>, key: &str| {
+            prefs::set_ephemeral(Some(prefs::Prefs::default()));
+            let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+            rt.update(|s, tx| {
+                scene(s);
+                if let Some(jump) = picked.and_then(|(tab, thread)| pick_thread(s, tab, thread)) {
+                    go(s, tx, jump);
+                }
+            });
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            rt.key(rune::KeyEvent::from(rune::Key::Text(key.into())));
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            let field = rt.elements().into_iter().find(|e| e.focused && !e.exiting).expect("the caret is in a field");
+            assert_eq!(field.role, "textbox");
+            field.path
+        };
+        assert!(caret(crate::scene_changes, None, "c").contains("conversation-rows/composer"));
+        // The first thread is on a line near the top, so both tabs draw its card: the box is
+        // the open tab's.
+        let on_changes = caret(crate::scene_changes, Some((Tab::Changes, "t1")), "r");
+        assert!(on_changes.contains("changes-rows") && on_changes.contains("thread-t1"), "{on_changes}");
+        let in_talk = caret(crate::scene_discussion, Some((Tab::Conversation, "t1")), "r");
+        assert!(in_talk.contains("conversation-rows") && in_talk.contains("thread-t1"), "{in_talk}");
     }
 
     #[test]
