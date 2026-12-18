@@ -748,7 +748,7 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 k,
                 "Check spelling in comments",
                 Some(
-                    "Marks misspelled words as you write comments, summaries and descriptions, leaving code alone. Linux needs Hunspell dictionaries installed.",
+                    "Marks misspelled words in the comments, review summaries, titles and descriptions you write, and leaves code alone. Questions to an agent aren’t checked. On Linux it needs Hunspell dictionaries installed.",
                 ),
                 prefs.experimental_spellcheck,
                 |p| p.experimental_spellcheck = !p.experimental_spellcheck,

@@ -1,5 +1,8 @@
-//! Experimental: spelling checked where comments, review summaries and descriptions are written
-//! (Settings → Experimental → Check spelling in comments). Rune marks the misspelled words with
+//! Experimental: spelling checked where words for people are written (Settings → Experimental →
+//! Check spelling in comments): a comment or a reply, a comment an agent drafted for me to post,
+//! a review's summary, and a request's title and description. The question box in Ask isn't one
+//! of them: what's asked of an agent is mostly names and paths. The setting's description lists
+//! the same places; a field that starts or stops being checked changes it too. Rune marks the misspelled words with
 //! the platform's checker and offers its suggestions in the field's menu; what's here says which
 //! parts of a draft aren't prose, so code isn't marked as misspelled.
 //!
