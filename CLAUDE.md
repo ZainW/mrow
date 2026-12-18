@@ -167,6 +167,10 @@ Start site, pnpm).
   `store::Reversal`, which is for changes kept on this device (snooze, mute): never one a forge heard.
   The stack is drawn over the sheets and panels, and while one is open it's placed as part of that
   modal (`anchored_scope` on `overlay::front`'s key), so Undo is pressed over it instead of closing it.
+  Each is a kit `Toast` drawn as a pill no wider than its words (360 points at most), with Undo on
+  the message's own line and no close button; a window shows one per 200 points of its height, three
+  at most. People are told "messages", never "toasts". `poll` announces a message once and the
+  toast is a status that doesn't speak, so nothing is said twice.
   People are told "messages", never "toasts". `poll` announces a message once and the toast is a
   status that doesn't speak, so nothing is said twice.
   People are told "messages", never "toasts".
