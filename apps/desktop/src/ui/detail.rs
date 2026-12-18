@@ -386,6 +386,8 @@ struct Page {
     copying: Copying,
     /// Which of `files` the quick filter hides, and what it offers to hide.
     filter: Rc<Filtered>,
+    /// Which of `files` the experimental filter's words keep in the list, while it narrows it.
+    kept: Option<Rc<Vec<bool>>>,
 }
 
 /// What copying the diff reads that its rows and files don't hold.
@@ -416,6 +418,7 @@ impl Page {
             filter: Rc::new(Filtered::off(set.files.len())),
             commits: Some(set),
             copying: self.copying.clone(),
+            kept: None,
         }
     }
 
@@ -481,6 +484,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         commits: None,
         copying: lists.copying.clone(),
         filter: lists.filter.clone(),
+        kept: lists.kept.clone(),
     });
     // In commit mode the Changes tab draws the commits' files, and the other tabs the request's.
     let changes_page = match commits {
@@ -849,6 +853,7 @@ struct PageRows {
     version: u64,
     copying: Copying,
     filter: Rc<Filtered>,
+    kept: Option<Rc<Vec<bool>>>,
 }
 
 /// What those rows are made of. Changes and threads compare by pointer: the store shares them.
@@ -993,6 +998,7 @@ fn page_rows(
         placed.on_hidden = filter::threads_on_hidden(diff, threads, &filter);
     }
     let tree = if hidden == 0 { FileTree::new(files) } else { FileTree::of_kept(files, &filter.shown()) };
+    let kept = inputs.find.as_ref().map(|find| Rc::new(files::matching(files, find)));
     let mut rows = Vec::new();
     match diffs {
         _ if commits.is_some() => {}
@@ -1003,7 +1009,7 @@ fn page_rows(
         Some(Loadable::Loaded(_)) => {
             rows.push(Row::ListHead);
             let guided = diff.filter(|_| inputs.guided.is_some()).map(|files| guide::order(s, item, files, &filter));
-            rows.extend(files::rows(s, item, files, &tree, guided.as_deref(), inputs.find.as_ref()));
+            rows.extend(files::rows(s, item, &tree, guided.as_deref(), kept.as_deref().map(Vec::as_slice)));
             if hidden == files.len() {
                 rows.push(Row::AllHidden);
             }
@@ -1079,6 +1085,7 @@ fn page_rows(
         version,
         copying,
         filter,
+        kept,
     };
     PAGE_ROWS.with(|c| *c.borrow_mut() = Some((inputs, made.clone())));
     made
@@ -1992,7 +1999,7 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
         .flex_wrap()
         .child(commits::mode_switch(&page.look.k, false))
         .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }))
-        .children(files::field(s, &page.look.k, page))
+        .children(files::field(s, p, &page.look.k, page))
         .child(el().grow(1.0));
     let toolbar = if compact {
         let now = prefs::read(|p| p.diff_mode);
@@ -2076,9 +2083,11 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize, seat: files::Seat) -> El 
     let folder = &page.tree.folders[d];
     let (id, path) = (item.id.clone(), folder.path.clone());
     let open = folder_open(s, item, &page.tree, d);
-    let states: Vec<Viewed> = folder.files.iter().map(|&f| s.store.viewed(&page.files[f], item)).collect();
+    // In a list the experimental filter narrows, the row speaks of the files it leaves.
+    let listed = files::folder(page, d);
+    let states: Vec<Viewed> = listed.files.iter().map(|&f| s.store.viewed(&page.files[f], item)).collect();
     let viewed = states.iter().filter(|v| **v == Viewed::Yes).count();
-    let total = folder.files.len();
+    let total = listed.files.len();
     let state = if viewed == total {
         Viewed::Yes
     } else if states.contains(&Viewed::Changed) {
@@ -2121,7 +2130,7 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize, seat: files::Seat) -> El 
             folder.label_at == 0,
         ))
         .child(text(tally).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())
-        .child(count_columns(p, folder.added, folder.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
+        .child(count_columns(p, listed.added, listed.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
         .child(viewed_mark(p, state, p.well).help(tip))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             files::pressed(s, &id, &path);

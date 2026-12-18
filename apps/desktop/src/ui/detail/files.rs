@@ -87,17 +87,55 @@ pub(super) fn narrowing(s: &App, id: &str) -> Option<Narrowing> {
 }
 
 /// Which of `files` have `words` somewhere in their path, whatever the case.
-fn matching(files: &[FileDiff], words: &str) -> Vec<bool> {
+fn has_words(files: &[FileDiff], words: &str) -> Vec<bool> {
     let fold = Fold::default();
     files.iter().map(|file| !fold.find(file.path(), words).is_empty()).collect()
+}
+
+/// Which of `files` a narrowed list keeps.
+pub(super) fn matching(files: &[FileDiff], find: &Narrowing) -> Vec<bool> {
+    has_words(files, &find.words)
+}
+
+/// What a folder's row says of the folder: its files, and their lines.
+pub(super) struct Listed {
+    pub files: Vec<usize>,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// Folder `d` as its row counts it: every file in it, or in a narrowed list the files the words
+/// keep, since a row over one listed file that said "2 files" would count what isn't shown.
+pub(super) fn folder(page: &Page, d: usize) -> Listed {
+    let folder = &page.tree.folders[d];
+    match &page.kept {
+        None => Listed { files: folder.files.clone(), added: folder.added, removed: folder.removed },
+        Some(kept) => {
+            let files: Vec<usize> = folder.files.iter().copied().filter(|&f| kept[f]).collect();
+            let (added, removed) = files.iter().fold((0, 0), |(added, removed), &f| (added + page.files[f].added, removed + page.files[f].removed));
+            Listed { files, added, removed }
+        }
+    }
+}
+
+/// How many of the listed files a narrowed list keeps ("14 of 40"), at the end of the field as
+/// a find bar counts its matches. The viewed count beside the field stays of every file, so this
+/// is the one number that follows the words. It sits inside the field because the head has no
+/// room to spare: beside it, the first letter typed would wrap the head onto a second line.
+fn found(p: &Pal, page: &Page) -> Option<El> {
+    let kept = page.kept.as_ref()?;
+    let listed = page.filter.shown();
+    let found = listed.iter().filter(|&&f| kept[f]).count();
+    let all = listed.len();
+    let spoken = if found == 1 { format!("1 of {all} files matches") } else { format!("{found} of {all} files match") };
+    Some(text(format!("{found} of {all}")).key("files-found").label(spoken).font(ui(11.5, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())
 }
 
 /// The file list's rows between its head and its end: the walkthrough's `guided` order when it
 /// has one, else the tree's rows as its folders are open; narrowed to what `find` matches, and
 /// one row saying so when that's nothing.
-pub(super) fn rows(s: &App, item: &MergeRequest, files: &[FileDiff], tree: &FileTree, guided: Option<&[usize]>, find: Option<&Narrowing>) -> Vec<Row> {
-    let keep = find.map(|n| matching(files, &n.words));
-    let kept = |f: usize| keep.as_ref().is_none_or(|keep| keep[f]);
+pub(super) fn rows(s: &App, item: &MergeRequest, tree: &FileTree, guided: Option<&[usize]>, find: Option<&[bool]>) -> Vec<Row> {
+    let kept = |f: usize| find.is_none_or(|keep| keep[f]);
     let rows: Vec<Row> = match guided {
         Some(order) => order.iter().copied().filter(|&f| kept(f)).map(Row::Entry).collect(),
         None => tree
@@ -367,7 +405,7 @@ fn changed(s: &mut App, tx: &mut Tx, id: &str) {
     let said = match words(s, id) {
         None => "Showing every file".to_string(),
         Some(words) => {
-            let keep = matching(&files, words);
+            let keep = has_words(&files, words);
             match filter::current(s, &item, &files).shown().into_iter().filter(|&f| keep[f]).count() {
                 0 => "No file matches".to_string(),
                 1 => "1 file matches".to_string(),
@@ -394,7 +432,7 @@ fn into_list(s: &mut App, tx: &mut Tx, id: &str) {
 
 /// The filter's field in the list's head, with the experiment on: what's typed narrows the list
 /// to the paths that have it. Escape empties it, Down and Return go on into the list.
-pub(super) fn field(s: &App, k: &Kit, page: &Page) -> Option<El> {
+pub(super) fn field(s: &App, p: &Pal, k: &Kit, page: &Page) -> Option<El> {
     if !on() || page.files.is_empty() {
         return None;
     }
@@ -424,9 +462,12 @@ pub(super) fn field(s: &App, k: &Kit, page: &Page) -> Option<El> {
             }
             _ => false,
         })
-        .on_submit(move |s: &mut App, tx: &mut Tx| into_list(s, tx, &submits))
-        .build(k);
-    Some(el().key(FIELD).child(input))
+        .on_submit(move |s: &mut App, tx: &mut Tx| into_list(s, tx, &submits));
+    let input = match found(p, page) {
+        Some(found) => input.trailing(found),
+        None => input,
+    };
+    Some(el().key(FIELD).child(input.build(k)))
 }
 
 /// In place of the list when the filter's words are in no file's path.
@@ -736,7 +777,14 @@ mod tests {
         assert!(rt.state.folders.is_empty(), "nothing is remembered as opened by hand");
         let headers = PAGE_ROWS.with(|cache| cache.borrow().as_ref().map(|(_, page)| page.rows.iter().filter(|r| matches!(r, Row::FileHeader(_))).count()));
         assert_eq!(headers, Some(40), "every file's diff is still under the list");
-        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("0 of 40 viewed")), "and the count is of every file");
+        let says = |rt: &Runtime<App>, said: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(said));
+        assert!(says(&rt, "0 of 40 viewed"), "and the count is of every file");
+        // The head says how many files the words keep, and a folder counts those alone.
+        assert!(says(&rt, "6 of 40"), "of the forty listed");
+        let src =
+            PAGE_ROWS.with(|cache| cache.borrow().as_ref().and_then(|(_, page)| page.tree.folders.iter().position(|folder| folder.path == "src/"))).unwrap();
+        assert!(rt.a11y_json().contains("src/, 4 files"), "folder {src} counts the four it lists, not the twenty-two it holds");
+        assert!(says(&rt, "4 files") && !says(&rt, "22 files"));
         // Down from the field goes into the list; Escape there empties the field.
         key(&mut rt, Key::Down);
         assert_eq!(focused(&rt, &id).as_deref(), Some("src/"));
@@ -792,6 +840,6 @@ mod tests {
         assert_eq!(spans("src/ledger/entry.rs", "src/ledger/".len(), "ledger"), [], "the folder's row shows it");
         assert_eq!(spans("src/ledger/entry.rs", "src/ledger/".len(), "ENTRY"), [(0, 5)]);
         assert_eq!(spans("src/ledger/entry.rs", "src/ledger/".len(), "ger/en"), [(0, 2)], "a match across the slash marks each row's part");
-        assert_eq!(matching(&crate::fixtures::filter_files(&["src/Export.rs", "docs/notes.md"]), "export"), [true, false]);
+        assert_eq!(has_words(&crate::fixtures::filter_files(&["src/Export.rs", "docs/notes.md"]), "export"), [true, false]);
     }
 }
