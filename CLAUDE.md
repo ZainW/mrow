@@ -33,7 +33,8 @@ Start site, pnpm).
     with `--at 2 --settle` and, on Linux, Hunspell dictionaries installed or `DICPATH` set), `whats-new-latest` (the
     sheet as an update shows it, hero or not), `lightbox-thread` (a thread with screenshots and a
     diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
-    `toast-stack` (one toast; three stacked, two offering Undo)). `MROW_SCENE_THEME=<rex theme id>` draws one in
+    `toast-stack` (one toast; three stacked, two offering Undo), `hover-reference` and
+    `hover-person` (the experimental hover cards: a request named in a comment, a reviewer)). `MROW_SCENE_THEME=<rex theme id>` draws one in
     that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
     The experimental Insights sheet has three more: `insights` (a fuller queue), `insights-hover` (a
@@ -107,6 +108,11 @@ Start site, pnpm).
   (`prefs.experimental_find`); off, ⌘F is the queue's filter. It searches the diff's own lines, so
   folded and hidden files count and unfold when a match in one is stepped to; its highlights only
   paint, and `poll` keeps it true to the page.
+- `src/ui/hover.rs` is the experimental hover card (Settings → Experimental → Previews on hover,
+  `prefs.experimental_hover_cards`): one rune-kit `HoverCard` for the window, hung from a `!12` pill
+  or a person's picture, timed by the kit's headless hover-card machine through `poll`. It says only
+  what the store already has (`references` looks a number up in the lists; nothing is fetched), and
+  a press, a scroll, a key or a change of review takes it down.
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.

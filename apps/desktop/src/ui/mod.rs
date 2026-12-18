@@ -5,6 +5,7 @@ pub mod ask;
 pub mod components;
 pub mod detail;
 pub mod diff;
+pub mod hover;
 pub mod icons;
 pub mod images;
 pub mod inbox;
@@ -116,9 +117,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         // Rune has already answered an in-window menu with nothing; take it off the screen.
         if !focused {
             popup::dismiss(s, tx);
+            hover::dismiss(s);
         }
         whats_new::window_focus(s, focused, tx)
     });
+    // Over the page it describes, and under everything else that floats: the toasts, the panels,
+    // the sheets. None of those is open with it (`hover::covered`).
+    for layer in hover::layers(s, p, k) {
+        root = root.child(layer);
+    }
     if let Some(toasts) = toasts::layer(s, k, cx.window_size()) {
         root = root.child(toasts);
     }
@@ -159,7 +166,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     for layer in popup::layers(s, p, k) {
         root = root.child(layer);
     }
-    root
+    hover::watch(s, root)
 }
 
 fn header(s: &App, p: &Pal) -> El {

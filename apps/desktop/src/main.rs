@@ -170,6 +170,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         }
         tx.wake_at(s.next_refresh);
     }
+    changed |= ui::hover::poll(s, clock, tx, snapped);
     // After everything that can say something, so it shows in this frame.
     changed |= ui::toasts::poll(s, clock, tx, snapped);
     // Last, after everything that can move the selection.
@@ -1204,6 +1205,48 @@ fn scene_lightbox_diagram(s: &mut App) {
     ui::lightbox::show(s, |e| matches!(e.shot, ui::lightbox::Shot::Diagram { .. }));
 }
 
+/// Turns the experimental hover cards on. Scenes run on ephemeral settings.
+fn hover_cards_on() {
+    let mut p = prefs::get();
+    p.experimental_hover_cards = true;
+    prefs::set_ephemeral(Some(p));
+}
+
+/// A comment naming two requests Mrow has and an issue it doesn't, with the card of the first
+/// (one of my own, so it says its next step) open over its pill.
+fn scene_hover_reference(s: &mut App) {
+    fixture(s);
+    hover_cards_on();
+    let Some(item) = s.store.selected().cloned() else { return };
+    let thread = fixtures::references_thread();
+    let note = &thread.notes[0];
+    let anchor = ui::hover::reference_key(&format!("note-{}", note.id), &note.body, note.body.find("!240").unwrap_or(0));
+    let named = s.store.mine().iter().find(|m| m.iid == "240").map(|m| m.id.clone());
+    if let Some(data::store::Loadable::Loaded(threads)) = s.store.discussions.get_mut(&item.id) {
+        std::rc::Rc::make_mut(threads).push(thread);
+    }
+    s.pending_jump = Some(Jump::Thread("t-refs".into()));
+    if let Some(id) = named {
+        s.hover.pin(ui::hover::Target { anchor, subject: ui::hover::Subject::Request(id) });
+    }
+}
+
+/// A reviewer's card open over their line in the reviewers row: someone who approved, and one
+/// of my favourite reviewers.
+fn scene_hover_person(s: &mut App) {
+    fixture(s);
+    hover_cards_on();
+    let Some(item) = s.store.selected().cloned() else { return };
+    let Some(person) = item.reviewers.iter().map(|r| &r.person).find(|p| p.username == "tomas.v").cloned() else { return };
+    let mut favourites = data::reviewers::Favourites::default();
+    favourites.toggle(&person);
+    let mut p = prefs::get();
+    p.favourite_reviewers.insert(data::reviewers::scope(&item), favourites);
+    prefs::set_ephemeral(Some(p));
+    let anchor = ui::hover::person_key(&format!("reviewer-{}", person.username));
+    s.hover.pin(ui::hover::Target { anchor, subject: ui::hover::Subject::Person { person, on: item.id } });
+}
+
 const SCENES: &[(&str, fn(&mut App))] = &[
     ("to-review", scene_to_review),
     ("changes", scene_changes),
@@ -1307,6 +1350,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("insights", scene_insights),
     ("insights-hover", scene_insights_hover),
     ("insights-empty", scene_insights_empty),
+    ("hover-reference", scene_hover_reference),
+    ("hover-person", scene_hover_person),
 ];
 
 /// `--queue gitlab|github`: a live, read-only look at what a forge's mapping makes of your queue.

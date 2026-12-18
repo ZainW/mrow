@@ -188,6 +188,8 @@ pub struct App {
     pub rest: crate::ui::rest::Watch,
     /// Find in the open review (experimental), while its bar is open.
     pub find: Option<crate::ui::detail::find::Find>,
+    /// The experimental hover card: what it hangs from, and its timer.
+    pub hover: crate::ui::hover::Hover,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -319,6 +321,7 @@ impl Default for App {
             window_frame: Default::default(),
             rest: Default::default(),
             find: None,
+            hover: Default::default(),
             popup: None,
             snooze_date: Default::default(),
             log_finds: Default::default(),

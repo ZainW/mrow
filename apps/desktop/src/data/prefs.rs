@@ -61,6 +61,9 @@ pub struct Prefs {
     pub experimental_guided_review: bool,
     /// The experimental Insights sheet: the queue already loaded, counted and charted.
     pub experimental_insights: bool,
+    /// Experimental: resting the pointer on a request's reference or someone's picture in a
+    /// review shows a card of what Mrow already has on them (`ui::hover`).
+    pub experimental_hover_cards: bool,
     pub review_checkpoints: BTreeMap<String, String>,
     /// How the Changes tab lays out a diff.
     pub diff_mode: DiffMode,
@@ -181,6 +184,7 @@ impl Default for Prefs {
             experimental_shape: false,
             experimental_guided_review: false,
             experimental_insights: false,
+            experimental_hover_cards: false,
             review_checkpoints: BTreeMap::new(),
             diff_mode: DiffMode::Unified,
             oldest_first: false,

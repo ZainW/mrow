@@ -59,6 +59,13 @@ struct Open {
     from: From,
 }
 
+impl State {
+    /// Whether the calendar is up.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
 pub fn enabled() -> bool {
     prefs::read(|p| p.experimental_snooze_date)
 }

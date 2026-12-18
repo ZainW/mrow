@@ -1856,7 +1856,7 @@ fn opened_line(s: &App, p: &Pal, item: &MergeRequest) -> El {
     row()
         .gap(8.0)
         .center_y()
-        .child(avatar(s, p, &item.author, 22.0))
+        .child(crate::ui::hover::person(avatar(s, p, &item.author, 22.0), "author", &item.author, item))
         .child(rich(line, vec![Span::new(0, 3).weight(SEMIBOLD).color(p.text)]).font(ui(13.0, 400.0)).color(p.secondary).help(long_date(item.created_at)))
 }
 
@@ -1874,7 +1874,7 @@ fn request_line(s: &App, p: &Pal, item: &MergeRequest) -> El {
         .gap(8.0)
         .center_y()
         .flex_wrap()
-        .child(avatar(s, p, &asker, 22.0))
+        .child(crate::ui::hover::person(avatar(s, p, &asker, 22.0), "asker", &asker, item))
         .child(rich(line, spans).font(ui(13.0, 400.0)).color(p.secondary).help(long_date(item.requested_at)));
     if item.requested_by.as_ref().map(|r| &r.username) != Some(&item.author.username) {
         r = r.child(text(format!("· by {}", item.author.name)).font(ui(13.0, 400.0)).color(p.tertiary));
@@ -1944,15 +1944,15 @@ fn reviewers(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let mut r = row().gap(14.0).center_y().flex_wrap().child(text("Reviewers").font(ui(12.0, MEDIUM)).color(p.tertiary));
     for reviewer in &item.reviewers {
         let name = if Some(&reviewer.person.username) == me.as_ref() { "You".to_string() } else { reviewer.person.name.clone() };
-        r = r.child(
-            row()
-                .gap(6.0)
-                .center_y()
-                .help(reviewer.state.label())
-                .child(avatar(s, p, &reviewer.person, 18.0))
-                .child(text(name).font(ui(12.0, MEDIUM)).color(p.text).single_line())
-                .child(state_icon(p, reviewer.state, 12.0)),
-        );
+        let line = row()
+            .gap(6.0)
+            .center_y()
+            .help(reviewer.state.label())
+            .child(avatar(s, p, &reviewer.person, 18.0))
+            .child(text(name).font(ui(12.0, MEDIUM)).color(p.text).single_line())
+            .child(state_icon(p, reviewer.state, 12.0));
+        // The whole line is what their card hangs from: it says the state the tooltip would.
+        r = r.child(crate::ui::hover::person(line, &format!("reviewer-{}", reviewer.person.username), &reviewer.person, item));
     }
     if item.is_open() && s.store.is_mine(item) {
         r = r.child(crate::ui::manage::reviewers_button(s, p, item).ml(-8.0).my(-5.0));
@@ -2818,7 +2818,8 @@ fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion
     if confirming {
         content = content.child(delete_confirmation(s, p, item, thread, note));
     }
-    let r = row().w_full().padding(14.0).gap(10.0).items_start().child(avatar(s, p, &note.author, 22.0)).child(content);
+    let face = crate::ui::hover::person(avatar(s, p, &note.author, 22.0), &format!("note-{}-{}", thread.id, note.id), &note.author, item);
+    let r = row().w_full().padding(14.0).gap(10.0).items_start().child(face).child(content);
     if note.pending {
         r.fill(p.accent.alpha(0.05))
     } else if mine {

@@ -1485,6 +1485,23 @@ pub fn screenshots_thread() -> Discussion {
     }
 }
 
+/// A comment that names two requests Mrow has (one of Robin's own, one merged) and an issue it
+/// doesn't, for the hover card's scenes.
+pub fn references_thread() -> Discussion {
+    Discussion {
+        id: "t-refs".into(),
+        individual_note: false,
+        notes: vec![note(
+            41,
+            ("maya.lind", "Maya Lindqvist"),
+            "This builds on !240, the cursor columns. !169 already caches the lookups it needs, and #12 tracks the import half.",
+            1,
+            None,
+        )],
+        node_id: None,
+    }
+}
+
 /// Made-up screenshots as SVG, by the address their comment gives them.
 pub const SCREENSHOTS: &[(&str, &str)] = &[
     (

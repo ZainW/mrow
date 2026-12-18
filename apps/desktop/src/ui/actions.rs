@@ -895,6 +895,10 @@ const LETTERS: &[Letter] = &[
 /// Keys the menu bar doesn't carry: ⌃Tab between tabs, Escape out of a confirmation, the
 /// letters through a review, and off macOS every command's keys.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    // A hover card goes at a key, as a tooltip does; the Escape that closed it is spent.
+    if crate::ui::hover::key(s, ev) {
+        return true;
+    }
     // An open menu has the keyboard: nothing behind it, Escape included, hears a key. Only the
     // shortcuts its own items show work, picking them.
     if s.popup.is_some() {

@@ -126,6 +126,7 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
     let base_for_images = doc.base.clone();
     let loaded = images::lookup(s);
     let (pal, mark, refs, size) = (*p, doc.forge, doc.base.clone(), doc.size);
+    let cards = crate::ui::hover::references(s, doc.forge, doc.base.as_deref(), doc.key, &source);
     let frames = std::rc::Rc::new(lightbox::Frames::new(s, doc.key, doc.base.clone(), doc.in_thread));
     let diagrams = frames.clone();
     let diagram_key = {
@@ -140,8 +141,8 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
         .streaming(doc.streaming)
         // Answers arrive a word at a time; the structure streams, the words don't animate.
         .streaming_motion(false)
-        .on_inline_text_key((pal.dark, doc.base.clone(), doc.forge))
-        .on_inline_text(move |ctx, content| references(ctx, content, &pal, mark, refs.as_deref(), size))
+        .on_inline_text_key((pal.dark, doc.base.clone(), doc.forge, &cards))
+        .on_inline_text(move |ctx, content| references(ctx, content, &pal, mark, refs.as_deref(), size, cards.as_ref()))
         .images(move |src| loaded(src, base_for_images.as_deref()))
         .image_frame(move |e, frame| frames.picture(e, frame))
         .diagram_frame(move |card, frame| diagrams.diagram(card, frame))
@@ -292,7 +293,16 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
 /// `#12` and `!12` in prose become the forge's issue and merge request links, which is what they
 /// are on the web. Only what's certain is linked: a cross-project `group/project#12` and marks
 /// outside the plain text (code, links, maths) are left as written.
-fn references(ctx: &InlineTextCtx<'_>, content: &str, p: &Pal, forge: Forge, base: Option<&str>, size: f32) -> InlineDecorations {
+/// A pill for a request Mrow has gets its hover card from `cards` (experimental).
+fn references(
+    ctx: &InlineTextCtx<'_>,
+    content: &str,
+    p: &Pal,
+    forge: Forge,
+    base: Option<&str>,
+    size: f32,
+    cards: Option<&crate::ui::hover::References>,
+) -> InlineDecorations {
     let mut out = InlineDecorations::new();
     let Some(base) = base.map(|b| b.trim_end_matches('/')) else { return out };
     let font = mono((size * 0.86).round().max(11.0), 600.0);
@@ -322,6 +332,10 @@ fn references(ctx: &InlineTextCtx<'_>, content: &str, p: &Pal, forge: Forge, bas
                 .on_press(move |_: &mut App, tx: &mut Tx| {
                     let _ = tx.open_url(&url);
                 });
+            let pill = match cards {
+                Some(cards) => cards.pill(pill, forge, mark, number, content, range.start),
+                None => pill,
+            };
             out.push_box_replacing(range, slot, pill);
         }
     }

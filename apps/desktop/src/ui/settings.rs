@@ -755,6 +755,15 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 },
                 false,
             ),
+            check(
+                p,
+                k,
+                "Previews on hover",
+                Some("Rest the pointer on a request’s reference or someone’s picture in a review for a card of what Mrow already knows."),
+                prefs.experimental_hover_cards,
+                |p| p.experimental_hover_cards = !p.experimental_hover_cards,
+                false,
+            ),
         ],
     )]
 }
