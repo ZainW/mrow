@@ -95,6 +95,9 @@ struct Reading {
     snoozed: usize,
     mine: Standings,
     mine_error: Option<String>,
+    /// Why there is nothing to count yet, while no queue has arrived: the readings would each
+    /// say "nothing" of a queue that was never looked at.
+    unloaded: Option<String>,
     /// How many days back finished requests are loaded.
     window: i64,
     pace: Option<Pace>,
@@ -108,6 +111,11 @@ fn read(store: &Store, now: &DateTime<Local>) -> Reading {
     // The finished requests on hand reach back from the last refresh, not from this minute.
     let as_of = store.last_refreshed().map_or(*now, |at| at.with_timezone(&Local));
     let reviews = store.open().iter().chain(store.done()).filter_map(|m| m.my_review_at);
+    let empty = store.open().is_empty() && store.done().is_empty() && store.items(QueueMode::Mine).is_empty();
+    let unloaded = (store.last_refreshed().is_none() && empty).then(|| match store.error() {
+        Some(error) => format!("The {} queue couldn’t be loaded: {}.", store.forge.name(), error.trim_end_matches('.')),
+        None => format!("The {} queue hasn’t loaded yet, so there is nothing to count.", store.forge.name()),
+    });
     Reading {
         noun: store.forge.noun(),
         account: store.forge.name(),
@@ -117,6 +125,7 @@ fn read(store: &Store, now: &DateTime<Local>) -> Reading {
         snoozed: store.open().iter().filter(|m| store.is_held(m) && store.turn_of(m).to_review()).count(),
         mine: insights::standings(&standings),
         mine_error: store.mine_error().map(str::to_string),
+        unloaded,
         window,
         pace: insights::pace(reviews, window, &as_of),
     }
@@ -167,7 +176,7 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, sheet: &Sheet) -> Vec<El> {
     let r = read(&s.store, &Local::now());
     let subtitle = match r.updated {
         Some(at) => format!("{} · {}", r.account, updated(at)),
-        None => format!("{} · not loaded yet", r.account),
+        None => r.account.to_string(),
     };
     let head = row()
         .w_full()
@@ -187,6 +196,10 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, sheet: &Sheet) -> Vec<El> {
 
     let hovered = |chart: Chart| sheet.hover.filter(|(c, _)| *c == chart).map(|(_, i)| i);
     let mut page = col().key("insights-page").w_full().shrink().min_h(0.0).px(PAD).scroll(ScrollSpec { stick_bottom: false });
+    if let Some(why) = &r.unloaded {
+        page = page.child(rune::rule(1.0, p.line)).child(waiting_for_queue(p, why));
+        return overlay::sheet(k, Dialog::new("insights", "Insights").content_key("insights").width(WIDTH).fit().child(head).child(page).on_close_tx(close));
+    }
     for part in [
         waiting(p, k, &r, hovered(Chart::Ages)),
         who(p, k, &r, hovered(Chart::Authors)),
@@ -202,6 +215,18 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, sheet: &Sheet) -> Vec<El> {
 
     // As tall as what it holds, shrinking to fit the window: the readings scroll inside.
     overlay::sheet(k, Dialog::new("insights", "Insights").content_key("insights").width(WIDTH).fit().child(head).child(page).on_close_tx(close))
+}
+
+/// In place of every reading while no queue has arrived: one line that says so. A status, so a
+/// screen reader hears it without going looking.
+fn waiting_for_queue(p: &Pal, why: &str) -> El {
+    row()
+        .key("insights-unloaded")
+        .role("status")
+        .w_full()
+        .pt(18.0)
+        .pb(PAD)
+        .child(text(why.to_string()).font(serif(16.0, 400.0).lines(1.4)).color(p.text).wrap().max_w(560.0))
 }
 
 /// One reading: what it's about, the finding as a sentence, and the chart that shows it. With no
@@ -536,12 +561,31 @@ mod tests {
     }
 
     #[test]
+    fn a_queue_that_has_not_loaded_says_so_and_claims_nothing_of_it() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_insights_empty);
+        let said = |rt: &Runtime<App>| -> Vec<String> { rt.elements().into_iter().filter_map(|e| e.text).collect() };
+        let line = "The GitLab queue hasn’t loaded yet, so there is nothing to count.";
+        assert!(said(&rt).iter().any(|t| t == line), "{:?}", said(&rt));
+        assert_eq!(rt.elements().into_iter().find(|e| e.key.as_deref() == Some("insights-unloaded")).map(|e| e.role), Some("status"));
+        // No reading says "nothing" of a queue nobody has looked at, and nothing says how it was counted.
+        for key in ["insights-waiting", "insights-who", "insights-mine-row", "insights-pace-row", "insights-colophon"] {
+            assert!(rt.find(key).is_none(), "{key} drew before the queue loaded");
+        }
+        assert!(!said(&rt).iter().any(|t| t == "Nothing is waiting on your review."));
+        // A fetch that failed says why instead.
+        rt.update(|s, _| s.store.accounts.entry(Forge::Gitlab).or_default().error = Some("glab isn’t signed in.".into()));
+        settle(&mut rt);
+        assert!(said(&rt).iter().any(|t| t == "The GitLab queue couldn’t be loaded: glab isn’t signed in."), "{:?}", said(&rt));
+    }
+
+    #[test]
     fn an_empty_queue_says_what_is_missing_and_draws_no_chart() {
         let _serial = crate::test_support::serial();
-        let rt = window(crate::scene_insights_empty);
+        let rt = window(crate::scene_insights_quiet);
         let said: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
         for line in [
-            "GitLab · not loaded yet",
+            "GitLab · updated just now",
             "Nothing is waiting on your review.",
             "You have no open merge requests.",
             "None of the loaded merge requests has a review of yours in the last 14 days.",

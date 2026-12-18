@@ -39,8 +39,9 @@ Start site, pnpm).
     dir, never into the repo.
     The header's tabs have three more: `tabs-overflow` (more tabs than fit; draw it at `--size 900x700`),
     and `tabs-reorder` and `tabs-reorder-overflow` (the same on the experimental strip that reorders).
-    The experimental Insights sheet has three more: `insights` (a fuller queue), `insights-hover` (a
-    bar under the pointer) and `insights-empty` (nothing loaded).
+    The experimental Insights sheet has four more: `insights` (a fuller queue), `insights-hover` (a
+    day under the pointer), `insights-empty` (nothing loaded yet) and `insights-quiet` (a queue that
+    loaded with nothing in it).
     Tips have two: `tooltip` (a header button's tip held open, its keys as keycaps) and
     `tooltip-custom` (the same once the command has keys of my own).
   - Review-window scenes (`window-review`, `window-review-changes`, `window-review-find`,

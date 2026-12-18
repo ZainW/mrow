@@ -354,13 +354,20 @@ fn scene_insights_hover(s: &mut App) {
     s.insights = Some(ui::insights::Sheet { hover: Some((ui::insights::Chart::Ages, 2)) });
 }
 
-/// The Insights sheet before any queue has loaded: every reading says what it's missing.
+/// The Insights sheet before any queue has loaded: one line says so, and no reading is drawn.
 fn scene_insights_empty(s: &mut App) {
     s.store.offline = true;
     let mut p = prefs::get();
     p.experimental_insights = true;
     prefs::set_ephemeral(Some(p));
     s.insights = Some(ui::insights::Sheet::default());
+}
+
+/// The Insights sheet over a queue that loaded with nothing in it: every reading says what it's
+/// missing.
+fn scene_insights_quiet(s: &mut App) {
+    scene_insights_empty(s);
+    s.store.accounts.entry(Forge::Gitlab).or_default().last_refreshed = Some(chrono::Utc::now());
 }
 
 /// The changes with the diffs in `mode`. It sets ephemeral prefs, so a live `--scene` window
@@ -1563,6 +1570,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("insights", scene_insights),
     ("insights-hover", scene_insights_hover),
     ("insights-empty", scene_insights_empty),
+    ("insights-quiet", scene_insights_quiet),
     ("hover-reference", scene_hover_reference),
     ("hover-person", scene_hover_person),
     ("window-review", scene_window_review),
