@@ -133,8 +133,7 @@ impl Pal {
         let drop = |y: f32, blur: f32, a: f32| vec![Shadow { y, blur, color: shade(a), ..Shadow::default() }];
         k.c.scrim = shade(0.25);
         k.c.surface_raised = self.elevated;
-        // No shadow under a sheet: its scrim sets it apart.
-        k.elevation.overlay = Vec::new();
+        k.elevation.overlay = drop(12.0, 40.0, if self.dark { 0.5 } else { 0.18 });
         k.elevation.md = drop(8.0, 28.0, if self.dark { 0.45 } else { 0.14 });
         k.metrics.dialog = Some(DialogMetrics { radius: SHEET_RADIUS, fill: Some(self.elevated), border_width: 1.0, ..DialogMetrics::kit(&k) });
         k.metrics.popover = Some(PopoverMetrics { border_color: Some(self.line), ..PopoverMetrics::kit(&k) });
