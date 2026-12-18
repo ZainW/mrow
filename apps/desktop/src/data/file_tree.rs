@@ -40,13 +40,6 @@ pub struct Folder {
     pub removed: usize,
 }
 
-impl Folder {
-    /// What its row shows: its path from the folder it's in.
-    pub fn label(&self) -> &str {
-        &self.path[self.label_at..]
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileTree {
     pub folders: Vec<Folder>,
@@ -154,19 +147,40 @@ impl FileTree {
     /// The rows in sight, folder by folder: a folder's children follow it while `open` says it's
     /// open.
     pub fn rows(&self, open: impl Fn(usize) -> bool) -> Vec<Node> {
+        self.rows_of(open, |_| true)
+    }
+
+    /// Those rows narrowed to the files `keep` keeps: each with the folders that lead to it, and
+    /// no folder that leads to none.
+    pub fn rows_of(&self, open: impl Fn(usize) -> bool, keep: impl Fn(usize) -> bool) -> Vec<Node> {
         let mut rows = Vec::new();
-        self.push_rows(&self.roots, &open, &mut rows);
+        self.push_rows(&self.roots, &open, &keep, &mut rows);
         rows
     }
 
-    fn push_rows(&self, nodes: &[Node], open: &impl Fn(usize) -> bool, rows: &mut Vec<Node>) {
+    fn push_rows(&self, nodes: &[Node], open: &impl Fn(usize) -> bool, keep: &impl Fn(usize) -> bool, rows: &mut Vec<Node>) {
         for &node in nodes {
+            let kept = match node {
+                Node::File(f) => keep(f),
+                Node::Folder(d) => self.folders[d].files.iter().any(|&f| keep(f)),
+            };
+            if !kept {
+                continue;
+            }
             rows.push(node);
             if let Node::Folder(d) = node {
                 if open(d) {
-                    self.push_rows(&self.folders[d].children, open, rows);
+                    self.push_rows(&self.folders[d].children, open, keep, rows);
                 }
             }
+        }
+    }
+
+    /// How many folders a row is in.
+    pub fn depth_of(&self, node: Node) -> usize {
+        match node {
+            Node::Folder(d) => self.folders[d].depth,
+            Node::File(f) => self.depth[f],
         }
     }
 
@@ -266,6 +280,13 @@ mod tests {
     fn tree(paths: &[&str]) -> FileTree {
         let counts: Vec<(usize, usize)> = (0..paths.len()).map(|f| (f + 1, 1)).collect();
         FileTree::of(paths, &counts)
+    }
+
+    impl Folder {
+        /// What its row shows: its path from the folder it's in.
+        fn label(&self) -> &str {
+            &self.path[self.label_at..]
+        }
     }
 
     /// Each row in sight with every folder open, as its label indented two spaces a level.
@@ -447,6 +468,22 @@ mod tests {
         assert_eq!(t.rows(|_| true).len(), 1000 + 1 + 40 + 120);
         assert_eq!(t.open_depth, 0, "forty folders in pkg/ don't fit, so it starts folded");
         assert_eq!(t.rows(|d| t.opens(d)), [Node::Folder(0)]);
+    }
+
+    #[test]
+    fn narrowed_rows_keep_the_folders_that_lead_to_a_kept_file() {
+        let paths = ["a/x/1.rs", "a/x/2.rs", "a/y/3.rs", "a/y/4.rs", "b/5.rs", "b/6.rs", "b/7.rs", "c/8.rs", "c/9.rs"];
+        let t = tree(&paths);
+        let label = |n: Node| match n {
+            Node::Folder(d) => t.folders[d].path.clone(),
+            Node::File(f) => paths[f].to_string(),
+        };
+        let kept = |keep: &[usize], open: bool| t.rows_of(|_| open, |f| keep.contains(&f)).into_iter().map(label).collect::<Vec<_>>();
+        assert_eq!(kept(&[2, 8], true), ["a/", "a/y/", "a/y/3.rs", "c/", "c/9.rs"]);
+        assert_eq!(kept(&[2, 8], false), ["a/", "c/"], "a closed folder still says there's a match in it");
+        assert!(kept(&[], true).is_empty());
+        assert_eq!(t.rows_of(|_| true, |_| true), t.rows(|_| true));
+        assert_eq!((t.depth_of(Node::Folder(0)), t.depth_of(Node::File(2))), (0, 2));
     }
 
     fn diff(path: &str, added: usize) -> FileDiff {

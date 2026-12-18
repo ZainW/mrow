@@ -87,6 +87,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= ui::detail::find::poll(s, tx);
+    changed |= ui::detail::files::settle(s, tx);
     if s.ask_visible {
         if let Some(item) = s.store.selected().cloned() {
             let mine = s.store.is_mine(&item);
@@ -595,6 +596,14 @@ fn scene_big_diff_viewed(s: &mut App) {
     for file in files.iter().filter(|f| f.new_path.starts_with("src/db/") || f.new_path.starts_with("src/export/csv/") || f.new_path == "src/export/job.rs") {
         s.store.set_viewed(true, file, &item);
     }
+}
+
+/// The big diff's file list with the keyboard on a file two folders in: the ring Tab and the
+/// arrows show, which a click never does.
+fn scene_changes_tree_cursor(s: &mut App) {
+    scene_big_diff_viewed(s);
+    let Some(id) = s.store.selected_id.clone() else { return };
+    s.file_list.show(&id, "src/export/cursor.rs");
 }
 
 /// The first request's Changes tab by commit: five commits, the first viewed and the second
@@ -1324,6 +1333,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("find-discussion", scene_find_discussion),
     ("big-diff", scene_big_diff),
     ("big-diff-viewed", scene_big_diff_viewed),
+    ("changes-tree-cursor", scene_changes_tree_cursor),
     ("huge-diff", scene_huge_diff),
     ("commits", scene_commits),
     ("commits-fresh", scene_commits_fresh),

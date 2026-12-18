@@ -41,6 +41,7 @@ use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, serif, ui};
 use crate::ui::{Look, actions, look};
 
 mod commits;
+pub mod files;
 mod filter;
 pub(crate) mod find;
 pub(crate) mod guide;
@@ -1426,6 +1427,10 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     if files.is_empty() {
         return true;
     }
+    // With the keyboard in the file list, V is for the row it's on.
+    if files::toggle_viewed(s, tx, &item, &files) {
+        return true;
+    }
     let spy = s.spies.get(&item.id).cloned().unwrap_or_default();
     // The quick filter's hidden files aren't on the page to be marked or gone on to.
     let filter = filter::current(s, &item, &files);
@@ -1626,8 +1631,8 @@ fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
         Row::CommitEntry(c) => commits::entry(s, p, page, *c),
         Row::CommitSection(c) => commits::section(s, p, page, *c),
         Row::CommitFile(f) => commits::file_header(p, page, *f),
-        Row::Folder(d) => folder_row(s, p, page, *d),
-        Row::Entry(f) => entry_row(s, p, page, *f),
+        Row::Folder(d) => folder_row(s, p, page, *d, files::seat(s, page, rows, i)),
+        Row::Entry(f) => entry_row(s, p, page, *f, files::seat(s, page, rows, i)),
         Row::AllHidden => filter::all_hidden(p, page),
         Row::ListEnd => {
             el().w_full().pb(14.0).child(el().w_full().h(6.0).fill(p.well).corners([0.0, 0.0, 10.0, 10.0]).border_sides([0.0, 1.0, 1.0, 1.0], p.line))
@@ -2035,14 +2040,14 @@ fn list_edge(p: &Pal, top: bool) -> El {
 }
 
 /// What remembers whether a folder of `item`'s file list is open.
-fn folder_key(item: &MergeRequest, path: &str) -> String {
-    format!("{}|{path}", item.id)
+fn folder_key(id: &str, path: &str) -> String {
+    format!("{id}|{path}")
 }
 
 /// Whether folder `d` of `item`'s file list is open: as it was left, or as the list's length
 /// decides.
 fn folder_open(s: &App, item: &MergeRequest, tree: &FileTree, d: usize) -> bool {
-    s.folders.get(&folder_key(item, &tree.folders[d].path)).copied().unwrap_or_else(|| tree.opens(d))
+    s.folders.get(&folder_key(&item.id, &tree.folders[d].path)).copied().unwrap_or_else(|| tree.opens(d))
 }
 
 /// How far a row of the file list sits in for each folder it's in: a child's icon lines up
@@ -2051,11 +2056,11 @@ const LIST_INDENT: f32 = 22.0;
 
 /// A folder of the file list: its path from the folder it's in, how many files it holds (or of
 /// them I've viewed, once I've viewed some), their lines, and a viewed mark for the lot. A click
-/// opens or closes it, at once.
-fn folder_row(s: &App, p: &Pal, page: &Page, d: usize) -> El {
+/// opens or closes it, at once. The keyboard reaches it as a tree's row (`files`).
+fn folder_row(s: &App, p: &Pal, page: &Page, d: usize, seat: files::Seat) -> El {
     let item = &page.item;
     let folder = &page.tree.folders[d];
-    let key = folder_key(item, &folder.path);
+    let (id, path) = (item.id.clone(), folder.path.clone());
     let open = folder_open(s, item, &page.tree, d);
     let states: Vec<Viewed> = folder.files.iter().map(|&f| s.store.viewed(&page.files[f], item)).collect();
     let viewed = states.iter().filter(|v| **v == Viewed::Yes).count();
@@ -2081,9 +2086,7 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize) -> El {
     };
     let row = row()
         .key(format!("folder-{d}"))
-        .role("button")
         .label(format!("{}, {tally}", folder.path))
-        .expanded(open)
         .help(folder.path.clone())
         .h(26.0)
         .pl(12.0 + folder.depth as f32 * LIST_INDENT)
@@ -2093,7 +2096,7 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize) -> El {
         .hover(p.hover)
         .child(el().w(14.0).center().child(icon(if open { &I::CHEVRON_DOWN } else { &I::CHEVRON_RIGHT }, 11.0).color(p.tertiary)))
         .child(
-            text(folder.label().to_string())
+            text(folder.path[folder.label_at..].to_string())
                 .font(mono(12.0, MEDIUM))
                 .color(if state == Viewed::Yes { p.tertiary } else { p.text })
                 .single_line()
@@ -2106,15 +2109,16 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize) -> El {
         .child(count_columns(p, folder.added, folder.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
         .child(viewed_mark(p, state, p.well).help(tip))
         .on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            s.folders.insert(key.clone(), !open);
+            files::pressed(s, &id, &path);
+            files::set_open(s, tx, &id, &path, !open);
         });
-    list_edge(p, false).child(row)
+    list_edge(p, false).child(files::item(row, p, seat, folder.depth, Some(open)))
 }
 
 /// A file of the file list: what kind of change it is, its name (its whole path in a flat
-/// list), its lines and whether I've viewed it. A click goes to its diff.
-fn entry_row(s: &App, p: &Pal, page: &Page, f: usize) -> El {
+/// list), its lines and whether I've viewed it. A click goes to its diff. The keyboard reaches it
+/// as a tree's row (`files`).
+fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
     let file = &page.files[f];
     let state = guide::viewed(s, file, &page.item);
     let (glyph, tint) = if file.new_file {
@@ -2128,11 +2132,12 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize) -> El {
     };
     let path = file.path();
     let guided = guide::enabled(s, &page.item);
-    let name = if guided { path } else { &path[page.tree.label_at[f]..] };
-    let label = text(name.to_string()).font(mono(12.0, 400.0)).color(if state == Viewed::Yes { p.tertiary } else { p.text }).single_line();
+    let (label_at, depth) = if guided { (0, 0) } else { (page.tree.label_at[f], page.tree.depth[f]) };
+    let label = text(path[label_at..].to_string()).font(mono(12.0, 400.0)).color(if state == Viewed::Yes { p.tertiary } else { p.text }).single_line();
     // A whole path loses its folders first; a name in a folder keeps its start and its extension.
-    let label = if !guided && page.tree.label_at[f] > 0 { label.truncate_middle() } else { label.truncate_head() }.grow(1.0).shrink().min_w(0.0);
+    let label = if label_at > 0 { label.truncate_middle() } else { label.truncate_head() }.grow(1.0).shrink().min_w(0.0);
     let whole = if file.renamed_file && file.old_path != file.new_path { format!("{} → {path}", file.old_path) } else { path.to_string() };
+    let (id, at) = (page.item.id.clone(), path.to_string());
     let hint = if guided && state == Viewed::Changed {
         Some("Changed".to_string())
     } else if guided && state == Viewed::No {
@@ -2142,11 +2147,10 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize) -> El {
     };
     let row = row()
         .key(format!("file-entry-{f}"))
-        .role("button")
         .label(whole.clone())
         .help(whole)
         .h(26.0)
-        .pl(12.0 + if guided { 0.0 } else { page.tree.depth[f] as f32 * LIST_INDENT })
+        .pl(12.0 + depth as f32 * LIST_INDENT)
         .pr(12.0)
         .gap(8.0)
         .center_y()
@@ -2157,8 +2161,11 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize) -> El {
     let row = row
         .child(count_columns(p, file.added, file.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
         .child(viewed_mark(p, state, p.well))
-        .on_press(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::File(Some(f))));
-    list_edge(p, false).child(row)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            files::pressed(s, &id, &at);
+            go(s, tx, Jump::File(Some(f)));
+        });
+    list_edge(p, false).child(files::item(row, p, seat, depth, None))
 }
 
 /// Lines added and removed, each left out at none.

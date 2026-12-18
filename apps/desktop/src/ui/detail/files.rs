@@ -1,0 +1,491 @@
+//! The keyboard in the Changes tab's file list.
+//!
+//! The list is rows of the page's one virtual list, so nothing stands around it to hold the
+//! keyboard the way rune-kit's `Tree` view holds its own. Focus roves instead: every row can take
+//! it, one of them is the Tab stop (the row the keyboard was last on, or the first), and the keys
+//! move it as a tree's do. What a key means is rune-kit's (`headless::tree::decode_tree_key`), and
+//! so is how a row tells a screen reader what it is (`TreeItemAria`). Which rows there are is
+//! still `data::file_tree`'s, and what's open stays where it was, in `App::folders`.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use rune::{El, Key, KeyEvent, Tx};
+use rune_kit::headless::tree::{TreeItemAria, TreeNavAction, TreeNodeState, decode_tree_key};
+
+use super::{Jump, PAGE_ROWS, Page, Row, Tab, folder_key, folder_open, go, guide, set_viewed};
+use crate::app::App;
+use crate::data::file_tree::{FileTree, Node};
+use crate::data::models::{FileDiff, MergeRequest};
+use crate::data::store::{Loadable, Viewed};
+use crate::ui::theme::Pal;
+
+/// Where the keyboard is in each request's file list.
+#[derive(Default)]
+pub struct State {
+    /// For each request, the path of the row the keyboard was last on. A folder's ends in a slash.
+    cursor: HashMap<String, String>,
+    /// A scene asked for the keyboard on the cursor's row, to draw it there.
+    show: bool,
+}
+
+impl State {
+    /// Puts the keyboard on the row at `path` of request `id`'s list once it's drawn, as the
+    /// arrows would: for scenes, which have no keys to press.
+    pub fn show(&mut self, id: &str, path: &str) {
+        self.cursor.insert(id.to_string(), path.to_string());
+        self.show = true;
+    }
+}
+
+/// Opens or closes the folder at `path` of request `id`'s list, at once and for good.
+pub(super) fn set_open(s: &mut App, tx: &mut Tx, id: &str, path: &str, open: bool) {
+    tx.instant();
+    s.folders.insert(folder_key(id, path), open);
+    // A row the keyboard was on inside a folder that closes is gone: the folder takes its place.
+    if !open && s.file_list.cursor.get(id).is_some_and(|at| at.len() > path.len() && at.starts_with(path)) {
+        s.file_list.cursor.insert(id.to_string(), path.to_string());
+    }
+}
+
+/// A press on a row: the keyboard, when it next comes to the list, starts from there.
+pub(super) fn pressed(s: &mut App, id: &str, path: &str) {
+    s.file_list.cursor.insert(id.to_string(), path.to_string());
+}
+
+/// Where a row stands with the keyboard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Seat {
+    /// The keyboard was last on this row.
+    on: bool,
+    /// Tab stops here: on that row, or on the list's first while there is none.
+    stop: bool,
+}
+
+/// Where row `i` of `rows`, a row of the file list, stands with the keyboard.
+pub(super) fn seat(s: &App, page: &Page, rows: &[Row], i: usize) -> Seat {
+    fn path<'a>(page: &'a Page, row: &Row) -> Option<&'a str> {
+        match row {
+            Row::Folder(d) => Some(page.tree.folders[*d].path.as_str()),
+            Row::Entry(f) => Some(page.files[*f].path()),
+            _ => None,
+        }
+    }
+    let cursor = s.file_list.cursor.get(&page.item.id).map(String::as_str);
+    let on = cursor.is_some() && path(page, &rows[i]) == cursor;
+    // The first row stands in while the keyboard hasn't been here, or was on a row that has gone
+    // (its folder closed, the list narrowed): one look down the list, for that row alone.
+    let first = i > 0 && rows[i - 1] == Row::ListHead;
+    let stop = on || (first && !cursor.is_some_and(|at| rows[i..].iter().map_while(|row| path(page, row)).any(|p| p == at)));
+    Seat { on, stop }
+}
+
+/// A row of the list as an item of a tree: `depth` folders in, a folder `expanded` or not. It can
+/// take the keyboard, which shows on it as a ring and never from a click, and Tab reaches the one
+/// its `seat` says.
+pub(super) fn item(e: El, p: &Pal, seat: Seat, depth: usize, expanded: Option<bool>) -> El {
+    TreeItemAria { label: None, level: depth as u32 + 1, expanded, selected: seat.on, pos_in_set: None }
+        .apply(e)
+        .focusable(true)
+        .keyboard_focus_only()
+        .tab_index(if seat.stop { 0 } else { -1 })
+        .tab_always(seat.stop)
+        .focus_ring(2.0, -3.0, p.accent)
+        .focus_ring_radius(5.0)
+        .on_key(on_key)
+}
+
+/// The rows of the list as the page last drew them, for the keys to walk.
+struct Listing {
+    nodes: Vec<Node>,
+    tree: Rc<FileTree>,
+    files: Rc<Vec<FileDiff>>,
+}
+
+impl Listing {
+    /// Request `id`'s list, read from the rows the page keeps; none in Commits mode, before the
+    /// changes arrive, or with no file to list.
+    fn now(id: &str) -> Option<Listing> {
+        PAGE_ROWS.with(|cache| {
+            let cache = cache.borrow();
+            let (inputs, page) = cache.as_ref().filter(|(inputs, _)| inputs.item == id)?;
+            let files = inputs.diffs.as_ref().and_then(Loadable::value)?.clone();
+            let nodes: Vec<Node> = page
+                .rows
+                .iter()
+                .skip_while(|row| **row != Row::ListHead)
+                .skip(1)
+                .map_while(|row| match row {
+                    Row::Folder(d) => Some(Node::Folder(*d)),
+                    Row::Entry(f) => Some(Node::File(*f)),
+                    _ => None,
+                })
+                .collect();
+            (!nodes.is_empty()).then(|| Listing { nodes, tree: page.tree.clone(), files })
+        })
+    }
+
+    fn path(&self, node: Node) -> &str {
+        match node {
+            Node::Folder(d) => &self.tree.folders[d].path,
+            Node::File(f) => self.files[f].path(),
+        }
+    }
+
+    /// The row the keyboard is on: the one it was last on, or the first, which Tab reaches while
+    /// there is none.
+    fn at(&self, s: &App, id: &str) -> usize {
+        let cursor = s.file_list.cursor.get(id);
+        cursor.and_then(|at| self.nodes.iter().position(|&node| self.path(node) == at)).unwrap_or(0)
+    }
+
+    /// What the arrows need to know of row `r`: a folder, open or not, and the folder it's in. In
+    /// the walkthrough's flat list no row is in one.
+    fn state(&self, s: &App, item: &MergeRequest, r: usize) -> TreeNodeState {
+        let node = self.nodes[r];
+        let expanded = matches!(node, Node::Folder(d) if folder_open(s, item, &self.tree, d));
+        let depth = self.tree.depth_of(node);
+        let parent_row = (0..r).rev().find(|&above| matches!(self.nodes[above], Node::Folder(d) if self.tree.folders[d].depth < depth));
+        TreeNodeState { is_branch: matches!(node, Node::Folder(_)), expanded, has_visible_children: expanded, parent_row }
+    }
+
+    /// Moves the keyboard to row `r`, scrolling the page only as far as shows it.
+    fn go(&self, s: &mut App, tx: &mut Tx, id: &str, r: usize) {
+        let node = self.nodes[r];
+        s.file_list.cursor.insert(id.to_string(), self.path(node).to_string());
+        tx.instant();
+        let (row, element) = match node {
+            Node::Folder(d) => (Row::Folder(d), format!("folder-{d}")),
+            Node::File(f) => (Row::Entry(f), format!("file-entry-{f}")),
+        };
+        let list = Tab::Changes.list_key();
+        tx.scroll_into_view_in(list, row.key(&self.files, &[]));
+        tx.focus_when_shown_in(list, element, true);
+    }
+}
+
+/// The keys on a row of the list, as a tree's: Up and Down move, Right opens a folder or goes into
+/// it, Left closes it or goes to the folder it's in, Home and End go to the ends, Return and
+/// Space open a folder or go to a file's diff. Letters stay the review's (V marks the row's file),
+/// and Page Up and Page Down the page's: the list is part of it, with no screen of its own.
+fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(item) = s.store.selected().cloned() else { return false };
+    let id = &item.id;
+    let Some(list) = Listing::now(id) else { return false };
+    if matches!(ev.key, Key::PageUp | Key::PageDown) {
+        return false;
+    }
+    let at = list.at(s, id);
+    match decode_tree_key(ev, list.nodes.len(), Some(at), 1, false, false, |r| list.state(s, &item, r)) {
+        TreeNavAction::Ignored | TreeNavAction::TypeAhead(_) | TreeNavAction::SelectAll => false,
+        TreeNavAction::Consume => true,
+        TreeNavAction::Move { row, .. } => {
+            list.go(s, tx, id, row);
+            true
+        }
+        TreeNavAction::Expand { row } | TreeNavAction::Collapse { row } => {
+            if let Node::Folder(d) = list.nodes[row] {
+                let open = folder_open(s, &item, &list.tree, d);
+                set_open(s, tx, id, &list.tree.folders[d].path, !open);
+            }
+            true
+        }
+        // A held key goes on moving; it doesn't go on opening.
+        TreeNavAction::Activate { .. } if tx.key_repeat() => true,
+        TreeNavAction::Activate { row } => {
+            match list.nodes[row] {
+                Node::Folder(d) => {
+                    let open = folder_open(s, &item, &list.tree, d);
+                    set_open(s, tx, id, &list.tree.folders[d].path, !open);
+                }
+                Node::File(f) => {
+                    pressed(s, id, list.path(list.nodes[row]));
+                    // The reader is in the diff now: the arrows are the page's again, and Tab
+                    // comes back to this row.
+                    tx.blur();
+                    go(s, tx, Jump::File(Some(f)));
+                }
+            }
+            true
+        }
+    }
+}
+
+/// V with the keyboard on a row of the list: marks that row's file viewed, or not, and stays in
+/// the list. A folder's row has no one file to mark. False with the keyboard elsewhere, where V
+/// is for the file the reader is on.
+pub(super) fn toggle_viewed(s: &mut App, tx: &Tx, item: &MergeRequest, files: &[FileDiff]) -> bool {
+    let Some(focused) = tx.focused() else { return false };
+    if focused.strip_prefix("folder-").is_some_and(|d| d.parse::<usize>().is_ok()) {
+        return true;
+    }
+    let Some(file) = focused.strip_prefix("file-entry-").and_then(|f| f.parse::<usize>().ok()).and_then(|f| files.get(f)) else { return false };
+    let now = guide::viewed(s, file, item) != Viewed::Yes;
+    set_viewed(s, item, file, now);
+    true
+}
+
+/// Puts the keyboard on the row a scene asked for, once the page has drawn its rows.
+pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
+    if !s.file_list.show {
+        return false;
+    }
+    let Some(id) = s.store.selected_id.clone() else { return false };
+    let Some(list) = Listing::now(&id) else { return false };
+    s.file_list.show = false;
+    list.go(s, tx, &id, list.at(s, &id));
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::Runtime;
+
+    use super::*;
+    use crate::data::prefs;
+    use rune::Mods;
+
+    /// The window on the first review's changes: forty files in folders, short enough to draw fast.
+    fn window(prefs: prefs::Prefs, files: Vec<FileDiff>) -> (Runtime<App>, String) {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| {
+            crate::scene_changes(s);
+            let id = s.store.selected_id.clone().expect("a review");
+            s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+        });
+        frames(&mut rt);
+        let id = rt.state.store.selected_id.clone().expect("a review");
+        (rt, id)
+    }
+
+    fn big() -> Vec<FileDiff> {
+        crate::fixtures::big_diff(40, 20)
+    }
+
+    fn frames(rt: &mut Runtime<App>) {
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn key(rt: &mut Runtime<App>, key: Key) {
+        rt.key(KeyEvent::from(key));
+        frames(rt);
+    }
+
+    fn press(rt: &mut Runtime<App>, key: &str) {
+        let at = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is on screen")).rect;
+        let (x, y) = (at[0] + at[2] / 2.0, at[1] + at[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(rt);
+    }
+
+    /// Puts the keyboard on the row at `path`, as the arrows would.
+    fn on_row(rt: &mut Runtime<App>, id: &str, path: &str) {
+        rt.update(|s, tx| {
+            s.file_list.show(id, path);
+            assert!(settle(s, tx), "the list is drawn");
+        });
+        frames(rt);
+    }
+
+    /// The paths of the list's rows, top to bottom.
+    fn listed(id: &str) -> Vec<String> {
+        Listing::now(id).map(|list| list.nodes.iter().map(|&node| list.path(node).to_string()).collect()).unwrap_or_default()
+    }
+
+    /// The key of whatever has the keyboard.
+    fn focus(rt: &Runtime<App>) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+    }
+
+    /// The path of the row the keyboard is on, if it's on one.
+    fn focused(rt: &Runtime<App>, id: &str) -> Option<String> {
+        let key = focus(rt)?;
+        let list = Listing::now(id)?;
+        let node = match (key.strip_prefix("folder-"), key.strip_prefix("file-entry-")) {
+            (Some(d), _) => Node::Folder(d.parse().ok()?),
+            (_, Some(f)) => Node::File(f.parse().ok()?),
+            _ => return None,
+        };
+        Some(list.path(node).to_string())
+    }
+
+    fn ringed(rt: &Runtime<App>) -> bool {
+        rt.elements().iter().any(|e| e.focused && e.focus_visible && e.role == "treeitem")
+    }
+
+    const AT_REST: [&str; 6] = ["Cargo.toml", "docs/exports.md", "migrations/", "src/", "tests/", "web/"];
+
+    #[test]
+    fn tab_stops_once_in_the_list_and_the_arrows_walk_it_as_a_tree() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = window(prefs::Prefs::default(), big());
+        assert_eq!(listed(&id), AT_REST, "forty files fold to their top level");
+        // Tab comes to the list's first row, and the next Tab is out of the list again.
+        let mut stops = Vec::new();
+        for _ in 0..60 {
+            key(&mut rt, Key::Tab);
+            stops.extend(focused(&rt, &id));
+            if !stops.is_empty() && focused(&rt, &id).is_none() {
+                break;
+            }
+        }
+        assert_eq!(stops, ["Cargo.toml"], "one stop, on the first row");
+        on_row(&mut rt, &id, "Cargo.toml");
+        assert!(ringed(&rt), "the keyboard shows where it is");
+        key(&mut rt, Key::Down);
+        key(&mut rt, Key::Down);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("migrations/"));
+        // Right opens a folder, then goes into it; Left comes back out, then closes it.
+        key(&mut rt, Key::Right);
+        assert_eq!(rt.state.folders.get(&format!("{id}|migrations/")), Some(&true), "where a click remembers it");
+        assert_eq!(focused(&rt, &id).as_deref(), Some("migrations/"));
+        assert_eq!(listed(&id).len(), AT_REST.len() + 2);
+        key(&mut rt, Key::Right);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("migrations/0042_cursor_columns.sql"));
+        key(&mut rt, Key::Down);
+        key(&mut rt, Key::Left);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("migrations/"), "from a file to the folder it's in");
+        key(&mut rt, Key::Left);
+        assert_eq!(rt.state.folders.get(&format!("{id}|migrations/")), Some(&false));
+        assert_eq!(listed(&id), AT_REST);
+        key(&mut rt, Key::End);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("web/"));
+        key(&mut rt, Key::Down);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("web/"), "it stops at the end");
+        key(&mut rt, Key::Home);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("Cargo.toml"));
+        // Tab away and back: the stop is the row the keyboard was last on.
+        key(&mut rt, Key::Down);
+        key(&mut rt, Key::Tab);
+        assert_eq!(focused(&rt, &id), None);
+        rt.key(KeyEvent { key: Key::Tab, mods: Mods::SHIFT });
+        frames(&mut rt);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("docs/exports.md"));
+    }
+
+    #[test]
+    fn return_goes_to_the_files_diff_and_space_opens_a_folder() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = window(prefs::Prefs::default(), big());
+        on_row(&mut rt, &id, "docs/exports.md");
+        key(&mut rt, Key::Enter);
+        let spy = &rt.state.spies[&id];
+        assert_eq!(spy.file.as_ref().map(|picked| picked.what).or(spy.aimed), Some(1), "as a click on the row does");
+        assert_eq!(focus(&rt), None, "the arrows are the page's again");
+        on_row(&mut rt, &id, "tests/");
+        key(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.folders.get(&format!("{id}|tests/")), Some(&true));
+        assert_eq!(focused(&rt, &id).as_deref(), Some("tests/"));
+        // Page Down is the page's: the list has no screen of its own to move by.
+        let before = focused(&rt, &id);
+        key(&mut rt, Key::PageDown);
+        assert_eq!(focused(&rt, &id), before);
+    }
+
+    #[test]
+    fn v_marks_the_file_whose_row_the_keyboard_is_on() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = window(prefs::Prefs::default(), big());
+        let files = rt.state.store.diffs[&id].value().unwrap().clone();
+        let item = rt.state.store.selected().unwrap().clone();
+        on_row(&mut rt, &id, "docs/exports.md");
+        key(&mut rt, Key::Text("v".into()));
+        assert_eq!(rt.state.store.viewed(&files[1], &item), Viewed::Yes);
+        assert_eq!(rt.state.store.viewed_count(&files, &item), 1, "that file alone");
+        assert_eq!(focused(&rt, &id).as_deref(), Some("docs/exports.md"), "and the keyboard stays in the list");
+        key(&mut rt, Key::Text("v".into()));
+        assert_eq!(rt.state.store.viewed(&files[1], &item), Viewed::No);
+        // A folder's row has no one file to mark.
+        on_row(&mut rt, &id, "src/");
+        key(&mut rt, Key::Text("v".into()));
+        assert_eq!(rt.state.store.viewed_count(&files, &item), 0);
+    }
+
+    #[test]
+    fn rows_read_as_a_tree_and_a_click_shows_no_ring() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = window(prefs::Prefs::default(), big());
+        let role = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.role);
+        assert_eq!(role(&rt, "folder-0"), Some("treeitem"));
+        assert_eq!(role(&rt, "file-entry-0"), Some("treeitem"));
+        press(&mut rt, "folder-0");
+        assert_eq!(rt.state.folders.get(&format!("{id}|migrations/")), Some(&true), "a click opens it, as ever");
+        assert!(!ringed(&rt), "the ring is the keyboard's");
+        assert_eq!(focused(&rt, &id), None);
+        // The keyboard starts from the row last pressed.
+        on_row(&mut rt, &id, "migrations/");
+        key(&mut rt, Key::Down);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("migrations/0042_cursor_columns.sql"));
+        // What a screen reader is told of a row: its role, its level, whether it's open, and
+        // whether the keyboard is on it.
+        let told = |rt: &Runtime<App>, key: &str| {
+            let tree = rt.a11y_json();
+            let at = tree.find(&format!("/{key}\",")).unwrap_or_else(|| panic!("{key} is in the tree"));
+            tree[at..].split_once('}').map(|(node, _)| node.to_string()).unwrap_or_default()
+        };
+        let folder = told(&rt, "folder-0");
+        assert!(
+            folder.contains(r#""o":"treeitem""#) && folder.contains(r#""l":1"#) && folder.contains(r#""x":true"#) && folder.contains(r#""se":false"#),
+            "{folder}"
+        );
+        let file = told(&rt, "file-entry-2");
+        assert!(file.contains(r#""o":"treeitem""#) && file.contains(r#""l":2"#) && !file.contains(r#""x":"#) && file.contains(r#""se":true"#), "{file}");
+        key(&mut rt, Key::Left);
+        key(&mut rt, Key::Left);
+        assert!(told(&rt, "folder-0").contains(r#""x":false"#), "closed, it says so");
+    }
+
+    #[test]
+    fn a_folder_that_closes_takes_the_keyboard_from_a_row_inside_it() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = window(prefs::Prefs::default(), big());
+        on_row(&mut rt, &id, "migrations/");
+        key(&mut rt, Key::Right);
+        key(&mut rt, Key::Right);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("migrations/0042_cursor_columns.sql"));
+        press(&mut rt, "folder-0");
+        assert_eq!(listed(&id), AT_REST);
+        assert_eq!(rt.state.file_list.cursor.get(&id).map(String::as_str), Some("migrations/"));
+    }
+
+    #[test]
+    fn a_short_flat_list_walks_file_by_file() {
+        let _serial = crate::test_support::serial();
+        let files = crate::fixtures::filter_files(&["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"]);
+        let (mut rt, id) = window(prefs::Prefs::default(), files);
+        on_row(&mut rt, &id, "src/export.rs");
+        key(&mut rt, Key::Down);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("src/export.test.ts"));
+        // No folders to open, close or climb to.
+        key(&mut rt, Key::Left);
+        key(&mut rt, Key::Right);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("src/export.test.ts"));
+        assert!(rt.state.folders.is_empty());
+        key(&mut rt, Key::End);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("pnpm-lock.yaml"));
+    }
+
+    #[test]
+    fn the_walkthroughs_flat_list_walks_in_its_own_order() {
+        let _serial = crate::test_support::serial();
+        let prefs = prefs::Prefs { experimental_guided_review: true, ..Default::default() };
+        let files = crate::fixtures::big_diff(12, 20);
+        let (mut rt, id) = window(prefs, files);
+        let rows = listed(&id);
+        assert_eq!(rows.len(), 12, "every file, and no folder");
+        assert!(rows.iter().all(|path| !path.ends_with('/')));
+        on_row(&mut rt, &id, &rows[0]);
+        key(&mut rt, Key::Down);
+        assert_eq!(focused(&rt, &id).as_ref(), Some(&rows[1]));
+        key(&mut rt, Key::Left);
+        assert_eq!(focused(&rt, &id).as_ref(), Some(&rows[1]), "no row is in a folder there");
+        key(&mut rt, Key::End);
+        assert_eq!(focused(&rt, &id).as_ref(), Some(&rows[11]));
+    }
+}

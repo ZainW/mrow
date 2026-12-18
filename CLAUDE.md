@@ -93,6 +93,10 @@ Start site, pnpm).
   (Dock badge, appearance, notifications through `rune-notify` on every platform). Commands and their keys are one table, `COMMANDS` in
   `src/ui/actions.rs`: the macOS menu bar on macOS, `on_key` elsewhere. Write shortcut hints with
   Mac glyphs through `components::keys`, which relabels them off macOS.
+- The Changes tab's file list is rows of the page's one virtual list, so no element stands around
+  it: `src/ui/detail/files.rs` roves focus over the rows instead (one Tab stop, rune-kit's headless
+  tree keys and `treeitem` semantics). Which rows there are is still `src/data/file_tree.rs`'s;
+  what's open is still `App::folders`. Scene: `changes-tree-cursor` (the keyboard on a row).
 - `src/data/shape.rs` reads a request's change as *projections* — files added/changed/removed, and
   `use crate::…` imports — and `src/ui/shape.rs` draws them as the Shape tab's ledger. Experimental:
   behind Settings → Experimental → Shape (`prefs.experimental_shape`); the projections see only the

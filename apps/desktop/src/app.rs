@@ -90,6 +90,8 @@ pub struct App {
     /// Folders of the Changes tab's file list opened or closed by hand, as "merge request id|path",
     /// open or not. The others are as the list's length decides (`FileTree::opens`).
     pub folders: HashMap<String, bool>,
+    /// Where the keyboard is in that list.
+    pub file_list: crate::ui::detail::files::State,
     pub drafts: HashMap<DraftKey, TextEdit>,
     /// The diff line with its comment box open.
     pub line_comment: Option<DraftKey>,
@@ -271,6 +273,7 @@ impl Default for App {
             drag_from: 0.0,
             collapsed: HashSet::new(),
             folders: HashMap::new(),
+            file_list: Default::default(),
             drafts: HashMap::new(),
             line_comment: None,
             selecting_old_side: false,
