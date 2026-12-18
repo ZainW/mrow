@@ -512,11 +512,17 @@ fn picker_keys(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// The request the picker is open on, while there's a button for it to hang from: the one on
+/// the card, as long as it's still open.
+pub fn picker_request(s: &App) -> Option<&MergeRequest> {
+    let id = s.reviewer_picker.as_ref()?;
+    s.store.selected().filter(|m| &m.id == id && m.is_open())
+}
+
 /// The picker under the reviewers: who's asked (ask again, remove), then a search of the people
 /// who can review in the project, to add. The keyboard moves through the list from the search.
 pub fn picker(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
-    let id = s.reviewer_picker.as_ref()?;
-    let item = s.store.selected().filter(|m| &m.id == id && m.is_open())?;
+    let item = picker_request(s)?;
     let found = candidates(s, item);
     let list = Rc::new(found.as_ref().ok().cloned().flatten().unwrap_or_default());
     let on = picked(s, &list);

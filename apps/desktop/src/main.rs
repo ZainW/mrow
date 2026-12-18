@@ -192,6 +192,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= ui::lightbox::follow(s, landed);
     changed |= ui::popup::follow(s, tx);
     changed |= ui::snooze_date::follow(s, tx);
+    changed |= ui::overlay::follow(s);
     ui::rest::follow(s, tx);
     changed
 }

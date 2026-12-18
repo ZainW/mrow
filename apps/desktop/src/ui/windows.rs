@@ -584,6 +584,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= toasts::poll(s, clock, tx, false);
     changed |= lightbox::follow(s, false);
     changed |= snooze_date::follow(s, tx);
+    changed |= super::overlay::follow(s);
     let Some(item) = s.store.selected().cloned() else { return changed };
     // The pipeline's jobs load when its overview first shows, and again after each refresh of
     // the queue. Following a running job is the main window's (the store follows one request).
@@ -1224,6 +1225,34 @@ mod tests {
         rt.with_window(&key, |w| w.update(|s, _| s.submit_review(&id, crate::data::models::Verdict::Approve)));
         land(&mut rt);
         assert!(!drawn(&mut rt, &key, "review-panel"));
+    }
+
+    #[test]
+    fn a_windows_panel_goes_when_its_request_can_no_longer_be_reviewed() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(true);
+        let (first, second, _) = requests(&rt);
+        // Each window with its own review panel open, on its own request.
+        rt.update(|s, tx| actions::review(s, tx));
+        let key = open_window(&mut rt, &second);
+        let review = KeyEvent { key: Key::Text("R".into()), mods: Mods { ctrl: true, shift: true, ..Default::default() } };
+        rt.with_window(&key, |w| w.key(review));
+        frames(&mut rt);
+        assert!(drawn(&mut rt, &key, "review-panel") && rt.find("review-panel").is_some());
+
+        // The window's request is merged on the forge: there's no review left to finish there.
+        let merged = second.clone();
+        rt.update(|s, _| s.store.accounts.values_mut().flat_map(|a| a.open.iter_mut()).filter(|m| m.id == merged).for_each(|m| m.state = "merged".into()));
+        frames(&mut rt);
+        assert!(!drawn(&mut rt, &key, "review-panel"));
+        // Escape in that window is its card's again: it takes back a comment's Delete.
+        let asked = second.clone();
+        rt.update(|s, _| s.confirm_delete = Some((asked, "t1".into(), 7)));
+        rt.with_window(&key, |w| w.key(KeyEvent::from(Key::Escape)));
+        frames(&mut rt);
+        assert_eq!(rt.state.confirm_delete, None, "Escape reaches the window's card");
+        assert_eq!(rt.state.windows.seats[&key].stage.review_panel, None, "its panel closed, not waiting out of sight");
+        assert_eq!(rt.state.review_panel.as_deref(), Some(first.as_str()), "the main window's is on another request, and stays");
     }
 
     #[test]

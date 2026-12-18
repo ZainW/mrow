@@ -73,6 +73,26 @@ impl Panel {
     }
 }
 
+/// Closes a panel left without the button it hangs from: the review panel and the reviewer
+/// picker are drawn only over their own request's card, so once the card shows another request
+/// (the next review, a clicked banner), or theirs was merged, closed or dropped by a refresh,
+/// one still open would wait out of sight, keeping Escape from the card and coming back with
+/// the request. Once a poll, after everything that can move the selection, in each window for
+/// its own. True when one closed.
+pub fn follow(s: &mut App) -> bool {
+    let mut closed = false;
+    if s.review_panel.is_some() && crate::ui::detail::reviewing(s).is_none() {
+        s.review_panel = None;
+        closed = true;
+    }
+    if s.reviewer_picker.is_some() && crate::ui::manage::picker_request(s).is_none() {
+        s.reviewer_picker = None;
+        s.reviewer_removing = None;
+        closed = true;
+    }
+    closed
+}
+
 /// The point of a panel nearest the control it hangs from, which it grows from.
 fn origin(placement: Placement) -> Vec2 {
     let (side, align) = placement.split();
@@ -188,6 +208,49 @@ mod tests {
         assert!(rt.state.confirm.is_some(), "the panel took the key");
         escape(&mut rt);
         assert!(rt.state.confirm.is_none(), "and the next one reaches the card");
+    }
+
+    /// A panel hangs from a button on its request's card. Once the card shows another request,
+    /// or that one can no longer be reviewed, the panel is closed, not waiting out of sight
+    /// with Escape still set aside for it.
+    #[test]
+    fn a_panel_doesnt_outlive_the_request_it_hangs_from() {
+        let _serial = crate::test_support::serial();
+        // Next Review, from the menu bar, with the review panel open.
+        let mut rt = window(crate::scene_submit_review);
+        let first = rt.state.store.selected_id.clone().expect("a request is open");
+        assert!(rt.find("review-panel").is_some());
+        rt.update(|s, tx| crate::ui::actions::next_item(s, tx));
+        frames(&mut rt);
+        let second = rt.state.store.selected_id.clone().expect("the next request");
+        assert_ne!(second, first);
+        assert!(rt.find("review-panel").is_none());
+        // Escape is the new card's: it takes back a comment's Delete, asked about first.
+        rt.update(|s, _| s.confirm_delete = Some((second.clone(), "t1".into(), 7)));
+        escape(&mut rt);
+        assert_eq!(rt.state.confirm_delete, None, "Escape reaches the card");
+        assert_eq!(rt.state.review_panel, None, "the panel closed with the request it was on");
+        // And going back to the first request doesn't find its panel open again.
+        rt.update(|s, tx| crate::ui::actions::previous_item(s, tx));
+        frames(&mut rt);
+        assert_eq!(rt.state.store.selected_id.as_ref(), Some(&first));
+        assert!(rt.find("review-panel").is_none());
+
+        // The reviewer picker, when its request is merged under it.
+        let mut rt = window(crate::scene_reviewers);
+        let mine = rt.state.store.selected_id.clone().expect("a request is open");
+        assert!(rt.find("reviewer-picker").is_some());
+        rt.update(|s, _| {
+            s.reviewer_removing = Some("maya".into());
+            let requests = s.store.accounts.values_mut().flat_map(|a| a.mine.iter_mut());
+            requests.filter(|m| m.id == mine).for_each(|m| m.state = "merged".into());
+        });
+        frames(&mut rt);
+        assert!(rt.find("reviewer-picker").is_none());
+        rt.update(|s, _| s.confirm = Some((mine.clone(), crate::app::Confirm::Close)));
+        escape(&mut rt);
+        assert_eq!(rt.state.confirm, None, "Escape reaches the card");
+        assert_eq!((rt.state.reviewer_picker.clone(), rt.state.reviewer_removing.clone()), (None, None));
     }
 
     #[test]

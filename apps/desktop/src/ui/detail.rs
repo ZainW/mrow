@@ -737,11 +737,18 @@ fn review_button(s: &App, p: &Pal, item: &MergeRequest, room: Room, pending: usi
     b.label(label).expanded(open).help(actions::tip("Review", "review")).on_press(actions::review)
 }
 
+/// The request the review panel is open on, while there's a button for it to hang from: the
+/// one on the card, as long as its bar still offers the review.
+pub fn reviewing(s: &App) -> Option<&MergeRequest> {
+    let id = s.review_panel.as_ref()?;
+    s.store.selected().filter(|m| &m.id == id && offers_review(s, m))
+}
+
 /// The panel under the review button: the summary, and the three ways to end the review.
 /// Approve and Request Changes aren't mine to give on my own request.
 pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
-    let id = s.review_panel.as_ref()?;
-    let item = s.store.selected().filter(|m| &m.id == id && offers_review(s, m))?;
+    let item = reviewing(s)?;
+    let id = &item.id;
     let pending = s.store.pending_count(item);
     let mine = s.store.is_mine(item);
     let key = DraftKey::Summary(id.clone());

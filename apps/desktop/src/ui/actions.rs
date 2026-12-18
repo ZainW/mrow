@@ -935,7 +935,10 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
     // A sheet or a panel has the keyboard before the review behind it: Shape's ledger owns j/k and
     // Return only while nothing is open over it.
-    let covered = s.settings_open || s.inbox_open || s.review_panel.is_some() || s.confirm_delete.is_some();
+    // The panels that hang from the card's buttons, while they're on screen: one left behind by
+    // its request (`overlay::follow` closes it at the next poll) has no say over the keys.
+    let panel = crate::ui::detail::reviewing(s).is_some() || crate::ui::manage::picker_request(s).is_some();
+    let covered = s.settings_open || s.inbox_open || panel || s.confirm_delete.is_some();
     if !covered && crate::ui::shape::on_key(s, ev, tx) {
         return true;
     }
@@ -951,7 +954,7 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         }
         // A sheet or a panel closes itself on Escape (`ui::overlay`), the topmost one first:
         // nothing behind one takes the key.
-        rune::Key::Escape if s.settings_open || s.inbox_open || s.review_panel.is_some() || s.reviewer_picker.is_some() => false,
+        rune::Key::Escape if s.settings_open || s.inbox_open || panel => false,
         rune::Key::Escape if s.confirm_delete.is_some() => {
             tx.instant();
             s.confirm_delete = None;

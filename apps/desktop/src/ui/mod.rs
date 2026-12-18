@@ -17,7 +17,7 @@ pub mod markdown;
 pub mod menus;
 pub mod mine;
 mod motion;
-mod overlay;
+pub mod overlay;
 pub mod palette;
 pub mod panes;
 pub mod pipeline;
