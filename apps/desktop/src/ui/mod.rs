@@ -19,6 +19,7 @@ mod overlay;
 pub mod palette;
 pub mod pipeline;
 pub mod popup;
+pub mod rest;
 mod rex_themes;
 pub mod settings;
 pub mod shape;

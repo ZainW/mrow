@@ -113,6 +113,11 @@ thread_local! {
     static LINKS: RefCell<Vec<(String, Option<String>, String)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Lets go of the answers kept, which are worked out again as their blocks are next drawn.
+pub fn forget_links() {
+    LINKS.with(|cache| *cache.borrow_mut() = Vec::new());
+}
+
 /// `absolute_links`, through a small cache keyed by the block and its project address.
 fn absolute_links_cached(source: String, base: Option<&str>) -> String {
     if base.is_none() || !(source.contains("](") || source.contains("]:")) {

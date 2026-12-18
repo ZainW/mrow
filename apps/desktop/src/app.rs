@@ -184,6 +184,8 @@ pub struct App {
     pub insights: Option<crate::ui::insights::Sheet>,
     /// The window's frame while it moves, saved once it settles.
     pub window_frame: crate::data::window_frame::Moving,
+    /// The request last on screen, to give back what was kept for a large one as it's left.
+    pub rest: crate::ui::rest::Watch,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -313,6 +315,7 @@ impl Default for App {
             toasts: Default::default(),
             insights: None,
             window_frame: Default::default(),
+            rest: Default::default(),
             popup: None,
             snooze_date: Default::default(),
             log_finds: Default::default(),

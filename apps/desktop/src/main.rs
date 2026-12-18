@@ -175,6 +175,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= ui::lightbox::follow(s, landed);
     changed |= ui::popup::follow(s, tx);
     changed |= ui::snooze_date::follow(s, tx);
+    ui::rest::follow(s, tx);
     changed
 }
 
@@ -1495,6 +1496,7 @@ fn window_app() -> rune::App<App> {
         .keep_running()
         .on_reopen(reopen)
         .on_placement(window_moved)
+        .on_rest(ui::rest::rest)
         .on_visibility(|s: &mut App, visible, tx: &mut Tx| {
             if !visible {
                 ui::popup::dismiss(s, tx);

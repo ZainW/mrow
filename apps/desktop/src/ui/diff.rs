@@ -51,9 +51,49 @@ const TEXT_LIMIT: usize = 40;
 
 const LIMIT: usize = 400;
 
+/// What a file's styles and layouts are kept under: the file and its content.
+pub fn file_key(file: &FileDiff) -> String {
+    format!("{}|{}", file.id(), file.digest)
+}
+
+/// Lets go of the entries `keep` doesn't take, and of the room they had. How many went.
+fn retain<T>(cache: &RefCell<Lru<T>>, keep: impl Fn(&str) -> bool) -> usize {
+    let mut c = cache.borrow_mut();
+    let (kept, order) = &mut *c;
+    let before = kept.len();
+    kept.retain(|key, _| keep(key));
+    order.retain(|key| kept.contains_key(key));
+    kept.shrink_to_fit();
+    order.shrink_to_fit();
+    before - kept.len()
+}
+
+/// Lets go of what's kept for every file but those in `keep` (by `file_key`), and of every whole
+/// text but those at the commit `head`. What's let go is styled again the next time it's drawn,
+/// in that frame, so nothing on screen changes for it. How many entries went.
+pub fn forget_all_but(keep: &std::collections::HashSet<String>, head: Option<&str>) -> usize {
+    let styled = STYLED.with(|s| retain(s, |key| keep.contains(key)));
+    // A layout's key ends in its mode.
+    let layouts = LAYOUTS.with(|l| retain(l, |key| key.rsplit_once('|').is_some_and(|(file, _)| keep.contains(file))));
+    let texts = TEXTS.with(|t| {
+        let mut t = t.borrow_mut();
+        let before = t.len();
+        t.retain(|key, _| head.is_some_and(|sha| key.strip_prefix(sha).is_some_and(|rest| rest.starts_with('|'))));
+        t.shrink_to_fit();
+        before - t.len()
+    });
+    styled + layouts + texts
+}
+
+/// How many files' styles, files' layouts and whole texts are kept, for the tests of what rests.
+#[cfg(test)]
+pub fn kept() -> (usize, usize, usize) {
+    (STYLED.with(|s| s.borrow().0.len()), LAYOUTS.with(|l| l.borrow().0.len()), TEXTS.with(|t| t.borrow().len()))
+}
+
 /// The file's line styles, lexing it the first time it's drawn.
 pub fn styles(file: &FileDiff) -> Styles {
-    let key = format!("{}|{}", file.id(), file.digest);
+    let key = file_key(file);
     if let Some(found) = STYLED.with(|s| s.borrow().0.get(&key).cloned()) {
         return found;
     }
@@ -580,6 +620,40 @@ mod tests {
     /// window too short for most of them), under a bar.
     fn view(s: &App, split: bool, mode: DiffMode) -> El {
         view_of(s, job(), split, mode)
+    }
+
+    #[test]
+    fn letting_go_keeps_the_files_asked_for_and_the_texts_at_their_commit() {
+        forget_all_but(&Default::default(), None);
+        let look = crate::ui::look(true);
+        let (p, k) = (&look.p, &*look.k);
+        let kept_file = job();
+        let other = FileDiff { new_path: "src/export/other.rs".into(), ..job() };
+        for file in [&kept_file, &other] {
+            styles(file);
+            items(file, DiffMode::Split);
+            items(file, DiffMode::Inline);
+        }
+        let text = vec!["fn main() {}".to_string()];
+        text_spans(p, k, "abc123|src/main.rs", "src/main.rs", &text, 0);
+        text_spans(p, k, "abc1234|src/main.rs", "src/main.rs", &text, 0);
+        assert_eq!(kept(), (2, 4, 2));
+
+        let keep = std::collections::HashSet::from([file_key(&kept_file)]);
+        assert_eq!(forget_all_but(&keep, Some("abc123")), 1 + 2 + 1, "the other file's styles, its two layouts and the other commit's text");
+        assert_eq!(kept(), (1, 2, 1));
+        // What's left is the kept file's: asking for it again makes nothing new.
+        let again = styles(&kept_file);
+        assert!(Rc::ptr_eq(&again, &styles(&kept_file)));
+        items(&kept_file, DiffMode::Split);
+        items(&kept_file, DiffMode::Inline);
+        assert_eq!(kept(), (1, 2, 1));
+        // And what went comes back when it's next drawn, as it was.
+        assert_eq!(styles(&other).len(), other.lines.len());
+        assert_eq!(kept().0, 2);
+        // The oldest still go first once the limit is passed.
+        assert_eq!(forget_all_but(&Default::default(), None), 2 + 2 + 1);
+        assert_eq!(kept(), (0, 0, 0));
     }
 
     fn job() -> FileDiff {
