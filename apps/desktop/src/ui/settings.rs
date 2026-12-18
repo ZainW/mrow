@@ -224,11 +224,26 @@ fn line(p: &Pal, label: &str, help: Option<&str>, content: El) -> El {
 /// one of these: the labels are sentences with help that wraps under them, which a checkbox
 /// carries and a switch's short trailing track doesn't.
 fn check(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: impl Fn(&mut Prefs) + 'static, dirties: bool) -> El {
-    let mut c = Checkbox::new(on).label(label.to_string()).on_toggle(move |s: &mut App| {
-        prefs::update(&f);
+    check_then(p, k, label, help, on, f, move |s: &mut App| {
         if dirties {
             s.settings_dirty = true;
         }
+    })
+}
+
+/// A `check` for a setting the menu bar shows: an experiment whose commands come and go from it,
+/// or the keys commands answer to. The menu is built again once the change is saved.
+fn check_menu(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: impl Fn(&mut Prefs) + 'static) -> El {
+    check_then(p, k, label, help, on, f, |_: &mut App| crate::platform::rebuild_menu())
+}
+
+/// A `check` that does `then` once its change is saved. What follows a change goes here and
+/// never inside `f`: `f` runs while `prefs::update` holds the settings, and anything there that
+/// reads them (as building the menu does) would wait on itself.
+fn check_then(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: impl Fn(&mut Prefs) + 'static, then: impl Fn(&mut App) + 'static) -> El {
+    let mut c = Checkbox::new(on).label(label.to_string()).on_toggle(move |s: &mut App| {
+        prefs::update(&f);
+        then(s);
     });
     // The help is the checkbox's description to a screen reader; the line under it is for the eye.
     if let Some(help) = help {
@@ -679,15 +694,9 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_guided_review = !p.experimental_guided_review,
                 false,
             ),
-            check(
-                p,
-                k,
-                "Shape",
-                Some("Explore files, imports and exports in a fourth tab using the request’s diff."),
-                prefs.experimental_shape,
-                |p| p.experimental_shape = !p.experimental_shape,
-                false,
-            ),
+            check_menu(p, k, "Shape", Some("Explore files, imports and exports in a fourth tab using the request’s diff."), prefs.experimental_shape, |p| {
+                p.experimental_shape = !p.experimental_shape
+            }),
             check(
                 p,
                 k,
@@ -699,41 +708,32 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_tab_reorder = !p.experimental_tab_reorder,
                 false,
             ),
-            check(
+            check_menu(
                 p,
                 k,
                 "Snooze until a date",
                 Some("Adds Pick a Date… to the snooze menus: a calendar to pick the morning a request comes back."),
                 prefs.experimental_snooze_date,
                 |p| p.experimental_snooze_date = !p.experimental_snooze_date,
-                false,
             ),
-            check(
+            check_menu(
                 p,
                 k,
                 "Find in job logs",
                 Some("Puts a Find bar on a job’s open log that marks each match and steps between them."),
                 prefs.experimental_log_search,
-                |p| {
-                    p.experimental_log_search = !p.experimental_log_search;
-                    // Find Next and Find Previous step through a log's search too.
-                    crate::platform::rebuild_menu();
-                },
-                false,
+                // Find Next and Find Previous step through a log's find too.
+                |p| p.experimental_log_search = !p.experimental_log_search,
             ),
-            check(
+            check_menu(
                 p,
                 k,
                 "Custom shortcuts",
                 Some("Choose your own keys for commands in a Shortcuts tab here. Off, every command answers to its own keys again."),
                 prefs.experimental_shortcuts,
-                |p| {
-                    p.experimental_shortcuts = !p.experimental_shortcuts;
-                    crate::platform::rebuild_menu();
-                },
-                false,
+                |p| p.experimental_shortcuts = !p.experimental_shortcuts,
             ),
-            check(
+            check_menu(
                 p,
                 k,
                 "Insights",
@@ -742,7 +742,6 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 ),
                 prefs.experimental_insights,
                 |p| p.experimental_insights = !p.experimental_insights,
-                false,
             ),
             check(
                 p,
@@ -755,18 +754,13 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_spellcheck = !p.experimental_spellcheck,
                 false,
             ),
-            check(
+            check_menu(
                 p,
                 k,
                 "Find in a review",
                 Some("With a review open, Find searches its changes, comments or description instead of filtering the list."),
                 prefs.experimental_find,
-                |p| {
-                    p.experimental_find = !p.experimental_find;
-                    // Find Next and Find Previous come and go from the menu bar with it.
-                    crate::platform::rebuild_menu();
-                },
-                false,
+                |p| p.experimental_find = !p.experimental_find,
             ),
             check(
                 p,
@@ -1055,6 +1049,51 @@ mod tests {
         click(&mut rt, "close-settings");
         assert!(!rt.state.settings_open);
         assert_eq!(prefs::get().done_days, 21);
+    }
+
+    /// Ticks or unticks the checkbox named `label`, scrolling the pane to it first.
+    fn tick(rt: &mut rune::Runtime<App>, label: &str) {
+        for _ in 0..60 {
+            let at = rt.find_by_role("checkbox", label).unwrap_or_else(|_| panic!("no checkbox {label}")).rect;
+            let (top, bottom) = (at[1], at[1] + at[3]);
+            if (210.0..=670.0).contains(&top) && bottom <= 670.0 {
+                let (x, y) = (at[0] + 9.0, at[1] + at[3] / 2.0);
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                for _ in 0..12 {
+                    rt.frame(1.0 / 60.0);
+                }
+                return;
+            }
+            rt.wheel(760.0, 440.0, if top < 210.0 { 60.0 } else { -60.0 });
+            for _ in 0..12 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        panic!("{label} never came into the pane");
+    }
+
+    #[test]
+    fn an_experiments_commands_are_in_the_menu_bar_as_soon_as_it_is_switched_on() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_settings_experimental);
+        let in_menu = |id: &str| crate::ui::actions::menu_items().iter().any(|item| item.item_id() == id);
+        // Each box saves its setting and then asks for the menu: what's built from the settings
+        // then has the change in it, and the switch never waits on the settings it just wrote.
+        for (label, id) in [
+            ("Shape", "go-shape"),
+            ("Insights", "insights"),
+            ("Snooze until a date", crate::ui::snooze_date::PICK),
+            ("Find in a review", "find-next"),
+            ("Find in job logs", "find-previous"),
+        ] {
+            assert!(!in_menu(id), "{id} is out of the menu bar while {label} is off");
+            tick(&mut rt, label);
+            assert!(in_menu(id), "{label} on puts {id} in it");
+            tick(&mut rt, label);
+            assert!(!in_menu(id), "and off takes it out");
+        }
     }
 
     #[test]

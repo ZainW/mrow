@@ -16,10 +16,13 @@ pub fn set_handle(handle: AppHandle<App>) {
     let _ = HANDLE.set(handle);
 }
 
-/// Builds the menu bar again from the commands' keys as they are now, after one changed. It
-/// happens once the change being made has landed, so it's safe to ask from inside
-/// `prefs::update`. Where there's no menu bar to rebuild (or no window yet) there's nothing to
-/// do: off macOS `on_key` reads the keys afresh on every press.
+/// Builds the menu bar again from the commands as they are now, after a key or an experiment
+/// changed. The window's handle only queues it (Rune's `update_if` pushes the closure and wakes
+/// the loop), so the menu is read on a later turn, from settings already saved. Ask once the
+/// change has been made all the same, not from inside `prefs::update`: nothing here should
+/// lean on a queue to stay clear of the lock `menu_items` reads through. Where there's no menu
+/// bar to rebuild (or no window yet) there's nothing to do: off macOS `on_key` reads the keys
+/// afresh on every press.
 pub fn rebuild_menu() {
     let Some(handle) = HANDLE.get() else { return };
     let menus = handle.clone();

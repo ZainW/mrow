@@ -482,6 +482,31 @@ const COMMANDS: &[Command] = &[
 /// The commands that step through an open find.
 const FIND_STEPS: [&str; 2] = ["find-next", "find-previous"];
 
+/// Whether the command `id` belongs to an experiment that's switched off. Such a command is out
+/// of the menu bar and out of the palette (`not_now`): an item that could only say "turn it on
+/// in Settings" is the experiment showing while it's off. This is the one place that says so;
+/// switching an experiment named here rebuilds the menu (`settings::check_menu`).
+fn switched_off(p: &prefs::Prefs, id: &str) -> bool {
+    match id {
+        // The steps have somewhere to go with either find on: the review's, or a job log's.
+        id if FIND_STEPS.contains(&id) => !(p.experimental_find || p.experimental_log_search),
+        "go-shape" => !p.experimental_shape,
+        "insights" => !p.experimental_insights,
+        crate::ui::snooze_date::PICK => !p.experimental_snooze_date,
+        _ => false,
+    }
+}
+
+/// Where the experiment that the command `id` belongs to is switched on, for `switched_off`.
+fn turn_on(id: &str) -> &'static str {
+    match id {
+        "go-shape" => "Turn on Shape in Settings → Experimental.",
+        "insights" => "Turn on Insights in Settings → Experimental.",
+        crate::ui::snooze_date::PICK => crate::ui::snooze_date::TURN_ON,
+        _ => "Turn on Find in a review in Settings → Experimental.",
+    }
+}
+
 /// A command as the palette lists it: its title, and the keys it answers to here.
 pub struct Listed {
     pub id: &'static str,
@@ -600,20 +625,11 @@ fn not_now(s: &App, id: &str) -> Option<String> {
     let noun = store.forge.noun();
     let idle = store.busy.is_none();
     let wait = || "Wait for the last change to land.".to_string();
-    if id == "go-shape" && !crate::data::prefs::read(|p| p.experimental_shape) {
-        return Some("Turn on Shape in Settings → Experimental.".into());
-    }
-    if id == crate::ui::snooze_date::PICK && !crate::ui::snooze_date::enabled() {
-        return Some(crate::ui::snooze_date::TURN_ON.into());
-    }
-    if id == "insights" && !crate::data::prefs::read(|p| p.experimental_insights) {
-        return Some("Turn on Insights in Settings → Experimental.".into());
+    if prefs::read(|p| switched_off(p, id)) {
+        return Some(turn_on(id).into());
     }
     // Commands that need nothing selected.
     match id {
-        "find-next" | "find-previous" if !crate::data::prefs::read(|p| p.experimental_find) => {
-            return Some("Turn on Find in a review in Settings → Experimental.".into());
-        }
         "find-next" | "find-previous" => {
             return (!crate::ui::detail::find::is_open(s)).then(|| "Open Find in a review first.".into());
         }
@@ -724,17 +740,14 @@ fn menu_keys(c: &Command, mine: Option<&BTreeMap<String, String>>, platform: run
     c.keys.map(|keys| rune::Shortcut::parse_on(keys, platform).expect("shortcut"))
 }
 
-/// The menu bar, built from `COMMANDS` and the keys each answers to now. Find Next and Find
-/// Previous are in it while there is a find for them to step through, the review's or a job
-/// log's: switching either experiment rebuilds the menu.
+/// The menu bar, built from `COMMANDS` and the keys each answers to now. An experiment's
+/// commands are in it while the experiment is on (`switched_off`).
 pub fn menu_items() -> Vec<MenuItem<App>> {
     let platform = rune::KeyPlatform::current();
-    let (keys, find): (Vec<Option<rune::Shortcut>>, bool) =
-        prefs::read(|p| (COMMANDS.iter().map(|c| menu_keys(c, mine(p), platform)).collect(), p.experimental_find || p.experimental_log_search));
-    COMMANDS
-        .iter()
-        .zip(keys)
-        .filter(|(c, _)| find || !FIND_STEPS.contains(&c.id))
+    let shown: Vec<(&Command, Option<rune::Shortcut>)> =
+        prefs::read(|p| COMMANDS.iter().filter(|c| !switched_off(p, c.id)).map(|c| (c, menu_keys(c, mine(p), platform))).collect());
+    shown
+        .into_iter()
         .map(|(c, keys)| {
             let item = if c.id.is_empty() {
                 MenuItem::separator()
@@ -1026,23 +1039,36 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_bar_carries_find_next_and_previous_only_with_their_experiment() {
+    fn the_menu_bar_carries_an_experiments_commands_only_while_it_is_on() {
         let _serial = crate::test_support::serial();
-        let with = |prefs: prefs::Prefs| {
+        let ids = |prefs: prefs::Prefs| {
             prefs::set_ephemeral(Some(prefs));
             menu_items().iter().map(|item| item.item_id().to_string()).collect::<Vec<_>>()
         };
-        let ids = |on: bool| with(prefs::Prefs { experimental_find: on, ..Default::default() });
-        let (off, on) = (ids(false), ids(true));
-        // A job log's search is stepped through with the same keys, on its own setting.
-        assert_eq!(with(prefs::Prefs { experimental_log_search: true, ..Default::default() }), on);
-        prefs::set_ephemeral(Some(prefs::Prefs::default()));
-        for id in FIND_STEPS {
-            assert!(!off.iter().any(|i| i == id), "{id} is not in the menu bar with the experiment off");
-            assert!(on.iter().any(|i| i == id), "{id} is there with it on");
-        }
+        let off = ids(prefs::Prefs::default());
         assert!(off.iter().any(|i| i == "find"), "⌘F itself is always a command");
-        assert_eq!(on.len(), off.len() + FIND_STEPS.len(), "and nothing else comes or goes");
+        let experiments: [(prefs::Prefs, &[&str]); 5] = [
+            (prefs::Prefs { experimental_find: true, ..Default::default() }, &FIND_STEPS),
+            // A job log's find is stepped through with the same keys, on its own setting.
+            (prefs::Prefs { experimental_log_search: true, ..Default::default() }, &FIND_STEPS),
+            (prefs::Prefs { experimental_shape: true, ..Default::default() }, &["go-shape"]),
+            (prefs::Prefs { experimental_insights: true, ..Default::default() }, &["insights"]),
+            (prefs::Prefs { experimental_snooze_date: true, ..Default::default() }, &[crate::ui::snooze_date::PICK]),
+        ];
+        for (prefs, commands) in experiments {
+            let on = ids(prefs);
+            for id in commands {
+                assert!(!off.iter().any(|i| i == id), "{id} is not in the menu bar with its experiment off");
+                assert!(on.iter().any(|i| i == id), "{id} is there with it on");
+            }
+            assert_eq!(on.len(), off.len() + commands.len(), "and nothing else comes or goes");
+        }
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        // What the menu leaves out is what the palette leaves out for the same reason.
+        let s = App::default();
+        for id in FIND_STEPS.into_iter().chain(["go-shape", "insights", crate::ui::snooze_date::PICK]) {
+            assert!(not_now(&s, id).is_some_and(|why| why.contains("Settings → Experimental")), "{id}");
+        }
     }
 
     #[test]
