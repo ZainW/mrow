@@ -34,6 +34,8 @@ Start site, pnpm).
     `toast-stack` (one toast; three stacked, two offering Undo)). `MROW_SCENE_THEME=<rex theme id>` draws one in
     that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
+    The experimental Insights sheet has three more: `insights` (a fuller queue), `insights-hover` (a
+    bar under the pointer) and `insights-empty` (nothing loaded).
   - Frame timings: `cargo build --profile perf --features profile`, then run with
     `RUNE_FRAME_LOG=frames.jsonl` and `--script`/`--frames`. `MROW_ACP_LOG=<file>` logs the agent protocol.
   - Benchmarks: `target/perf/mrow --bench <folder> [label]` (perf profile, `profile` feature) replays
@@ -92,6 +94,12 @@ Start site, pnpm).
   `use crate::…` imports — and `src/ui/shape.rs` draws them as the Shape tab's ledger. Experimental:
   behind Settings → Experimental → Shape (`prefs.experimental_shape`); the projections see only the
   request's diff, which each one says in its own colophon.
+- `src/data/insights.rs` counts the queue already in memory four ways (how long reviews have waited
+  on me, who is waiting, where my own stand, my reviews per day) against a clock it's handed, and
+  writes each finding as a sentence; `src/ui/insights.rs` sets them beside rune-kit's `BarChart` and
+  `LineChart` in a sheet. Experimental: behind Settings → Experimental → Insights
+  (`prefs.experimental_insights`), opened by the Insights command. It never asks a forge, and its
+  colophon says what the loaded queue can't show.
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.

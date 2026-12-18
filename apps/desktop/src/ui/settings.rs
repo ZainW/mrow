@@ -723,6 +723,17 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 },
                 false,
             ),
+            check(
+                p,
+                k,
+                "Insights",
+                Some(
+                    "Adds an Insights command that charts how long reviews have waited, who is waiting and where your own stand, from the queue already loaded.",
+                ),
+                prefs.experimental_insights,
+                |p| p.experimental_insights = !p.experimental_insights,
+                false,
+            ),
         ],
     )]
 }

@@ -1,0 +1,617 @@
+//! The experimental Insights sheet: the queue read as four counts, each a finding in a sentence
+//! beside the chart it was read from.
+//!
+//! `data::insights` does the counting and writes the sentences; this file gathers what the store
+//! already holds, lays each reading out as claim and evidence, and says at the foot what the
+//! numbers can and cannot see. Nothing here asks a forge.
+//!
+//! Behind Settings → Experimental → Insights, so the command does nothing for anyone else.
+
+use chrono::{DateTime, Local};
+use rune::{El, ScrollSpec, Transition, Tx, col, el, row, text};
+use rune_kit::{BarChart, Kit, LineChart};
+
+use crate::app::App;
+use crate::data::insights::{self, Age, Ages, Asked, Authors, Pace, Standings};
+use crate::data::mine::Standing;
+use crate::data::models::Date;
+use crate::data::prefs;
+use crate::data::store::{self, QueueMode, Store};
+use crate::ui::components::{ChromeButton, action_button};
+use crate::ui::icons as I;
+use crate::ui::motion::PRESENCE;
+use crate::ui::theme::{LineHeight, MEDIUM, Pal, SEMIBOLD, serif, shade, ui};
+
+const WIDTH: f32 = 800.0;
+const PAD: f32 = 28.0;
+/// The column a finding is written in, beside its chart.
+const CLAIM_WIDTH: f32 = 264.0;
+const PLOT_HEIGHT: f32 = 104.0;
+/// How many people the "who" chart names.
+const MOST_AUTHORS: usize = 5;
+
+/// The sheet's four charts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chart {
+    Ages,
+    Authors,
+    Mine,
+    Pace,
+}
+
+impl Chart {
+    fn key(self) -> &'static str {
+        match self {
+            Chart::Ages => "insights-ages",
+            Chart::Authors => "insights-authors",
+            Chart::Mine => "insights-mine",
+            Chart::Pace => "insights-pace",
+        }
+    }
+}
+
+/// The sheet while it's open.
+#[derive(Default)]
+pub struct Sheet {
+    /// The bar or day under the pointer, which its chart reads out.
+    pub hover: Option<(Chart, usize)>,
+}
+
+fn enabled() -> bool {
+    prefs::read(|p| p.experimental_insights)
+}
+
+/// Whether the sheet is on screen and has the keyboard.
+pub fn is_open(s: &App) -> bool {
+    s.insights.is_some() && enabled()
+}
+
+/// "Insights": opens the sheet, or says where to turn it on.
+pub fn show(s: &mut App, tx: &mut Tx) {
+    if !enabled() {
+        s.store.show("Turn on Insights in Settings → Experimental.");
+        return;
+    }
+    crate::ui::settings::close(s, tx);
+    tx.animated();
+    s.insights = Some(Sheet::default());
+    tx.focus_when_shown("close-insights", false);
+}
+
+fn close(s: &mut App, _: &mut Tx) {
+    s.insights = None;
+}
+
+// MARK: Reading
+
+/// Everything the sheet says, read from the store once per build.
+struct Reading {
+    noun: &'static str,
+    account: &'static str,
+    updated: Option<Date>,
+    ages: Ages,
+    who: Authors,
+    /// Reviews asked of me that I snoozed or muted: out of To review, so out of the counts.
+    snoozed: usize,
+    mine: Standings,
+    mine_error: Option<String>,
+    /// How many days back finished requests are loaded.
+    window: i64,
+    pace: Option<Pace>,
+}
+
+fn read(store: &Store, now: &DateTime<Local>) -> Reading {
+    let waiting = store.items(QueueMode::ToReview);
+    let asked: Vec<Asked> = waiting.iter().map(|item| Asked { item, since: store.came_back_at(item).map_or(item.requested_at, |(at, _)| at) }).collect();
+    let standings: Vec<Standing> = store.items(QueueMode::Mine).iter().map(|m| store.status_of(m).standing).collect();
+    let window = prefs::read(|p| p.done_days);
+    // The finished requests on hand reach back from the last refresh, not from this minute.
+    let as_of = store.last_refreshed().map_or(*now, |at| at.with_timezone(&Local));
+    let reviews = store.open().iter().chain(store.done()).filter_map(|m| m.my_review_at);
+    Reading {
+        noun: store.forge.noun(),
+        account: store.forge.name(),
+        updated: store.last_refreshed(),
+        ages: insights::ages(&asked, now),
+        who: insights::authors(&asked, MOST_AUTHORS),
+        snoozed: store.open().iter().filter(|m| store.is_held(m) && store.turn_of(m).to_review()).count(),
+        mine: insights::standings(&standings),
+        mine_error: store.mine_error().map(str::to_string),
+        window,
+        pace: insights::pace(reviews, window, &as_of),
+    }
+}
+
+/// "updated 5 minutes ago", as the sheet's subtitle and its colophon put it.
+fn updated(at: Date) -> String {
+    match store::relative(at).as_str() {
+        "now" => "updated just now".into(),
+        ago => format!("updated {ago}"),
+    }
+}
+
+/// What the counts see and what they leave out, for the colophon.
+fn included(r: &Reading) -> String {
+    let noun = r.noun;
+    let mut out = match r.updated {
+        Some(at) => format!("Counted from the {} queue Mrow already holds, {}. Nothing more is fetched and nothing is estimated.", r.account, updated(at)),
+        None => format!("Counted from the {} queue Mrow already holds. Nothing more is fetched and nothing is estimated.", r.account),
+    };
+    if r.ages.total() > 0 {
+        out.push_str(&format!(" A wait runs in calendar days from the last time you were asked, or from when the {noun} came back after your review."));
+    }
+    match r.ages.guessed {
+        0 => {}
+        1 => out.push_str(" One has no request date, so its wait runs from when it was opened."),
+        n => out.push_str(&format!(" {n} have no request date, so their wait runs from when they were opened.")),
+    }
+    match r.snoozed {
+        0 => {}
+        1 => out.push_str(&format!(" One snoozed {noun} is left out.")),
+        n => out.push_str(&format!(" {n} snoozed {noun}s are left out.")),
+    }
+    if r.pace.as_ref().is_some_and(|p| p.total() > 0) {
+        out.push_str(&format!(
+            " Each {noun} sits on the day of your latest review of it, so a second round moves it instead of adding one. Finished {noun}s are loaded {} days back (Settings → Queue), which is as far as the days go.",
+            r.window
+        ));
+    }
+    out
+}
+
+// MARK: Sheet
+
+/// The scrim and the sheet, as layers over the window.
+pub fn sheet(s: &App, p: &Pal, k: &Kit, sheet: &Sheet) -> Vec<El> {
+    let r = read(&s.store, &Local::now());
+    let subtitle = match r.updated {
+        Some(at) => format!("{} · {}", r.account, updated(at)),
+        None => format!("{} · not loaded yet", r.account),
+    };
+    let head = row()
+        .w_full()
+        .px(PAD)
+        .pt(20.0)
+        .pb(16.0)
+        .items_start()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(4.0)
+                .child(text("Insights").font(serif(20.0, SEMIBOLD)).color(p.text).single_line())
+                .child(text(subtitle).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.secondary).single_line()),
+        )
+        .child(ChromeButton::new("close-insights", "Close").icon(&I::CLOSE, 13.0).build(p).on_press(close));
+
+    let hovered = |chart: Chart| sheet.hover.filter(|(c, _)| *c == chart).map(|(_, i)| i);
+    let mut page = col().key("insights-page").w_full().shrink().min_h(0.0).px(PAD).scroll(ScrollSpec { stick_bottom: false });
+    for part in [
+        waiting(p, k, &r, hovered(Chart::Ages)),
+        who(p, k, &r, hovered(Chart::Authors)),
+        mine(p, k, &r, hovered(Chart::Mine)),
+        pace(p, k, &r, hovered(Chart::Pace)),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        page = page.child(rune::rule(1.0, p.line)).child(part);
+    }
+    page = page.child(colophon(p, &r));
+
+    let body = col()
+        .key("insights")
+        .role("dialog")
+        .label("Insights")
+        .w(WIDTH)
+        // Never wider than the window leaves it, and it shrinks to fit: the readings scroll inside.
+        .max_w_full()
+        .shrink()
+        .min_h(0.0)
+        .radius(12.0)
+        .clip_rounded(12.0)
+        .fill(p.elevated)
+        .border(1.0, p.line)
+        .shadow(12.0, 40.0, shade(if p.dark { 0.5 } else { 0.18 }))
+        .child(head)
+        .child(page)
+        .modal_tx(true, close);
+    vec![
+        el().key("insights-scrim").absolute(0.0, 0.0).w_full().h_full().fill(shade(0.25)).a11y_hidden().transition(Transition::opacity().springs(PRESENCE)),
+        col()
+            .key("insights-layer")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .padding(16.0)
+            .center()
+            // A modal with no trigger to grow from: it scales about the window's centre, where it sits.
+            .transition(Transition::scale(0.96).springs(PRESENCE))
+            .child(body),
+    ]
+}
+
+/// One reading: what it's about, the finding as a sentence, and the chart that shows it. With no
+/// chart the sentence says what's missing and takes the row.
+fn section(p: &Pal, key: &str, about: &str, finding: String, note: Option<String>, follow: Option<El>, evidence: Option<El>) -> El {
+    let mut claim = col()
+        .gap(6.0)
+        .child(text(about.to_string()).font(ui(12.0, MEDIUM)).color(p.tertiary).single_line())
+        .child(text(finding).font(serif(16.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true));
+    if let Some(note) = note {
+        claim = claim.child(text(note).font(ui(12.0, 400.0).lines(1.45)).color(p.secondary).wrap().pt(2.0));
+    }
+    if let Some(follow) = follow {
+        claim = claim.child(row().pt(6.0).child(follow));
+    }
+    let line = row().key(key.to_string()).w_full().gap(32.0).items_start().pt(18.0).pb(22.0);
+    match evidence {
+        // The chart's own readout line sits above its plot; the claim starts level with it.
+        Some(chart) => line.child(claim.w(CLAIM_WIDTH)).child(col().grow(1.0).min_w(0.0).child(chart)),
+        None => line.child(claim.max_w(560.0)),
+    }
+}
+
+/// A count as the charts write it: whole requests.
+fn whole(v: f32) -> String {
+    format!("{v:.0}")
+}
+
+/// What a chart is called for someone who can't see it: what it's about and what it found.
+fn spoken(about: &str, finding: &str) -> String {
+    format!("{about}. {finding}")
+}
+
+/// Keeps the bar or day under the pointer for `chart`. Leaving one chart only clears its own.
+fn hover(chart: Chart) -> impl Fn(&mut App, Option<usize>) + 'static {
+    move |s: &mut App, at: Option<usize>| {
+        let Some(sheet) = &mut s.insights else { return };
+        match at {
+            Some(i) => sheet.hover = Some((chart, i)),
+            None if sheet.hover.is_some_and(|(c, _)| c == chart) => sheet.hover = None,
+            None => {}
+        }
+    }
+}
+
+fn waiting(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
+    let about = "Waiting on you";
+    let Some(finding) = r.ages.headline(r.noun) else {
+        return Some(section(p, "insights-waiting", about, "Nothing is waiting on your review.".into(), None, None, None));
+    };
+    let most = r.ages.counts.iter().copied().max().unwrap_or(0);
+    let chart = BarChart::new(Chart::Ages.key())
+        .label(spoken(about, &finding))
+        .bars(Age::ALL.iter().zip(r.ages.counts).map(|(age, n)| (age.label(), n as f32)))
+        .range(0.0, insights::axis_top(most) as f32)
+        .height(PLOT_HEIGHT)
+        .format(whole)
+        .hovered(hovered)
+        .on_hover(hover(Chart::Ages))
+        .build(k);
+    Some(section(p, "insights-waiting", about, finding, None, None, Some(chart.instant_changes())))
+}
+
+fn who(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
+    let about = "Who is waiting";
+    // With nothing waiting, the reading above has said so.
+    let finding = r.who.headline(r.noun)?;
+    let most = r.who.top.first().map_or(0, |a| a.count);
+    let chart = BarChart::new(Chart::Authors.key())
+        .label(spoken(about, &finding))
+        .bars(r.who.top.iter().map(|a| (a.person.name.clone(), a.count as f32)))
+        .horizontal()
+        .range(0.0, most as f32)
+        .format(whole)
+        .hovered(hovered)
+        .on_hover(hover(Chart::Authors))
+        .build(k);
+    // The one person out in front gets a way to their requests; a tie has nobody to pick.
+    let follow = r.who.leader().map(|leader| {
+        let username = leader.person.username.clone();
+        action_button(p, "insights-show-leader", None, &format!("Show {}’s in To review", leader.first_name()), false, true)
+            .focusable(true)
+            .press_on_return()
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.animated();
+                s.insights = None;
+                s.store.author_filter = Some(username.clone());
+                s.store.set_mode(QueueMode::ToReview);
+            })
+    });
+    Some(section(p, "insights-who", about, finding, r.who.rest_line(), follow, Some(chart.instant_changes())))
+}
+
+fn mine(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
+    let about = "Your own";
+    let Some(finding) = r.mine.headline(r.noun) else {
+        let missing = match &r.mine_error {
+            Some(error) => format!("Your own {}s couldn’t be loaded: {}.", r.noun, error.trim_end_matches('.')),
+            None => format!("You have no open {}s.", r.noun),
+        };
+        return Some(section(p, "insights-mine-row", about, missing, None, None, None));
+    };
+    let most = r.mine.counts.iter().map(|(_, n)| *n).max().unwrap_or(0);
+    let chart = BarChart::new(Chart::Mine.key())
+        .label(spoken(about, &finding))
+        .bars(r.mine.counts.iter().map(|(standing, n)| (standing.label(), *n as f32)))
+        .horizontal()
+        .range(0.0, most as f32)
+        .format(whole)
+        .hovered(hovered)
+        .on_hover(hover(Chart::Mine))
+        .build(k);
+    Some(section(p, "insights-mine-row", about, finding, None, None, Some(chart.instant_changes())))
+}
+
+fn pace(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
+    let about = "Your reviews, day by day";
+    let Some(pace) = &r.pace else {
+        let days = if r.window == 1 { "one day".to_string() } else { format!("{} days", r.window) };
+        let short = format!("Finished {}s are loaded {days} back, too few to draw a pace from. Settings → Queue sets how far Done looks.", r.noun);
+        return Some(section(p, "insights-pace-row", about, short, None, None, None));
+    };
+    let Some(finding) = pace.headline(r.noun) else {
+        let none = format!("None of the loaded {}s has a review of yours in the last {} days.", r.noun, pace.days.len());
+        return Some(section(p, "insights-pace-row", about, none, None, None, None));
+    };
+    let most = pace.days.iter().map(|(_, n)| *n).max().unwrap_or(0);
+    let chart = LineChart::new(Chart::Pace.key())
+        .label(spoken(about, &finding))
+        .labels(pace.days.iter().map(|(day, _)| day.format("%a %-d %b").to_string()))
+        // Few enough to sit apart before the plot has been measured; every day is in the readout.
+        .max_x_labels(5)
+        .series("Reviewed", pace.days.iter().map(|(_, n)| *n as f32).collect::<Vec<f32>>())
+        .range(0.0, insights::axis_top(most) as f32)
+        .height(PLOT_HEIGHT)
+        .format(whole)
+        .hovered(hovered)
+        .on_hover(hover(Chart::Pace))
+        .build(k);
+    Some(section(p, "insights-pace-row", about, finding, None, None, Some(chart.instant_changes())))
+}
+
+/// What the counts can and cannot see. Context, set as a colophon, not a warning.
+fn colophon(p: &Pal, r: &Reading) -> El {
+    col()
+        .key("insights-colophon")
+        .w_full()
+        .pb(PAD)
+        .gap(3.0)
+        .child(rune::rule(1.0, p.line))
+        .child(text("What’s included").font(ui(12.0, MEDIUM)).color(p.text).single_line().pt(10.0))
+        .child(text(included(r)).font(ui(12.5, 400.0).lines(1.45)).color(p.secondary).wrap().max_w(540.0).selectable(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use rune::{Env, Key, KeyEvent, Runtime};
+
+    use super::*;
+    use crate::data::forge::Forge;
+    use crate::data::prefs::Prefs;
+
+    fn settle(rt: &mut Runtime<App>) {
+        for _ in 0..40 {
+            if !rt.frame(1.0 / 60.0) {
+                break;
+            }
+        }
+    }
+
+    /// The window on the `scene`, with settings of its own.
+    fn window(scene: fn(&mut App)) -> Runtime<App> {
+        window_sized(scene, (1240.0, 820.0))
+    }
+
+    fn window_sized(scene: fn(&mut App), size: (f32, f32)) -> Runtime<App> {
+        crate::HEADLESS.store(true, Ordering::Relaxed);
+        prefs::set_ephemeral(Some(Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime(size, Env::new(true, 1.0));
+        rt.update(move |s, _| scene(s));
+        settle(&mut rt);
+        rt
+    }
+
+    fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is on screen")).rect
+    }
+
+    fn labels(rt: &Runtime<App>, key: &str) -> Vec<String> {
+        rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(key))).filter_map(|e| e.label.clone()).collect()
+    }
+
+    /// The middle of the element keyed `key`.
+    fn middle(rt: &Runtime<App>, key: &str) -> (f32, f32) {
+        let rect = rect(rt, key);
+        (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
+    }
+
+    #[test]
+    fn the_command_does_nothing_until_the_experiment_is_on() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_to_review);
+        rt.update(|s, tx| show(s, tx));
+        settle(&mut rt);
+        assert!(rt.state.insights.is_none());
+        assert!(rt.find("insights").is_none());
+        // It says where the switch is, in the words the window shows.
+        let said: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(said.iter().any(|t| t == "Turn on Insights in Settings → Experimental."), "{said:?}");
+        assert!(!crate::ui::actions::listed(&rt.state).iter().any(|c| c.id == "insights"), "the palette leaves it out");
+
+        prefs::update(|p| p.experimental_insights = true);
+        assert!(crate::ui::actions::listed(&rt.state).iter().any(|c| c.id == "insights"));
+        rt.update(|s, tx| show(s, tx));
+        settle(&mut rt);
+        assert!(rt.find("insights").is_some());
+        // Turned off while it's up, it leaves the screen and gives the keyboard back.
+        prefs::update(|p| p.experimental_insights = false);
+        rt.update(|_, _| {});
+        settle(&mut rt);
+        assert!(rt.find("insights").is_none());
+        assert!(!is_open(&rt.state));
+    }
+
+    #[test]
+    fn each_chart_reads_out_its_finding_and_every_bar() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_insights);
+        let r = read(&rt.state.store, &Local::now());
+        // The fixture's ages move with the hour it's drawn at, so the counts are read, not fixed.
+        assert_eq!(r.ages.total(), 10);
+        let finding = r.ages.headline("merge request").unwrap();
+        assert_eq!(labels(&rt, "insights-ages")[0], format!("Waiting on you. {finding}"));
+        let bars = labels(&rt, "insights-ages-band-");
+        let expected: Vec<String> = Age::ALL.iter().zip(r.ages.counts).map(|(age, n)| format!("{}: {n}", age.label())).collect();
+        assert_eq!(bars, expected);
+
+        assert_eq!(labels(&rt, "insights-authors")[0], "Who is waiting. Maya Lindqvist has the most waiting on you: three merge requests.");
+        assert_eq!(labels(&rt, "insights-authors-band-")[0], "Maya Lindqvist: 3");
+        assert_eq!(r.who.rest(), (1, 1));
+
+        let own = labels(&rt, "insights-mine-band-");
+        assert_eq!(own.len(), r.mine.counts.len());
+        assert!(own[0].starts_with("Ready to merge: "), "{own:?}");
+
+        let days = labels(&rt, "insights-pace-band-");
+        assert_eq!(days.len(), 14);
+        assert!(days[13].ends_with(&format!("Reviewed {}", r.pace.as_ref().unwrap().days[13].1)), "{days:?}");
+    }
+
+    #[test]
+    fn hovering_a_bar_is_kept_for_its_chart_and_dropped_on_leaving_it() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_insights);
+        let (x, y) = middle(&rt, "insights-authors-band-1");
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.state.insights.as_ref().unwrap().hover, Some((Chart::Authors, 1)));
+        // Straight onto another chart: its bar takes over, whichever of the two events lands first.
+        let (x, y) = middle(&rt, "insights-ages-band-2");
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.state.insights.as_ref().unwrap().hover, Some((Chart::Ages, 2)));
+        // Hovering moves nothing: the readout's line is there whether or not it has words.
+        let before = middle(&rt, "insights-authors-band-0");
+        let (x, y) = middle(&rt, "close-insights");
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.state.insights.as_ref().unwrap().hover, None);
+        assert_eq!(middle(&rt, "insights-authors-band-0"), before);
+    }
+
+    #[test]
+    fn the_leaders_button_closes_the_sheet_onto_their_requests() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_insights);
+        let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("insights-show-leader")).expect("one person leads");
+        assert!(button.focusable, "reachable with Tab");
+        assert_eq!(button.label.as_deref(), Some("Show Maya’s in To review"));
+        let (x, y) = middle(&rt, "insights-show-leader");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(rt.state.insights.is_none(), "the sheet closes onto the list");
+        assert_eq!(rt.state.store.mode, QueueMode::ToReview);
+        assert_eq!(rt.state.store.author_filter.as_deref(), Some("maya.lind"));
+        let listed = rt.state.store.visible_items();
+        assert_eq!(listed.len(), 3);
+        assert!(listed.iter().all(|m| m.author.username == "maya.lind"));
+    }
+
+    #[test]
+    fn the_leaders_button_takes_return_from_the_keyboard() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_insights);
+        rt.update(|_, tx| tx.focus_when_shown("insights-show-leader", false));
+        settle(&mut rt);
+        rt.key(KeyEvent::from(Key::Enter));
+        settle(&mut rt);
+        assert!(rt.state.insights.is_none());
+        assert_eq!(rt.state.store.author_filter.as_deref(), Some("maya.lind"));
+    }
+
+    #[test]
+    fn the_sheet_stays_inside_the_smallest_window() {
+        let _serial = crate::test_support::serial();
+        // The window's minimum size, less the 16 points the layer keeps clear on every side.
+        let rt = window_sized(crate::scene_insights, (760.0, 460.0));
+        let [x, y, w, h] = rect(&rt, "insights");
+        assert!(x >= 16.0 && x + w <= 744.0, "sheet spans {x} to {}", x + w);
+        assert!(y >= 16.0 && y + h <= 444.0, "sheet spans {y} to {} down", y + h);
+        // The chart keeps room beside its finding.
+        assert!(rect(&rt, "insights-ages")[2] > 300.0);
+    }
+
+    #[test]
+    fn escape_closes_the_sheet_and_the_review_keys_wait_behind_it() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_insights);
+        let selected = rt.state.store.selected_id.clone();
+        // J would step to the next file of the request behind the sheet.
+        rt.key(KeyEvent::from(Key::Text("j".into())));
+        settle(&mut rt);
+        assert!(rt.state.insights.is_some());
+        assert_eq!(rt.state.store.selected_id, selected);
+        rt.key(KeyEvent::from(Key::Escape));
+        settle(&mut rt);
+        assert!(rt.state.insights.is_none());
+    }
+
+    #[test]
+    fn an_empty_queue_says_what_is_missing_and_draws_no_chart() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_insights_empty);
+        let said: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        for line in [
+            "GitLab · not loaded yet",
+            "Nothing is waiting on your review.",
+            "You have no open merge requests.",
+            "None of the loaded merge requests has a review of yours in the last 14 days.",
+        ] {
+            assert!(said.iter().any(|t| t == line), "missing {line:?} in {said:?}");
+        }
+        assert!(rt.find("insights-who").is_none(), "nobody to name");
+        for chart in [Chart::Ages, Chart::Authors, Chart::Mine, Chart::Pace] {
+            assert!(rt.find(chart.key()).is_none(), "{chart:?} drew with nothing to show");
+        }
+    }
+
+    #[test]
+    fn the_colophon_says_what_was_left_out_and_where_a_date_is_a_guess() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_insights);
+        rt.update(|s, _| {
+            let account = s.store.accounts.get_mut(&Forge::Gitlab).unwrap();
+            account.last_refreshed = None;
+            let first = account.open.iter_mut().find(|m| m.iid == "214").unwrap();
+            first.requested_at_is_guess = true;
+            let held = account.open.iter().find(|m| m.iid == "88").cloned().unwrap();
+            s.store.holds = crate::fixtures::holds(&[held], &[("88", crate::fixtures::tomorrow())], false);
+        });
+        let r = read(&rt.state.store, &Local::now());
+        assert_eq!((r.ages.total(), r.ages.guessed, r.snoozed), (9, 1, 1));
+        let text = included(&r);
+        assert!(text.starts_with("Counted from the GitLab queue Mrow already holds. Nothing more is fetched and nothing is estimated."), "{text}");
+        assert!(text.contains(" One has no request date, so its wait runs from when it was opened."), "{text}");
+        assert!(text.contains(" One snoozed merge request is left out."), "{text}");
+        assert!(text.contains("Finished merge requests are loaded 14 days back (Settings → Queue)"), "{text}");
+    }
+
+    #[test]
+    fn a_short_done_window_says_so_instead_of_drawing_a_pace() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_insights);
+        prefs::update(|p| p.done_days = 3);
+        rt.update(|_, _| {});
+        settle(&mut rt);
+        assert!(rt.find(Chart::Pace.key()).is_none());
+        let said: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        let line = "Finished merge requests are loaded 3 days back, too few to draw a pace from. Settings → Queue sets how far Done looks.";
+        assert!(said.iter().any(|t| t == line), "{said:?}");
+    }
+}

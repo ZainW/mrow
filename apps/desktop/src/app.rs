@@ -180,6 +180,8 @@ pub struct App {
     pub snooze_date: crate::ui::snooze_date::State,
     /// The experimental searches open in job logs.
     pub log_finds: crate::ui::pipeline::Finds,
+    /// The experimental Insights sheet, while it's open.
+    pub insights: Option<crate::ui::insights::Sheet>,
 }
 
 /// A request of mine being edited on its overview. While it saves the page shows the new text;
@@ -304,6 +306,7 @@ impl Default for App {
             whats_new: None,
             lightbox: Default::default(),
             toasts: Default::default(),
+            insights: None,
             popup: None,
             snooze_date: Default::default(),
             log_finds: Default::default(),

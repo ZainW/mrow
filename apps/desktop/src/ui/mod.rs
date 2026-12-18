@@ -8,6 +8,7 @@ pub mod diff;
 pub mod icons;
 pub mod images;
 pub mod inbox;
+pub mod insights;
 pub mod lightbox;
 pub mod manage;
 pub mod markdown;
@@ -129,6 +130,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // After the sidebar, which holds the bell it hangs from.
     if s.inbox_open && s.sidebar_visible {
         root = root.child(inbox::panel(s, p));
+    }
+    // Under Settings, which can open over it and is where it's switched off.
+    if let Some(sheet) = s.insights.as_ref().filter(|_| insights::is_open(s)) {
+        for layer in insights::sheet(s, p, k, sheet) {
+            root = root.child(layer);
+        }
     }
     if s.settings_open {
         for layer in settings::sheet(s, p, k) {

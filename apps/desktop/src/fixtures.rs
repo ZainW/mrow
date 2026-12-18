@@ -1523,3 +1523,61 @@ pub const SCREENSHOTS: &[(&str, &str)] = &[
 </svg>"##,
     ),
 ];
+
+/// More of Robin's GitLab queue, for the Insights sheet: seven more reviews asked over the last
+/// fortnight, and thirteen Robin reviewed that have merged since. Returns (open, done).
+pub fn insights_queue() -> (Vec<MergeRequest>, Vec<MergeRequest>) {
+    const MAYA: (&str, &str) = ("maya.lind", "Maya Lindqvist");
+    const DEV: (&str, &str) = ("dev.k", "Devika Rao");
+    const SAM: (&str, &str) = ("sam", "Samuel Achterberg");
+    const TOMAS: (&str, &str) = ("tomas.v", "Tomás Varga");
+    const INES: (&str, &str) = ("ines.b", "Inês Barros");
+    const KOFI: (&str, &str) = ("kofi", "Kofi Mensah");
+    let spec = |iid, title, project, author, hours, state, my_state| Spec {
+        forge: Forge::Gitlab,
+        iid,
+        title,
+        project,
+        author,
+        hours,
+        state,
+        draft: false,
+        my_state,
+        pipeline: Some(PipelineStatus::Success),
+        branch: "topic",
+        counts: (24, 7, 3),
+    };
+    let asked = |iid, title, project, author, hours| mr(spec(iid, title, project, author, hours, "opened", ReviewState::Unreviewed), "");
+    // Merged `merged` hours ago, after Robin's review `reviewed` hours ago.
+    let finished = |iid, title, project, author, merged, reviewed| {
+        let mut m = mr(spec(iid, title, project, author, merged, "merged", ReviewState::Approved), "");
+        m.my_review_at = Some(ago(reviewed));
+        m
+    };
+    let day = 24;
+    let open = vec![
+        asked("226", "Log slow replica queries with their plan", "fieldnotes/ledger", TOMAS, 2),
+        asked("221", "Cap the export batch size from settings", "fieldnotes/ledger", MAYA, 26),
+        asked("223", "Show the payer on invoice rows", "fieldnotes/billing", KOFI, 2 * day + 2),
+        asked("205", "Retry failed webhooks with backoff", "fieldnotes/hooks", MAYA, 4 * day),
+        asked("199", "Move invoice totals to integer cents", "fieldnotes/billing", DEV, 6 * day + 6),
+        asked("162", "Split the tray menu into sections", "fieldnotes/desktop", SAM, 9 * day),
+        asked("118", "Archive ledgers closed for a year", "fieldnotes/ledger", INES, 16 * day),
+    ];
+    let done = vec![
+        finished("207", "Trim trailing zeros in CSV amounts", "fieldnotes/ledger", DEV, 4, 5),
+        finished("203", "Add a dry run to the reconciliation job", "fieldnotes/ledger", MAYA, 20, 28),
+        finished("201", "Group tray notifications by project", "fieldnotes/desktop", SAM, 25, 29),
+        finished("198", "Round invoice tax per line", "fieldnotes/billing", KOFI, 40, 2 * day + 4),
+        finished("196", "Sign webhook payloads with the tenant key", "fieldnotes/hooks", INES, 70, 3 * day + 5),
+        finished("193", "Paginate the invoice list", "fieldnotes/billing", DEV, 90, 4 * day + 4),
+        finished("188", "Keep export cursors across restarts", "fieldnotes/ledger", MAYA, 110, 5 * day + 4),
+        finished("187", "Dim the tray icon while offline", "fieldnotes/desktop", SAM, 120, 5 * day + 5),
+        finished("185", "Index ledger entries by posted date", "fieldnotes/ledger", TOMAS, 122, 5 * day + 7),
+        finished("179", "Store currency with each invoice", "fieldnotes/billing", DEV, 160, 7 * day + 4),
+        finished("171", "Drop webhook retries after a day", "fieldnotes/hooks", KOFI, 210, 9 * day + 6),
+        finished("166", "Stream reconciliation reports", "fieldnotes/ledger", MAYA, 260, 11 * day + 6),
+        finished("160", "Close ledgers at the tenant's midnight", "fieldnotes/ledger", INES, 290, 12 * day + 12),
+    ];
+    (open, done)
+}

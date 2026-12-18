@@ -413,6 +413,7 @@ const COMMANDS: &[Command] = &[
     cmd(V, "choose-model", "Choose Model…", Some("cmd+alt+l"), choose_model),
     cmd(V, "inbox", "Inbox", Some("cmd+shift+i"), crate::ui::inbox::toggle),
     cmd(V, "toasts", "Go to Toasts", None, crate::ui::toasts::focus),
+    cmd(V, "insights", "Insights", None, crate::ui::insights::show),
     cmd(V, "drafts", "Show Drafts", None, toggle_drafts),
     cmd(V, "diff-view", "Cycle Diff View", None, cycle_diff_view),
     cmd(V, "refresh", "Refresh", Some("cmd+r"), refresh),
@@ -474,6 +475,7 @@ fn title(s: &App, c: &Command) -> String {
         "mode-0" | "mode-1" | "mode-2" | "mode-3" => return format!("Show {}", c.title),
         "go-overview" | "go-changes" | "go-conversation" | "go-shape" => return format!("Show {}", c.title),
         "inbox" => return "Show Inbox".into(),
+        "insights" => return "Show Insights".into(),
         "filter" => return "Filter the List".into(),
         "find" => return "Find in the List".into(),
         _ => return c.title.to_string(),
@@ -575,6 +577,9 @@ fn not_now(s: &App, id: &str) -> Option<String> {
     }
     if id == crate::ui::snooze_date::PICK && !crate::ui::snooze_date::enabled() {
         return Some(crate::ui::snooze_date::TURN_ON.into());
+    }
+    if id == "insights" && !crate::data::prefs::read(|p| p.experimental_insights) {
+        return Some("Turn on Insights in Settings → Experimental.".into());
     }
     // Commands that need nothing selected.
     match id {
@@ -852,6 +857,10 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.whats_new.is_some() {
         return crate::ui::whats_new::on_key(s, ev, tx);
+    }
+    // The Insights sheet is modal: its own Escape closes it, and no key reaches the review behind.
+    if crate::ui::insights::is_open(s) && !s.settings_open {
+        return false;
     }
     // A sheet or a panel has the keyboard before the review behind it: Shape's ledger owns j/k and
     // Return only while nothing is open over it.

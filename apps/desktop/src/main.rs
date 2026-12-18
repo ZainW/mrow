@@ -308,6 +308,36 @@ fn scene_shape(s: &mut App) {
     s.pending_jump = Some(Jump::Tab(Tab::Shape));
 }
 
+/// The experimental Insights sheet over a fuller queue: ten reviews waiting from six people, and
+/// a fortnight of reviews behind them.
+fn scene_insights(s: &mut App) {
+    fixture(s);
+    let (open, done) = fixtures::insights_queue();
+    if let Some(a) = s.store.accounts.get_mut(&Forge::Gitlab) {
+        a.open.extend(open);
+        a.done.extend(done);
+    }
+    let mut p = prefs::get();
+    p.experimental_insights = true;
+    prefs::set_ephemeral(Some(p));
+    s.insights = Some(ui::insights::Sheet::default());
+}
+
+/// The Insights sheet with the pointer on a bar: the others dim and its count reads out above.
+fn scene_insights_hover(s: &mut App) {
+    scene_insights(s);
+    s.insights = Some(ui::insights::Sheet { hover: Some((ui::insights::Chart::Ages, 2)) });
+}
+
+/// The Insights sheet before any queue has loaded: every reading says what it's missing.
+fn scene_insights_empty(s: &mut App) {
+    s.store.offline = true;
+    let mut p = prefs::get();
+    p.experimental_insights = true;
+    prefs::set_ephemeral(Some(p));
+    s.insights = Some(ui::insights::Sheet::default());
+}
+
 /// The changes with the diffs in `mode`. It sets ephemeral prefs, so a live `--scene` window
 /// never writes the person's settings.
 fn scene_diff_mode(s: &mut App, mode: data::diff::DiffMode) {
@@ -1235,6 +1265,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("lightbox", scene_lightbox),
     ("lightbox-thread", scene_lightbox_thread),
     ("lightbox-diagram", scene_lightbox_diagram),
+    ("insights", scene_insights),
+    ("insights-hover", scene_insights_hover),
+    ("insights-empty", scene_insights_empty),
 ];
 
 /// `--queue gitlab|github`: a live, read-only look at what a forge's mapping makes of your queue.
