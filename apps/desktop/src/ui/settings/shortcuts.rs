@@ -236,7 +236,7 @@ pub(super) fn pane(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         out.push(section(p, heading, None, rows));
     }
     let letters: Vec<El> = bindings.iter().filter(|b| b.fixed).map(|b| fixed_row(p, k, b)).collect();
-    out.push(section(p, "Through a review", Some("Single keys, which work while no text field has the keyboard. They stay as they are."), letters));
+    out.push(section(p, "Through a review", Some("Keys that work while no text field has the keyboard. They stay as they are."), letters));
     out
 }
 

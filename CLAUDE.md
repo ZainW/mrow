@@ -170,10 +170,8 @@ Start site, pnpm).
   Each is a kit `Toast` drawn as a pill no wider than its words (360 points at most), with Undo on
   the message's own line and no close button; a window shows one per 200 points of its height, three
   at most. People are told "messages", never "toasts". `poll` announces a message once and the
-  toast is a status that doesn't speak, so nothing is said twice.
-  People are told "messages", never "toasts". `poll` announces a message once and the toast is a
-  status that doesn't speak, so nothing is said twice.
-  People are told "messages", never "toasts".
+  toast is a status that doesn't speak, so nothing is said twice. ⌘Z runs the Undo command while a
+  message offers it: `on_key` answers, never a menu key equivalent, which would take ⌘Z from text fields.
 - Tips are Rune's `El::help` in rune-kit's compact tooltip look, set once for the window
   (`tips::look`, kept on `ui::Look`; `ui::view` hands it to `Cx::help_look`, and any other window's
   view must too). The look brings the timing: 600 ms, at once within 300 ms of one hiding and on

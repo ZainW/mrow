@@ -473,6 +473,9 @@ const COMMANDS: &[Command] = &[
     cmd(R, "review-again", "Review Again", None, review_again),
     cmd(R, "mute", "Mute", None, mute),
     cmd(R, "unmute", "Unmute", None, unmute),
+    // ⌘Z, matched in `on_key` like the review letters: as a menu key equivalent it would take
+    // the key from text fields, which undo typing with it.
+    cmd(R, "undo", "Undo Snooze or Mute", None, crate::ui::toasts::undo),
     sep("Review"),
     cmd(R, "mark-read", "Mark All as Read", None, mark_all_read),
     cmd(W, "next-tab", "Show Next Tab", Some("cmd+shift+bracketright"), next_tab),
@@ -540,15 +543,18 @@ fn title(s: &App, c: &Command) -> String {
         "filter" => return "Filter the List".into(),
         "find" if crate::ui::detail::find::offered_from_palette(s) => return "Find in Review".into(),
         "find" => return "Find in the List".into(),
+        "undo" => return crate::ui::toasts::undo_title(s).unwrap_or_else(|| c.title.to_string()),
         _ => return crate::ui::windows::command_title(s, c.id).unwrap_or(c.title).to_string(),
     };
     s.store.forges().get(account).map_or_else(|| c.title.to_string(), |f| format!("Switch to {}", f.name()))
 }
 
 /// The plain keys through a review (see `LETTERS`), by command. They take no modifier, so a
-/// menu or a recorded shortcut can't carry them: they're the same for everyone.
+/// menu or a recorded shortcut can't carry them: they're the same for everyone. Undo's ⌘Z is
+/// here with them: text fields keep it (`KEPT`), so `on_key` answers to it and no menu does.
 fn letter_keys(id: &str) -> Option<&'static str> {
     match id {
+        "undo" => Some("mod+z"),
         "next-file" => Some("j"),
         "previous-file" => Some("k"),
         "next-commit" => Some("bracketright"),
@@ -643,6 +649,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         }
         "next" | "previous" => return store.visible_items().is_empty().then(|| "The list is empty.".into()),
         "toasts" => return s.toasts.is_empty().then(|| "No message is showing.".into()),
+        "undo" => return crate::ui::toasts::undo_title(s).is_none().then(|| crate::ui::toasts::NOTHING_TO_UNDO.into()),
         "next-tab" | "previous-tab" => {
             let previewing = store.selected().is_some_and(|m| !store.tabs.contains(&m.id));
             let room = store.tabs.len() > 1 || (previewing && !store.tabs.is_empty());
@@ -931,6 +938,11 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // shortcuts its own items show work, picking them.
     if s.popup.is_some() {
         return crate::ui::popup::pick_by_key(s, ev, tx);
+    }
+    // ⌘Z takes back the newest message that offers Undo, over a sheet or a panel too. A text
+    // field undoes its typing first: Rune offers the key here only when no field took it.
+    if crate::ui::toasts::undo_key(s, ev, tx) {
+        return true;
     }
     // The experimental calendar keeps the keyboard while it's open, as a menu does.
     if crate::ui::snooze_date::on_key(s, ev, tx) {

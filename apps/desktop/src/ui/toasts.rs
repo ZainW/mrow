@@ -5,7 +5,8 @@
 //!
 //! Each is a rune-kit `Toast` drawn as a pill no wider than its words. It has no close button: it
 //! goes on its own within eight seconds, and waits while the pointer rests on it. The keyboard
-//! reaches one through Go to the Message, where Delete dismisses it and Escape leaves.
+//! reaches one through Go to the Message (Delete dismisses it, Escape leaves), and takes back the
+//! newest that offers Undo with ⌘Z.
 
 use rune::{Align, Beat, Easing, El, Key, KeyEvent, LiveRegion, MotionIntent, Sequence, Side, Spring, SpringPair, TextStyle, Transition, Tx, el};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Toast, ToastEntry, ToastEvent, ToastPage, ToastRegion, ToastStack, toast_stack};
@@ -34,6 +35,8 @@ const ROOM: f32 = 200.0;
 const ACTION_SECS: f64 = 6.0;
 /// What Undo says when the change it offered to take back is no longer how things stand.
 const MOVED_ON: &str = "It’s changed since. There’s nothing to undo.";
+/// What the Undo command says while no message offers one.
+pub const NOTHING_TO_UNDO: &str = "There’s nothing to undo.";
 
 /// A message said again while it's in front rings its toast once, as rune-kit rings a tab: a
 /// line around it, in over 120 ms and gone by 600.
@@ -96,6 +99,43 @@ impl Toasts {
             tx.wake_at(due);
         }
     }
+
+    /// The newest message that offers Undo: its id and what it takes back.
+    fn undoable(&self) -> Option<(u64, &Reversal)> {
+        self.stack.entries().iter().rev().find_map(|e| Some((e.id, e.options.said.undo.as_ref()?)))
+    }
+}
+
+/// What the Undo command is called while a message offers one ("Undo Snooze"), or None.
+pub fn undo_title(s: &App) -> Option<String> {
+    let (_, Reversal::Hold { was, set, .. }) = s.toasts.undoable()?;
+    let what = match (set, was) {
+        (Some((hold, _)), _) if hold.muted() => "Mute",
+        (Some(_), _) => "Snooze",
+        (None, Some(was)) if was.hold.muted() => "Unmute",
+        (None, _) => "Unsnooze",
+    };
+    Some(format!("Undo {what}"))
+}
+
+/// The Undo command: takes back what the newest message that offers Undo reports, as a press
+/// on its button does.
+pub fn undo(s: &mut App, tx: &mut Tx) {
+    match s.toasts.undoable().map(|(id, undo)| (id, undo.clone())) {
+        Some((id, undo)) => take_back(s, id, &undo, tx),
+        None => s.store.show(NOTHING_TO_UNDO),
+    }
+}
+
+/// ⌘Z with a message offering Undo, and no text field to undo typing in: the Undo command.
+/// True when it took the key.
+pub fn undo_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let ours =
+        !tx.text_focused() && s.toasts.undoable().is_some() && crate::ui::actions::keys_for("undo").is_some_and(|keys| keys.to_chord().matches_tx(ev, tx));
+    if ours {
+        crate::ui::actions::dispatch(s, tx, "undo", undo);
+    }
+    ours
 }
 
 /// How many messages a window `height` points tall shows at once.
@@ -302,6 +342,7 @@ fn toast(k: &Kit, entry: &ToastEntry<Shown>, now: f64) -> El {
         let button = Button::new("Undo")
             .variant(ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
+            .shortcut(crate::ui::actions::keys_label("undo"))
             .on_press(move |s: &mut App, tx: &mut Tx| take_back(s, id, &undo, tx))
             .build(k)
             .key("undo")
@@ -377,6 +418,12 @@ mod tests {
     /// Where the toast `id` is drawn: left, top, width, height.
     fn rect(rt: &Runtime<App>, id: u64) -> [f32; 4] {
         rt.presented(&element(id)).unwrap_or_else(|| panic!("toast {id} is drawn")).0
+    }
+
+    /// ⌘Z, as this platform writes it.
+    fn undo_keys() -> KeyEvent {
+        let mac = cfg!(target_os = "macos");
+        KeyEvent { key: Key::Text("z".into()), mods: rune::Mods { cmd: mac, ctrl: !mac, ..Default::default() } }
     }
 
     /// Lets `seconds` go by on the window's clock, a frame at a time.
@@ -836,6 +883,106 @@ mod tests {
         let said: Vec<String> =
             listed(&rt).into_iter().chain(crate::ui::actions::unavailable(&rt.state).into_iter().flat_map(|(title, why)| [title, why])).collect();
         assert!(!said.iter().any(|t| t.to_lowercase().contains("toast")), "{said:?}");
+    }
+
+    #[test]
+    fn the_undo_command_takes_back_the_newest_message_that_offers_it() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window();
+        let ids: Vec<String> = rt.state.store.visible_items().iter().map(|m| m.id.clone()).collect();
+        let title =
+            |rt: &Runtime<App>| crate::ui::actions::listed(&rt.state).into_iter().find(|c| c.id == "undo").map(|c| (c.title, c.keys.map(|k| k.to_string())));
+        let why = |rt: &Runtime<App>| crate::ui::actions::unavailable(&rt.state).into_iter().find(|(title, _)| title.starts_with("Undo")).map(|(_, why)| why);
+        say(&mut rt, &["Copied link"]);
+        assert_eq!((title(&rt), why(&rt).as_deref()), (None, Some(NOTHING_TO_UNDO)), "a message with nothing to take back offers nothing");
+        rt.key(undo_keys());
+        pass(&mut rt, 0.1);
+        assert_eq!(texts(&rt), ["Copied link"], "and ⌘Z leaves it alone");
+
+        // Named for what it takes back, with ⌘Z beside it.
+        let keys = Some(if cfg!(target_os = "macos") { "super+z" } else { "ctrl+z" }.to_string());
+        rt.update(|s, _| s.store.snooze(&ids[0], crate::data::snooze::Hold::Mute));
+        pass(&mut rt, 0.1);
+        assert_eq!(title(&rt), Some(("Undo Mute".into(), keys.clone())));
+        rt.update(|s, _| s.store.snooze(&ids[1], crate::data::snooze::Hold::Change));
+        say(&mut rt, &["Approved"]);
+        assert_eq!(title(&rt), Some(("Undo Snooze".into(), keys)), "the newest that offers it, not the newest message");
+        assert_eq!(texts(&rt), ["Copied link", "Muted this merge request", "Snoozed until it changes", "Approved"]);
+
+        // ⌘Z takes the snooze back, as a press on its Undo does, and then the mute.
+        rt.take_announcements();
+        rt.key(undo_keys());
+        pass(&mut rt, 0.1);
+        assert!(rt.state.store.hold_of(&ids[1]).is_none() && rt.state.store.hold_of(&ids[0]).is_some());
+        assert_eq!(texts(&rt), ["Copied link", "Muted this merge request", "Approved"]);
+        assert_eq!(rt.take_announcements(), [("Undone".to_string(), LiveRegion::Polite)]);
+        assert_eq!(title(&rt).map(|(title, _)| title).as_deref(), Some("Undo Mute"));
+        rt.update(undo);
+        pass(&mut rt, 0.1);
+        assert!(rt.state.store.hold_of(&ids[0]).is_none());
+        assert_eq!((title(&rt), texts(&rt).len()), (None, 2));
+
+        // The end of a snooze is taken back by the same key.
+        rt.update(|s, _| {
+            s.store.snooze(&ids[0], crate::data::snooze::Hold::Change);
+            s.store.unsnooze(&ids[0]);
+        });
+        pass(&mut rt, 0.1);
+        assert_eq!(title(&rt).map(|(title, _)| title).as_deref(), Some("Undo Unsnooze"));
+        rt.key(undo_keys());
+        pass(&mut rt, 0.1);
+        assert!(rt.state.store.hold_of(&ids[0]).is_some(), "snoozed again");
+    }
+
+    #[test]
+    fn undo_in_a_text_field_undoes_typing_and_leaves_the_message_alone() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window();
+        let other = rt.state.store.visible_items()[1].id.clone();
+        rt.update(crate::ui::actions::focus_filter);
+        pass(&mut rt, 0.3);
+        rt.key(KeyEvent::from(Key::Text("ledger".into())));
+        pass(&mut rt, 0.1);
+        assert_eq!(rt.state.filter.text, "ledger");
+        rt.update(|s, _| s.store.snooze(&other, crate::data::snooze::Hold::Change));
+        pass(&mut rt, 0.1);
+        assert_eq!(texts(&rt), ["Snoozed until it changes"]);
+
+        // The field has the keyboard: ⌘Z is its own, though there's a message to take back.
+        rt.key(undo_keys());
+        pass(&mut rt, 0.1);
+        assert_eq!(rt.state.filter.text, "", "the typing is undone");
+        assert!(rt.state.store.hold_of(&other).is_some() && texts(&rt).len() == 1, "and the snooze stands");
+        // With nothing left in the field to undo it's still the field's key.
+        rt.key(undo_keys());
+        pass(&mut rt, 0.1);
+        assert!(rt.state.store.hold_of(&other).is_some(), "an empty history doesn't hand the key on");
+
+        // Out of the field, the same key takes the snooze back.
+        rt.update(|_, tx| tx.blur());
+        pass(&mut rt, 0.1);
+        rt.key(undo_keys());
+        pass(&mut rt, 0.1);
+        assert!(rt.state.store.hold_of(&other).is_none() && rt.state.toasts.is_empty());
+
+        // Picked from the menu bar with nothing left to take back, the command says so.
+        rt.update(undo);
+        pass(&mut rt, 0.1);
+        assert_eq!(texts(&rt), [NOTHING_TO_UNDO]);
+    }
+
+    #[test]
+    fn undo_is_keyed_over_a_sheet_and_leaves_it_open() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window();
+        let other = rt.state.store.visible_items()[1].id.clone();
+        rt.update(|s, _| s.store.snooze(&other, crate::data::snooze::Hold::Change));
+        pass(&mut rt, 0.2);
+        rt.update(crate::ui::actions::show_settings);
+        pass(&mut rt, 0.5);
+        rt.key(undo_keys());
+        pass(&mut rt, 0.1);
+        assert!(rt.state.store.hold_of(&other).is_none() && rt.state.settings_open);
     }
 
     /// A message is said to a screen reader once: `poll` announces it, and its toast is a status
