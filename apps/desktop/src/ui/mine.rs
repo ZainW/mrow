@@ -134,7 +134,7 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
         col()
             .key("rows")
             .w_full()
-            .pb(8.0)
+            .pb(12.0)
             .growth(GrowthSpec::default())
             .virtual_rows_version(&version)
             .virtual_rows(
@@ -144,7 +144,7 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
                 move |_: &App, i| match lines.get(i) {
                     None => crate::ui::sidebar::fold_row(&pal, &folds[i - lines.len()]),
                     Some(line) => match line {
-                        MineLine::Header(t) => crate::ui::sidebar::section_header(&pal, t),
+                        MineLine::Header(t) => heading(&pal, t),
                         MineLine::Item { item, status, rail, place } => item_row(&pal, item, status, *rail, *place, flags[i].0, flags[i].1),
                         MineLine::StackHead { key, name, count, open, merging } => stack_head(&pal, key, name, *count, *open, *merging),
                         MineLine::Folded { key, text, rail } => folded(&pal, key, text, *rail),
@@ -154,6 +154,18 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
             )
             .virtual_row_set_pos(places),
     )
+}
+
+/// A section's title in Mine ("Your move", "Waiting on reviewers"): set a step above the date
+/// headings of the other lists, since these name whose turn it is.
+fn heading(p: &Pal, title: &str) -> El {
+    el().role("group")
+        .label(title.to_string())
+        .w_full()
+        .px(18.0)
+        .pt(16.0)
+        .pb(4.0)
+        .child(text(title.to_string()).font(ui(12.0, MEDIUM)).color(p.secondary).single_line().a11y_hidden())
 }
 
 /// Where a stack's rail runs, measured from the row's outer edge: through the centre of the
@@ -184,7 +196,7 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
         .gap(6.0)
         .items_start()
         .child(
-            text(item.title.clone())
+            text(crate::ui::sidebar::display_title(item).to_string())
                 .font(ui(13.0, MEDIUM).lines(1.3))
                 .color(if item.draft { p.secondary } else { p.text })
                 .wrap()
@@ -242,7 +254,7 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
         meta = meta.child(again);
     }
     meta = meta.child(standing_mark(p, status.standing, 12.0, p.chrome).a11y_hidden());
-    let body = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(title_row).child(step).child(meta);
+    let body = col().gap(3.0).grow(1.0).shrink().min_w(0.0).child(title_row).child(step).child(meta);
     // On a rail the dot is the stack's node: a ring, filled when there's something unread.
     let dot = match rail {
         Some(_) => el()
@@ -254,10 +266,10 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
             .border(1.5, if unread { p.accent } else { p.tertiary }),
         None => el().size(6.0, 6.0).mt(6.0).radius(3.0).fill(if unread { p.accent } else { p.accent.alpha(0.0) }),
     };
-    let card = row().key("card").w_full().items_start().gap(8.0).pl(10.0).pr(12.0).py(8.0).radius(7.0).child(dot).child(body);
+    let card = row().key("card").w_full().items_start().gap(8.0).pl(10.0).pr(12.0).py(7.0).radius(7.0).child(dot).child(body);
     let card = if selected { card.fill(p.selected) } else { card.hover(p.hover) };
     let (id, id2, id3) = (item.id.clone(), item.id.clone(), item.id.clone());
-    let mut said = vec![item.title.clone(), item.short_reference(), status.step.clone()];
+    let mut said = vec![crate::ui::sidebar::display_title(item).to_string(), item.short_reference(), status.step.clone()];
     if let Some((at, of)) = place {
         said.push(format!("part {at} of {of} in its stack"));
     }

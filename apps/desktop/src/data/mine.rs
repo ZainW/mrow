@@ -246,6 +246,17 @@ pub fn review_reason(item: &MergeRequest) -> Option<String> {
     )
 }
 
+/// The part of `review_reason` that is news, which a row gives a line of its own: asked again,
+/// or asked by someone other than its author. An ordinary request, or what I said on one, is
+/// already the row's marks and its author.
+pub fn news_reason(item: &MergeRequest) -> Option<String> {
+    if !item.is_open() || !item.my_state.needs_review() || item.requested_at_is_guess {
+        return None;
+    }
+    let by_another = item.requested_by.as_ref().is_some_and(|asker| asker.name != item.author.name);
+    (item.was_re_requested() || by_another).then(|| review_reason(item)).flatten()
+}
+
 /// The reason line of a request that came back to To review after I asked changes.
 pub fn came_back_reason(item: &MergeRequest, moved: bool) -> String {
     if moved { "You moved this back".into() } else { format!("{} pushed new commits", first_name(&item.author.name)) }

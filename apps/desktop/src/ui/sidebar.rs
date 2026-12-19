@@ -24,7 +24,7 @@ use crate::ui::{actions, menus};
 const LIST: &str = "queue";
 /// How tall the list takes a row to be before it's measured, and how tall each row of the outline
 /// a first load draws is: the list is as long either way, and a page of it as many rows.
-const ROW_HEIGHT: f32 = 62.0;
+const ROW_HEIGHT: f32 = 68.0;
 /// The rows a first load outlines.
 const OUTLINED: usize = 6;
 
@@ -62,7 +62,8 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
         }
     }
     c = c.child(list(s, p, k));
-    c.child(footer(s, p, dark))
+    // The list scrolls under a hairline, so a row cut off by the footer reads as cut, not as clipped.
+    c.child(crate::ui::components::rule(p)).child(footer(s, p, dark))
 }
 
 fn account_switcher(store: &Store, p: &Pal) -> El {
@@ -312,7 +313,7 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
     let rows = col()
         .key("rows")
         .w_full()
-        .pb(8.0)
+        .pb(12.0)
         .growth(GrowthSpec::default())
         .virtual_rows_version(&version)
         .virtual_rows(
@@ -589,12 +590,13 @@ fn loading(store: &Store, p: &Pal, k: &Kit) -> El {
     let bar = |width: f32, height: f32| Skeleton::new().size(width, height).radius(3.0).color(p.hover).build(k);
     let fill = |height: f32| Skeleton::new().height(height).radius(3.0).color(p.hover).build(k);
     // The title's own line, unseen, keeps the outline's title as tall as a real one.
-    let title = el().w_full().px(18.0).pt(14.0).pb(4.0).child(text("\u{a0}").font(ui(12.0, MEDIUM)).single_line().a11y_hidden()).child(bar(64.0, 9.0).pin(
-        Some(18.0),
-        None,
-        None,
-        Some(7.0),
-    ));
+    let title = el()
+        .w_full()
+        .px(18.0)
+        .pt(if store.mode == QueueMode::Mine { 16.0 } else { 14.0 })
+        .pb(4.0)
+        .child(text("\u{a0}").font(ui(12.0, MEDIUM)).single_line().a11y_hidden())
+        .child(bar(64.0, 9.0).pin(Some(18.0), None, None, Some(7.0)));
     // No two neighbours alike, so the outline reads as titles and not as a table.
     const SHAPES: [(f32, f32, f32); 3] = [(0.62, 74.0, 96.0), (0.84, 58.0, 72.0), (0.44, 86.0, 110.0)];
     let mut rows = col().key("rows").w_full().pb(8.0).child(title);
@@ -623,10 +625,28 @@ pub fn option(row: El, name: &str, selected: bool) -> El {
     aria_option(row, Some(name), selected, selected, false, None).focusable(false)
 }
 
+/// A request's title as a row sets it: a leading "Draft:" or "WIP:" is the Draft badge's to say.
+/// The forge's own title is untouched.
+pub fn display_title(item: &MergeRequest) -> &str {
+    let title = item.title.trim_start();
+    for marker in ["draft:", "wip:", "[draft]", "[wip]", "(draft)", "(wip)"] {
+        if let Some(head) = title.get(..marker.len())
+            && head.eq_ignore_ascii_case(marker)
+        {
+            let rest = title[marker.len()..].trim_start();
+            if !rest.is_empty() {
+                return rest;
+            }
+        }
+    }
+    &item.title
+}
+
 /// What a screen reader calls a request in the list: its title, its reference, who wrote it,
-/// and where it stands, which the row otherwise shows as marks.
-fn spoken(item: &MergeRequest, unread: bool) -> String {
-    let mut said = vec![item.title.clone(), item.short_reference(), item.author.name.clone()];
+/// why it's here, and where it stands, which the row otherwise shows as marks.
+fn spoken(item: &MergeRequest, reason: Option<&str>, unread: bool) -> String {
+    let mut said = vec![display_title(item).to_string(), item.short_reference(), item.author.name.clone()];
+    said.extend(reason.map(str::to_string));
     if unread {
         said.push("unread".into());
     }
@@ -676,7 +696,7 @@ fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came:
         .gap(6.0)
         .items_start()
         .child(
-            text(item.title.clone())
+            text(display_title(item).to_string())
                 .font(ui(13.0, MEDIUM).lines(1.3))
                 .color(if item.draft { p.secondary } else { p.text })
                 .wrap()
@@ -708,32 +728,32 @@ fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came:
         .child(text(item.author.name.clone()).font(ui(12.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
         .child(el().grow(1.0).min_w(4.0))
         .child(badges(p, item));
-    let mut body = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(title_row);
-    // Why it's here, under the title; a reader hears it after the row's name.
+    let mut body = col().gap(3.0).grow(1.0).shrink().min_w(0.0).child(title_row);
+    // Why it's here, under the title, only when that's news: asked again, new commits, moved
+    // back. The ordinary case is the author on the meta line. A reader hears the whole reason.
     let reason = match came {
+        Some((_, moved)) => Some(crate::data::mine::came_back_reason(item, moved)),
+        None => crate::data::mine::review_reason(item),
+    };
+    let news = match came {
         Some((_, moved)) => Some((crate::data::mine::came_back_reason(item, moved), p.accent)),
-        None => crate::data::mine::review_reason(item).map(|reason| {
+        None => crate::data::mine::news_reason(item).map(|reason| {
             let waiting = item.my_state.needs_review() && !item.draft;
             (reason, if waiting && item.was_re_requested() { p.accent } else { p.secondary })
         }),
     };
-    if let Some((reason, color)) = &reason {
-        body = body.child(text(reason.clone()).font(ui(12.0, 400.0)).color(*color).single_line().truncate());
+    if let Some((line, color)) = &news {
+        body = body.child(text(line.clone()).font(ui(12.0, 400.0)).color(*color).single_line().truncate());
     }
-    let reason = reason.map(|(reason, _)| reason);
     let body = body.child(meta);
     let dot = el().size(6.0, 6.0).mt(6.0).radius(3.0).fill(if unread { p.accent } else { p.accent.alpha(0.0) });
     // The row says all of this in one name, so a reader doesn't walk its texts one by one.
-    let card = row().key("card").w_full().items_start().gap(8.0).pl(10.0).pr(12.0).py(8.0).radius(7.0).child(dot).child(body).a11y_hidden();
+    let card = row().key("card").w_full().items_start().gap(8.0).pl(10.0).pr(12.0).py(7.0).radius(7.0).child(dot).child(body).a11y_hidden();
     let card = if selected { card.fill(p.selected) } else { card.hover(p.hover) };
     let id = item.id.clone();
     let id2 = item.id.clone();
     let id3 = item.id.clone();
-    let mut said = el().key(item.id.clone());
-    if let Some(reason) = reason {
-        said = said.description(reason);
-    }
-    option(said, &spoken(item, unread), selected)
+    option(el().key(item.id.clone()), &spoken(item, reason.as_deref(), unread), selected)
         .w_full()
         .px(8.0)
         .pb(1.0)
@@ -1019,7 +1039,7 @@ fn badges(p: &Pal, item: &MergeRequest) -> El {
     if let (Some(pipe), true) = (item.pipeline, item.is_open()) {
         r = r.child(match pipe {
             crate::data::models::PipelineStatus::Failed => {
-                crate::ui::components::filled_mark(&I::DISC, &I::SMALL_X, p.red, p.chrome, 11.0).help(format!("Pipeline: {}", pipe.label()))
+                crate::ui::components::filled_mark(&I::DISC, &I::CLOSE, p.red, p.chrome, 12.0).help(format!("Pipeline: {}", pipe.label()))
             }
             _ => pipeline_dot(p, pipe),
         });
@@ -1412,8 +1432,12 @@ mod tests {
         let row = told(&rt, &selected);
         let at = all.iter().position(|id| *id == selected).unwrap();
         assert_eq!(row["role"].as_str(), Some("list-box-option"));
-        assert_eq!(row["name"].as_str(), Some(format!("{}, {}, {}", item.title, item.short_reference(), item.author.name).as_str()));
-        assert_eq!(row["description"].as_str(), crate::data::mine::review_reason(&item).as_deref());
+        let reason = crate::data::mine::review_reason(&item).expect("a reason");
+        assert_eq!(
+            row["name"].as_str(),
+            Some(format!("{}, {}, {}, {reason}", display_title(&item), item.short_reference(), item.author.name).as_str()),
+            "the name carries the reason the row doesn't show"
+        );
         // Its place is its own; how many there are is said once, by the rows' container.
         assert_eq!((row["position"].as_u64(), told(&rt, "rows")["setSize"].as_u64()), (Some(at as u64 + 1), Some(all.len() as u64)));
         assert!(states(&row).contains(&"selected".to_string()), "{row}");
@@ -1439,6 +1463,36 @@ mod tests {
         let mine = |key: &str| key == LIST || key == HEAD || key.starts_with("h-") || all.iter().any(|id| id == key);
         let issues: Vec<_> = rt.a11y_audit().into_iter().filter(|issue| issue.key.as_deref().is_some_and(mine)).collect();
         assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn an_ordinary_row_is_two_lines_of_title_and_one_of_meta() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_waiting);
+        let heights: Vec<(String, f32)> =
+            rt.elements().into_iter().filter(|e| e.role == "option").map(|e| (e.key.clone().unwrap_or_default(), e.rect[3])).collect();
+        eprintln!("ROW HEIGHTS {heights:?}");
+        for item in rt.state.store.sections().into_iter().flat_map(|s| s.items) {
+            let (_, height) = heights.iter().find(|(key, _)| *key == item.id).expect("a row");
+            let news = crate::data::mine::news_reason(&item).is_some();
+            assert!(*height <= if news { 92.0 } else { 72.0 }, "{} is {height} tall", item.title);
+        }
+    }
+
+    #[test]
+    fn a_title_leaves_its_draft_marker_to_the_badge() {
+        let _serial = crate::test_support::serial();
+        let mut item = window(crate::scene_waiting).state.store.selected().cloned().expect("a request");
+        for (title, shown) in [
+            ("Draft: move PDFs", "move PDFs"),
+            ("WIP:  move PDFs", "move PDFs"),
+            ("[Draft] move PDFs", "move PDFs"),
+            ("Drafting a plan", "Drafting a plan"),
+            ("Draft:", "Draft:"),
+        ] {
+            item.title = title.into();
+            assert_eq!(display_title(&item), shown);
+        }
     }
 
     #[test]
