@@ -177,7 +177,7 @@ fn check_button(p: &Pal, id: &str, count: usize) -> El {
     // Its icon stands on the panel's text edge: the button's own padding hangs in the margin.
     ChromeButton::new("check-review", "Check my review")
         .style(crate::ui::components::Chrome::Text)
-        .icon(&I::BUBBLE_TEXT, 13.0)
+        .icon(&I::SPARK, 13.0)
         .build(p)
         .ml(-10.0)
         .help(tip)

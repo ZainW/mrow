@@ -596,8 +596,8 @@ pub(super) fn ask(s: &App, p: &Pal, page: &Page, f: usize, l: usize) -> El {
         crate::ui::tips::Tip::new(tip).for_pointer(b).on_press(move |s: &mut App, tx: &mut Tx| attach_hunk(s, tx, &id, &files, f, l, send))
     };
     let size = if wide { 11.0 } else { 13.0 };
-    // The spark is a letter of the interface's face, as it is beside “Ask about” in the panel.
-    let spark = el().size(size + 2.0, size + 2.0).center().a11y_hidden().child(text("✻").font(ui(size, MEDIUM)).color(ink).group_color(p.secondary));
+    // The spark that means Ask wherever it's offered: the header's toggle, the panel's agent.
+    let spark = icon(&I::SPARK, size + 1.0).color(ink).group_color(p.secondary);
     let bulb = icon(&I::LIGHTBULB, size + 1.0).color(ink).group_color(p.secondary);
     row().gap(2.0).center_y().child(button(format!("ask-hunk-{f}-{l}"), "Ask", spark, "Attach this hunk to Ask", false)).child(button(
         format!("explain-hunk-{f}-{l}"),
