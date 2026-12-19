@@ -176,7 +176,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // After the card, whose overview holds the reviewers button it hangs from.
     root = root.children(manage::picker(s, p, k).into_iter().flatten());
     // After the sidebar, which holds the bell it hangs from.
-    if s.inbox_open && s.sidebar_visible {
+    // And never before an account works, when the sidebar has no bell.
+    if s.inbox_open && s.sidebar_visible && crate::data::first_run::rows(&s.store).is_none() {
         root = root.children(inbox::panel(s, p, k));
     }
     // Under Settings, which can open over it and is where it's switched off.

@@ -14,7 +14,7 @@ use crate::data::models::{Date, MergeRequest, PipelineStatus, ReviewState};
 use crate::data::prefs::{self, Appearance};
 use crate::data::snooze;
 use crate::data::store::{QueueMode, Store};
-use crate::ui::components::{Chrome, ChromeButton, avatar, forge_mark, long_date, message, pipeline_dot, short_time, state_color, state_icon};
+use crate::ui::components::{Chrome, ChromeButton, avatar, forge_mark, long_date, message, pipeline_dot, reach, short_time, state_color, state_icon};
 use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, ui};
@@ -41,6 +41,17 @@ enum Line {
 pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
     let store = &s.store;
     let mut c = col().key("sidebar").w(s.sidebar_shown()).h_full().min_h(0.0).fill(p.chrome);
+    // Before any account works the card says what's missing and has the one button that looks
+    // again. The sidebar has no list to filter, sort or count, so it shows none of those: only
+    // whose account this would be, and the footer.
+    if crate::data::first_run::rows(store).is_some() {
+        let top = row().key("account-bar").w_full().center_y().child(account_head(store, p));
+        return c
+            .child(el().px(8.0).pt(2.0).pb(6.0).child(top))
+            .child(el().key(LIST).grow(1.0).min_h(0.0).w_full())
+            .child(crate::ui::components::rule(p))
+            .child(footer(s, p, dark));
+    }
     let top = row().key("account-bar").w_full().gap(2.0).center_y().child(account_switcher(store, p)).child(crate::ui::inbox::bell(s, p));
     c = c.child(el().px(8.0).pt(2.0).pb(6.0).child(top));
     c = c.child(mode_bar(s, p));
@@ -67,18 +78,73 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
     c.child(crate::ui::components::rule(p)).child(footer(s, p, dark))
 }
 
-/// What the switcher's head says under "All accounts": each account's name on it, and a word
+/// How the switcher's head names an account under "All accounts": its name on it, and a word
 /// for one that couldn't be reached, whose rows are as the last fetch left them.
+fn account_words(store: &Store, forge: Forge) -> String {
+    let who = store.me_of(forge).map_or_else(|| forge.name().to_string(), |me| format!("@{}", me.username));
+    if is_down(store, forge) { format!("{who} offline") } else { who }
+}
+
+/// The accounts under "All accounts": those that couldn't be reached, then the rest. The one
+/// that's down comes first, where a narrow sidebar never cuts it.
+fn accounts_down_and_up(store: &Store) -> (Vec<Forge>, Vec<Forge>) {
+    store.forges().into_iter().partition(|f| is_down(store, *f))
+}
+
+/// Whether an account couldn't be reached. One whose forge asked Mrow to slow down isn't down:
+/// the footer says what it asked, on a line of its own.
+fn is_down(store: &Store, forge: Forge) -> bool {
+    store.is_offline(forge) && store.accounts.get(&forge).and_then(|a| a.error.as_deref()).is_some_and(|error| !crate::data::limits::is_slow_down(error))
+}
+
+/// What the switcher's head says under "All accounts", in one breath.
 pub fn combined_subtitle(store: &Store) -> String {
-    store
-        .forges()
-        .into_iter()
-        .map(|f| {
-            let who = store.me_of(f).map_or_else(|| f.name().to_string(), |me| format!("@{}", me.username));
-            if store.is_offline(f) { format!("{who} offline") } else { who }
-        })
-        .collect::<Vec<_>>()
-        .join(" · ")
+    let (down, up) = accounts_down_and_up(store);
+    down.into_iter().chain(up).map(|f| account_words(store, f)).collect::<Vec<_>>().join(" · ")
+}
+
+/// The line under the account's name. Always there, so the name doesn't move when a first load
+/// lands and brings the username.
+fn account_subtitle(store: &Store, p: &Pal) -> El {
+    let font = ui(12.0, 400.0);
+    let line = |words: String, color: rune::Color| text(words).font(font).color(color).single_line();
+    if store.combined() {
+        // Only the account that's down is red; the one that answered is as quiet as ever.
+        let (down, up) = accounts_down_and_up(store);
+        let words = |forges: &[Forge]| forges.iter().map(|f| account_words(store, *f)).collect::<Vec<_>>().join(" · ");
+        let mut parts = row().gap(4.0).center_y();
+        if !down.is_empty() {
+            parts = parts.child(line(words(&down), p.red));
+        }
+        if !down.is_empty() && !up.is_empty() {
+            parts = parts.child(line("·".into(), p.tertiary));
+        }
+        if !up.is_empty() {
+            parts = parts.child(line(words(&up), p.tertiary).truncate_fade().shrink().min_w(0.0));
+        }
+        return parts;
+    }
+    // A forge that asked Mrow to slow down isn't offline: the footer says what it asked.
+    if store.error().filter(|e| !crate::data::limits::is_slow_down(e)).is_some() {
+        return line("Offline".into(), p.red);
+    }
+    let host = store.forge.cli().host();
+    let words = match store.me() {
+        Some(me) if host.is_empty() => format!("@{}", me.username),
+        Some(me) => format!("@{} · {host}", me.username),
+        None if host.is_empty() => "\u{a0}".to_string(),
+        None => host,
+    };
+    line(words, p.tertiary).truncate()
+}
+
+/// The account's head before any account works: its forge, and that nobody is signed in. It
+/// switches nothing, so it's no button.
+fn account_head(store: &Store, p: &Pal) -> El {
+    let names = col()
+        .child(text(store.forge.name()).font(ui(13.0, SEMIBOLD)).color(p.text).single_line())
+        .child(text("Not signed in").font(ui(12.0, 400.0)).color(p.secondary).single_line());
+    row().key("account").h(38.0).px(8.0).gap(8.0).center_y().child(forge_mark(p, store.forge, 20.0)).child(names)
 }
 
 /// Both accounts' marks overlapped in one square: the head of All accounts.
@@ -98,24 +164,8 @@ fn both_marks(p: &Pal, forges: &[Forge], size: f32) -> El {
 fn account_switcher(store: &Store, p: &Pal) -> El {
     let forge = store.forge;
     let combined = store.combined();
-    // A forge that asked Mrow to slow down isn't offline: the footer says what it asked.
-    let offline = store.error().filter(|e| !crate::data::limits::is_slow_down(e)).is_some();
-    let subtitle = if combined {
-        Some(combined_subtitle(store))
-    } else if offline {
-        Some("Offline".to_string())
-    } else {
-        store.me().map(|me| {
-            let host = forge.cli().host();
-            if host.is_empty() { format!("@{}", me.username) } else { format!("@{} · {host}", me.username) }
-        })
-    };
     let title = if combined { "All accounts" } else { forge.name() };
-    let mut names = col().child(text(title).font(ui(13.0, SEMIBOLD)).color(p.text).single_line());
-    if let Some(sub) = subtitle {
-        let color = if offline || (combined && store.forges().iter().any(|f| store.is_offline(*f))) { p.red } else { p.tertiary };
-        names = names.child(text(sub).font(ui(12.0, 400.0)).color(color).single_line().truncate());
-    }
+    let names = col().child(text(title).font(ui(13.0, SEMIBOLD)).color(p.text).single_line()).child(account_subtitle(store, p));
     // What waits in the other accounts, each beside its forge's mark, so the count says where.
     // With both in the list, the room goes to naming them and the rows carry the accounts.
     let others: Vec<_> = store.forges().into_iter().filter(|f| !combined && *f != forge).map(|f| (f, store.waiting_count(f))).filter(|(_, n)| *n > 0).collect();
@@ -123,8 +173,7 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
     for (other, n) in &others {
         label.push_str(&format!(", {n} waiting in {}", other.name()));
     }
-    let mut r = row()
-        .key("account")
+    let mut r = reach(p, row().key("account"))
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -336,12 +385,14 @@ fn author_chip(s: &App, p: &Pal, name: &str) -> El {
         .child(avatar(s, p, &person, 16.0))
         .child(text(format!("By {name}")).font(ui(12.0, MEDIUM)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
         .child(
-            el().key("everyone")
+            reach(p, el().key("everyone"))
                 .role("button")
-                .label("Show everyone's")
+                .label("Show everyone’s")
                 .size(22.0, 22.0)
+                .radius(6.0)
+                .hover(p.hover)
                 .center()
-                .help("Show everyone's")
+                .help("Show everyone’s")
                 .child(icon(&I::SMALL_X, 12.0).color(p.secondary))
                 .on_press(|s: &mut App| s.store.author_filter = None),
         )
