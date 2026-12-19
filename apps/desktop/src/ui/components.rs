@@ -205,7 +205,14 @@ impl ChromeButton {
                 let hint = keys.as_ref().map(|keys| keys.menu_display());
                 // Its keys at its end, as keycaps: the one way keys are shown to the eye.
                 if let Some(keys) = &keys {
-                    face = face.grow(1.0).child(el().grow(1.0).min_w(14.0)).child(crate::ui::tips::keycaps(&k, keys));
+                    // On light's field a cap's own fill is the field's, a shade apart: there a
+                    // hairline gives the caps their edge. Dark's stand out as they are.
+                    let mut caps = (*k).clone();
+                    if field && !p.dark {
+                        let metrics = caps.metrics.keybind.unwrap_or_else(|| rune_kit::KeybindMetrics::kit(&caps));
+                        caps.metrics.keybind = Some(rune_kit::KeybindMetrics { border_width: 1.0, border_color: p.strong_line, ..metrics });
+                    }
+                    face = face.grow(1.0).child(el().grow(1.0).min_w(14.0)).child(crate::ui::tips::keycaps(&caps, keys));
                 }
                 let mut b = Button::new(self.title).label_with(move |_, _| face).skin(skin).disabled(!self.enabled).press_on_return(true);
                 if let Some(glyph) = glyph {
