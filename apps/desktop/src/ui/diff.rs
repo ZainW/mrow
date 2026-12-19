@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use rune::color::{over, srgb_decode};
 use rune::text::Span;
 use rune::{Color, El, PointerButton, PointerEvent, Tx, VirtualDocumentCopyRange, VirtualDocumentEndpoint, col, el, icon, rich, row, text};
 use rune_kit::Kit;
@@ -40,7 +41,7 @@ thread_local! {
     /// Styled files by "id|digest", most recent last; the oldest go past `LIMIT`.
     static STYLED: RefCell<Lru<Styles>> = RefCell::new((HashMap::new(), Vec::new()));
     /// Per appearance, the syntax theme and the colours it was derived from, so a theme switch rebuilds it.
-    static THEMES: RefCell<[Option<(ThemeKey, Rc<SyntaxTheme>)>; 2]> = const { RefCell::new([None, None]) };
+    static THEMES: RefCell<[Option<(ThemeKey, Rc<DiffTheme>)>; 2]> = const { RefCell::new([None, None]) };
     /// Files' texts styled whole, by "commit|path": the lines a diff's gaps show.
     static TEXTS: RefCell<HashMap<String, Styles>> = RefCell::new(HashMap::new());
     /// Files' rows in Inline and Split, by "id|digest|mode", laid out once; most recent last.
@@ -51,6 +52,7 @@ thread_local! {
 const TEXT_LIMIT: usize = 40;
 
 const LIMIT: usize = 400;
+const WORD_WASH: f32 = 0.30;
 
 /// What a file's styles and layouts are kept under: the file and its content.
 pub fn file_key(file: &FileDiff) -> String {
@@ -153,16 +155,55 @@ pub fn forget_styles() {
     LAYOUTS.with(|l| *l.borrow_mut() = (HashMap::new(), Vec::new()));
 }
 
-type ThemeKey = (rune::Color, rune::Color, rune::Color);
+type ThemeKey = [Color; 7];
 
-fn theme(p: &Pal, k: &Kit) -> Rc<SyntaxTheme> {
-    let key = (p.paper, p.text, p.accent);
+struct DiffTheme {
+    syntax: SyntaxTheme,
+    word_fills: [Color; 4],
+    word_ink: RefCell<HashMap<[u32; 4], Color>>,
+}
+
+impl DiffTheme {
+    fn word_color(&self, ink: Color) -> Color {
+        let key = [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits);
+        *self.word_ink.borrow_mut().entry(key).or_insert_with(|| rune_kit::legible_on_all(ink, &self.word_fills, 4.5))
+    }
+
+    /// Keep the hue of syntax on a changed word. The wash still covers only the changed bytes.
+    fn mark(&self, spans: &mut Vec<Span>, words: impl Iterator<Item = Range<usize>>, tint: Color) {
+        let first_mark = spans.len();
+        spans.extend(words.map(|r| Span::new(r.start, r.end).bg(tint.alpha(WORD_WASH), 0.0)));
+        let (syntax, marks) = spans.split_at_mut(first_mark);
+        if marks.is_empty() {
+            return;
+        }
+        for span in syntax {
+            if marks.iter().any(|m| m.start < span.end && span.start < m.end) {
+                span.color = span.color.map(|ink| self.word_color(ink));
+            }
+        }
+    }
+}
+
+fn theme(p: &Pal, k: &Kit) -> Rc<DiffTheme> {
+    let key = [p.paper, p.text, p.accent, p.added_line, p.removed_line, p.added_word, p.removed_word];
     THEMES.with(|t| {
         let slot = &mut t.borrow_mut()[p.dark as usize];
         match slot {
             Some((built, theme)) if *built == key => theme.clone(),
             _ => {
-                let theme = Rc::new(SyntaxTheme::from_kit(k));
+                // Match the renderer's sRGB blending when measuring ink over both washes.
+                let fill = |line: Color, word: Color| {
+                    let [r, g, b, _] = over(word.alpha(WORD_WASH).premul_srgb(1.0), over(line.premul_srgb(1.0), p.paper.premul_srgb(1.0)));
+                    Color { r: srgb_decode(r), g: srgb_decode(g), b: srgb_decode(b), a: 1.0 }
+                };
+                let word_fills = [
+                    fill(p.added_line, p.added_word),
+                    fill(p.removed_line, p.removed_word),
+                    fill(p.merged_line(), p.added_word),
+                    fill(p.merged_line(), p.removed_word),
+                ];
+                let theme = Rc::new(DiffTheme { syntax: SyntaxTheme::from_kit(k), word_fills, word_ink: RefCell::default() });
                 *slot = Some((key, theme.clone()));
                 theme
             }
@@ -178,9 +219,10 @@ pub fn line_spans(p: &Pal, k: &Kit, file: &FileDiff, l: usize) -> Vec<Span> {
     }
     let styled = styles(file);
     let Some(style) = styled.get(l) else { return Vec::new() };
-    let mut spans = theme(p, k).spans(&style.tokens, 0);
+    let theme = theme(p, k);
+    let mut spans = theme.syntax.spans(&style.tokens, 0);
     let mark = if line.kind == LineKind::Added { p.added_word } else { p.removed_word };
-    spans.extend(style.marks.iter().map(|r| Span::new(r.start, r.end).bg(mark, 0.0)));
+    theme.mark(&mut spans, style.marks.iter().cloned(), mark);
     spans
 }
 
@@ -508,10 +550,13 @@ pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, co
         }
         tokens.push((merge.shift(from, true)..merge.shift(range.end, false), paint.clone()));
     }
-    let mut spans = if merge.text.is_empty() { Vec::new() } else { theme(p, k).spans(&tokens, 0) };
+    let theme = theme(p, k);
+    let mut spans = if merge.text.is_empty() { Vec::new() } else { theme.syntax.spans(&tokens, 0) };
     if !merge.whitespace {
-        spans.extend(inserted.iter().map(|r| Span::new(merge.shift(r.start, true), merge.shift(r.end, false)).bg(p.added_word, 0.0)));
-        spans.extend(merge.removed.iter().map(|r| Span::new(r.start, r.end).color(p.red).bg(p.removed_word, 0.0)));
+        let removed = p.removed_word.alpha(WORD_WASH);
+        let struck = theme.word_color(p.red);
+        theme.mark(&mut spans, inserted.iter().map(|r| merge.shift(r.start, true)..merge.shift(r.end, false)), p.added_word);
+        spans.extend(merge.removed.iter().map(|r| Span::new(r.start, r.end).color(struck).bg(removed, 0.0)));
     }
     let numbers = format!("{} {} ", number_column(before.old_number), number_column(after.new_number));
     let code = if merge.text.is_empty() {
@@ -626,7 +671,7 @@ pub fn text_spans(p: &Pal, k: &Kit, key: &str, path: &str, lines: &[String], i: 
         });
         styled
     });
-    styled.get(i).map_or_else(Vec::new, |style| theme(p, k).spans(&style.tokens, 0))
+    styled.get(i).map_or_else(Vec::new, |style| theme(p, k).syntax.spans(&style.tokens, 0))
 }
 
 #[cfg(test)]
