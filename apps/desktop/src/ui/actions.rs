@@ -429,7 +429,6 @@ const COMMANDS: &[Command] = &[
     cmd(V, "go-overview", "Overview", Some("cmd+alt+1"), |s, tx| detail_tab(s, tx, Tab::Overview)),
     cmd(V, "go-changes", "Changes", Some("cmd+alt+2"), |s, tx| detail_tab(s, tx, Tab::Changes)),
     cmd(V, "go-conversation", "Conversation", Some("cmd+alt+3"), |s, tx| detail_tab(s, tx, Tab::Conversation)),
-    cmd(V, "go-shape", "Shape", Some("cmd+alt+4"), |s, tx| detail_tab(s, tx, Tab::Shape)),
     // The keys through a review, all plain letters matched in `on_key` on every platform (see
     // `LETTERS`): a menu key equivalent would take the letter from text fields.
     cmd(V, "next-file", "Next File", None, next_file),
@@ -498,7 +497,6 @@ fn switched_off(p: &prefs::Prefs, id: &str) -> bool {
     match id {
         // The steps have somewhere to go with either find on: the review's, or a job log's.
         id if FIND_STEPS.contains(&id) => !(p.experimental_find || p.experimental_log_search),
-        "go-shape" => !p.experimental_shape,
         "insights" => !p.experimental_insights,
         crate::ui::snooze_date::PICK => !p.experimental_snooze_date,
         _ => false,
@@ -508,7 +506,6 @@ fn switched_off(p: &prefs::Prefs, id: &str) -> bool {
 /// Where the experiment that the command `id` belongs to is switched on, for `switched_off`.
 fn turn_on(id: &str) -> &'static str {
     match id {
-        "go-shape" => "Turn on Shape in Settings → Experimental.",
         "insights" => "Turn on Insights in Settings → Experimental.",
         crate::ui::snooze_date::PICK => crate::ui::snooze_date::TURN_ON,
         _ => "Turn on Find in a review in Settings → Experimental.",
@@ -542,7 +539,7 @@ fn title(s: &App, c: &Command) -> String {
         // Friday's morning after is Monday's.
         "snooze-morning" => return format!("Snooze Until {}", crate::data::snooze::morning_word(&chrono::Local::now())),
         "mode-0" | "mode-1" | "mode-2" | "mode-3" => return format!("Show {}", c.title),
-        "go-overview" | "go-changes" | "go-conversation" | "go-shape" => return format!("Show {}", c.title),
+        "go-overview" | "go-changes" | "go-conversation" => return format!("Show {}", c.title),
         "inbox" => return "Show Inbox".into(),
         "insights" => return "Show Insights".into(),
         "filter" => return "Filter the List".into(),
@@ -627,7 +624,6 @@ pub fn tab_command(tab: Tab) -> &'static str {
         Tab::Overview => "go-overview",
         Tab::Changes => "go-changes",
         Tab::Conversation => "go-conversation",
-        Tab::Shape => "go-shape",
     }
 }
 
@@ -674,7 +670,6 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         | "go-overview"
         | "go-changes"
         | "go-conversation"
-        | "go-shape"
         | "next-file"
         | "previous-file"
         | "next-commit"
@@ -963,16 +958,11 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if s.whats_new.is_some() {
         return crate::ui::whats_new::on_key(s, ev, tx);
     }
-    // A sheet or a panel has the keyboard before the review behind it: Shape's ledger owns j/k and
-    // Return only while nothing is open over it.
     // The panels that hang from the card's buttons, while they're on screen: one left behind by
     // its request (`overlay::follow` closes it at the next poll) has no say over the keys.
     let panel = crate::ui::detail::reviewing(s).is_some() || crate::ui::manage::picker_request(s).is_some();
     let sheet = s.settings_open || crate::ui::insights::is_open(s);
     let covered = sheet || s.inbox_open || panel || s.confirm_delete.is_some();
-    if !covered && crate::ui::shape::on_key(s, ev, tx) {
-        return true;
-    }
     let letter = if sheet || s.inbox_open { None } else { LETTERS.iter().find(|(chord, _)| chord.matches_tx(ev, tx)).map(|(_, run)| *run) };
     match &ev.key {
         rune::Key::Tab if ev.mods.ctrl => {
@@ -1088,9 +1078,6 @@ mod tests {
         // A job log's find is stepped through with the same keys, on its own setting.
         let log = prefs::Prefs { experimental_log_search: true, ..Default::default() };
         assert_eq!(answers(&log, "ctrl+g"), Some("find-next"));
-        // Shape's keys are nobody's while Shape is off.
-        assert_eq!(answers(&off, "ctrl+alt+4"), None);
-        assert_eq!(answers(&prefs::Prefs { experimental_shape: true, ..Default::default() }, "ctrl+alt+4"), Some("go-shape"));
         // Keys of my own on an experiment's command go quiet with the experiment too.
         let mut mine = prefs::Prefs { experimental_shortcuts: true, ..Default::default() };
         mine.shortcuts.insert("insights".into(), "ctrl+alt+i".into());
@@ -1108,11 +1095,10 @@ mod tests {
         };
         let off = ids(prefs::Prefs::default());
         assert!(off.iter().any(|i| i == "find"), "⌘F itself is always a command");
-        let experiments: [(prefs::Prefs, &[&str]); 5] = [
+        let experiments: [(prefs::Prefs, &[&str]); 4] = [
             (prefs::Prefs { experimental_find: true, ..Default::default() }, &FIND_STEPS),
             // A job log's find is stepped through with the same keys, on its own setting.
             (prefs::Prefs { experimental_log_search: true, ..Default::default() }, &FIND_STEPS),
-            (prefs::Prefs { experimental_shape: true, ..Default::default() }, &["go-shape"]),
             (prefs::Prefs { experimental_insights: true, ..Default::default() }, &["insights"]),
             (prefs::Prefs { experimental_snooze_date: true, ..Default::default() }, &[crate::ui::snooze_date::PICK]),
         ];
@@ -1127,7 +1113,7 @@ mod tests {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         // What the menu leaves out is what the palette leaves out for the same reason.
         let s = App::default();
-        for id in FIND_STEPS.into_iter().chain(["go-shape", "insights", crate::ui::snooze_date::PICK]) {
+        for id in FIND_STEPS.into_iter().chain(["insights", crate::ui::snooze_date::PICK]) {
             assert!(not_now(&s, id).is_some_and(|why| why.contains("Settings → Experimental")), "{id}");
         }
     }

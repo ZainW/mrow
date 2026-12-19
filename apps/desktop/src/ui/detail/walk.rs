@@ -70,7 +70,7 @@ impl Drawn {
             let (rows, keys, placed) = match tab {
                 Tab::Changes => (page.rows.clone(), page.keys.clone(), threaded.then(|| page.placed.clone())),
                 Tab::Conversation => (page.talk_rows.clone(), page.talk_keys.clone(), None),
-                Tab::Overview | Tab::Shape => return None,
+                Tab::Overview => return None,
             };
             Some(Drawn { rows, keys, placed, files, threads, writing })
         })

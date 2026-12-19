@@ -247,18 +247,10 @@ pub fn enabled() -> bool {
     prefs::read(|p| p.experimental_find)
 }
 
-/// The tab of `id` that's drawn: the Shape tab only shows while its own experiment is on.
-fn open_tab(s: &App, id: &str) -> Tab {
-    match s.tab(id) {
-        Tab::Shape if !prefs::read(|p| p.experimental_shape) => Tab::Overview,
-        tab => tab,
-    }
-}
-
 /// Whether the review has something to find in: the experiment is on, and a review is open on a
 /// tab with something to read.
 fn searchable(s: &App) -> bool {
-    enabled() && s.store.selected_id.as_deref().is_some_and(|id| open_tab(s, id) != Tab::Shape)
+    enabled() && s.store.selected_id.is_some()
 }
 
 /// Whether ⌘F would find in the review now: it has something to find in, and nothing floats
@@ -295,7 +287,7 @@ pub fn open(s: &mut App, tx: &mut Tx) -> bool {
     if !open_on(s, &id) {
         let back = tx.focused().map(str::to_string);
         s.find = Some(Find {
-            tab: open_tab(s, &id),
+            tab: s.tab(&id),
             item: id,
             query: TextEdit::new(""),
             back,
@@ -355,11 +347,11 @@ fn changed(s: &mut App, tx: &mut Tx) {
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let Some(find) = &s.find else { return false };
     let item = s.store.selected().filter(|item| item.id == find.item && enabled()).cloned();
-    let tab = item.as_ref().map(|item| open_tab(s, &item.id));
-    let (Some(item), Some(tab)) = (item, tab.filter(|&tab| tab != Tab::Shape)) else {
+    let Some(item) = item else {
         s.find = None;
         return true;
     };
+    let tab = s.tab(&item.id);
     let stamp = stamp(s, &item, tab);
     let moved = find.tab != tab;
     let aims = find.aim;

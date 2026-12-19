@@ -67,8 +67,6 @@ pub struct App {
     pub store: Store,
     pub sidebar_visible: bool,
     pub settings_open: bool,
-    /// Where the experimental Shape tab's keyboard is.
-    pub shape: crate::ui::shape::State,
     /// Settings → Shortcuts (experimental): the recorders, and Reset All's second press.
     pub shortcuts: crate::ui::settings::shortcuts::State,
     /// The settings tab showing.
@@ -286,7 +284,6 @@ impl Default for App {
             sidebar_visible: p.sidebar_visible,
             settings_open: false,
             settings_tab: Default::default(),
-            shape: Default::default(),
             shortcuts: Default::default(),
             inbox_open: false,
             filter: TextEdit::new(""),

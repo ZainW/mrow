@@ -25,7 +25,6 @@ pub mod popup;
 pub mod rest;
 mod rex_themes;
 pub mod settings;
-pub mod shape;
 pub mod sidebar;
 pub mod snooze_date;
 pub mod spelling;

@@ -715,9 +715,6 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 |p| p.experimental_guided_review = !p.experimental_guided_review,
                 false,
             ),
-            check_menu(p, k, "Shape", Some("Explore files, imports and exports in a fourth tab using the request’s diff."), prefs.experimental_shape, |p| {
-                p.experimental_shape = !p.experimental_shape
-            }),
             check(
                 p,
                 k,
@@ -1146,7 +1143,6 @@ mod tests {
         // Each box saves its setting and then asks for the menu: what's built from the settings
         // then has the change in it, and the switch never waits on the settings it just wrote.
         for (label, id) in [
-            ("Shape", "go-shape"),
             ("Insights", "insights"),
             ("Snooze until a date", crate::ui::snooze_date::PICK),
             ("Find in a review", "find-next"),

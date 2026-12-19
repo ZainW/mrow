@@ -39,7 +39,7 @@ impl Chapter {
         if matches!(name, "package.json" | "go.mod" | "Dockerfile" | "Makefile") || matches!(ext, "toml" | "yaml" | "yml" | "ini") {
             return Self::Configuration;
         }
-        if crate::data::shape::changes_declaration(file) {
+        if crate::data::exports::declarations(file).next().is_some() {
             return Self::Contracts;
         }
         Self::Implementation

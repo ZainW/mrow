@@ -751,7 +751,6 @@ mod tests {
             let place = format!(r#""se":{},"n":[{},3],"o":"tab""#, index == 0, index + 1);
             assert!(said.contains(&place), "{tab} says {place}");
         }
-        assert!(rt.find("tab-3").is_none(), "Shape is an experiment that's off");
         focus(&mut rt, "tab-0".into());
         press(&mut rt, Key::Right, plain());
         assert_eq!(rt.state.tab(&id), Part::Changes, "the arrow opens the tab it lands on");

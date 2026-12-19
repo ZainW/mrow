@@ -273,7 +273,6 @@ fn scene_guide(s: &mut App) {
     let id = item.id.clone();
     let mut p = prefs::get();
     p.experimental_guided_review = true;
-    p.experimental_shape = true;
     p.review_checkpoints.insert(item.web_url.clone(), "a8b3741d15492c59b33704e76549ea14f3d65593".into());
     prefs::set_ephemeral(Some(p));
     let request = s.store.accounts.get_mut(&Forge::Gitlab).unwrap().open.iter_mut().find(|m| m.id == id).unwrap();
@@ -350,15 +349,6 @@ fn scene_since_review(s: &mut App) {
         item.id,
         data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "5e1f0a9c2b7db84372a1520bd84e2ba9a29f0491".into() },
     );
-}
-
-/// The experimental Shape tab, on a request whose diff the fixture already has.
-fn scene_shape(s: &mut App) {
-    fixture(s);
-    let mut p = prefs::get();
-    p.experimental_shape = true;
-    prefs::set_ephemeral(Some(p));
-    s.pending_jump = Some(Jump::Tab(Tab::Shape));
 }
 
 /// The experimental Insights sheet over a fuller queue: ten reviews waiting from six people, and
@@ -1685,7 +1675,6 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("to-review", scene_to_review),
     ("changes", scene_changes),
     ("since-review", scene_since_review),
-    ("shape", scene_shape),
     ("guide", scene_guide),
     ("comparison", scene_comparison),
     ("functions", scene_functions),

@@ -56,8 +56,6 @@ pub struct Prefs {
     pub done_days: i64,
     pub refresh_minutes: i64,
     pub show_drafts: bool,
-    /// The experimental Shape tab: a request read as projections of what changed.
-    pub experimental_shape: bool,
     pub experimental_guided_review: bool,
     /// Experimental: the header's tabs are Rune's tab strip and reorder by dragging (Settings →
     /// Experimental). Off, they're the hand-drawn row, in the order they were kept in.
@@ -228,7 +226,6 @@ impl Default for Prefs {
             done_days: 14,
             refresh_minutes: 5,
             show_drafts: true,
-            experimental_shape: false,
             experimental_guided_review: false,
             experimental_tab_reorder: false,
             experimental_insights: false,
@@ -603,13 +600,14 @@ mod tests {
         let old: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com","experimentalShape":true}"#).unwrap();
         assert!(!old.experimental_shortcuts);
         assert!(old.shortcuts.is_empty());
-        assert!(old.experimental_shape, "what the old file did say still counts");
+        assert_eq!(old.hostname, "gitlab.example.com");
 
         let mut p = old;
         p.experimental_shortcuts = true;
         p.shortcuts.insert("approve".into(), "ctrl+shift+y".into());
         p.shortcuts.insert("refresh".into(), String::new());
         let saved = serde_json::to_string(&p).unwrap();
+        assert!(!saved.contains("experimentalShape"), "retired preferences aren't written back");
         assert!(saved.contains(r#""experimentalShortcuts":true"#) && saved.contains(r#""shortcuts":{"approve":"ctrl+shift+y","refresh":""}"#), "{saved}");
         let back: Prefs = serde_json::from_str(&saved).unwrap();
         assert!(back.experimental_shortcuts);

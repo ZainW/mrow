@@ -81,19 +81,16 @@ pub enum Tab {
     Overview,
     Changes,
     Conversation,
-    /// Experimental (Settings → Experimental → Shape): the request as projections of what changed.
-    Shape,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Overview, Tab::Changes, Tab::Conversation, Tab::Shape];
+    pub const ALL: [Tab; 3] = [Tab::Overview, Tab::Changes, Tab::Conversation];
 
     pub fn title(self) -> &'static str {
         match self {
             Tab::Overview => "Overview",
             Tab::Changes => "Changes",
             Tab::Conversation => "Conversation",
-            Tab::Shape => "Shape",
         }
     }
 
@@ -103,7 +100,6 @@ impl Tab {
             Tab::Overview => "overview-rows",
             Tab::Changes => "changes-rows",
             Tab::Conversation => "conversation-rows",
-            Tab::Shape => "shape-rows",
         }
     }
 }
@@ -512,12 +508,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         }
         _ => page.clone(),
     };
-    // The Shape tab exists only for someone who turned the experiment on; a tab left open when
-    // it was turned off falls back rather than showing a page nothing builds.
-    let mut open = s.tab(&item.id);
-    if open == Tab::Shape && !prefs::read(|p| p.experimental_shape) {
-        open = Tab::Overview;
-    }
+    let open = s.tab(&item.id);
     let mut overview = if page.since.is_some() || guide::enabled(s, item) {
         vec![Row::Header, Row::Standing, Row::Description]
     } else {
@@ -539,8 +530,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
             Some(changes) => changes,
             None => tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open),
         })
-        .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open))
-        .child(crate::ui::shape::page(s, &item.id, diffs, open, &page.look.p, &page.look.k));
+        .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open));
     let review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
     let review = match moved::notice(s, &page.look.p, &page) {
         Some(notice) => review.child(notice),
@@ -672,15 +662,9 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
     let mut tabs = Tabs::new("tabs")
         .label(format!("Parts of the {}", item.kind().noun()))
         .tablist(row().key("tabs").gap(2.0).center_y().shrink().min_w(0.0).clip_rounded(0.0));
-    let mut shown = Vec::with_capacity(Tab::ALL.len());
-    let shape = prefs::read(|p| p.experimental_shape);
-    let room = if shape && narrow { Room::Tight } else { room };
     for (index, tab) in Tab::ALL.into_iter().enumerate() {
-        if tab == Tab::Shape && !shape {
-            continue;
-        }
         let count = match tab {
-            Tab::Overview | Tab::Shape => 0,
+            Tab::Overview => 0,
             Tab::Changes if page.changes => page.files.len(),
             Tab::Changes => item.file_count.max(0) as usize,
             Tab::Conversation => page.threads.len(),
@@ -693,18 +677,15 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
             10.0
         });
         if count > 0 {
-            if !shape || room != Room::Tight {
-                button = button.count(count);
-            }
+            button = button.count(count);
             label = format!("{label} {count}");
         }
         if fresh {
             label.push_str(", with something new");
         }
         if tab == open {
-            tabs = tabs.selected(shown.len());
+            tabs = tabs.selected(index);
         }
-        shown.push(tab);
         // The arrows move among the tabs, so a tab's tip (its keys) is the pointer's alone.
         let button = button.build(p);
         let button = match actions::keys_for(actions::tab_command(tab)) {
@@ -713,7 +694,7 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         };
         tabs = tabs.tab(TabItem::new(tab.title(), label).controls(scroll_key(&item.id, tab)).trigger(button));
     }
-    let tabs = tabs.on_select_tx(move |s: &mut App, index: usize, _: &str, tx: &mut Tx| go(s, tx, Jump::Tab(shown[index]))).build_tablist();
+    let tabs = tabs.on_select_tx(move |s: &mut App, index: usize, _: &str, tx: &mut Tx| go(s, tx, Jump::Tab(Tab::ALL[index]))).build_tablist();
     let mut r = row().key("bar").w_full().h(48.0).px(12.0).gap(8.0).center_y().child(tabs).child(el().grow(1.0));
     if let Some(busy) = &s.store.busy {
         r = r.child(Spinner::new().size(14.0).build(&page.look.k).help(busy.clone()));
@@ -3618,7 +3599,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = changes(quick_files(), |app, _| {
             crate::scene_comparison(app);
-            prefs::update(|p| p.experimental_shape = false);
             let id = app.store.selected_id.clone().unwrap();
             app.detail_tabs.insert(id.clone(), Tab::Changes);
             app.ask.chat_mut(&id).draft = rune::TextEdit::new("My question".to_owned());

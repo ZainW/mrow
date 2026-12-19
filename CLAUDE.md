@@ -23,7 +23,7 @@ Start site, pnpm).
     (jumps into the Changes tab), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four held comments, one on a line that has changed, and how much was viewed), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter),
-    `settings-experimental`, `settings-shortcuts` (the experimental custom shortcuts), `shape` (the experimental projections tab), `snooze-date` and
+    `settings-experimental`, `settings-shortcuts` (the experimental custom shortcuts), `snooze-date` and
     `snooze-date-command` (the experimental calendar of the snooze menus' Pick a Date…, hung from a
     row and centred as the menu bar opens it), `pipeline` and
     `pipeline-mine` (a request's jobs, a failed job's log open in its colours), `pipeline-log-search`
@@ -143,10 +143,6 @@ Start site, pnpm).
   in view (`El::virtual_rows`), its options saying where they stand in the set. The field keeps
   the caret and names the row with `active_descendant`; what a row is, and its ranking, stay each
   list's own.
-- `src/data/shape.rs` reads a request's change as *projections* — files added/changed/removed, and
-  `use crate::…` imports — and `src/ui/shape.rs` draws them as the Shape tab's ledger. Experimental:
-  behind Settings → Experimental → Shape (`prefs.experimental_shape`); the projections see only the
-  request's diff, which each one says in its own colophon.
 - `src/data/insights.rs` counts the queue already in memory four ways (how long reviews have waited
   on me, who is waiting, where my own stand, my reviews per day) against a clock it's handed, and
   writes each finding as a sentence; `src/ui/insights.rs` sets them beside rune-kit's `BarChart` and
