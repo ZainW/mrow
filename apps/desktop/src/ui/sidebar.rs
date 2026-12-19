@@ -1806,10 +1806,13 @@ mod tests {
         assert_eq!(waiting["customActions"][0]["description"].as_str(), Some("Review again"), "its hover button is an action of the row's");
 
         // A section's title names a group, and has no place among the requests.
-        let title = rt.elements().into_iter().find(|e| e.role == "group" && e.label.as_deref() == Some("Yesterday")).expect("a title");
+        // Which day leads the list is the clock's to say: a request three hours old is
+        // yesterday's until three in the morning, and today's after.
+        let title = rt.elements().into_iter().find(|e| e.role == "group" && matches!(e.label.as_deref(), Some("Yesterday" | "Today"))).expect("a title");
         assert!(title.path.contains("/rows/"));
-        let title = told(&rt, "h-Yesterday");
-        assert_eq!((title["role"].as_str(), title["name"].as_str()), (Some("group"), Some("Yesterday")));
+        let day = title.label.clone().unwrap_or_default();
+        let title = told(&rt, &format!("h-{day}"));
+        assert_eq!((title["role"].as_str(), title["name"].as_str()), (Some("group"), Some(day.as_str())));
         assert!(title["position"].is_null() && title["setSize"].is_null(), "{title}");
         assert!(told(&rt, "waiting")["position"].is_null(), "nor has a fold's head");
         let mine = |key: &str| key == LIST || key == HEAD || key.starts_with("h-") || all.iter().any(|id| id == key);
@@ -2134,7 +2137,10 @@ mod tests {
         for (window, width) in [(1240.0, 240.0), (1240.0, 300.0)] {
             let rt = window_at(window, width, crate::scene_all_accounts_offline);
             let said = texts_in(&rt, "account");
-            assert_eq!(said[2..], ["All accounts", "@rokafor offline", "·", "@robin"], "width {width}: after the two monograms");
+            // The account that answered is named where there's room for a word of it, and
+            // goes with its dot where there isn't: no line ends in a stray "· @".
+            let all: &[&str] = if width > 240.0 { &["All accounts", "@rokafor offline", "·", "@robin"] } else { &["All accounts", "@rokafor offline"] };
+            assert_eq!(said[2..], *all, "width {width}: after the two monograms");
             // The one that's down is drawn whole, however narrow the sidebar.
             let head = keyed(&rt, "account").expect("the head");
             let down = rt.elements().into_iter().find(|e| e.path.starts_with(&head.path) && e.text.as_deref() == Some("@rokafor offline")).expect("its words");
