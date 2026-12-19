@@ -1,6 +1,6 @@
 //! The Changes tab's quick filter. A row of chips under the Files and Commits switch hides tests,
 //! stories and generated files, in the file list and in the diffs under it, until a chip is
-//! pressed again or Show all is.
+//! pressed again or Show All is.
 //!
 //! It only leaves files out. Every row still speaks of a file by its place among all the
 //! request's files, so viewed marks, threads and the keys agree with the tab as it is with no
@@ -22,7 +22,7 @@ use crate::data::exports;
 use crate::data::file_category::{self, Category, EXPORTED_CHANGES, Filtered, Hide};
 use crate::data::models::{Discussion, FileDiff, MergeRequest};
 use crate::data::prefs;
-use crate::ui::components::{action_button, reach, rule};
+use crate::ui::components::{action_button, rule};
 use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, ui};
 
@@ -157,7 +157,7 @@ pub(super) fn reveal(s: &mut App, item_id: &str, files: &Rc<Vec<FileDiff>>, f: u
     }
 }
 
-/// A chip or Show all changed what's hidden: at once, and said aloud.
+/// A chip or Show All changed what's hidden: at once, and said aloud.
 fn change(s: &mut App, tx: &mut Tx, f: impl FnOnce(Hide) -> Hide) {
     tx.instant();
     prefs::update(|p| p.quick_filter_hidden = f(Hide::from_keys(&p.quick_filter_hidden)).keys());
@@ -196,11 +196,16 @@ fn describes(c: Category) -> &'static str {
     }
 }
 
+/// Whether the file list's head has the row of chips.
+pub(super) fn shows_bar(page: &Page) -> bool {
+    page.filter.offers() && hide().is_some()
+}
+
 /// The row under the file list's toolbar: the chips. None when the diff has nothing the filter
 /// could hide.
 pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
     let filter = &page.filter;
-    if !filter.offers() {
+    if !shows_bar(page) {
         return None;
     }
     let hide = hide()?;
@@ -234,39 +239,23 @@ pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
 }
 
 /// The line under the review's tabs while the filter hides files: what's hidden, the open
-/// threads on those files, and Show all at its end. It stays above the page while the Changes
+/// threads on those files, and Show All at its end. It stays above the page while the Changes
 /// tab scrolls under it, and None when every file shows.
 pub(super) fn status(p: &Pal, page: &Page) -> Option<El> {
     if page.filter.hidden_count() == 0 {
         return None;
     }
-    let line = row()
-        .w_full()
-        .max_w(super::PAGE_WIDTH)
-        .flex_wrap()
-        .gaps(4.0, 8.0)
-        .center_y()
-        .child(summary(p, page))
-        .child(el().grow(1.0))
-        .child(show_all_button(p, "quick-filter-show-all"));
-    Some(
-        row()
-            .key("quick-filter-status")
-            .w_full()
-            .fill(p.paper)
-            .justify_center()
-            .px(super::CHANGES_INSET)
-            .py(6.0)
-            .border_sides([0.0, 0.0, 1.0, 0.0], p.line)
-            .child(line),
-    )
+    Some(super::moved::strip(p, "quick-filter-status", super::moved::strip_words(p, summary(page)), show_all_button(p, "quick-filter-show-all")))
 }
 
-/// "14 hidden · 3 open threads": what the filter is hiding, and the open threads on those files.
-fn summary(p: &Pal, page: &Page) -> El {
+/// "14 hidden · 3 open threads": what the filter is hiding, and the open threads on those files,
+/// which go unsaid when there are none.
+fn summary(page: &Page) -> String {
     let hidden = page.filter.hidden_count();
-    let said = format!("{hidden} hidden · {}", open_threads(page.placed.on_hidden()));
-    row().shrink().min_w(0.0).child(text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line().truncate())
+    match page.placed.on_hidden() {
+        0 => format!("{hidden} hidden"),
+        n => format!("{hidden} hidden · {}", open_threads(n)),
+    }
 }
 
 /// "3 open threads in them": the open comments on the hidden files.
@@ -287,19 +276,7 @@ fn threads_in(p: &Pal, page: &Page) -> Option<El> {
 }
 
 pub(super) fn show_all_button(p: &Pal, key: &'static str) -> El {
-    let button = row()
-        .key(key)
-        .role("button")
-        .label("Show all files")
-        .h(24.0)
-        .px(8.0)
-        .center_y()
-        .radius(6.0)
-        .hover(p.hover)
-        .press(p.selected)
-        .child(text("Show all").font(ui(12.0, MEDIUM)).color(p.text).single_line())
-        .on_press(show_all);
-    reach(p, button).tab_always(true)
+    super::moved::strip_button(p, key, None, "Show All", "Show all files").on_press(show_all)
 }
 
 enum Choice {
@@ -365,6 +342,6 @@ pub(super) fn all_hidden(p: &Pal, page: &Page) -> El {
     if let Some(threads) = threads_in(p, page) {
         body = body.child(threads);
     }
-    let button = action_button(p, "quick-filter-show-all-empty", None, "Show all", false, true).tab_always(true).on_press(show_all);
+    let button = action_button(p, "quick-filter-show-all-empty", None, "Show All", false, true).tab_always(true).on_press(show_all);
     list_edge(p, false).child(body.child(el().pt(8.0).child(button)))
 }

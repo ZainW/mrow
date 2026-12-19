@@ -75,7 +75,7 @@ roughly by value.
 ### Reading diffs and pictures
 
 - Pictures and diagrams in comments open in a zoomable viewer with ← and → between them, and a button or ⌘C copies the picture.
-- The quick filter in Changes hides tests, stories and generated files without an experiment; it counts each kind, keeps a line above Changes saying what is hidden and how many open threads are in it, and **Show all** clears it.
+- The quick filter in Changes hides tests, stories and generated files without an experiment; it counts each kind, keeps a line above Changes saying what is hidden and how many open threads are in it, and **Show All** clears it.
 - **Exported changes** marks files whose `pub` or `export` declarations changed, expands under a file header to jump to those lines, and filters Changes to those files.
 - Changes gives code more room, sets hunk ranges and their context apart, makes changed words and file names easier to read, and puts the viewed progress beside its count.
 - Wrapped code is indented with a continuation mark in the gutter, gutters fit the line numbers, and long lines fade at the side they scroll past.

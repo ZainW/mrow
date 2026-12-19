@@ -151,7 +151,7 @@ other files"). Choose **As the forge lists them** there to turn it off; Mrow rem
 A request with no walkthrough and no file to revisit lists its files as the forge does. J and K
 follow whichever order shows. Press **V** in Files to mark the current file viewed and go on;
 while a reading order applies, after the last visible file you return to Overview, which says how many files the quick filter
-is still hiding and offers **Show all**. Mrow tracks paths and patch digests, so renames can
+is still hiding and offers **Show All**. Mrow tracks paths and patch digests, so renames can
 appear as new files and rebases can bring files back.
 
 Authors can use **Edit** on their own request (or the **Edit Title and Description** command) to
@@ -199,7 +199,8 @@ type a question and send it to your configured agent. Attaching code sends nothi
 In Files, chips under the Files and Commits switch hide **Tests**, **Stories** and **Generated**
 files, with the number in each category; they hide the files from the list and their diffs, and
 the choice is remembered for every request. While anything is hidden, a line above Changes says
-how many files and open threads are hidden, with **Show all** to bring them back. This needs no
+how many files are hidden and how many open threads are on them, with **Show All** to bring them
+back. This needs no
 experiment switched on. The **Exported changes** chip shows only files whose exported
 declarations changed.
 

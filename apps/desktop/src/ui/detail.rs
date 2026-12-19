@@ -3673,7 +3673,7 @@ mod tests {
         assert!(shows(&rt, "src/export.rs") && shows(&rt, "web/Button.stories.tsx"));
         assert!(!shows(&rt, "src/export.test.ts") && !shows(&rt, "pnpm-lock.yaml"), "neither in the list nor under it");
         assert!(says(&rt, "2 of 4 viewed"), "the count is of all four");
-        assert!(says(&rt, "2 hidden · 0 open threads"));
+        assert!(says(&rt, "2 hidden"), "and no word of threads when none are on them");
     }
 
     #[test]
@@ -3683,7 +3683,7 @@ mod tests {
         assert!(says(&rt, "3 exported") && says(&rt, "1 exported"));
         press(&mut rt, "quick-filter-exported-changes");
         assert!(rt.find("quick-filter-status").is_some());
-        assert!(says(&rt, "2 hidden · 0 open threads"));
+        assert!(says(&rt, "2 hidden"), "and no word of threads when none are on them");
         assert!(shows(&rt, "src/export/cursor.rs") && shows(&rt, "web/src/exports.ts"));
         assert!(!shows(&rt, "tests/export_paging.rs"));
         press(&mut rt, "quick-filter-show-all");
@@ -3757,7 +3757,7 @@ mod tests {
         assert!(!shows(&rt, "src/export.test.ts"));
         assert!(shows(&rt, "src/export.rs") && shows(&rt, "pnpm-lock.yaml"));
         assert_eq!(prefs::read(|p| p.quick_filter_hidden.clone()), ["tests"], "kept for the next launch, for every request");
-        assert!(says(&rt, "1 hidden · 0 open threads"));
+        assert!(says(&rt, "1 hidden"));
         press(&mut rt, "quick-filter-show-all");
         assert!(shows(&rt, "src/export.test.ts"));
         assert!(prefs::read(|p| p.quick_filter_hidden.is_empty()));
@@ -3777,7 +3777,7 @@ mod tests {
         let files = crate::fixtures::filter_files(&["src/a.test.ts", "web/Button.stories.tsx"]);
         let mut rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(&["tests", "stories"]))));
         assert!(says(&rt, "All 2 files are hidden"));
-        assert!(says(&rt, "2 hidden · 0 open threads"));
+        assert!(says(&rt, "2 hidden"), "and no word of threads when none are on them");
         assert!(!shows(&rt, "src/a.test.ts"));
         press(&mut rt, "quick-filter-show-all-empty");
         assert!(shows(&rt, "src/a.test.ts") && shows(&rt, "web/Button.stories.tsx"));
