@@ -257,7 +257,7 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     let closed = pages.pop().unwrap()?;
     let merged = pages.pop().unwrap()?;
     let opened = pages.pop().unwrap()?;
-    let me = opened.0.ok_or("glab isn't signed in.")?;
+    let me = opened.0.ok_or("glab isn’t signed in.")?;
 
     let all: Vec<MrNode> = opened.1.iter().chain(&merged.1).chain(&closed.1).cloned().collect();
     let extra = fetch_missing_request_notes(&on, &all, &me.username);
@@ -1061,7 +1061,7 @@ pub fn ask_again(item: &MergeRequest, reviewer: &Reviewer) -> Result<(), String>
     }
     let found: Found =
         item.cli().graphql("query($username: String!) { user(username: $username) { id } }", &[("username", Some(reviewer.person.username.clone()))], &[])?;
-    let id = found.user.ok_or_else(|| format!("GitLab doesn't know @{}.", reviewer.person.username))?.id;
+    let id = found.user.ok_or_else(|| format!("GitLab doesn’t know @{}.", reviewer.person.username))?.id;
     let query = format!(
         "mutation($path: ID!, $iid: String!) {{ mergeRequestReviewerRereview(input: {{ projectPath: $path, iid: $iid, userId: {} }}) {{ errors }} }}",
         literal(&id)
@@ -1083,7 +1083,7 @@ pub fn rebase(item: &MergeRequest) -> Result<(), String> {
         let now: Progress = item.cli().api_json(&format!("{}?include_rebase_in_progress=true", base(item)))?;
         if now.rebase_in_progress != Some(true) {
             return match now.merge_error.filter(|e| !e.trim().is_empty()) {
-                Some(e) => Err(format!("GitLab couldn't rebase it: {e}")),
+                Some(e) => Err(format!("GitLab couldn’t rebase it: {e}")),
                 None => Ok(()),
             };
         }

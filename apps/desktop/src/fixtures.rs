@@ -111,7 +111,7 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
 
 const DESCRIPTION: &str = r#"Ledger exports used to stream every row through one writer, so a 2 GB export held the lock for minutes and the dashboard timed out behind it.
 
-This moves the export onto its own **read replica** connection and writes CSV in batches of `5_000` rows. The API answers with a job id at once; the file lands in the bucket when it's ready.
+This moves the export onto its own **read replica** connection and writes CSV in batches of `5_000` rows. The API answers with a job id at once; the file lands in the bucket when it’s ready.
 
 ## What changed
 
@@ -514,7 +514,7 @@ pub fn github_extras(accounts: &mut BTreeMap<Forge, Account>) {
     };
     github.open.push(mr(spec("47", "Retry flaky registry pulls with a backoff", ("jo-w", "Jo Whitfield"), 3, "opened"), ""));
     github.open.push(mr(spec("40", "Document the --format flag", ("priya", "Priya Nair"), 30, "opened"), ""));
-    github.open.push(mr(spec("36", "Pin the release workflow's actions", ("priya", "Priya Nair"), 80, "opened"), ""));
+    github.open.push(mr(spec("36", "Pin the release workflow’s actions", ("priya", "Priya Nair"), 80, "opened"), ""));
     github.done.push(mr(spec("39", "Export the config as JSON", ("jo-w", "Jo Whitfield"), 20, "merged"), ""));
     let own = |iid, title, branches, minutes, draft, merge, reviewers| Own {
         iid,
@@ -797,12 +797,12 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
                     note(
                         2,
                         maya,
-                        "It's a buffered writer, so `flush` hands the batch to the OS; it doesn't sync. I'll add a comment.",
+                        "It’s a buffered writer, so `flush` hands the batch to the OS; it doesn’t sync. I’ll add a comment.",
                         1,
                         Some(on_line.clone()),
                     ),
                     // Robin's own, posted: theirs to edit or delete.
-                    note(7, ("robin", "Robin Okafor"), "Fair, I'd missed that it's buffered.", 1, Some(on_line.clone())),
+                    note(7, ("robin", "Robin Okafor"), "Fair, I’d missed that it’s buffered.", 1, Some(on_line.clone())),
                     draft(21, "A one-line comment there would settle it for the next reader too.", Some(on_line)),
                 ],
                 node_id: None,
@@ -828,7 +828,7 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
                     ..note(
                         4,
                         ("tomas.v", "Tomás Varga"),
-                        "`Batch::rows` could take a `NonZeroUsize`, so a zero batch can't loop forever.",
+                        "`Batch::rows` could take a `NonZeroUsize`, so a zero batch can’t loop forever.",
                         26,
                         Some(at("src/export/batch.rs", 14)),
                     )
@@ -1647,14 +1647,14 @@ pub fn screenshots_thread() -> Discussion {
             note(
                 31,
                 ("dev.k", "Devika Rao"),
-                "Here's the dashboard during a 1.4M-row export on staging. No stalls this time:\n\n![The ledger dashboard while an export runs](/uploads/5f2c9a/dashboard.png)",
+                "Here’s the dashboard during a 1.4M-row export on staging. No stalls this time:\n\n![The ledger dashboard while an export runs](/uploads/5f2c9a/dashboard.png)",
                 3,
                 None,
             ),
             note(
                 32,
                 ("maya.lind", "Maya Lindqvist"),
-                "And the export's own progress, batch by batch:\n\n![Export progress, batch by batch](/uploads/8b41d0/progress.png)\n\n```mermaid\nsequenceDiagram\n    API->>Queue: ExportJob\n    Queue->>Replica: read batch\n    Replica-->>Queue: 5,000 rows\n    Queue->>Bucket: write CSV\n```",
+                "And the export’s own progress, batch by batch:\n\n![Export progress, batch by batch](/uploads/8b41d0/progress.png)\n\n```mermaid\nsequenceDiagram\n    API->>Queue: ExportJob\n    Queue->>Replica: read batch\n    Replica-->>Queue: 5,000 rows\n    Queue->>Bucket: write CSV\n```",
                 2,
                 None,
             ),
@@ -1772,7 +1772,7 @@ pub fn insights_queue() -> (Vec<MergeRequest>, Vec<MergeRequest>) {
         finished("179", "Store currency with each invoice", "fieldnotes/billing", DEV, 160, 7 * day + 4),
         finished("171", "Drop webhook retries after a day", "fieldnotes/hooks", KOFI, 210, 9 * day + 6),
         finished("166", "Stream reconciliation reports", "fieldnotes/ledger", MAYA, 260, 11 * day + 6),
-        finished("160", "Close ledgers at the tenant's midnight", "fieldnotes/ledger", INES, 290, 12 * day + 12),
+        finished("160", "Close ledgers at the tenant’s midnight", "fieldnotes/ledger", INES, 290, 12 * day + 12),
     ];
     (open, done)
 }
@@ -1848,7 +1848,7 @@ fn long_answer(turn: usize, file: &str) -> String {
             "```comment src/export/job.rs:15\nThe cursor comes from the replica, so rows written just before a batch can be skipped. Could the job take its first cursor from the primary?\n```".into(),
         );
     }
-    parts.push("I'd add a check that compares the exported count with the primary's once the job ends, and fail the job when they differ.".into());
+    parts.push("I’d add a check that compares the exported count with the primary’s once the job ends, and fail the job when they differ.".into());
     parts.join("\n\n")
 }
 

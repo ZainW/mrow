@@ -659,7 +659,7 @@ fn scene_review_outbox_many(s: &mut App) {
     s.pending_jump = Some(Jump::Tab(Tab::Changes));
     const MORE: [(&str, i64, &str); 12] = [
         ("src/export/job.rs", 15, "Worth a word on why the cursor is its own type now."),
-        ("src/export/job.rs", 16, "Is `Batch` ever zero? The loop below wouldn't end."),
+        ("src/export/job.rs", 16, "Is `Batch` ever zero? The loop below wouldn’t end."),
         ("src/export/job.rs", 20, "Nit: `batch` first reads better at the call sites."),
         ("src/export/job.rs", 24, "Good comment."),
         ("src/export/job.rs", 26, "`usize` here, but the API returns a `u64`.\nOne of them should give."),
@@ -667,7 +667,7 @@ fn scene_review_outbox_many(s: &mut App) {
         ("web/src/exports.ts", 3, "This import is unused once the poll below goes."),
         ("web/src/exports.ts", 7, "Ten seconds feels long for the first poll."),
         ("web/src/exports.ts", 9, "What does the dashboard show while this waits?"),
-        ("docs/exports.md", 1, "The title could say **batches**, since that's the change."),
+        ("docs/exports.md", 1, "The title could say **batches**, since that’s the change."),
         ("docs/exports.md", 3, "Link the job id to the API reference."),
         ("docs/exports.md", 5, "This paragraph repeats the one above it."),
     ];
@@ -704,7 +704,7 @@ fn scene_review_outbox_mine(s: &mut App) {
     s.pending_jump = Some(Jump::Tab(Tab::Changes));
     if let (Some(pattern), Some(data::store::Loadable::Loaded(threads))) = (pattern, s.store.discussions.get(&item.id)) {
         let mut threads = threads.as_ref().clone();
-        threads.push(pending_on(&pattern, 41, "src/hooks/receive.rs", 22, "Note to self: the header's name should be a constant."));
+        threads.push(pending_on(&pattern, 41, "src/hooks/receive.rs", 22, "Note to self: the header’s name should be a constant."));
         threads.push(pending_on(&pattern, 42, "tests/hooks.rs", 45, "Add the case of a missing header before this merges."));
         s.store.discussions.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
     }
@@ -1118,7 +1118,7 @@ fn scene_ask_chat(s: &mut App) {
             (K::Thought, "The job now holds a cursor across batches. If the replica lags, a batch could miss rows written after the cursor was taken, so the export would be short without any error.", 52.0),
             (K::Tool { kind: "read".into(), done: Some(true) }, "Read src/export/job.rs (1 - 80)", 40.0),
             (K::Tool { kind: "search".into(), done: Some(true) }, "Grep \"Cursor::after\" in src", 30.0),
-            (K::Answer, "Two places deserve a look first.\n\n1. **Replica lag.** `ExportJob` takes its cursor from the replica, so rows written in the last second or two can be skipped. Nothing reports it, the file is just short.\n2. **The batch size.** `Batch::rows(5_000)` is fixed; a ledger with very wide rows could still hold the connection for a while.\n\n```src/export/job.rs lines 28–31\nlet rows = replica.rows(self.ledger, self.cursor.after(), self.batch)?;\nwriter.write_all(&rows)?;\nself.cursor = rows.last_cursor();\n```\n\nI'd add a check that compares the exported count with the primary's once the job ends.", 20.0),
+            (K::Answer, "Two places deserve a look first.\n\n1. **Replica lag.** `ExportJob` takes its cursor from the replica, so rows written in the last second or two can be skipped. Nothing reports it, the file is just short.\n2. **The batch size.** `Batch::rows(5_000)` is fixed; a ledger with very wide rows could still hold the connection for a while.\n\n```src/export/job.rs lines 28–31\nlet rows = replica.rows(self.ledger, self.cursor.after(), self.batch)?;\nwriter.write_all(&rows)?;\nself.cursor = rows.last_cursor();\n```\n\nI’d add a check that compares the exported count with the primary’s once the job ends.", 20.0),
             (K::Question, "Is there a test for the empty ledger case?", 6.0),
             (K::Tool { kind: "read".into(), done: None }, "Read tests/export_test.rs", 2.0),
         ],
@@ -1589,7 +1589,7 @@ fn first_run_answers(s: &mut App, answers: [(Forge, &str); 2]) {
     for (forge, answer) in answers {
         let cli = forge.cli();
         let error = match answer {
-            "missing" => format!("Couldn't find {}. Install it ({}) or set its path in Settings.", cli.name, data::paths::install_hint(cli.name)),
+            "missing" => format!("Couldn’t find {}. Install it ({}) or set its path in Settings.", cli.name, data::paths::install_hint(cli.name)),
             _ => cli.tidy("no authentication source is provided. Login first", 4),
         };
         s.store.accounts.insert(forge, data::store::Account { error: Some(error), ..Default::default() });

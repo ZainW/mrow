@@ -567,7 +567,7 @@ fn streamed_answer() -> String {
     }
     code += "            self.cursor = rows.last_cursor();\n            self.store.save(&self.cursor)?;\n        }\n    }\n}\n```";
     parts.push(code);
-    parts.push("Saving the cursor together with the writer's offset closes the gap: on a restart the job truncates the file to the saved offset before it reads again. In the test that would look like this:".into());
+    parts.push("Saving the cursor together with the writer’s offset closes the gap: on a restart the job truncates the file to the saved offset before it reads again. In the test that would look like this:".into());
     parts.push("```ts\nit(\"resumes a batch it had half written\", async () => {\n  const job = await exportJob({ ledger, batch: 3 });\n  await job.runUntil(\"mid-batch\");\n  await job.restart();\n  expect(await rowsOf(job.file)).toEqual(await rowsOf(ledger));\n});\n```".into());
     parts.push("| Crash lands | Cursor | File | After a restart |\n| --- | --- | --- | --- |\n| Before the write | Old | Old | Correct |\n| Between write and save | Old | Ahead | Rows twice |\n| After the save | New | New | Correct |".into());
     for round in 0..6 {
@@ -576,7 +576,7 @@ fn streamed_answer() -> String {
             round + 1
         ));
     }
-    parts.push("So: safe from losing rows, not yet safe from repeating them. I'd save the offset with the cursor and add the test above.".into());
+    parts.push("So: safe from losing rows, not yet safe from repeating them. I’d save the offset with the cursor and add the test above.".into());
     parts.join("\n\n")
 }
 

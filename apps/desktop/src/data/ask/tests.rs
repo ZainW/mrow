@@ -17,7 +17,7 @@ fn held_comments_attach_with_their_places_and_say_what_they_are() {
     assert_eq!(a.label, "Your review · 3 comments");
     assert!(a.excerpt.starts_with("These are the 3 comments pending in my review. They are private and not yet sent;"));
     assert!(a.excerpt.contains("1. src/a.rs:28\n    Rename this."));
-    assert!(a.excerpt.contains("2. src/a.rs:12–18 (a reply in @maya's thread)\n    Is this safe?\n    Second line."));
+    assert!(a.excerpt.contains("2. src/a.rs:12–18 (a reply in @maya’s thread)\n    Is this safe?\n    Second line."));
     assert!(a.excerpt.contains("3. On the whole request\n    Looks good overall."));
     assert!(!a.excerpt.contains("Not attached") && !a.excerpt.contains("cut at"));
     assert_eq!(attachment(&[held(None, None, "x")]).unwrap().label, "Your review · 1 comment");

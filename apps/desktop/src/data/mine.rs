@@ -334,14 +334,14 @@ fn stack_name(titles: &[&str]) -> Option<String> {
 /// and `offers_reviewer` is whether the card has a button to ask someone.
 pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest>, above: Option<&MergeRequest>, offers_reviewer: bool) -> String {
     let pending: Vec<&str> = item.reviewers.iter().filter(|r| r.state.needs_review() && !r.approved).map(|r| r.person.name.as_str()).collect();
-    let (has, was) = if pending.len() == 1 { ("hasn't", "was") } else { ("haven't", "were") };
+    let (has, was) = if pending.len() == 1 { ("hasn’t", "was") } else { ("haven’t", "were") };
     match status.standing {
         Standing::Ready => {
             let open = item.unresolved_threads.unwrap_or(0);
             let first = match open {
                 0 => "Nothing blocks the merge.",
-                1 => "The open thread doesn't block the merge.",
-                _ => "The open threads don't block the merge.",
+                1 => "The open thread doesn’t block the merge.",
+                _ => "The open threads don’t block the merge.",
             };
             match above {
                 Some(a) => format!("{first} {} moves onto {} when this merges.", a.reference(), item.target_branch),
@@ -349,8 +349,8 @@ pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest
             }
         }
         Standing::Held => match below {
-            Some(b) => format!("It sits on {}, which hasn't merged. It becomes ready the moment that does.", b.reference()),
-            None => "It sits on a request that hasn't merged.".into(),
+            Some(b) => format!("It sits on {}, which hasn’t merged. It becomes ready the moment that does.", b.reference()),
+            None => "It sits on a request that hasn’t merged.".into(),
         },
         Standing::NeedsYou => match item.merge_status.as_deref() {
             Some("conflict") => format!("It conflicts with {}. Rebase it, or merge {} in.", item.target_branch, item.target_branch),

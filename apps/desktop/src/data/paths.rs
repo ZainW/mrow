@@ -89,7 +89,7 @@ pub fn install(name: &str) -> Install {
     if cfg!(target_os = "macos") {
         Install { command: Some(format!("brew install {name}")), how: "Install it with Homebrew.".into(), page }
     } else {
-        let called = if package == name { format!("the {name} package") } else { format!("the {package} package (it's {name} on Debian and Fedora)") };
+        let called = if package == name { format!("the {name} package") } else { format!("the {package} package (it’s {name} on Debian and Fedora)") };
         Install { command: None, how: format!("Install {called} with your package manager."), page }
     }
 }

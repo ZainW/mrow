@@ -119,7 +119,7 @@ impl Updater {
             say = match &phase {
                 Phase::Ready(r) if !matches!(self.phase, Phase::Ready(_)) => Some(format!("Mrow {} is ready. Restart to update.", r.version)),
                 Phase::Current if self.manual => Some(format!("Mrow {VERSION} is the latest version.")),
-                Phase::Failed(e) if self.manual => Some(format!("Couldn't check for updates: {e}")),
+                Phase::Failed(e) if self.manual => Some(format!("Couldn’t check for updates: {e}")),
                 _ => None,
             };
             if !matches!(phase, Phase::Checking | Phase::Downloading(_)) {
@@ -183,7 +183,7 @@ fn fetch(set: &dyn Fn(Phase)) -> Result<Phase, String> {
     let manifest = download(&latest)?;
     let signature = download(&format!("{latest}.sig"))?;
     verify(&manifest, &signature)?;
-    let manifest: Manifest = serde_json::from_slice(&manifest).map_err(|e| format!("the release's manifest didn't read: {e}"))?;
+    let manifest: Manifest = serde_json::from_slice(&manifest).map_err(|e| format!("the release’s manifest didn’t read: {e}"))?;
     if !newer(&manifest.version, VERSION) {
         return Ok(Phase::Current);
     }
@@ -192,7 +192,7 @@ fn fetch(set: &dyn Fn(Phase)) -> Result<Phase, String> {
     set(Phase::Downloading(manifest.version.clone()));
     let archive = download(&asset.url)?;
     if hex_lower(&sha256(&archive)) != asset.sha256.to_lowercase() {
-        return Err("the download didn't match its checksum".into());
+        return Err("the download didn’t match its checksum".into());
     }
     let payload = unpack(&manifest.version, &archive)?;
     Ok(Phase::Ready(Ready { version: manifest.version, notes_url: manifest.notes_url, payload }))
@@ -209,7 +209,7 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     let out = Command::new("/usr/bin/curl")
         .args(["-sSfL", "--proto", proto, "--proto-redir", "=https", "--max-time", "600", "-A", concat!("Mrow/", env!("CARGO_PKG_VERSION")), url])
         .output()
-        .map_err(|e| format!("couldn't run curl: {e}"))?;
+        .map_err(|e| format!("couldn’t run curl: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("curl: ").to_string();
         return Err(if err.contains("404") { "no release is published yet".into() } else { err });
@@ -220,7 +220,7 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
 /// Checks `latest.json` against the signature the release workflow made of it.
 fn verify(manifest: &[u8], signature: &[u8]) -> Result<(), String> {
     use ed25519_dalek::{Signature, VerifyingKey};
-    let bad = || "the release's signature didn't check out".to_string();
+    let bad = || "the release’s signature didn’t check out".to_string();
     let key: [u8; 32] = unhex(PUBLIC_KEY.trim()).and_then(|k| k.try_into().ok()).expect("packaging/update-key.hex holds a 32-byte key");
     let key = VerifyingKey::from_bytes(&key).map_err(|_| bad())?;
     let signature: [u8; 64] = unhex(String::from_utf8_lossy(signature).trim()).and_then(|s| s.try_into().ok()).ok_or_else(bad)?;
@@ -231,17 +231,17 @@ fn verify(manifest: &[u8], signature: &[u8]) -> Result<(), String> {
 fn unpack(version: &str, archive: &[u8]) -> Result<PathBuf, String> {
     let dir = staging_root().join(version);
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't make {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("couldn’t make {}: {e}", dir.display()))?;
     let file = dir.join("update.tar.gz");
-    std::fs::write(&file, archive).map_err(|e| format!("couldn't save the download: {e}"))?;
-    let out = Command::new("tar").arg("-xzf").arg(&file).arg("-C").arg(&dir).output().map_err(|e| format!("couldn't run tar: {e}"))?;
+    std::fs::write(&file, archive).map_err(|e| format!("couldn’t save the download: {e}"))?;
+    let out = Command::new("tar").arg("-xzf").arg(&file).arg("-C").arg(&dir).output().map_err(|e| format!("couldn’t run tar: {e}"))?;
     if !out.status.success() {
-        return Err(format!("couldn't unpack the download: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!("couldn’t unpack the download: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     let _ = std::fs::remove_file(&file);
     let payload = if cfg!(target_os = "macos") { dir.join("Mrow.app") } else { dir.join(format!("mrow-linux-{}", std::env::consts::ARCH)).join("bin/mrow") };
     if !payload.exists() {
-        return Err("the download didn't hold the app".into());
+        return Err("the download didn’t hold the app".into());
     }
     Ok(payload)
 }
@@ -319,17 +319,17 @@ pub fn remember_exe() {
 
 /// Puts the update in place of the running app. The caller restarts it.
 pub fn install(ready: &Ready) -> Result<(), String> {
-    let exe = EXE.as_ref().ok_or("couldn't tell where Mrow is running from")?;
+    let exe = EXE.as_ref().ok_or("couldn’t tell where Mrow is running from")?;
     #[cfg(target_os = "macos")]
-    let target = exe.ancestors().nth(3).filter(|b| b.extension().is_some_and(|e| e == "app")).ok_or("Mrow isn't running from an app bundle")?.to_path_buf();
+    let target = exe.ancestors().nth(3).filter(|b| b.extension().is_some_and(|e| e == "app")).ok_or("Mrow isn’t running from an app bundle")?.to_path_buf();
     #[cfg(not(target_os = "macos"))]
     let target = exe.clone();
     replace(&ready.payload, &target).map_err(|e| {
         let folder = target.parent().unwrap_or(Path::new("/")).display().to_string();
         if e.kind() == std::io::ErrorKind::PermissionDenied {
-            format!("Mrow can't write to {folder}. Download {} from the releases page instead.", ready.version)
+            format!("Mrow can’t write to {folder}. Download {} from the releases page instead.", ready.version)
         } else {
-            format!("Couldn't put the update in place: {e}")
+            format!("Couldn’t put the update in place: {e}")
         }
     })
 }
@@ -381,7 +381,7 @@ fn remove(path: &Path) -> std::io::Result<()> {
 /// bundle through Rune.
 #[cfg(not(target_os = "macos"))]
 pub fn start_replacement() -> Result<(), String> {
-    let exe = EXE.as_ref().ok_or("couldn't tell where Mrow is running from")?;
+    let exe = EXE.as_ref().ok_or("couldn’t tell where Mrow is running from")?;
     Command::new(exe)
         .args(std::env::args_os().skip(1))
         // Rune's relaunch handshake: the new process waits for this one to exit.
@@ -391,7 +391,7 @@ pub fn start_replacement() -> Result<(), String> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map(drop)
-        .map_err(|e| format!("couldn't start the new version: {e}"))
+        .map_err(|e| format!("couldn’t start the new version: {e}"))
 }
 
 #[cfg(test)]

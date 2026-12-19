@@ -386,7 +386,7 @@ fn head_line(p: &Pal, name: &str, open: bool, count: String, count_color: rune::
 
 /// A stack's name above its rows; a press shows every part, or folds them again.
 fn stack_head(p: &Pal, key: &str, name: &str, count: usize, open: bool, merging: bool) -> El {
-    let label = if open { "Fold the parts that aren't on you" } else { "Show every part" };
+    let label = if open { "Fold the parts that aren’t on you" } else { "Show every part" };
     let said = if merging { format!("stack of {count} · merging") } else { format!("stack of {count}") };
     let button = head_line(p, name, open, said, if merging { p.accent } else { p.tertiary })
         .key(HEAD)
@@ -508,14 +508,14 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
         actions.extend(answers);
     } else if store.walk_of(&item.id).is_some() {
         // Its stack is merging: say so, and offer the way out. Nothing else can be started.
-        card = card.child(note("Merging the stack: each part merges as soon as it's ready. Keep Mrow open until it's done.".into()));
+        card = card.child(note("Merging the stack: each part merges as soon as it’s ready. Keep Mrow open until it’s done.".into()));
         actions.push(act(action_button(p, "stop-walk", Some(&I::CLOSE), "Stop", false, true), |s, item| s.store.stop_walk(&item.id)));
     } else if let (Some(kind @ (Confirm::Merge | Confirm::Stack)), Standing::Ready) = (confirm, status.standing) {
         // Merging can't be taken back, so it takes a second press.
         let (question, title): (String, &str) = match (kind, above) {
             (Confirm::Stack, Some(a)) => (
                 format!(
-                    "Merge {} into {} now, then {} and each part above it once it's approved and green? It stops at the first part that isn't.",
+                    "Merge {} into {} now, then {} and each part above it once it’s approved and green? It stops at the first part that isn’t.",
                     item.reference(),
                     item.target_branch,
                     a.reference()

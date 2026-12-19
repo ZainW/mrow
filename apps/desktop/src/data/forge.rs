@@ -250,7 +250,7 @@ impl Forge {
     pub fn draft_comment(self, item: &MergeRequest, body: &str) -> Result<(), String> {
         match self {
             Forge::Gitlab => gitlab::draft_comment(item, body),
-            Forge::Github => Err("GitHub can't hold a comment on the whole pull request in a review. Write it in the review's summary.".into()),
+            Forge::Github => Err("GitHub can’t hold a comment on the whole pull request in a review. Write it in the review’s summary.".into()),
         }
     }
 
@@ -475,9 +475,9 @@ impl Forge {
             Forge::Github => github::file_at(item, path, sha),
         }?;
         if raw.contains(&0) {
-            return Err("It's a binary file.".into());
+            return Err("It’s a binary file.".into());
         }
-        String::from_utf8(raw).map_err(|_| "It isn't text.".into())
+        String::from_utf8(raw).map_err(|_| "It isn’t text.".into())
     }
 
     /// What the forge's CLI is given, after `api`, for the bytes of `path` as it stands at `rev`

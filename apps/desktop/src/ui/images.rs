@@ -135,7 +135,7 @@ impl Images {
                     Err(ImageError("never fetched".into()))
                 })
             }
-            Some(_) => cache.fetch_keyed(key, |_| Err(ImageError("the picture couldn't be fetched".into()))),
+            Some(_) => cache.fetch_keyed(key, |_| Err(ImageError("the picture couldn’t be fetched".into()))),
         });
         let Some(image) = image else { return };
         if let Some(came_to) = came_to {
@@ -191,7 +191,7 @@ impl Shared {
             return None;
         }
         let image =
-            self.cache.as_ref()?.fetch_keyed(id(&key), move |_| fetch().map(Arc::from).ok_or_else(|| ImageError("the picture couldn't be fetched".into())));
+            self.cache.as_ref()?.fetch_keyed(id(&key), move |_| fetch().map(Arc::from).ok_or_else(|| ImageError("the picture couldn’t be fetched".into())));
         self.pending.push(image.clone());
         self.loaded.insert(key, image.clone());
         Some(image)

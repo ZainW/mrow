@@ -70,9 +70,9 @@ mod tests {
     #[test]
     fn a_missing_tool_and_a_signed_out_one_are_told_apart_by_what_the_fetch_said() {
         // What `Cli::executable` says when it finds nothing, and when Settings points nowhere.
-        let missing = "Couldn't find gh. Install it (brew install gh) or set its path in Settings.";
+        let missing = "Couldn’t find gh. Install it (brew install gh) or set its path in Settings.";
         assert_eq!(setup_of(Forge::Github, true, Some(&failed(missing))), Some(Setup::NotInstalled));
-        let wrong_path = "glab isn't at /opt/nowhere/glab. Fix the path in Settings.";
+        let wrong_path = "glab isn’t at /opt/nowhere/glab. Fix the path in Settings.";
         assert_eq!(setup_of(Forge::Gitlab, true, Some(&failed(wrong_path))), Some(Setup::WrongPath));
         // The CLI answered, saying it has no token: what `gh` prints with none, through `tidy`.
         let signed_out =

@@ -54,7 +54,7 @@ pub fn attachment(held: &[Held]) -> Option<Attachment> {
             body = body.chars().take(MAX_CHARS).collect::<String>() + " …";
             cut += 1;
         }
-        let reply = comment.reply_to.as_ref().map(|who| format!(" (a reply in @{who}'s thread)")).unwrap_or_default();
+        let reply = comment.reply_to.as_ref().map(|who| format!(" (a reply in @{who}’s thread)")).unwrap_or_default();
         excerpt += &format!("\n{}. {}{reply}\n    {}\n", n + 1, comment.place(), body.replace('\n', "\n    "));
     }
     if held.len() > MAX_COMMENTS {

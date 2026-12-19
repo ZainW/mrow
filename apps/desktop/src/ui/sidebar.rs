@@ -1324,9 +1324,9 @@ fn empty_state(s: &App, p: &Pal) -> El {
     let done_days = prefs::read(|p| p.done_days);
     let (glyph, line) = match store.mode {
         QueueMode::ToReview => (&I::SEAL_CHECK, "No reviews waiting on you.".to_string()),
-        QueueMode::Reviewed => (&I::TRAY, "Nothing you've reviewed is still open.".to_string()),
+        QueueMode::Reviewed => (&I::TRAY, "Nothing you’ve reviewed is still open.".to_string()),
         QueueMode::Mine => match store.mine_error() {
-            Some(error) => (&I::WARNING, format!("Couldn't load yours: {error}")),
+            Some(error) => (&I::WARNING, format!("Couldn’t load yours: {error}")),
             None => (&I::TRAY, format!("None of your {} are open.", if store.combined() { "requests".to_string() } else { forge.plural_noun() })),
         },
         QueueMode::Done => (&I::TRAY, format!("Nothing merged or closed in the last {done_days} days.")),

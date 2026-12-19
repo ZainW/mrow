@@ -127,7 +127,7 @@ impl ImageSource {
                 Ok(None) => Read::TooLarge,
                 Err(e) => Read::Failed(e),
             },
-            _ => self.fetch().map_or_else(|| Read::Failed("The picture couldn't be fetched.".into()), Read::Bytes),
+            _ => self.fetch().map_or_else(|| Read::Failed("The picture couldn’t be fetched.".into()), Read::Bytes),
         }
     }
 

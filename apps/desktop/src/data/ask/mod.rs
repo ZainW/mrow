@@ -784,7 +784,7 @@ impl AskStore {
                             let result = match (saved, clone) {
                                 (Some(w), clone) if workspace::fits(&w.folder, clone.as_deref(), &project, source.as_deref(), &branch) => Ok(w),
                                 (_, Some(clone)) => workspace::prepare(&clone, &project, source.as_deref(), &branch),
-                                (_, None) => Err(format!("Couldn't find a clone of {project} to check out {branch} in.")),
+                                (_, None) => Err(format!("Couldn’t find a clone of {project} to check out {branch} in.")),
                             };
                             let _ = tx.send(Msg::Workspace { chat: id, generation, prepare, result });
                         });
@@ -838,7 +838,7 @@ impl AskStore {
             let id = id.clone();
             if self.offline {
                 // Headless runs never start the agent.
-                let error = format!("{} doesn't run in headless runs.", agent.process());
+                let error = format!("{} doesn’t run in headless runs.", agent.process());
                 let _ = self.tx.send(Msg::Failed { chat: id, generation, error, starting: true });
                 continue;
             }
@@ -908,7 +908,7 @@ impl AskStore {
                             self.resume(&id, session, Some(folder));
                         }
                         (Some(folder), None) => {
-                            let text = format!("{} is gone, so the earlier chat can't be reopened. This one only reads.", folder.display());
+                            let text = format!("{} is gone, so the earlier chat can’t be reopened. This one only reads.", folder.display());
                             chat.append(EntryKind::Note, text, None);
                             self.save_session(&id, None);
                         }
@@ -954,7 +954,7 @@ impl AskStore {
                         chat.append(EntryKind::Failure, "The model declined to answer.", None);
                     }
                     Some("max_tokens" | "max_turn_requests") => {
-                        chat.append(EntryKind::Note, "The answer was cut off at the model's limit.", None);
+                        chat.append(EntryKind::Note, "The answer was cut off at the model’s limit.", None);
                     }
                     _ => {}
                 }
@@ -1139,7 +1139,7 @@ impl AskStore {
                 let call_id = Some(call_id).filter(|c| !c.is_empty()).map(str::to_string);
                 let auto = update.get("by").and_then(Value::as_str) == Some("auto");
                 let what = match (call.get("kind").and_then(Value::as_str), chat.reach) {
-                    _ if auto => "Claude's auto mode held this back",
+                    _ if auto => "Claude’s auto mode held this back",
                     (Some("read" | "search"), _) => "Declined reading outside this folder",
                     (Some("edit" | "delete" | "move" | "execute"), Reach::Edit) => "Declined a change outside this folder",
                     (Some("execute"), Reach::Read) => "Declined running a command",
@@ -1446,7 +1446,7 @@ fn ask_worker(
         Some(s) => s,
         None => {
             let started = new_session(agent, folder.as_deref(), reach).and_then(|reply| {
-                let session = reply.get("sessionId").and_then(Value::as_str).ok_or("The agent didn't start a chat.")?.to_string();
+                let session = reply.get("sessionId").and_then(Value::as_str).ok_or("The agent didn’t start a chat.")?.to_string();
                 let _ = tx.send(Msg::Session { chat: chat.clone(), generation, session: session.clone() });
                 let _ = tx.send(Msg::Models(agent, models_in(&reply)));
                 configure(tx, &session, &reply, &choice, reach)?;

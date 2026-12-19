@@ -508,7 +508,7 @@ fn queue(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
 fn default_reviewers(p: &Pal, prefs: &Prefs) -> El {
     let mut rows: Vec<El> = prefs.favourite_reviewers.iter().map(|(scope, favourites)| default_reviewer(p, scope, favourites)).collect();
     let help = if rows.is_empty() {
-        "Star someone in a request's reviewer picker, then choose them here."
+        "Star someone in a request’s reviewer picker, then choose them here."
     } else {
         "Offered on your requests with nobody asked. Mrow asks them only when you say so."
     };
@@ -605,7 +605,7 @@ fn ask(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
             k,
             "Let the agent edit and run commands",
             Some(
-                "It works in a checkout of the request's branch, signed out of gh and glab. It commits only when you ask, and leaves pushing to you. Claude, Cursor and pi can; opencode only reads. Turning this off starts those chats afresh.",
+                "It works in a checkout of the request’s branch, signed out of gh and glab. It commits only when you ask, and leaves pushing to you. Claude, Cursor and pi can; opencode only reads. Turning this off starts those chats afresh.",
             ),
             prefs.ask_can_edit,
             |p| p.ask_can_edit = !p.ask_can_edit,

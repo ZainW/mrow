@@ -276,7 +276,7 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     jobs.push(Box::new(move || search(&on, &format!("{common} is:open author:@me"), 2, true)));
     let mut results = parallel(jobs).into_iter();
     let (asked, mine, done_a, done_b) = (results.next().unwrap()?, results.next().unwrap()?, results.next().unwrap()?, results.next().unwrap()?);
-    let viewer = asked.0.clone().or(mine.0.clone()).ok_or("gh isn't signed in.")?;
+    let viewer = asked.0.clone().or(mine.0.clone()).ok_or("gh isn’t signed in.")?;
     let me = Person { username: viewer.login.clone(), name: viewer.name.clone().unwrap_or(viewer.login.clone()), avatar_url: viewer.avatar_url.clone() };
 
     // Asked through a team still counts as asked, though no request names me.
@@ -977,7 +977,7 @@ pub fn unapprove(item: &MergeRequest) -> Result<(), String> {
         .iter()
         .rev()
         .find(|r| r.state == "APPROVED" && r.user.as_ref().is_some_and(|u| u.login.eq_ignore_ascii_case(&me.login)))
-        .ok_or("There's no approval of yours to revoke.")?;
+        .ok_or("There’s no approval of yours to revoke.")?;
     item.cli().send(&format!("{}/reviews/{}/dismissals", base(item), mine.id), "PUT", &json!({ "message": "Approval revoked.", "event": "DISMISS" })).map(drop)
 }
 
@@ -1041,7 +1041,7 @@ fn side_in(line: &DiffLine, range: Option<&CommentRange>) -> Result<(i64, &'stat
 /// A line's number and side: a removed line lives on the left (old) side, everything else on the right.
 fn side_of(line: &DiffLine) -> Result<(i64, &'static str), String> {
     let left = line.kind == LineKind::Removed;
-    let number = if left { line.old_number } else { line.new_number }.ok_or("GitHub can't place a comment on that line.")?;
+    let number = if left { line.old_number } else { line.new_number }.ok_or("GitHub can’t place a comment on that line.")?;
     Ok((number, if left { "LEFT" } else { "RIGHT" }))
 }
 
@@ -1054,7 +1054,7 @@ pub fn reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Result<(),
 }
 
 pub fn set_resolved(item: &MergeRequest, thread: &Discussion, resolved: bool) -> Result<(), String> {
-    let id = thread.node_id.clone().ok_or("GitHub didn't say which thread this is. Refresh, then try again.")?;
+    let id = thread.node_id.clone().ok_or("GitHub didn’t say which thread this is. Refresh, then try again.")?;
     let query = if resolved {
         "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { clientMutationId } }"
     } else {
@@ -1157,14 +1157,14 @@ pub(super) fn draft_thread(pending: bool, ranged: bool) -> String {
 }
 
 pub fn edit_draft(item: &MergeRequest, note: &Note, body: &str) -> Result<(), String> {
-    let id = note.node_id.clone().ok_or("GitHub didn't say which comment this is. Refresh, then try again.")?;
+    let id = note.node_id.clone().ok_or("GitHub didn’t say which comment this is. Refresh, then try again.")?;
     let query =
         "mutation($id: ID!, $body: String!) { updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) { clientMutationId } }";
     item.cli().graphql::<Value>(query, &[("id", Some(id)), ("body", Some(body.to_string()))], &[]).map(drop)
 }
 
 pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
-    let id = note.node_id.clone().ok_or("GitHub didn't say which comment this is. Refresh, then try again.")?;
+    let id = note.node_id.clone().ok_or("GitHub didn’t say which comment this is. Refresh, then try again.")?;
     let query = "mutation($id: ID!) { deletePullRequestReviewComment(input: { id: $id }) { clientMutationId } }";
     item.cli().graphql::<Value>(query, &[("id", Some(id))], &[]).map(drop)
 }
@@ -1227,7 +1227,7 @@ struct PeopleRepo {
 
 /// The people who can be asked to review: the repository's assignable users, matching `query`.
 pub fn find_people(item: &MergeRequest, query: &str) -> Result<Vec<Person>, String> {
-    let (owner, name) = item.project_path.split_once('/').ok_or("GitHub didn't say whose repository this is.")?;
+    let (owner, name) = item.project_path.split_once('/').ok_or("GitHub didn’t say whose repository this is.")?;
     let query = query.trim();
     let vars = [("owner", Some(owner.to_string())), ("name", Some(name.to_string())), ("query", (!query.is_empty()).then(|| query.to_string()))];
     let payload: PeoplePayload = item.cli().graphql(PEOPLE, &vars, &[])?;
@@ -1337,7 +1337,7 @@ pub fn note_endpoint(item: &MergeRequest, thread: &Discussion, note: &Note) -> R
         "ic" => Ok((format!("{repo}/issues/comments/{}", note.id), "PATCH")),
         "rc" => Ok((format!("{repo}/pulls/comments/{}", note.id), "PATCH")),
         "rv" => Ok((format!("{}/reviews/{}", base(item), note.id), "PUT")),
-        _ => Err("GitHub didn't say what kind of comment this is. Refresh, then try again.".into()),
+        _ => Err("GitHub didn’t say what kind of comment this is. Refresh, then try again.".into()),
     }
 }
 
@@ -1348,7 +1348,7 @@ pub fn edit_note(item: &MergeRequest, thread: &Discussion, note: &Note, body: &s
 
 pub fn delete_note(item: &MergeRequest, thread: &Discussion, note: &Note) -> Result<(), String> {
     if !deletes_note(thread) {
-        return Err("GitHub can't delete a review's summary. Edit it instead.".into());
+        return Err("GitHub can’t delete a review’s summary. Edit it instead.".into());
     }
     let (path, _) = note_endpoint(item, thread, note)?;
     item.cli().api(&["-X".into(), "DELETE".into(), path], None).map(drop)

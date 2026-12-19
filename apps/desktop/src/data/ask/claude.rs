@@ -114,7 +114,7 @@ impl Agent for Claude {
             }
             // Claude has no modes here; its tools are limited when it starts.
             "session/set_mode" => Ok(json!({})),
-            _ => Err(format!("Claude doesn't offer {method}.")),
+            _ => Err(format!("Claude doesn’t offer {method}.")),
         }
     }
 
@@ -197,7 +197,7 @@ impl Claude {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Couldn't start Claude Code at {}: {e}", program[0]))?;
+            .map_err(|e| format!("Couldn’t start Claude Code at {}: {e}", program[0]))?;
         let stdout = child.stdout.take().ok_or("No output from Claude Code.")?;
         let mut stderr = child.stderr.take().ok_or("No output from Claude Code.")?;
         let s = Arc::new(Session {
@@ -367,7 +367,7 @@ fn wait(rx: &Receiver<Result<Value, String>>, prompt: bool) -> Result<Value, Str
     }
     match rx.recv_timeout(PATIENCE) {
         Ok(reply) => reply,
-        Err(RecvTimeoutError::Timeout) => Err(format!("{name} didn't answer.")),
+        Err(RecvTimeoutError::Timeout) => Err(format!("{name} didn’t answer.")),
         Err(RecvTimeoutError::Disconnected) => Err(format!("{name} stopped.")),
     }
 }
@@ -402,7 +402,7 @@ impl Session {
         {
             let mut st = self.state();
             if st.stdin.is_none() {
-                return Err("Claude Code isn't running.".into());
+                return Err("Claude Code isn’t running.".into());
             }
             st.waiting.insert(id.clone(), tx);
         }
@@ -624,7 +624,7 @@ impl Session {
         let request = message.get("request").unwrap_or(&Value::Null);
         let s = |k: &str| request.get(k).and_then(Value::as_str).unwrap_or("");
         if s("subtype") != "can_use_tool" {
-            let error = format!("Mrow doesn't handle {}.", s("subtype"));
+            let error = format!("Mrow doesn’t handle {}.", s("subtype"));
             self.write(&json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": error}}));
             return None;
         }
@@ -723,7 +723,7 @@ fn describe(tool: &str, input: &Value) -> (&'static str, String) {
         "Edit" | "MultiEdit" | "NotebookEdit" => ("edit", format!("Edit {}", s("file_path"))),
         "Write" => ("edit", format!("Write {}", s("file_path"))),
         "Bash" => ("execute", s("command").to_string()),
-        "BashOutput" => ("execute", "Read a command's output".into()),
+        "BashOutput" => ("execute", "Read a command’s output".into()),
         "KillShell" => ("execute", "Stop a command".into()),
         "WebFetch" => ("fetch", format!("Fetch {}", s("url"))),
         "WebSearch" => ("fetch", format!("Search the web for {}", s("query"))),

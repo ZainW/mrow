@@ -177,7 +177,7 @@ pub fn row(s: &mut App, id: &str, at: PointerPress, tx: &mut Tx) {
         menu = snooze_items(s, menu, item).separator();
     }
     let only = s.store.author_filter.as_deref() == Some(item.author.username.as_str());
-    menu = menu.item(PopupItem::new("author", if only { "Show Everyone's".to_string() } else { format!("Show Only from {}", item.author.name) })).separator();
+    menu = menu.item(PopupItem::new("author", if only { "Show Everyone’s".to_string() } else { format!("Show Only from {}", item.author.name) })).separator();
     menu = copy_items(menu);
     if snoozes(s, item) {
         menu = mute_item(s, menu.separator(), item);

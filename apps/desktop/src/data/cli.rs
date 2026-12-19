@@ -101,11 +101,11 @@ impl Cli {
     }
 
     fn not_found(&self) -> String {
-        format!("Couldn't find {}.", self.name)
+        format!("Couldn’t find {}.", self.name)
     }
 
     fn not_at_prefix(&self) -> String {
-        format!("{} isn't at ", self.name)
+        format!("{} isn’t at ", self.name)
     }
 
     /// Whether an error is `executable`'s: the tool isn't installed. What tells that from being
@@ -125,7 +125,7 @@ impl Cli {
     }
 
     fn rejected(&self) -> String {
-        format!("{} rejected {}'s token. Run `{}` in a terminal, then refresh.", self.service, self.name, self.login_command)
+        format!("{} rejected {}’s token. Run `{}` in a terminal, then refresh.", self.service, self.name, self.login_command)
     }
 
     /// What to type to sign in on this account's host: `gh auth login`, with `--hostname` when
@@ -228,12 +228,12 @@ impl Cli {
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-        let (status, stdout, stderr, over) = run_capped(&mut cmd, input, TIMEOUT, cap).map_err(|e| format!("Couldn't run {}: {e}", self.name))?;
+        let (status, stdout, stderr, over) = run_capped(&mut cmd, input, TIMEOUT, cap).map_err(|e| format!("Couldn’t run {}: {e}", self.name))?;
         if over {
             return Ok(None);
         }
         match status {
-            None => Err(format!("{} didn't answer within a minute, so Mrow stopped it.", self.name)),
+            None => Err(format!("{} didn’t answer within a minute, so Mrow stopped it.", self.name)),
             Some(s) if s.success() => Ok(Some(stdout)),
             Some(s) => {
                 let message = String::from_utf8_lossy(if stderr.is_empty() { &stdout } else { &stderr }).to_string();
@@ -437,11 +437,11 @@ mod tests {
         assert_eq!(gh.tidy("\n ERROR \n gh: Not Found (HTTP 404)\n", 1), "gh: Not Found (HTTP 404)");
         assert_eq!(
             gh.tidy("To get started with GitHub CLI, please run:  gh auth login", 4),
-            "GitHub rejected gh's token. Run `gh auth login` in a terminal, then refresh."
+            "GitHub rejected gh’s token. Run `gh auth login` in a terminal, then refresh."
         );
         assert_eq!(gh.tidy("", 7), "gh exited with status 7.");
         // Each tool's own words for having no sign-in say the same thing.
-        let signed_out = "GitLab rejected glab's token. Run `glab auth login` in a terminal, then refresh.";
+        let signed_out = "GitLab rejected glab’s token. Run `glab auth login` in a terminal, then refresh.";
         for said in [
             "unable to initialize GitLab Client because no authentication source is provided. Login first",
             "the token for \"gitlab.com\" is missing from the operating system keyring; run `glab auth login --hostname gitlab.com` to re-authenticate",

@@ -215,7 +215,7 @@ fn files_note(commit: &Commit, n: usize) -> Option<String> {
     match commit.files_read {
         FilesRead::Whole => None,
         FilesRead::Capped => Some(format!("Showing the first {n} files of this commit")),
-        FilesRead::Failed(_) => Some("Couldn't load this commit's files".into()),
+        FilesRead::Failed(_) => Some("Couldn’t load this commit’s files".into()),
     }
 }
 
