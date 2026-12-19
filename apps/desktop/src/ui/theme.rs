@@ -139,6 +139,13 @@ impl Pal {
         })
     }
 
+    /// What dims the window behind a sheet. On a dark theme it's black, as a shadow is. On a light
+    /// one it's the theme's own ink: black takes a warm paper to a green-grey, and the ink, which
+    /// is the paper's hue at its darkest, dims it to a deeper shade of itself.
+    pub fn scrim(&self) -> Color {
+        if self.dark { shade(0.25) } else { self.text.alpha(0.3) }
+    }
+
     fn build_kit(&self) -> Kit {
         let mut k = Kit::from_palette(PaletteSeed { bg: self.paper, fg: self.text, accent: self.accent });
         k.c.page = self.chrome;
@@ -168,7 +175,7 @@ impl Pal {
         // What floats over the window (`ui::overlay`): a sheet's surface, scrim and shadow, and
         // those of a panel hanging from a button.
         let drop = |y: f32, blur: f32, a: f32| vec![Shadow { y, blur, color: shade(a), ..Shadow::default() }];
-        k.c.scrim = shade(0.25);
+        k.c.scrim = self.scrim();
         k.c.surface_raised = self.elevated;
         k.elevation.overlay = drop(12.0, 40.0, if self.dark { 0.5 } else { 0.18 });
         k.elevation.md = drop(8.0, 28.0, if self.dark { 0.45 } else { 0.14 });
