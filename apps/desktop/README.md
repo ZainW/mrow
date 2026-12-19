@@ -140,9 +140,9 @@ information to compare. This works without a clone and without any experiment.
 ## Reading a review
 
 On an open request you review, Overview ends in one card. On a first visit it says how many
-files there are and, when the author wrote a walkthrough, how many steps; **Start review** opens
+files there are and, when the author wrote a walkthrough, how many steps; **Start Reading** opens
 the first file. After you've viewed some files, or the author has pushed again, it reads
-**Continue review**, and leads with what changed since your review. Nothing needs switching on.
+**Continue Reading**, and leads with what changed since your review. Nothing needs switching on.
 
 Changes lists the files in reading order, but only when the request gives one: files changed
 since you viewed them come first, then the author's walkthrough, then the other files in the

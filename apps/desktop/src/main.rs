@@ -380,7 +380,7 @@ fn walkthrough(s: &mut App) {
 }
 
 /// The overview of a request I haven't started, with the author's walkthrough: one card that says
-/// what's in it and offers Start review.
+/// what's in it and offers Start Reading.
 fn scene_overview_first(s: &mut App) {
     fixture(s);
     walkthrough(s);
@@ -394,7 +394,7 @@ fn scene_changes_reading(s: &mut App) {
 }
 
 /// The overview on a return after a push: the same card leads with Since your review and reads
-/// Continue review.
+/// Continue Reading.
 fn scene_overview_return(s: &mut App) {
     scene_since_review(s);
     walkthrough(s);

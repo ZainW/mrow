@@ -4094,7 +4094,7 @@ mod tests {
         });
         to_start(&mut rt);
         let label = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-changes")).and_then(|e| e.label);
-        assert_eq!(label(&rt).as_deref(), Some("Start review"));
+        assert_eq!(label(&rt).as_deref(), Some("Start Reading"));
         assert!(says(&rt, "4 files to review"));
         assert!(says(&rt, "The author wrote a walkthrough of 1 file, then 3 other files"));
         rt.update(|s, _| {
@@ -4104,7 +4104,7 @@ mod tests {
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);
         }
-        assert_eq!(label(&rt).as_deref(), Some("Continue review"));
+        assert_eq!(label(&rt).as_deref(), Some("Continue Reading"));
         assert!(says(&rt, "Next  ·  web/Button.stories.tsx"));
     }
 

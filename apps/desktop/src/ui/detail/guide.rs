@@ -5,7 +5,7 @@ use rune_kit::{Collapsible, ControlSize};
 use std::collections::BTreeMap;
 
 /// Guided reading, for every open request I review and with nothing switched on: Start and
-/// Continue review on Overview, the reading order (`applies`), V going on through it, and the
+/// Continue Reading on Overview, the reading order (`applies`), V going on through it, and the
 /// author's notes above their files. None of it needs more than the request itself.
 pub(super) fn guided(s: &App, item: &MergeRequest) -> bool {
     item.is_open() && !s.store.is_mine(item)
@@ -264,9 +264,9 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
         progress += &format!("  ·  {hidden} hidden by the quick filter");
     }
     let label = if since.is_some() || viewed > 0 && first.is_some() || changed > 0 {
-        "Continue review"
+        "Continue Reading"
     } else if first.is_some() {
-        "Start review"
+        "Start Reading"
     } else {
         "Open Changes"
     };
