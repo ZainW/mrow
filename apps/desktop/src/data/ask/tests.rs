@@ -3,6 +3,53 @@
 use super::citations::{dedent, expand};
 use super::model::{AgentModel, EffortOptions, featured, pretty};
 
+fn held(path: Option<&str>, line: Option<&str>, body: &str) -> super::review::Held {
+    super::review::Held { path: path.map(Into::into), line: line.map(Into::into), reply_to: None, body: body.into() }
+}
+
+#[test]
+fn held_comments_attach_with_their_places_and_say_what_they_are() {
+    use super::review::{CHECK_REVIEW, attachment};
+    assert!(attachment(&[]).is_none(), "nothing held, nothing to attach");
+    let mut reply = held(Some("src/a.rs"), Some(":12–18"), "Is this safe?\nSecond line.");
+    reply.reply_to = Some("maya".into());
+    let a = attachment(&[held(Some("src/a.rs"), Some(":28"), "Rename this."), reply, held(None, None, "Looks good overall.")]).unwrap();
+    assert_eq!(a.label, "Your review · 3 comments");
+    assert!(a.excerpt.starts_with("These are the 3 comments pending in my review. They are private and not yet sent;"));
+    assert!(a.excerpt.contains("1. src/a.rs:28\n    Rename this."));
+    assert!(a.excerpt.contains("2. src/a.rs:12–18 (a reply in @maya’s thread)\n    Is this safe?\n    Second line."));
+    assert!(a.excerpt.contains("3. On the whole request\n    Looks good overall."));
+    assert!(!a.excerpt.contains("Not attached") && !a.excerpt.contains("cut at"));
+    assert_eq!(attachment(&[held(None, None, "x")]).unwrap().label, "Your review · 1 comment");
+    // The fixed question asks for what the feature promises, and no more.
+    for part in [
+        "comments pending in my review, not yet sent",
+        "contradicted by another changed file",
+        "existing test",
+        "author's reply",
+        "at most five findings",
+        "file and lines",
+        "nothing found",
+    ] {
+        assert!(CHECK_REVIEW.contains(part), "{part}");
+    }
+}
+
+#[test]
+fn held_comments_are_capped_in_number_and_length_and_the_cut_is_said() {
+    use super::review::{MAX_CHARS, MAX_COMMENTS, attachment};
+    let many: Vec<_> = (0..MAX_COMMENTS + 3).map(|n| held(Some("a.rs"), Some(&format!(":{}", n + 1)), &format!("note {n}"))).collect();
+    let a = attachment(&many).unwrap();
+    assert_eq!(a.label, format!("Your review · {MAX_COMMENTS} comments"));
+    assert!(a.excerpt.contains(&format!("{MAX_COMMENTS}. a.rs:{MAX_COMMENTS}")));
+    assert!(!a.excerpt.contains(&format!("{}. a.rs", MAX_COMMENTS + 1)));
+    assert!(a.excerpt.contains("Not attached: 3 more pending comments, past the first 40."));
+    let long = attachment(&[held(None, None, &"x".repeat(MAX_CHARS + 500)), held(None, None, &"y".repeat(MAX_CHARS))]).unwrap();
+    assert!(long.excerpt.contains(&format!("{} …", "x".repeat(MAX_CHARS))) && !long.excerpt.contains(&"x".repeat(MAX_CHARS + 1)));
+    assert!(long.excerpt.contains(&"y".repeat(MAX_CHARS)), "exactly the cap is kept whole");
+    assert!(long.excerpt.contains("1 comment cut at 2000 characters."));
+}
+
 #[test]
 fn citations_fill_from_the_clone() {
     let clone = std::env::temp_dir().join(format!("mrow-selftest-{}", std::process::id()));

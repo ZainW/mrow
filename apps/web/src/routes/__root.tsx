@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import type { ReactNode } from 'react'
-import { createRootRoute, HeadContent, Link, Outlet, Scripts } from '@tanstack/react-router'
-import { Page } from '../components/Layout'
+import { createRootRoute, HeadContent, Outlet, Scripts } from '@tanstack/react-router'
+import { NotFound } from '../components/NotFound'
 import appCss from '../styles.css?url'
 
 // Each page sets its own title, description and canonical address (`seo` in lib/site.ts).
@@ -60,18 +60,5 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
         <Scripts />
       </body>
     </html>
-  )
-}
-
-function NotFound() {
-  return (
-    <Page>
-      <div className="not-found">
-        <h1>Nothing waiting here.</h1>
-        <p>
-          This page doesn’t exist. <Link to="/">Go back to the Mrow home page</Link>.
-        </p>
-      </div>
-    </Page>
   )
 }

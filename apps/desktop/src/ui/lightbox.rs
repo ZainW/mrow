@@ -2,12 +2,14 @@
 //! its place on the page into a viewer over a dark scrim, where it zooms and pans (rune-kit's
 //! `Preview`), and ← and → step through every picture and diagram in the review's description
 //! and comments in reading order. Closing flies it back. Under Reduce Motion it fades instead.
+//! A button beside the zoom bar (and ⌘C) copies what's showing.
 
 use rune::{Color, Cursor, El, Key, KeyEvent, SurfaceFit, Transition, Tx, col, el, row, text};
 use rune_kit::{DiagramFrame, IconButton, IconButtonVariant, ImageFrame, ImageZoom, Kit, Preview, Spinner, image_zoom, mermaid};
 use rune_markdown::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::app::App;
+use crate::data::images::ImageSource;
 use crate::data::markup::{self, Section};
 use crate::data::models::{MergeRequest, fnv1a};
 use crate::data::store::Loadable;
@@ -15,6 +17,7 @@ use crate::ui::icons as I;
 use crate::ui::images;
 use crate::ui::markdown;
 use crate::ui::theme::{Pal, shade, ui};
+use crate::ui::tips::{self, Tipped};
 
 /// What one place in the gallery shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +26,8 @@ pub enum Shot {
     Picture { src: String, base: Option<String>, alt: String },
     /// A ```` ```mermaid ```` fence's source.
     Diagram { source: String },
+    /// One side of a changed picture: a file at a commit, and what to call it.
+    File { source: ImageSource, alt: String },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +43,11 @@ impl Entry {
         Entry { id: id(doc, src), shot: Shot::Picture { src: src.to_string(), base, alt: alt.to_string() } }
     }
 
+    /// A changed picture's side, by where it comes from: the same wherever it's worked out.
+    pub fn file(source: ImageSource, alt: &str) -> Entry {
+        Entry { id: id("changes", &source.key()), shot: Shot::File { source, alt: alt.to_string() } }
+    }
+
     pub fn diagram(doc: &str, source: &str) -> Entry {
         Entry { id: id(doc, &format!("mermaid\u{1f}{}", source.trim())), shot: Shot::Diagram { source: source.to_string() } }
     }
@@ -45,8 +55,8 @@ impl Entry {
     /// What a screen reader calls it in the viewer.
     fn name(&self) -> String {
         match &self.shot {
-            Shot::Picture { alt, .. } if !alt.trim().is_empty() => alt.trim().to_string(),
-            Shot::Picture { .. } => "Image".to_string(),
+            Shot::Picture { alt, .. } | Shot::File { alt, .. } if !alt.trim().is_empty() => alt.trim().to_string(),
+            Shot::Picture { .. } | Shot::File { .. } => "Image".to_string(),
             Shot::Diagram { .. } => "Diagram".to_string(),
         }
     }
@@ -172,7 +182,17 @@ fn thread(s: &App, item: &MergeRequest) -> Vec<Entry> {
 fn can_show(s: &App, entry: &Entry) -> bool {
     match &entry.shot {
         Shot::Picture { src, base, .. } => !images::lost(s, src, base.as_deref()),
+        Shot::File { source, .. } => !images::lost_source(s, source),
         Shot::Diagram { source } => mermaid::supported(source),
+    }
+}
+
+/// The picture a shot shows once it has arrived and decoded; a diagram has none.
+fn picture_of(s: &App, shot: &Shot) -> Option<rune::Image> {
+    match shot {
+        Shot::Picture { src, base, .. } => images::ready(s, src, base.as_deref()),
+        Shot::File { source, .. } => images::ready_source(s, source),
+        Shot::Diagram { .. } => None,
     }
 }
 
@@ -204,6 +224,17 @@ pub fn open(s: &mut App, picked: Entry, in_thread: bool, tx: &mut Tx) {
     tx.focus(image_zoom::KEY, false);
 }
 
+/// Opens `entries` at `at`, on their own: a changed picture's sides, the old a step from the new.
+pub fn open_set(s: &mut App, entries: Vec<Entry>, at: usize, tx: &mut Tx) {
+    if at >= entries.len() {
+        return;
+    }
+    s.lightbox.zoom.reset();
+    s.lightbox.shown = Some(Shown { item: s.store.selected_id.clone(), entries, at, thread: false });
+    tx.unclipped_flights();
+    tx.focus(image_zoom::KEY, false);
+}
+
 /// Opens the selected review's first entry `pick` takes, for the scenes: their pictures are put
 /// in as the scene starts, so they haven't decoded yet to be checked.
 pub fn show(s: &mut App, pick: impl Fn(&Entry) -> bool) {
@@ -231,7 +262,85 @@ fn step(s: &mut App, by: isize, tx: &mut Tx) {
     }
 }
 
+/// What Copy puts on the clipboard for a shot, and what it's called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Copies {
+    /// The picture, as an image.
+    Image,
+    /// A picture that hasn't arrived yet: nothing, until it has.
+    NotYet,
+    /// A diagram's source. It's drawn from that each time, so there are no pixels of it to copy.
+    Source,
+}
+
+impl Copies {
+    fn label(self) -> &'static str {
+        match self {
+            Copies::Image | Copies::NotYet => "Copy Image",
+            Copies::Source => "Copy Diagram Source",
+        }
+    }
+
+    /// The button's tip: what it does and the keys that do it, or why it can't yet.
+    fn tip(self) -> (&'static str, Option<rune::Shortcut>) {
+        match self {
+            Copies::NotYet => ("The image is still loading", None),
+            _ => (self.label(), tips::keys("mod+c")),
+        }
+    }
+}
+
+fn copies(s: &App, entry: &Entry) -> Copies {
+    match &entry.shot {
+        Shot::Diagram { .. } => Copies::Source,
+        shot if picture_of(s, shot).is_some() => Copies::Image,
+        _ => Copies::NotYet,
+    }
+}
+
+/// Copies what the viewer shows. A picture is encoded off the event thread, so its toast waits
+/// for the clipboard to have it.
+pub fn copy(s: &mut App, tx: &mut Tx) {
+    let Some(entry) = s.lightbox.shown.as_ref().and_then(Shown::current).cloned() else { return };
+    match &entry.shot {
+        shot @ (Shot::Picture { .. } | Shot::File { .. }) => {
+            let Some(image) = picture_of(s, shot) else { return };
+            tx.copy_image_then(&image, |s: &mut App, result, _: &mut Tx| {
+                if let Some(said) = copied(&result) {
+                    s.store.show(said);
+                }
+            });
+        }
+        Shot::Diagram { source } => {
+            tx.copy(source.trim().to_string());
+            s.store.show("Copied diagram source");
+        }
+    }
+}
+
+/// What to say once the clipboard answered. Nothing when something copied since took its place:
+/// that copy says its own.
+fn copied(result: &Result<(), rune::CopyImageError>) -> Option<&'static str> {
+    match result {
+        Ok(()) => Some("Copied image"),
+        Err(rune::CopyImageError::Superseded) => None,
+        Err(rune::CopyImageError::TooLarge) => Some("That image is too large to copy"),
+        Err(_) => Some("Couldn’t copy the image"),
+    }
+}
+
+/// ⌘C, or Ctrl+C off the Mac.
+fn copy_keys() -> &'static rune::Chord {
+    static KEYS: std::sync::OnceLock<rune::Chord> = std::sync::OnceLock::new();
+    KEYS.get_or_init(|| rune::Chord::parse("mod+c").expect("chord"))
+}
+
 fn keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Text selected on the page behind is what the keys copy first, as everywhere else.
+    if copy_keys().matches_tx(ev, tx) && tx.text_selection().is_none() {
+        copy(s, tx);
+        return true;
+    }
     let m = ev.mods;
     if m.cmd || m.ctrl || m.alt || m.logo || m.shift {
         return false;
@@ -250,7 +359,11 @@ fn keys(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn follow(s: &mut App, refreshed: bool) -> bool {
     let Some(shown) = &s.lightbox.shown else { return false };
     // A picture that failed to decode would leave the viewer empty and its thumbnail hidden.
-    let lost = matches!(shown.current().map(|e| &e.shot), Some(Shot::Picture { src, base, .. }) if images::lost(s, src, base.as_deref()));
+    let lost = match shown.current().map(|e| &e.shot) {
+        Some(Shot::Picture { src, base, .. }) => images::lost(s, src, base.as_deref()),
+        Some(Shot::File { source, .. }) => images::lost_source(s, source),
+        _ => false,
+    };
     let gone = if shown.item != s.store.selected_id || lost {
         true
     } else if refreshed && shown.thread {
@@ -324,6 +437,22 @@ impl Frames {
     }
 }
 
+/// A picture that isn't in a comment (a changed file's side) as a thumbnail: a press opens
+/// `entries` at `at`, and while the viewer shows it, it keeps its room out of sight.
+pub fn thumbnail(s: &App, e: El, entries: &[Entry], at: usize) -> El {
+    let entry = &entries[at];
+    let e = e.role("button").label(format!("Open Image: {}", entry.name())).cursor(Cursor::ZoomIn);
+    if s.lightbox.showing() == Some(entry.id.as_str()) {
+        return e.key(format!("{}-away", entry.id)).opacity(0.0).a11y_hidden();
+    }
+    let entries = entries.to_vec();
+    e.key(entry.id.clone())
+        .matched(entry.id.clone())
+        .focusable(true)
+        .press_on_return()
+        .on_press(move |s: &mut App, tx: &mut Tx| open_set(s, entries.clone(), at, tx))
+}
+
 // MARK: The viewer
 
 /// The scrim, then the viewer, over a `window` of points.
@@ -337,9 +466,12 @@ pub fn layers(s: &App, p: &Pal, k: &Kit, window: [f32; 2], reduced: bool) -> Vec
         .on_close(close)
         .on_key(keys);
     let count = shown.entries.len();
+    let copy = copy_button(k, copies(s, entry));
+    // Copy sits outside the arrows, which keep their places either side of the zoom bar.
+    preview = preview.leading(if count > 1 { row().gap(8.0).center_y().child(copy).child(arrow(k, &I::CHEVRON_LEFT, "Previous Image", -1)) } else { copy });
     if count > 1 {
         let counter = format!("{} of {count}", shown.at + 1);
-        preview = preview.leading(arrow(k, &I::CHEVRON_LEFT, "Previous Image", -1)).trailing(
+        preview = preview.trailing(
             row().gap(10.0).center_y().child(arrow(k, &I::CHEVRON_RIGHT, "Next Image", 1)).child(
                 text(counter.clone())
                     .font(ui(13.0, 500.0).features("'tnum' 1"))
@@ -363,23 +495,38 @@ pub fn layers(s: &App, p: &Pal, k: &Kit, window: [f32; 2], reduced: bool) -> Vec
     ]
 }
 
+/// A pill like the zoom bar's, for one button beside it.
+fn pill(key: &'static str, k: &Kit) -> El {
+    row().key(key).padding(2.0).radius(8.0).fill(k.c.layer_01).shadow(4.0, 14.0, shade(0.3))
+}
+
+/// Copy, on its own pill. While a picture is on its way it stays where it is, dimmed, and says why.
+fn copy_button(k: &Kit, what: Copies) -> El {
+    let b = IconButton::new(&I::COPY).variant(IconButtonVariant::Ghost).label(what.label()).aria_disabled(what == Copies::NotYet).on_press(copy);
+    pill("lightbox-copy", k).child(match what.tip() {
+        // Why it can't is the button's description too.
+        (why, None) => b.help(why).build(k),
+        (does, keys) => b.build(k).tip(does, keys),
+    })
+}
+
 /// ‹ or › on a pill like the zoom bar's.
 fn arrow(k: &Kit, glyph: &'static rune::Icon, label: &str, by: isize) -> El {
-    row().key(if by < 0 { "lightbox-previous" } else { "lightbox-next" }).padding(2.0).radius(8.0).fill(k.c.layer_01).shadow(4.0, 14.0, shade(0.3)).child(
+    pill(if by < 0 { "lightbox-previous" } else { "lightbox-next" }, k).child(
         IconButton::new(glyph)
             .variant(IconButtonVariant::Ghost)
             .label(label)
-            .help(format!("{label} ({})", if by < 0 { "←" } else { "→" }))
             .on_press(move |s: &mut App, tx: &mut Tx| step(s, by, tx))
-            .build(k),
+            .build(k)
+            .tip(label, tips::keys(if by < 0 { "left" } else { "right" })),
     )
 }
 
 /// The element the viewer places and sizes, and the size it fits, in points.
 fn content(s: &App, p: &Pal, k: &Kit, entry: &Entry, window: [f32; 2]) -> Option<(El, [f32; 2])> {
     match &entry.shot {
-        Shot::Picture { src, base, alt } => {
-            let Some((image, [w, h])) = images::ready(s, src, base.as_deref()).and_then(|i| Some((i.clone(), i.size()?))) else {
+        shot @ (Shot::Picture { alt, .. } | Shot::File { alt, .. }) => {
+            let Some((image, [w, h])) = picture_of(s, shot).and_then(|i| Some((i.clone(), i.size()?))) else {
                 return Some(loading(k, entry));
             };
             let picture = el()
@@ -544,5 +691,123 @@ mod tests {
         let mut g = shown(1, 0);
         assert!(!g.step(1) && !g.step(-1));
         assert_eq!(g.at, 0);
+    }
+
+    // MARK: Copying
+
+    use rune::{Env, Mods, Runtime};
+
+    /// The window as `main` builds it on `scene`, on settings that are never saved, once the
+    /// picture in the viewer (if it shows one) has decoded.
+    fn viewer(scene: fn(&mut App)) -> Runtime<App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(Default::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        rt.update(move |s, _| scene(s));
+        for _ in 0..600 {
+            rt.frame(1.0 / 60.0);
+            let s = &rt.state;
+            let entry = s.lightbox.shown.as_ref().and_then(Shown::current).expect("the viewer is open");
+            if copies(s, entry) != Copies::NotYet {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        frames(&mut rt);
+        // Drawn, not only decoded: the spinner a picture waits behind has given way to it.
+        let id = rt.state.lightbox.showing().expect("the viewer is open").to_string();
+        assert!(rt.find(&format!("{id}-large")).is_some() && rt.find(&format!("{id}-loading")).is_none(), "the viewer shows what it opened");
+        rt
+    }
+
+    fn frames(rt: &mut Runtime<App>) {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn click(rt: &mut Runtime<App>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(rt);
+    }
+
+    /// ⌘C on the Mac, Ctrl+C elsewhere.
+    fn copy_key() -> KeyEvent {
+        let mac = cfg!(target_os = "macos");
+        KeyEvent { key: Key::Text("c".into()), mods: Mods { cmd: mac, ctrl: !mac, ..Default::default() } }
+    }
+
+    #[test]
+    fn the_copy_button_puts_the_picture_on_the_clipboard_and_says_so_once_its_there() {
+        let _serial = crate::test_support::serial();
+        let mut rt = viewer(crate::scene_lightbox);
+        click(&mut rt, "lightbox-copy");
+        let write = rt.take_copy_request().expect("a copy was asked for");
+        assert!(write.has_pending_image(), "the picture itself, not its address");
+        assert_eq!(rt.state.store.toast, None, "nothing is said before the clipboard has it");
+        assert!(rt.complete_copy(write.id().expect("it waits to hear"), Ok(())));
+        frames(&mut rt);
+        assert_eq!(rt.state.store.toast.as_deref(), Some("Copied image"));
+        assert!(rt.state.lightbox.shown.is_some(), "and the viewer stays open");
+    }
+
+    #[test]
+    fn a_copy_the_clipboard_refuses_says_so_too() {
+        let _serial = crate::test_support::serial();
+        let mut rt = viewer(crate::scene_lightbox);
+        click(&mut rt, "lightbox-copy");
+        let write = rt.take_copy_request().expect("a copy was asked for");
+        assert!(rt.complete_copy(write.id().expect("it waits to hear"), Err(rune::CopyError::Failed("no clipboard".into()))));
+        frames(&mut rt);
+        assert_eq!(rt.state.store.toast.as_deref(), Some("Couldn’t copy the image"));
+    }
+
+    #[test]
+    fn the_copy_keys_copy_the_picture_in_the_viewer() {
+        let _serial = crate::test_support::serial();
+        let mut rt = viewer(crate::scene_lightbox);
+        rt.key(copy_key());
+        frames(&mut rt);
+        assert!(rt.take_copy_request().is_some_and(|w| w.has_pending_image()));
+        // A plain C is the review's own key, and isn't a copy.
+        rt.key(KeyEvent::from(Key::Text("c".into())));
+        frames(&mut rt);
+        assert!(rt.take_copy_request().is_none());
+    }
+
+    #[test]
+    fn a_diagram_copies_as_its_source() {
+        let _serial = crate::test_support::serial();
+        let mut rt = viewer(crate::scene_lightbox_diagram);
+        let entry = rt.state.lightbox.shown.as_ref().and_then(Shown::current).cloned().expect("a diagram");
+        let Shot::Diagram { source } = &entry.shot else { panic!("{entry:?}") };
+        assert_eq!(copies(&rt.state, &entry), Copies::Source);
+        click(&mut rt, "lightbox-copy");
+        let write = rt.take_copy_request().expect("a copy was asked for");
+        assert!(!write.has_pending_image());
+        assert_eq!(write.content().text(), source.trim());
+        assert_eq!(rt.state.store.toast.as_deref(), Some("Copied diagram source"));
+    }
+
+    #[test]
+    fn what_copy_says_follows_what_the_clipboard_answered() {
+        use rune::CopyImageError as E;
+        assert_eq!(copied(&Ok(())), Some("Copied image"));
+        assert_eq!(copied(&Err(E::TooLarge)), Some("That image is too large to copy"));
+        assert_eq!(copied(&Err(E::Failed("denied".into()))), Some("Couldn’t copy the image"));
+        assert_eq!(copied(&Err(E::NotReady)), Some("Couldn’t copy the image"));
+        assert_eq!(copied(&Err(E::Superseded)), None, "something copied since has its own say");
+    }
+
+    #[test]
+    fn the_button_names_what_it_copies_and_why_it_cant_yet() {
+        assert_eq!(Copies::Image.label(), "Copy Image");
+        assert_eq!(Copies::Source.label(), "Copy Diagram Source");
+        assert_eq!(Copies::Image.tip(), ("Copy Image", tips::keys("mod+c")), "its keys are the tip's keycaps, not its words");
+        assert!(tips::keys("mod+c").is_some());
+        assert_eq!(Copies::NotYet.label(), "Copy Image", "the button keeps its name while the picture loads");
+        assert_eq!(Copies::NotYet.tip(), ("The image is still loading", None));
     }
 }

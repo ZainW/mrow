@@ -52,14 +52,36 @@ pub struct Prefs {
     pub gitlab_enabled: bool,
     pub github_enabled: bool,
     pub active_forge: Forge,
+    /// Both accounts' requests in one list (the switcher's All accounts), over `active_forge`.
+    pub all_accounts: bool,
     /// How far back the Done list looks.
     pub done_days: i64,
     pub refresh_minutes: i64,
     pub show_drafts: bool,
-    /// The experimental Shape tab: a request read as projections of what changed.
-    pub experimental_shape: bool,
+    /// Experimental: what Guided review still gates, the clone-based checkpoints, comparing two
+    /// revisions and function analysis. The key keeps its name so nobody's setting is lost.
     pub experimental_guided_review: bool,
+    /// Changes lists the files in reading order, where the request has one (changed again first,
+    /// then the author's walkthrough); off, the forge's order.
+    pub reading_order: bool,
+    /// Experimental: the header's tabs are Rune's tab strip and reorder by dragging (Settings →
+    /// Experimental). Off, they're the hand-drawn row, in the order they were kept in.
+    pub experimental_tab_reorder: bool,
+    /// The experimental Insights sheet: the queue already loaded, counted and charted.
+    pub experimental_insights: bool,
+    /// Experimental: resting the pointer on a request's reference or someone's picture in a
+    /// review shows a card of what Mrow already has on them (`ui::hover`).
+    pub experimental_hover_cards: bool,
+    /// Experimental: a request opens in a window of its own (Open in New Window).
+    pub experimental_windows: bool,
+    /// Experimental: one comment on several lines of a diff, picked by their numbers.
+    pub experimental_line_ranges: bool,
+    /// Experimental: the Changes tab's diffs drawn by rune-kit's `DiffView` (`ui::detail::kit_diff`).
+    pub experimental_kit_diff: bool,
+    /// Local comparison anchors. Older settings don't say which action saved these, so they
+    /// remain usable in Guided review without being treated as submitted verdicts.
     pub review_checkpoints: BTreeMap<String, String>,
+    pub reviewed_revisions: BTreeMap<String, super::since::ReviewedRevision>,
     /// How the Changes tab lays out a diff.
     pub diff_mode: DiffMode,
     pub oldest_first: bool,
@@ -112,11 +134,25 @@ pub struct Prefs {
     pub viewed_files: BTreeMap<String, BTreeMap<String, i64>>,
     /// The Changes tab lists the request's commits instead of its files.
     pub commits_mode: bool,
-    /// Experimental: the Changes tab can hide tests, stories and generated files (Settings →
-    /// Experimental). Off, the tab is as it always was, whatever `quick_filter_hidden` holds.
-    pub experimental_quick_filter: bool,
     /// The categories that filter hides, for every request (`file_category::Category::key`).
     pub quick_filter_hidden: Vec<String>,
+    /// Experimental: the snooze menus offer a calendar, to snooze until the morning of a picked
+    /// day (Settings → Experimental).
+    pub experimental_snooze_date: bool,
+    /// Experimental: Find in an open job log (Settings → Experimental → Find in job logs).
+    pub experimental_log_search: bool,
+    /// Experimental: my own keys for commands (Settings → Experimental, then Settings →
+    /// Shortcuts). Off, every command answers to its own keys, whatever `shortcuts` holds.
+    pub experimental_shortcuts: bool,
+    /// My keys by command id (`actions::COMMANDS`), as `rune::Shortcut` writes them
+    /// ("ctrl+shift+a"); blank for a command I took the keys from.
+    pub shortcuts: BTreeMap<String, String>,
+    /// Experimental: ⌘F with a review open finds in the review instead of going to the queue's
+    /// filter (Settings → Experimental).
+    pub experimental_find: bool,
+    /// Experimental: a field over the Changes tab's file list narrows it to the paths typed
+    /// (Settings → Experimental). Off, the list is as it always was.
+    pub experimental_file_filter: bool,
     /// Commits viewed or skipped: merge request, then commit sha, then which. A sha never
     /// changes, so there is nothing to notice changing.
     pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
@@ -138,10 +174,48 @@ pub struct Prefs {
     pub ask_effort_options: BTreeMap<String, Value>,
     /// The version whose "What's new" notes were last seen, blank before any (see `releases`).
     pub whats_new_seen: String,
+    /// The window's frame when it last moved, to open it there again. None before the first, and
+    /// on Wayland, which keeps a window's place to itself.
+    #[serde(deserialize_with = "super::window_frame::lenient")]
+    pub window_frame: Option<super::window_frame::WindowFrame>,
+    /// Experimental: spelling is checked where comments, summaries and descriptions are written.
+    pub experimental_spellcheck: bool,
+    /// Experimental: a changed picture's two versions are compared in the Changes tab (Settings →
+    /// Experimental). Off, a picture says "No changes to show" and nothing is fetched for it.
+    pub experimental_image_diff: bool,
+    /// How those two versions are set against each other, for every picture.
+    pub picture_mode: PictureMode,
+}
+
+/// The ways a changed picture's two versions are compared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PictureMode {
+    /// The old beside the new, at one scale.
+    #[default]
+    Side,
+    /// One frame, the old left of a divider and the new right of it.
+    Swipe,
+    /// The new over the old, as see-through as its slider says.
+    Onion,
+}
+
+impl PictureMode {
+    pub const ALL: [PictureMode; 3] = [PictureMode::Side, PictureMode::Swipe, PictureMode::Onion];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            PictureMode::Side => "Side by Side",
+            PictureMode::Swipe => "Swipe",
+            PictureMode::Onion => "Onion",
+        }
+    }
 }
 
 /// The queue's width until someone drags it: about a quarter of the default window.
-const SIDEBAR_WIDTH: f64 = 300.0;
+pub const SIDEBAR_WIDTH: f64 = 300.0;
+/// The Ask pane's, until someone drags it.
+pub const ASK_WIDTH: f64 = 400.0;
 
 impl Default for Prefs {
     fn default() -> Self {
@@ -153,12 +227,20 @@ impl Default for Prefs {
             gitlab_enabled: true,
             github_enabled: true,
             active_forge: Forge::Gitlab,
+            all_accounts: false,
             done_days: 14,
             refresh_minutes: 5,
             show_drafts: true,
-            experimental_shape: false,
             experimental_guided_review: false,
+            reading_order: true,
+            experimental_tab_reorder: false,
+            experimental_insights: false,
+            experimental_hover_cards: false,
+            experimental_windows: false,
+            experimental_line_ranges: false,
+            experimental_kit_diff: false,
             review_checkpoints: BTreeMap::new(),
+            reviewed_revisions: BTreeMap::new(),
             diff_mode: DiffMode::Unified,
             oldest_first: false,
             notify: true,
@@ -170,7 +252,7 @@ impl Default for Prefs {
             moved_back: BTreeMap::new(),
             auto_update: true,
             sidebar_width: SIDEBAR_WIDTH,
-            ask_width: 400.0,
+            ask_width: ASK_WIDTH,
             ask_visible: false,
             sidebar_visible: true,
             appearance: Appearance::System,
@@ -186,8 +268,13 @@ impl Default for Prefs {
             tabs: Vec::new(),
             viewed_files: BTreeMap::new(),
             commits_mode: false,
-            experimental_quick_filter: false,
+            experimental_shortcuts: false,
+            shortcuts: BTreeMap::new(),
+            experimental_file_filter: false,
             quick_filter_hidden: Vec::new(),
+            experimental_snooze_date: false,
+            experimental_log_search: false,
+            experimental_find: false,
             commit_marks: BTreeMap::new(),
             known_requests: BTreeSet::new(),
             known_requests_initialized: false,
@@ -200,6 +287,10 @@ impl Default for Prefs {
             ask_models_fetched: 0.0,
             ask_effort_options: BTreeMap::new(),
             whats_new_seen: String::new(),
+            window_frame: None,
+            experimental_spellcheck: false,
+            experimental_image_diff: false,
+            picture_mode: PictureMode::Side,
         }
     }
 }
@@ -216,9 +307,9 @@ impl Prefs {
         Forge::ALL.into_iter().filter(|f| self.is_enabled(*f)).collect()
     }
 
-    /// What the Changes tab's quick filter hides: nothing while the experiment is off.
+    /// What the Changes tab's quick filter hides.
     pub fn quick_hide(&self) -> Hide {
-        if self.experimental_quick_filter { Hide::from_keys(&self.quick_filter_hidden) } else { Hide::default() }
+        Hide::from_keys(&self.quick_filter_hidden)
     }
 
     /// Favourites were once kept under the host exactly as typed, so a request on the CLI's own
@@ -323,7 +414,13 @@ fn load() -> Prefs {
     prefs
 }
 
+/// How many times this process wrote the settings file, for the tests that say it never does.
+#[cfg(test)]
+pub(crate) static SAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn save(prefs: &Prefs) {
+    #[cfg(test)]
+    SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = std::fs::create_dir_all(folder());
     let Ok(json) = serde_json::to_vec_pretty(prefs) else { return };
     // Write beside and rename, so a crash mid-write never leaves half a file.
@@ -462,19 +559,101 @@ mod tests {
     use crate::data::file_category::Category;
 
     #[test]
-    fn the_quick_filter_is_off_in_settings_that_never_heard_of_it() {
+    fn the_quick_filter_hides_nothing_in_settings_that_never_heard_of_it() {
         let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
-        assert!(!p.experimental_quick_filter);
         assert_eq!(p.quick_hide(), Hide::default());
     }
 
     #[test]
-    fn what_it_hides_is_saved_but_only_counts_while_the_experiment_is_on() {
-        let mut p = Prefs { quick_filter_hidden: vec!["tests".into(), "from-the-future".into()], ..Prefs::default() };
-        assert_eq!(p.quick_hide(), Hide::default(), "off, nothing is hidden");
-        p.experimental_quick_filter = true;
+    fn snoozing_until_a_date_is_off_in_settings_that_never_heard_of_it() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
+        assert!(!p.experimental_snooze_date);
+        assert!(!Prefs::default().experimental_snooze_date);
+    }
+
+    #[test]
+    fn comparing_pictures_is_off_and_side_by_side_in_settings_that_never_heard_of_it() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
+        assert!(!p.experimental_image_diff && !Prefs::default().experimental_image_diff);
+        assert_eq!(p.picture_mode, PictureMode::Side);
+        let kept = Prefs { experimental_image_diff: true, picture_mode: PictureMode::Onion, ..Prefs::default() };
+        let json = serde_json::to_string(&kept).unwrap();
+        assert!(json.contains(r#""experimentalImageDiff":true"#) && json.contains(r#""pictureMode":"onion""#), "{json}");
+        let back: Prefs = serde_json::from_str(&json).unwrap();
+        assert!(back.experimental_image_diff);
+        assert_eq!(back.picture_mode, PictureMode::Onion, "one mode, for every picture");
+    }
+
+    #[test]
+    fn the_reading_order_is_on_and_the_old_guided_review_switch_keeps_its_key() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com","experimentalGuidedReview":true}"#).unwrap();
+        assert!(p.reading_order, "on for settings that never heard of it");
+        assert!(p.experimental_guided_review, "the checkpoints stay on for whoever turned Guided review on");
+        let off: Prefs = serde_json::from_str(r#"{"readingOrder":false}"#).unwrap();
+        assert!(!off.reading_order && !off.experimental_guided_review);
+    }
+
+    #[test]
+    fn find_in_a_review_is_off_in_settings_that_never_heard_of_it() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
+        assert!(!p.experimental_find);
+    }
+
+    #[test]
+    fn what_it_hides_is_saved_and_an_old_experiment_switch_still_loads() {
+        let p = Prefs { quick_filter_hidden: vec!["tests".into(), "from-the-future".into()], ..Prefs::default() };
         let back: Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
-        assert_eq!(back.quick_hide(), Hide::default().toggled(Category::Tests));
+        assert_eq!(back.quick_hide(), Hide::default().toggled(Category::Tests), "an unknown key is skipped");
+        let old: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com","experimentalQuickFilter":true,"quickFilterHidden":["tests"]}"#).unwrap();
+        assert_eq!(old.quick_hide(), Hide::default().toggled(Category::Tests), "the old switch is ignored, what it hid is kept");
+    }
+
+    #[test]
+    fn settings_from_before_custom_shortcuts_load_with_none_and_mine_come_back() {
+        let old: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com","experimentalShape":true}"#).unwrap();
+        assert!(!old.experimental_shortcuts);
+        assert!(old.shortcuts.is_empty());
+        assert_eq!(old.hostname, "gitlab.example.com");
+
+        let mut p = old;
+        p.experimental_shortcuts = true;
+        p.shortcuts.insert("approve".into(), "ctrl+shift+y".into());
+        p.shortcuts.insert("refresh".into(), String::new());
+        let saved = serde_json::to_string(&p).unwrap();
+        assert!(!saved.contains("experimentalShape"), "retired preferences aren't written back");
+        assert!(saved.contains(r#""experimentalShortcuts":true"#) && saved.contains(r#""shortcuts":{"approve":"ctrl+shift+y","refresh":""}"#), "{saved}");
+        let back: Prefs = serde_json::from_str(&saved).unwrap();
+        assert!(back.experimental_shortcuts);
+        assert_eq!(back.shortcuts, p.shortcuts);
+    }
+
+    #[test]
+    fn spelling_isnt_checked_in_settings_that_never_heard_of_it() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
+        assert!(!p.experimental_spellcheck);
+        let on = Prefs { experimental_spellcheck: true, ..Prefs::default() };
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(json.contains("\"experimentalSpellcheck\":true"), "named as the other experiments are");
+        assert!(serde_json::from_str::<Prefs>(&json).unwrap().experimental_spellcheck);
+    }
+
+    #[test]
+    fn the_windows_frame_is_kept_and_settings_from_before_it_still_load() {
+        use crate::data::window_frame::WindowFrame;
+        let old: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com","sidebarWidth":320}"#).unwrap();
+        assert_eq!(old.window_frame, None);
+        assert_eq!(old.sidebar_width, 320.0, "and the rest of the file is read as before");
+        let frame = WindowFrame { position: (-1800, 240), size: (2480, 1640), scale: 2.0, maximized: true, full_screen: false };
+        let p = Prefs { window_frame: Some(frame), ..Prefs::default() };
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"windowFrame\""), "named as the file's other keys are");
+        let back: Prefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.window_frame, Some(frame));
+        // A frame written some other way loses the frame, not the settings around it.
+        for odd in [r#"null"#, r#""left""#, r#"{"position":[1,2]}"#, r#"{"position":"here","size":[9,9],"scale":1}"#] {
+            let p: Prefs = serde_json::from_str(&format!(r#"{{"hostname":"h","windowFrame":{odd}}}"#)).unwrap_or_else(|e| panic!("{odd}: {e}"));
+            assert_eq!((p.window_frame, p.hostname.as_str()), (None, "h"), "{odd}");
+        }
     }
 
     #[test]

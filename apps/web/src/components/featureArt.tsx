@@ -232,7 +232,98 @@ const SHAPE = [
   { glyph: '›', name: 'Imports', added: '+6', removed: '−2' },
 ]
 
+// The Changes file list on a return visit: each row says why its file wants another look.
+const SINCE = [
+  { path: 'job.rs', why: 'Changed again', mine: true },
+  { path: 'exports.ts', why: 'Unseen reply', mine: true },
+  { path: 'retry.rs', why: 'New in the diff', mine: false },
+]
+
+// The Finish Review panel: the comments held in the review, each under its line.
+const HELD = [
+  { place: 'job.rs:28', words: 'Say why here.' },
+  { place: 'job.rs:31', words: 'A byte count?' },
+]
+
+// One queue holding both accounts, each row opening with its forge's mark.
+const BOTH = [
+  { forge: 'GH', reference: 'cli#47', title: 'Retry flaky pulls' },
+  { forge: 'GL', reference: 'ledger!214', title: 'Batch exports' },
+  { forge: 'GH', reference: 'cli#42', title: 'Add --dry-run' },
+]
+
 export function ReleaseArt({ visual }: { visual: Visual }) {
+  if (visual === 'since-review') {
+    return (
+      <Art label="Three files in the Changes list after a push, each with why it wants another look: job.rs changed again, exports.ts has an unseen reply, and retry.rs is new in the diff.">
+        <ul className="rel-rows">
+          {SINCE.map((f) => (
+            <li key={f.path}>
+              <span className="rel-row-mono rel-row-main">{f.path}</span>
+              <span className={f.mine ? 'rel-row-why on' : 'rel-row-why'}>{f.why}</span>
+            </li>
+          ))}
+        </ul>
+      </Art>
+    )
+  }
+  if (visual === 'finish-review') {
+    return (
+      <Art label="The Finish Review panel: two held comments, on lines 28 and 31 of job.rs, over a count of them and the Comment and Approve buttons.">
+        <ul className="rel-rows">
+          {HELD.map((c) => (
+            <li key={c.place}>
+              <span className="rel-row-mono quiet">{c.place}</span>
+              <span className="rel-row-main">{c.words}</span>
+            </li>
+          ))}
+          <li>
+            <span className="rel-row-main rel-row-note">2 held</span>
+            <span className="rel-verdict on">Comment</span>
+            <span className="rel-verdict">Approve</span>
+          </li>
+        </ul>
+      </Art>
+    )
+  }
+  if (visual === 'threads') {
+    return (
+      <Art label="Line 28 of a diff with a mark in its gutter. A thread hangs from the mark, asking whether it should be optional, and under it a resolved thread is folded to one row.">
+        <div className="rel-thread">
+          <p className="rel-thread-line">
+            <span className="rel-row-mono quiet">28</span>
+            <span className="rel-thread-mark" />
+            <span className="rel-row-mono rel-row-main">while let Some(rows)</span>
+          </p>
+          <div className="rel-thread-hung">
+            <p className="rel-thread-card">
+              <span className="rel-row-main">Should this be optional?</span>
+            </p>
+            <p className="rel-thread-card folded">
+              <span aria-hidden="true">›</span>
+              <span className="rel-row-main">Too eager</span>
+              <span className="rel-thread-done">✓ Resolved</span>
+            </p>
+          </div>
+        </div>
+      </Art>
+    )
+  }
+  if (visual === 'all-accounts') {
+    return (
+      <Art label="One queue with requests from both accounts: cli#47 and cli#42 from GitHub and ledger!214 from GitLab, each row opening with its forge's mark.">
+        <ul className="rel-rows">
+          {BOTH.map((r) => (
+            <li key={r.reference}>
+              <span className="rel-forge">{r.forge}</span>
+              <span className="rel-row-mono quiet">{r.reference}</span>
+              <span className="rel-row-main">{r.title}</span>
+            </li>
+          ))}
+        </ul>
+      </Art>
+    )
+  }
   if (visual === 'agent-edits') {
     return (
       <Art label="The agent's steps: it edited src/feeder.rs and tests/feeder.rs, then ran cargo test, which passed.">

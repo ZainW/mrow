@@ -102,14 +102,16 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         // Reviewed three quarters of the way from the ask to now; nothing has landed since.
         my_review_at: (s.my_state != ReviewState::Unreviewed).then(|| ago(s.hours * 3 / 4)),
         pushed_since_review: None,
+        head_sha: None,
         source_project: None,
+        default_branch: None,
         host: Some(host.into()),
     }
 }
 
 const DESCRIPTION: &str = r#"Ledger exports used to stream every row through one writer, so a 2 GB export held the lock for minutes and the dashboard timed out behind it.
 
-This moves the export onto its own **read replica** connection and writes CSV in batches of `5_000` rows. The API answers with a job id at once; the file lands in the bucket when it's ready.
+This moves the export onto its own **read replica** connection and writes CSV in batches of `5_000` rows. The API answers with a job id at once; the file lands in the bucket when it’s ready.
 
 ## What changed
 
@@ -138,6 +140,35 @@ Ran the export against a copy of the staging ledger (about 1.4M rows) with the d
 >
 > This was the slow half of #12; the import half is still open.
 "#;
+
+/// The selected review is second of four. Only the two middle parts are in the queue.
+pub fn review_stack(store: &mut crate::data::store::Store) {
+    use crate::data::stack::Part;
+
+    let mut current = store.selected().unwrap().clone();
+    current.source_project = Some(current.project_path.clone());
+    current.default_branch = Some("main".into());
+    current.target_branch = "maya/export-jobs".into();
+    let make = |iid: &str, title: &str, source: &str, target: &str| {
+        let mut part = current.clone();
+        part.iid = iid.into();
+        part.id = format!("gitlab:fieldnotes/ledger!{iid}");
+        part.web_url = format!("https://gitlab.example.com/fieldnotes/ledger/-/merge_requests/{iid}");
+        part.title = title.into();
+        part.source_branch = source.into();
+        part.target_branch = target.into();
+        part
+    };
+    let bottom = make("213", "Add an export job queue", "maya/export-jobs", "main");
+    let mut third = make("215", "Report progress for queued exports", "maya/export-progress", &current.source_branch);
+    third.my_state = ReviewState::Approved;
+    let mut top = make("216", "Retry exports that stalled", "maya/export-retries", &third.source_branch);
+    top.draft = true;
+    let a = store.accounts.get_mut(&current.forge).unwrap();
+    *a.open.iter_mut().find(|m| m.id == current.id).unwrap() = current.clone();
+    a.open.push(third);
+    store.review_stacks.insert(current.key(), (current.updated_at, vec![Part::from(&bottom), Part::from(&top)]));
+}
 
 const DIFF_RS: &str = "@@ -12,21 +12,29 @@ use crate::ledger::Ledger;
  /// Writes a ledger out as CSV.
@@ -424,40 +455,88 @@ fn mine() -> Vec<MergeRequest> {
             failed: None,
         },
     ];
-    own.into_iter()
-        .map(|o| {
-            let spec = Spec {
-                forge: Forge::Gitlab,
-                iid: o.iid,
-                title: o.title,
-                project: o.project,
-                author: ("robin", "Robin Okafor"),
-                hours: o.minutes / 60,
-                state: "opened",
-                draft: o.draft,
-                my_state: ReviewState::Unknown,
-                pipeline: Some(o.pipeline),
-                branch: o.branches.0,
-                counts: (48, 12, 4),
-            };
-            let mut m = mr(spec, "Cursor paging for the ledger, in parts small enough to review in one sitting.");
-            m.target_branch = o.branches.1.into();
-            m.updated_at = Utc::now() - Duration::minutes(o.minutes);
-            m.merge_status = Some(o.merge.into());
-            m.reviewers = o
-                .reviewers
-                .iter()
-                .map(|(u, n, state)| Reviewer { person: person(u, n), state: *state, approved: *state == ReviewState::Approved, kind: ReviewerKind::Person })
-                .collect();
-            m.approved_by = m.reviewers.iter().filter(|r| r.approved).map(|r| r.person.username.clone()).collect();
-            m.labels.clear();
-            m.requested_by = None;
-            m.requested_at_is_guess = true;
-            m.unresolved_threads = Some(o.threads);
-            m.failed_job = o.failed.map(String::from);
-            m
-        })
-        .collect()
+    own.into_iter().map(|o| own_request(o, Forge::Gitlab)).collect()
+}
+
+/// One of Robin's own requests on `forge`.
+fn own_request(o: Own, forge: Forge) -> MergeRequest {
+    let spec = Spec {
+        forge,
+        iid: o.iid,
+        title: o.title,
+        project: o.project,
+        author: ("robin", "Robin Okafor"),
+        hours: o.minutes / 60,
+        state: "opened",
+        draft: o.draft,
+        my_state: ReviewState::Unknown,
+        pipeline: Some(o.pipeline),
+        branch: o.branches.0,
+        counts: (48, 12, 4),
+    };
+    let mut m = mr(spec, "Cursor paging for the ledger, in parts small enough to review in one sitting.");
+    m.target_branch = o.branches.1.into();
+    m.updated_at = Utc::now() - Duration::minutes(o.minutes);
+    m.merge_status = Some(o.merge.into());
+    m.reviewers = o
+        .reviewers
+        .iter()
+        .map(|(u, n, state)| Reviewer { person: person(u, n), state: *state, approved: *state == ReviewState::Approved, kind: ReviewerKind::Person })
+        .collect();
+    m.approved_by = m.reviewers.iter().filter(|r| r.approved).map(|r| r.person.username.clone()).collect();
+    m.labels.clear();
+    m.requested_by = None;
+    m.requested_at_is_guess = true;
+    m.unresolved_threads = Some(o.threads);
+    m.failed_job = o.failed.map(String::from);
+    m
+}
+
+/// GitHub's side of a queue with both accounts in it: three more reviews asked of Robin, a
+/// merged one, and three of Robin's own (a stack of two and a lone one), under a username that
+/// isn't the GitLab one, so the switcher's head can tell the two apart.
+pub fn github_extras(accounts: &mut BTreeMap<Forge, Account>) {
+    let Some(github) = accounts.get_mut(&Forge::Github) else { return };
+    github.me = Some(person("rokafor", "Robin Okafor"));
+    let spec = |iid, title, author, hours, state| Spec {
+        forge: Forge::Github,
+        iid,
+        title,
+        project: "fieldnotes/cli",
+        author,
+        hours,
+        state,
+        draft: false,
+        my_state: if state == "merged" { ReviewState::Approved } else { ReviewState::Unreviewed },
+        pipeline: Some(PipelineStatus::Success),
+        branch: "topic",
+        counts: (31, 8, 2),
+    };
+    github.open.push(mr(spec("47", "Retry flaky registry pulls with a backoff", ("jo-w", "Jo Whitfield"), 3, "opened"), ""));
+    github.open.push(mr(spec("40", "Document the --format flag", ("priya", "Priya Nair"), 30, "opened"), ""));
+    github.open.push(mr(spec("36", "Pin the release workflow’s actions", ("priya", "Priya Nair"), 80, "opened"), ""));
+    github.done.push(mr(spec("39", "Export the config as JSON", ("jo-w", "Jo Whitfield"), 20, "merged"), ""));
+    let own = |iid, title, branches, minutes, draft, merge, reviewers| Own {
+        iid,
+        title,
+        project: "fieldnotes/cli",
+        branches,
+        minutes,
+        draft,
+        merge,
+        pipeline: PipelineStatus::Success,
+        reviewers,
+        threads: 0,
+        failed: None,
+    };
+    let jo: &'static [(&'static str, &'static str, ReviewState)] = &[("jo-w", "Jo Whitfield", ReviewState::Approved)];
+    for o in [
+        own("44", "Import 1: read the manifest", ("robin/import-1", "main"), 50, false, "mergeable", jo),
+        own("45", "Import 2: stream the entries", ("robin/import-2", "robin/import-1"), 120, false, "mergeable", jo),
+        own("46", "Colour the table output", ("robin/colour", "main"), 6 * 60, false, "not_approved", &[]),
+    ] {
+        github.mine.push(own_request(o, Forge::Github));
+    }
 }
 
 fn file(old: &str, new: &str, diff: &str, new_file: bool) -> FileDiff {
@@ -500,7 +579,33 @@ fn draft(id: i64, body: &str, position: Option<Position>) -> Note {
 }
 
 fn at(path: &str, line: i64) -> Position {
-    Position { new_path: Some(path.into()), old_path: Some(path.into()), new_line: Some(line), old_line: None, head_sha: None }
+    Position { new_path: Some(path.into()), old_path: Some(path.into()), new_line: Some(line), old_line: None, head_sha: None, line_range: None }
+}
+
+/// An open thread of the old comments (read long ago, nothing of mine pending) on the line of
+/// `web/src/exports.ts` the resolved thread `t4` is on, for the scenes of folding.
+pub fn read_thread() -> Discussion {
+    Discussion {
+        id: "t5".into(),
+        individual_note: false,
+        notes: vec![
+            note(
+                31,
+                ("tomas.v", "Tomás Varga"),
+                "Should the poll stop after a while? A job that never finishes keeps this loop going.",
+                80,
+                Some(at("web/src/exports.ts", 6)),
+            ),
+            note(
+                32,
+                ("maya.lind", "Maya Lindqvist"),
+                "The job fails itself after ten minutes, and `exportStatus` throws then.",
+                79,
+                Some(at("web/src/exports.ts", 6)),
+            ),
+        ],
+        node_id: None,
+    }
 }
 
 pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, HashMap<String, Vec<Discussion>>) {
@@ -692,12 +797,12 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
                     note(
                         2,
                         maya,
-                        "It's a buffered writer, so `flush` hands the batch to the OS; it doesn't sync. I'll add a comment.",
+                        "It’s a buffered writer, so `flush` hands the batch to the OS; it doesn’t sync. I’ll add a comment.",
                         1,
                         Some(on_line.clone()),
                     ),
                     // Robin's own, posted: theirs to edit or delete.
-                    note(7, ("robin", "Robin Okafor"), "Fair, I'd missed that it's buffered.", 1, Some(on_line.clone())),
+                    note(7, ("robin", "Robin Okafor"), "Fair, I’d missed that it’s buffered.", 1, Some(on_line.clone())),
                     draft(21, "A one-line comment there would settle it for the next reader too.", Some(on_line)),
                 ],
                 node_id: None,
@@ -723,7 +828,7 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
                     ..note(
                         4,
                         ("tomas.v", "Tomás Varga"),
-                        "`Batch::rows` could take a `NonZeroUsize`, so a zero batch can't loop forever.",
+                        "`Batch::rows` could take a `NonZeroUsize`, so a zero batch can’t loop forever.",
                         26,
                         Some(at("src/export/batch.rs", 14)),
                     )
@@ -786,6 +891,7 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
                 new_line: Some(23),
                 old_line: None,
                 head_sha: None,
+                line_range: None,
             };
             vec![
                 Discussion {
@@ -851,6 +957,7 @@ pub fn events() -> Vec<Event> {
             reference: format!("{name}{}{iid}", forge.reference_mark()),
             url: format!("{host}/{project}/-/merge_requests/{iid}"),
             at,
+            target: Default::default(),
             done,
         }
     };
@@ -884,6 +991,45 @@ pub fn events() -> Vec<Event> {
         event(Gitlab, "fieldnotes/ledger", "229", Kind::Closed, "Merged", "Rename the export settings", 22 * 60, true),
         event(Gitlab, "fieldnotes/hooks", "88", Kind::AskedAgain, "Devika Rao asked again", "Retry webhook deliveries with jittered backoff", 30 * 60, true),
     ]
+}
+
+/// Both accounts, with reasons that share a row.
+pub fn grouped_events() -> Vec<Event> {
+    use crate::data::inbox::Target;
+
+    let mut events = events();
+    events.iter_mut().find(|e| e.kind == Kind::PipelineFailed).unwrap().target = Target::Pipeline(Some("test:integration".into()));
+    let review = events.iter_mut().find(|e| e.forge == Forge::Github).unwrap();
+    review.done = false;
+    review.at += Duration::hours(5);
+    let reply = Event {
+        id: format!("{}|reply", review.request),
+        kind: Kind::Reply,
+        title: "Ines replied to you".into(),
+        target: Target::Thread("t1".into()),
+        at: review.at + Duration::minutes(10),
+        ..review.clone()
+    };
+    review.kind = Kind::Pushed;
+    review.title = "Jo pushed new commits".into();
+    review.target = Target::NewCommits;
+    events.push(reply);
+    let threads = events.iter_mut().find(|e| e.kind == Kind::Threads).unwrap();
+    threads.done = false;
+    threads.target = Target::OpenThread;
+    events
+}
+
+pub fn inbox_reply() -> Discussion {
+    Discussion {
+        id: "t1".into(),
+        individual_note: false,
+        notes: vec![
+            note(1, ("robin", "Robin Okafor"), "Does this count rows it would skip?", 2, None),
+            note(2, ("ines", "Ines"), "Yes. The summary prints the number of rows that would be skipped.", 1, None),
+        ],
+        node_id: None,
+    }
 }
 
 /// Asked changes, then the author pushed again: it comes back to the top of To review. Kept out
@@ -1023,6 +1169,28 @@ pub fn big_diff(files: usize, lines: usize) -> Vec<FileDiff> {
         .collect()
 }
 
+/// An author pushed after Robin reviewed the export: two patches to revisit, a new file, and
+/// a file no longer in the diff. The author also replied to Robin on an earlier revision.
+pub fn since_review(files: &[FileDiff], threads: &mut [Discussion]) -> (crate::data::since::ReviewedRevision, Vec<FileDiff>) {
+    let previous = "a8b3741d15492c59b33704e76549ea14f3d65593".to_string();
+    let mut paths: std::collections::BTreeSet<_> = files.iter().map(|file| file.path().to_owned()).collect();
+    paths.insert("src/export/retry.rs".into());
+    let mut updated = files.to_vec();
+    updated[0].diff = updated[0].diff.replace("written", "rows_written");
+    updated[0] = updated[0].clone().prepared();
+    updated.push(file("/dev/null", "tests/export_retry.rs", "@@ -0,0 +1,3 @@\n+#[test]\n+fn retry_resumes_at_the_cursor() {}\n+\n", true));
+    let first = &mut threads[0];
+    first.notes[0].position.as_mut().unwrap().head_sha = Some(previous.clone());
+    first.notes.push(note(42, ("maya.lind", "Maya Lindqvist"), "I’ve pushed the retry and renamed the counter. Does this read better?", 1, None));
+    (crate::data::since::ReviewedRevision { head: Some(previous), paths: Some(paths) }, updated)
+}
+
+/// A second test the author added in the push after Robin's review, for a scene with five files
+/// to revisit.
+pub fn new_test_file() -> FileDiff {
+    file("/dev/null", "tests/export_cursor.rs", "@@ -0,0 +1,3 @@\n+#[test]\n+fn a_cursor_survives_a_restart() {}\n+\n", true)
+}
+
 /// A ledger export's changes with every kind of file the Changes tab's quick filter hides among
 /// the source: long paths, 41 files, sorted as a forge lists them.
 pub const FILTER_PATHS: &[&str] = &[
@@ -1099,6 +1267,16 @@ pub fn filter_files(paths: &[&str]) -> Vec<FileDiff> {
             f
         })
         .collect()
+}
+
+pub fn exported_changes() -> Vec<FileDiff> {
+    let rust =
+        "@@ -10,3 +10,4 @@\n-pub struct ExportCursor(i64);\n+pub struct ExportCursor(RowId);\n+pub const BATCH_ROWS: usize = 2000;\n \n fn next_batch() {}\n";
+    let typescript = "@@ -1,2 +1,3 @@\n import { cursor } from './cursor';\n+export const resume = () => cursor.read();\n \n";
+    let mut files =
+        vec![file("src/export/cursor.rs", "src/export/cursor.rs", rust, false), file("web/src/exports.ts", "web/src/exports.ts", typescript, false)];
+    files.extend(filter_files(&["tests/export_paging.rs", "README.md"]));
+    files
 }
 
 /// The commit the first review's changes are shown at, for its files' texts.
@@ -1267,7 +1445,8 @@ pub fn jobs(web_url: &str) -> Vec<Job> {
     ]
 }
 
-/// The end of a failed job's log as GitLab sends it: colours, section markers and all.
+/// The end of a failed job's log as GitLab sends it: colours (green passes, red failures, dim
+/// timestamps), section markers and all.
 pub const JOB_LOG: &str = "\u{1b}[0Ksection_start:1731571200:prepare_script\r\u{1b}[0K\u{1b}[0K\u{1b}[36;1mPreparing environment\u{1b}[0;m
 Running on runner-x7k2 via ci-shared-4...
 \u{1b}[0Ksection_end:1731571203:prepare_script\r\u{1b}[0K
@@ -1288,6 +1467,8 @@ test settings::falls_back_without_a_tenant ... \u{1b}[32mok\u{1b}[0m
 failures:
 
 ---- settings::caches_per_request stdout ----
+\u{1b}[2m12:01:44.203\u{1b}[0m \u{1b}[33m WARN\u{1b}[0m hooks::settings: no tenant on the request, reading the default
+\u{1b}[2m12:01:44.611\u{1b}[0m \u{1b}[31mERROR\u{1b}[0m hooks::settings: settings read again for request 7f3a
 thread 'settings::caches_per_request' panicked at tests/integration.rs:212:9:
 assertion `left == right` failed: the second request read the settings again
   left: 2
@@ -1466,18 +1647,35 @@ pub fn screenshots_thread() -> Discussion {
             note(
                 31,
                 ("dev.k", "Devika Rao"),
-                "Here's the dashboard during a 1.4M-row export on staging. No stalls this time:\n\n![The ledger dashboard while an export runs](/uploads/5f2c9a/dashboard.png)",
+                "Here’s the dashboard during a 1.4M-row export on staging. No stalls this time:\n\n![The ledger dashboard while an export runs](/uploads/5f2c9a/dashboard.png)",
                 3,
                 None,
             ),
             note(
                 32,
                 ("maya.lind", "Maya Lindqvist"),
-                "And the export's own progress, batch by batch:\n\n![Export progress, batch by batch](/uploads/8b41d0/progress.png)\n\n```mermaid\nsequenceDiagram\n    API->>Queue: ExportJob\n    Queue->>Replica: read batch\n    Replica-->>Queue: 5,000 rows\n    Queue->>Bucket: write CSV\n```",
+                "And the export’s own progress, batch by batch:\n\n![Export progress, batch by batch](/uploads/8b41d0/progress.png)\n\n```mermaid\nsequenceDiagram\n    API->>Queue: ExportJob\n    Queue->>Replica: read batch\n    Replica-->>Queue: 5,000 rows\n    Queue->>Bucket: write CSV\n```",
                 2,
                 None,
             ),
         ],
+        node_id: None,
+    }
+}
+
+/// A comment that names two requests Mrow has (one of Robin's own, one merged) and an issue it
+/// doesn't, for the hover card's scenes.
+pub fn references_thread() -> Discussion {
+    Discussion {
+        id: "t-refs".into(),
+        individual_note: false,
+        notes: vec![note(
+            41,
+            ("maya.lind", "Maya Lindqvist"),
+            "This builds on !240, the cursor columns. !169 already caches the lookups it needs, and #12 tracks the import half.",
+            1,
+            None,
+        )],
         node_id: None,
     }
 }
@@ -1520,3 +1718,314 @@ pub const SCREENSHOTS: &[(&str, &str)] = &[
 </svg>"##,
     ),
 ];
+
+/// More of Robin's GitLab queue, for the Insights sheet: seven more reviews asked over the last
+/// fortnight, and thirteen Robin reviewed that have merged since. Returns (open, done).
+pub fn insights_queue() -> (Vec<MergeRequest>, Vec<MergeRequest>) {
+    const MAYA: (&str, &str) = ("maya.lind", "Maya Lindqvist");
+    const DEV: (&str, &str) = ("dev.k", "Devika Rao");
+    const SAM: (&str, &str) = ("sam", "Samuel Achterberg");
+    const TOMAS: (&str, &str) = ("tomas.v", "Tomás Varga");
+    const INES: (&str, &str) = ("ines.b", "Inês Barros");
+    const KOFI: (&str, &str) = ("kofi", "Kofi Mensah");
+    let spec = |iid, title, project, author, hours, state, my_state| Spec {
+        forge: Forge::Gitlab,
+        iid,
+        title,
+        project,
+        author,
+        hours,
+        state,
+        draft: false,
+        my_state,
+        pipeline: Some(PipelineStatus::Success),
+        branch: "topic",
+        counts: (24, 7, 3),
+    };
+    let asked = |iid, title, project, author, hours| mr(spec(iid, title, project, author, hours, "opened", ReviewState::Unreviewed), "");
+    // Merged `merged` hours ago, after Robin's review `reviewed` hours ago.
+    let finished = |iid, title, project, author, merged, reviewed| {
+        let mut m = mr(spec(iid, title, project, author, merged, "merged", ReviewState::Approved), "");
+        m.my_review_at = Some(ago(reviewed));
+        m
+    };
+    let day = 24;
+    let open = vec![
+        asked("226", "Log slow replica queries with their plan", "fieldnotes/ledger", TOMAS, 2),
+        asked("221", "Cap the export batch size from settings", "fieldnotes/ledger", MAYA, 26),
+        asked("223", "Show the payer on invoice rows", "fieldnotes/billing", KOFI, 2 * day + 2),
+        asked("205", "Retry failed webhooks with backoff", "fieldnotes/hooks", MAYA, 4 * day),
+        asked("199", "Move invoice totals to integer cents", "fieldnotes/billing", DEV, 6 * day + 6),
+        asked("162", "Split the tray menu into sections", "fieldnotes/desktop", SAM, 9 * day),
+        asked("118", "Archive ledgers closed for a year", "fieldnotes/ledger", INES, 16 * day),
+    ];
+    let done = vec![
+        finished("207", "Trim trailing zeros in CSV amounts", "fieldnotes/ledger", DEV, 4, 5),
+        finished("203", "Add a dry run to the reconciliation job", "fieldnotes/ledger", MAYA, 20, 28),
+        finished("201", "Group tray notifications by project", "fieldnotes/desktop", SAM, 25, 29),
+        finished("198", "Round invoice tax per line", "fieldnotes/billing", KOFI, 40, 2 * day + 4),
+        finished("196", "Sign webhook payloads with the tenant key", "fieldnotes/hooks", INES, 70, 3 * day + 5),
+        finished("193", "Paginate the invoice list", "fieldnotes/billing", DEV, 90, 4 * day + 4),
+        finished("188", "Keep export cursors across restarts", "fieldnotes/ledger", MAYA, 110, 5 * day + 4),
+        finished("187", "Dim the tray icon while offline", "fieldnotes/desktop", SAM, 120, 5 * day + 5),
+        finished("185", "Index ledger entries by posted date", "fieldnotes/ledger", TOMAS, 122, 5 * day + 7),
+        finished("179", "Store currency with each invoice", "fieldnotes/billing", DEV, 160, 7 * day + 4),
+        finished("171", "Drop webhook retries after a day", "fieldnotes/hooks", KOFI, 210, 9 * day + 6),
+        finished("166", "Stream reconciliation reports", "fieldnotes/ledger", MAYA, 260, 11 * day + 6),
+        finished("160", "Close ledgers at the tenant’s midnight", "fieldnotes/ledger", INES, 290, 12 * day + 12),
+    ];
+    (open, done)
+}
+
+/// A long chat about the ledger export, the same every time: `turns` questions, each with the
+/// agent's steps and an answer, some with a list, code, a table, a link or a drafted comment.
+/// Each entry is its kind, its text and how many seconds ago it began.
+pub fn long_chat(turns: usize) -> Vec<(crate::data::ask::EntryKind, String, f64)> {
+    use crate::data::ask::EntryKind as K;
+    const QUESTIONS: [&str; 6] = [
+        "What could break, and where should I look first?",
+        "Is the cursor safe if the job restarts halfway through a batch?",
+        "Are any tests missing for the empty ledger case?",
+        "How does the batch size interact with very wide rows?",
+        "Walk me through what the replica sees while the export runs.",
+        "Which of the open threads does this change still leave unanswered?",
+    ];
+    const FILES: [&str; 5] = ["src/export/job.rs", "src/export/cursor.rs", "src/export/batch.rs", "tests/export_paging.rs", "src/ledger/replica.rs"];
+    let read = |file: &str, to: usize| (K::Tool { kind: "read".into(), done: Some(true) }, format!("Read {file} (1 - {to})"), 30.0);
+    let mut out = Vec::new();
+    for turn in 0..turns {
+        let file = FILES[turn % FILES.len()];
+        let name = file.rsplit('/').next().unwrap_or(file);
+        out.push((K::Question, format!("{} (round {})", QUESTIONS[turn % QUESTIONS.len()], turn + 1), 60.0));
+        if turn == 0 {
+            out.push((K::Context, "Description, 3 changed files, 2 threads".into(), 60.0));
+        }
+        let thought = format!(
+            "Round {}: `{name}` holds the part of the export this asks about. The job keeps a cursor across batches, so the question is what happens to rows written between two of them, and whether anything reports a batch that came back short.",
+            turn + 1
+        );
+        out.push((K::Thought, thought, (4 + turn % 9) as f64));
+        out.push(read(file, 80 + turn));
+        if turn % 2 == 0 {
+            out.push((K::Tool { kind: "search".into(), done: Some(true) }, "Grep \"Cursor::after\" in src".into(), 20.0));
+        }
+        if turn % 3 == 0 {
+            out.push(read(FILES[(turn + 2) % FILES.len()], 40 + turn));
+        }
+        out.push((K::Answer, long_answer(turn, file), 10.0));
+    }
+    out
+}
+
+fn long_answer(turn: usize, file: &str) -> String {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    let mut parts = vec![format!(
+        "In round {} the place to look is `{name}`. **The cursor is taken from the replica**, so a batch can miss rows written in the last second or two before it was read, and nothing in the job says so: the file is only shorter than the ledger.",
+        turn + 1
+    )];
+    if turn % 2 == 0 {
+        parts.push(
+            "1. **Replica lag.** `ExportJob` reads its cursor from the replica, not the primary.\n2. **The batch size.** `Batch::rows(5_000)` is fixed, whatever the width of a row.\n3. **The last batch.** An empty batch ends the job, and so does one that failed to read."
+                .into(),
+        );
+    }
+    if turn % 3 == 0 {
+        parts.push(format!(
+            "```rust\n// {file}\nlet rows = replica.rows(self.ledger, self.cursor.after(), self.batch)?;\nif rows.is_empty() {{\n    return Ok(Exported::done(self.written));\n}}\nwriter.write_all(&rows)?;\nself.written += rows.len() as u64;\nself.cursor = rows.last_cursor();\n```"
+        ));
+    }
+    if turn % 5 == 0 {
+        parts
+            .push("| Batch | Rows read | Held for |\n| --- | --- | --- |\n| First | 5,000 | 40 ms |\n| Middle | 5,000 | 55 ms |\n| Last | 312 | 9 ms |".into());
+    }
+    if turn % 4 == 1 {
+        parts.push(format!(
+            "- The paging test in `tests/export_paging.rs` covers a full batch and a short one, not an empty one.\n- [The export guide](docs/export.md) says a job may be run again, which `{name}` only allows from its first batch.\n- !88 changed the same lines last month."
+        ));
+    }
+    if turn % 20 == 10 {
+        parts.push(
+            "```comment src/export/job.rs:15\nThe cursor comes from the replica, so rows written just before a batch can be skipped. Could the job take its first cursor from the primary?\n```".into(),
+        );
+    }
+    parts.push("I’d add a check that compares the exported count with the primary’s once the job ends, and fail the job when they differ.".into());
+    parts.join("\n\n")
+}
+
+// MARK: Changed pictures
+
+/// The commit the changed pictures' old sides are read at.
+pub const PICTURES_BASE: &str = "a07c3e41d2b9";
+
+const DIFF_EXPORT_SVG: &str = "@@ -1,5 +1,6 @@
+ <svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"120\" viewBox=\"0 0 120 120\">
+-  <rect x=\"10\" y=\"10\" width=\"100\" height=\"100\" rx=\"18\" fill=\"#2f6fde\"/>
+-  <path d=\"M60 34 V78 M42 62 L60 80 L78 62\" fill=\"none\" stroke=\"#fff\" stroke-width=\"9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>
++  <rect x=\"10\" y=\"10\" width=\"100\" height=\"100\" rx=\"30\" fill=\"#1f8a70\"/>
++  <path d=\"M60 30 V72 M42 56 L60 74 L78 56\" fill=\"none\" stroke=\"#fff\" stroke-width=\"9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>
++  <path d=\"M38 90 H82\" stroke=\"#fff\" stroke-width=\"9\" stroke-linecap=\"round\"/>
+   <text x=\"60\" y=\"116\" font-size=\"9\" text-anchor=\"middle\" fill=\"#888\">export</text>
+ </svg>
+";
+
+/// The SVG icon before and after `DIFF_EXPORT_SVG`.
+const EXPORT_SVG: [&str; 2] = [
+    r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">
+  <rect x="10" y="10" width="100" height="100" rx="18" fill="#2f6fde"/>
+  <path d="M60 34 V78 M42 62 L60 80 L78 62" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="60" y="116" font-size="9" text-anchor="middle" fill="#888">export</text>
+</svg>
+"##,
+    r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">
+  <rect x="10" y="10" width="100" height="100" rx="30" fill="#1f8a70"/>
+  <path d="M60 30 V72 M42 56 L60 74 L78 56" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M38 90 H82" stroke="#fff" stroke-width="9" stroke-linecap="round"/>
+  <text x="60" y="116" font-size="9" text-anchor="middle" fill="#888">export</text>
+</svg>
+"##,
+];
+
+/// A request that changes pictures, for the image diff's scenes: a logo redrawn a size larger, a
+/// banner added, a small icon deleted, an SVG whose lines changed, and a file that only says it's
+/// a picture. Their pixels are `pictures`.
+pub fn picture_files() -> Vec<FileDiff> {
+    let binary = |old: &str, new: &str| file(old, new, "", false);
+    let mut added = binary("docs/img/export-banner.png", "docs/img/export-banner.png");
+    added.new_file = true;
+    let mut deleted = binary("assets/icons/legacy-export.png", "assets/icons/legacy-export.png");
+    deleted.deleted_file = true;
+    vec![
+        binary("assets/brand/logo.png", "assets/brand/logo.png"),
+        added,
+        deleted,
+        file("assets/icons/export.svg", "assets/icons/export.svg", DIFF_EXPORT_SVG, false),
+        binary("fixtures/not-a-picture.png", "fixtures/not-a-picture.png"),
+    ]
+}
+
+/// Each side of `picture_files`, as (path, whether it's the new side, the file's bytes): made-up
+/// shapes drawn here and encoded as they're asked for, so no picture is kept in the binary.
+pub fn pictures() -> Vec<(&'static str, bool, Vec<u8>)> {
+    vec![
+        ("assets/brand/logo.png", false, logo(320, 200, [0.18, 0.44, 0.87], false)),
+        ("assets/brand/logo.png", true, logo(400, 240, [0.12, 0.54, 0.44], true)),
+        ("docs/img/export-banner.png", true, banner(560, 180)),
+        ("assets/icons/legacy-export.png", false, icon(16)),
+        ("assets/icons/export.svg", false, EXPORT_SVG[0].as_bytes().to_vec()),
+        ("assets/icons/export.svg", true, EXPORT_SVG[1].as_bytes().to_vec()),
+        ("fixtures/not-a-picture.png", false, b"placeholder\n".to_vec()),
+        ("fixtures/not-a-picture.png", true, b"placeholder, until the art lands\n".to_vec()),
+    ]
+}
+
+type Ink = [f32; 4];
+
+/// `colour` laid over `under` as far as `cover` (0 to 1) says.
+fn over(under: Ink, colour: [f32; 3], cover: f32) -> Ink {
+    let cover = cover.clamp(0.0, 1.0);
+    let alpha = cover + under[3] * (1.0 - cover);
+    if alpha <= 0.0 {
+        return [0.0; 4];
+    }
+    let mix = |c: usize| (colour[c] * cover + under[c] * under[3] * (1.0 - cover)) / alpha;
+    [mix(0), mix(1), mix(2), alpha]
+}
+
+/// How much of the pixel at (x, y) a disc covers, its edge a pixel soft.
+fn disc(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
+    r - ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() + 0.5
+}
+
+/// The same for a rectangle `[x, y, w, h]` with corners rounded by `r`.
+fn tile(x: f32, y: f32, [left, top, w, h]: [f32; 4], r: f32) -> f32 {
+    let (dx, dy) = ((x - (left + w / 2.0)).abs() - (w / 2.0 - r), (y - (top + h / 2.0)).abs() - (h / 2.0 - r));
+    r - (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() - dx.max(dy).min(0.0) + 0.5
+}
+
+/// A picture `w` by `h` whose every pixel is what `ink` says, as a PNG file.
+fn png(w: u32, h: u32, ink: impl Fn(f32, f32) -> Ink) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            rgba.extend(ink(x as f32 + 0.5, y as f32 + 0.5).map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
+        }
+    }
+    rune::encode_png_rgba8(w, h, &rgba).unwrap_or_default()
+}
+
+/// A made-up mark on nothing: a tile, a ring in it and two bars of a name; `redrawn` adds a dot
+/// and a third bar.
+fn logo(w: u32, h: u32, tint: [f32; 3], redrawn: bool) -> Vec<u8> {
+    let side = h as f32 * 0.7;
+    let (left, top) = (h as f32 * 0.15, h as f32 * 0.15);
+    let (cx, cy) = (left + side / 2.0, top + side / 2.0);
+    let words = left + side + h as f32 * 0.14;
+    png(w, h, move |x, y| {
+        let mut ink = over([0.0; 4], tint, tile(x, y, [left, top, side, side], side * if redrawn { 0.3 } else { 0.18 }));
+        ink = over(ink, [1.0, 1.0, 1.0], disc(x, y, cx, cy, side * 0.27).min(-disc(x, y, cx, cy, side * 0.14) + 1.0));
+        ink = over(ink, [0.23, 0.23, 0.21], tile(x, y, [words, cy - 26.0, (w as f32 - words) * 0.72, 14.0], 7.0));
+        ink = over(ink, [0.62, 0.61, 0.57], tile(x, y, [words, cy + 2.0, (w as f32 - words) * 0.48, 14.0], 7.0));
+        if redrawn {
+            ink = over(ink, [0.93, 0.55, 0.2], disc(x, y, left + side * 0.82, top + side * 0.18, side * 0.1));
+            ink = over(ink, [0.62, 0.61, 0.57], tile(x, y, [words, cy + 30.0, (w as f32 - words) * 0.3, 14.0], 7.0));
+        }
+        ink
+    })
+}
+
+/// A made-up banner with no see-through parts: a field of colour, three cards and a rising line.
+fn banner(w: u32, h: u32) -> Vec<u8> {
+    png(w, h, move |x, y| {
+        let t = x / w as f32;
+        let mut ink = [0.11 + 0.05 * t, 0.13 + 0.07 * t, 0.2 + 0.12 * t, 1.0];
+        for i in 0..3 {
+            let left = 28.0 + i as f32 * 118.0;
+            ink = over(ink, [0.96, 0.95, 0.93], tile(x, y, [left, 40.0, 100.0, 100.0], 12.0) * 0.92);
+            ink = over(ink, [[0.18, 0.44, 0.87], [0.23, 0.6, 0.36], [0.85, 0.51, 0.17]][i], tile(x, y, [left + 14.0, 96.0, 40.0 + i as f32 * 14.0, 26.0], 6.0));
+            ink = over(ink, [0.72, 0.7, 0.65], tile(x, y, [left + 14.0, 58.0, 56.0, 9.0], 4.5));
+        }
+        let rise = 140.0 - (x - 400.0) * 0.55;
+        if x > 400.0 && x < w as f32 - 28.0 {
+            ink = over(ink, [0.95, 0.72, 0.28], 2.5 - (y - rise).abs());
+        }
+        ink
+    })
+}
+
+/// A made-up icon a few pixels across: a dot on nothing.
+fn icon(side: u32) -> Vec<u8> {
+    let half = side as f32 / 2.0;
+    png(side, side, move |x, y| {
+        over(over([0.0; 4], [0.85, 0.3, 0.26], disc(x, y, half, half, half - 1.0)), [1.0, 1.0, 1.0], disc(x, y, half, half, half * 0.35))
+    })
+}
+
+/// A made-up What's New entry that asks the most of the sheet: a long headline, a demo, five
+/// features and a long list of the rest. Never shipped: `releases.json` has the real ones.
+pub fn long_release() -> &'static crate::data::releases::Release {
+    static LONG: std::sync::LazyLock<crate::data::releases::Release> = std::sync::LazyLock::new(|| {
+        serde_json::from_value(serde_json::json!({
+            "version": "9.9.0",
+            "headline": "Start a review where the author would, and pick it up where you left it",
+            "hero": {
+                "title": "Read a change one commit at a time",
+                "body": "Changes steps through a request\u{2019}s commits with [ and ], in any of its three diff views, and remembers which you\u{2019}ve read.",
+                "demo": "commit-by-commit"
+            },
+            "features": [
+                { "title": "A reading order", "body": "Changes lists what changed again first, then the author\u{2019}s walkthrough.", "visual": "shape" },
+                { "title": "Favourites, and a default reviewer among them", "body": "Star people in the picker to keep them at its top.", "visual": "reviewers" },
+                { "title": "Panes that move", "body": "The sidebar and Ask slide open and closed, and the review beside them follows their edge.", "visual": "panes" },
+                { "title": "Readable in every theme", "body": "Small and muted text meets contrast in all forty-one themes.", "visual": "themes" },
+                { "title": "An agent on your own branch", "body": "Ask can edit and run commands in a checkout of a request of yours, and leaves pushing to you.", "visual": "agent-edits" }
+            ],
+            "also": [
+                "Every control in a review is a Tab stop, on through the rows a long diff hasn\u{2019}t drawn yet.",
+                "E resolves the thread the keys are on, or reopens it.",
+                "A failed load of the changes or the conversation can be tried again from its card."
+            ]
+        }))
+        .expect("the made-up release parses")
+    });
+    &LONG
+}

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,11 @@ pub struct Cli {
 
 /// Found once per CLI; the first fetches run at the same time, hence the lock.
 static RESOLVED: LazyLock<Mutex<HashMap<&'static str, String>>> = LazyLock::new(Default::default);
+
+/// While a self-test holds one, no CLI runs: each call is written here instead, by the CLI's
+/// name, so the test can say which forge an action reached. Hold `test_support::serial()`.
+#[cfg(test)]
+pub(crate) static TAPE: Mutex<Option<Vec<(&'static str, String)>>> = Mutex::new(None);
 
 /// Longer than any sane request; a stuck CLI (network, keychain prompt) is stopped after this.
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -71,7 +77,7 @@ impl Cli {
         let custom = self.custom_path();
         if !custom.is_empty() {
             if !is_executable(&custom) {
-                return Err(format!("{} isn't at {custom}. Fix the path in Settings.", self.name));
+                return Err(format!("{}{custom}. Fix the path in Settings.", self.not_at_prefix()));
             }
             return Ok(custom);
         }
@@ -90,12 +96,59 @@ impl Cli {
                 RESOLVED.lock().unwrap().insert(self.name, path.clone());
                 Ok(path)
             }
-            None => Err(format!("Couldn't find {0}. Install it ({1}) or set its path in Settings.", self.name, super::paths::install_hint(self.name))),
+            None => Err(format!("{} Install it ({}) or set its path in Settings.", self.not_found(), super::paths::install_hint(self.name))),
+        }
+    }
+
+    fn not_found(&self) -> String {
+        format!("Couldn’t find {}.", self.name)
+    }
+
+    fn not_at_prefix(&self) -> String {
+        format!("{} isn’t at ", self.name)
+    }
+
+    /// Whether an error is `executable`'s: the tool isn't installed. What tells that from being
+    /// signed out, which is the CLI answering.
+    pub fn is_missing(&self, error: &str) -> bool {
+        error.starts_with(&self.not_found())
+    }
+
+    /// Whether an error is `executable`'s other one: Settings names a path with no tool at it.
+    pub fn is_off_path(&self, error: &str) -> bool {
+        error.starts_with(&self.not_at_prefix())
+    }
+
+    /// Whether an error is the CLI saying it has no usable sign-in (see `tidy`).
+    pub fn is_signed_out(&self, error: &str) -> bool {
+        error == self.rejected()
+    }
+
+    fn rejected(&self) -> String {
+        format!("{} rejected {}’s token. Run `{}` in a terminal, then refresh.", self.service, self.name, self.login_command)
+    }
+
+    /// What to type to sign in on this account's host: `gh auth login`, with `--hostname` when
+    /// Settings names a host other than the CLI's own.
+    pub fn sign_in_command(&self) -> String {
+        match self.host() {
+            host if host.is_empty() => self.login_command.to_string(),
+            host => format!("{} --hostname {host}", self.login_command),
         }
     }
 
     /// `<cli> api …` against `host`, returning the response body.
     pub fn api(&self, args: &[String], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        self.run(&self.api_args(args), input)
+    }
+
+    /// `api` for a body that may be too long to take: none once it passes `cap` bytes, the CLI
+    /// stopped there instead of read to its end.
+    pub fn api_up_to(&self, args: &[String], cap: usize) -> Result<Option<Vec<u8>>, String> {
+        self.run_up_to(&self.api_args(args), None, cap)
+    }
+
+    fn api_args(&self, args: &[String]) -> Vec<String> {
         let mut all = vec!["api".to_string()];
         let host = self.host();
         if !host.is_empty() {
@@ -103,7 +156,7 @@ impl Cli {
             all.push(host);
         }
         all.extend(args.iter().cloned());
-        self.run(&all, input)
+        all
     }
 
     pub fn api_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {
@@ -147,12 +200,25 @@ impl Cli {
         let response: Response<T> = serde_json::from_slice(&data).map_err(|e| format!("{} sent something unexpected: {e}", self.service))?;
         match (response.data, response.errors) {
             (Some(data), _) => Ok(data),
-            (None, Some(errors)) if !errors.is_empty() => Err(errors.into_iter().map(|e| e.message).collect::<Vec<_>>().join("\n")),
+            (None, Some(errors)) if !errors.is_empty() => {
+                let said = errors.into_iter().map(|e| e.message).collect::<Vec<_>>().join("\n");
+                Err(super::limits::recognize(&said).map_or(said, |hit| self.slowed_down(hit)))
+            }
             _ => Err(format!("{} returned no data.", self.service)),
         }
     }
 
     pub fn run(&self, args: &[String], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        Ok(self.run_up_to(args, input, usize::MAX)?.unwrap_or_default())
+    }
+
+    /// `run`, with none for an output longer than `cap` bytes.
+    fn run_up_to(&self, args: &[String], input: Option<&[u8]>, cap: usize) -> Result<Option<Vec<u8>>, String> {
+        #[cfg(test)]
+        if let Some(tape) = TAPE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            tape.push((self.name, args.join(" ")));
+            return Err(format!("{} was not run: a self-test is listening.", self.name));
+        }
         let path = self.executable()?;
         let mut cmd = Command::new(&path);
         cmd.args(args);
@@ -162,10 +228,13 @@ impl Cli {
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-        let (status, stdout, stderr) = run_within(&mut cmd, input, TIMEOUT).map_err(|e| format!("Couldn't run {}: {e}", self.name))?;
+        let (status, stdout, stderr, over) = run_capped(&mut cmd, input, TIMEOUT, cap).map_err(|e| format!("Couldn’t run {}: {e}", self.name))?;
+        if over {
+            return Ok(None);
+        }
         match status {
-            None => Err(format!("{} didn't answer within a minute, so Mrow stopped it.", self.name)),
-            Some(s) if s.success() => Ok(stdout),
+            None => Err(format!("{} didn’t answer within a minute, so Mrow stopped it.", self.name)),
+            Some(s) if s.success() => Ok(Some(stdout)),
             Some(s) => {
                 let message = String::from_utf8_lossy(if stderr.is_empty() { &stdout } else { &stderr }).to_string();
                 Err(self.tidy(&message, s.code().unwrap_or(-1)))
@@ -179,6 +248,9 @@ impl Cli {
         if lines.is_empty() {
             return format!("{} exited with status {status}.", self.name);
         }
+        if let Some(hit) = super::limits::recognize(message) {
+            return self.slowed_down(hit);
+        }
         let text = lines.join(" ");
         let lower = text.to_lowercase();
         // The HTTP status, not any "401" (merge request !401, line 4010…).
@@ -186,11 +258,21 @@ impl Cli {
             || lower.contains("invalid_token")
             || lower.contains("bad credentials")
             || lower.contains("not logged in")
-            || lower.contains("gh auth login");
+            // glab's: "run `glab auth login --hostname …` to re-authenticate", and with no token at all
+            // "no authentication source is provided. Login first" (gitlab.com/gitlab-org/cli,
+            // `internal/api/client.go`).
+            || lower.contains("no authentication source")
+            || lower.contains(self.login_command);
         if auth {
-            return format!("{} rejected {}'s token. Run `{}` in a terminal, then refresh.", self.service, self.name, self.login_command);
+            return self.rejected();
         }
         text
+    }
+
+    /// What a rate limit becomes: the plain message, with the time of day when the CLI gave a wait.
+    fn slowed_down(&self, hit: super::limits::Hit) -> String {
+        let now = chrono::Local::now();
+        super::limits::message(self.service, hit.wait.map(|wait| now + wait))
     }
 }
 
@@ -202,6 +284,13 @@ const DRAIN: Duration = Duration::from_secs(2);
 /// both pipes while it runs so a large output can't stall it. The status is None when it ran
 /// past `timeout` and was stopped, along with anything it started.
 pub fn run_within(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) -> std::io::Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>)> {
+    let (status, out, err, _) = run_capped(cmd, input, timeout, usize::MAX)?;
+    Ok((status, out, err))
+}
+
+/// `run_within` for a command whose output may be too long to take: once its stdout passes `cap`
+/// bytes it's stopped, as one that ran past `timeout` is, and the last value says so.
+pub fn run_capped(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration, cap: usize) -> std::io::Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>, bool)> {
     use std::os::unix::process::CommandExt;
     let mut child = cmd.process_group(0).spawn()?;
     if let Some(input) = input {
@@ -211,13 +300,14 @@ pub fn run_within(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) ->
             let _ = stdin.write_all(&input);
         });
     }
-    let out = drain(child.stdout.take().unwrap());
-    let err = drain(child.stderr.take().unwrap());
+    let over = std::sync::Arc::new(AtomicBool::new(false));
+    let out = drain(child.stdout.take().unwrap(), cap, over.clone());
+    let err = drain(child.stderr.take().unwrap(), usize::MAX, Default::default());
     let start = Instant::now();
     let status = loop {
         match child.try_wait()? {
             Some(status) => break Some(status),
-            None if start.elapsed() > timeout => {
+            None if over.load(Ordering::Relaxed) || start.elapsed() > timeout => {
                 let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
                 let _ = child.kill();
                 let _ = child.wait();
@@ -227,12 +317,13 @@ pub fn run_within(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) ->
         }
     };
     let until = Instant::now() + DRAIN;
-    Ok((status, out(until), err(until)))
+    let (out, err) = (out(until), err(until));
+    Ok((status, out, err, over.load(Ordering::Relaxed)))
 }
 
 /// Reads a pipe to its end on a thread of its own. The returned call gives what was read, waiting
-/// until the given time for the end.
-fn drain(mut pipe: impl Read + Send + 'static) -> impl FnOnce(Instant) -> Vec<u8> {
+/// until the given time for the end. Past `cap` bytes it stops reading and sets `over`.
+fn drain(mut pipe: impl Read + Send + 'static, cap: usize, over: std::sync::Arc<AtomicBool>) -> impl FnOnce(Instant) -> Vec<u8> {
     let read = std::sync::Arc::new(Mutex::new(Vec::new()));
     let (done, ended) = std::sync::mpsc::channel::<()>();
     let buffer = read.clone();
@@ -241,7 +332,14 @@ fn drain(mut pipe: impl Read + Send + 'static) -> impl FnOnce(Instant) -> Vec<u8
         loop {
             match pipe.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(n) => buffer.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]),
+                Ok(n) => {
+                    let mut read = buffer.lock().unwrap_or_else(|e| e.into_inner());
+                    read.extend_from_slice(&chunk[..n]);
+                    if read.len() > cap {
+                        over.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
             }
@@ -328,6 +426,33 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_limit_is_said_plainly_and_other_errors_come_through_as_they_did() {
+        let gh = Cli::gh();
+        let said = gh.tidy("gh: API rate limit exceeded for user ID 1. (HTTP 403)\n", 1);
+        assert_eq!(said, "GitHub asked Mrow to slow down. Try again in a few minutes.");
+        // glab's own wait becomes a time of day.
+        let said = Cli::glab().tidy("glab: HTTP 429\nglab: rate limited by search_rate_limit, retry after 5m0s\n", 1);
+        assert!(said.starts_with("GitLab asked Mrow to slow down. Try again after "), "{said}");
+        assert!(super::super::limits::is_slow_down(&said));
+        assert_eq!(gh.tidy("\n ERROR \n gh: Not Found (HTTP 404)\n", 1), "gh: Not Found (HTTP 404)");
+        assert_eq!(
+            gh.tidy("To get started with GitHub CLI, please run:  gh auth login", 4),
+            "GitHub rejected gh’s token. Run `gh auth login` in a terminal, then refresh."
+        );
+        assert_eq!(gh.tidy("", 7), "gh exited with status 7.");
+        // Each tool's own words for having no sign-in say the same thing.
+        let signed_out = "GitLab rejected glab’s token. Run `glab auth login` in a terminal, then refresh.";
+        for said in [
+            "unable to initialize GitLab Client because no authentication source is provided. Login first",
+            "the token for \"gitlab.com\" is missing from the operating system keyring; run `glab auth login --hostname gitlab.com` to re-authenticate",
+            "glab: 401 Unauthorized",
+        ] {
+            assert_eq!(Cli::glab().tidy(said, 1), signed_out, "{said}");
+            assert!(Cli::glab().is_signed_out(&Cli::glab().tidy(said, 1)));
+        }
+    }
+
+    #[test]
     fn a_helper_holding_the_pipes_doesnt_hold_the_caller() {
         // Stopped at the timeout, the helper it started along with it.
         let start = Instant::now();
@@ -341,5 +466,21 @@ mod tests {
         assert!(status.is_some_and(|s| s.success()));
         assert_eq!(out, b"hi\n");
         assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn an_output_past_its_cap_stops_the_command_instead_of_being_read_to_its_end() {
+        // Endless output: without the cap this would run to the timeout, holding all of it.
+        let start = Instant::now();
+        let (status, out, _, over) = run_capped(&mut sh("yes picture"), None, Duration::from_secs(30), 64 * 1024).unwrap();
+        assert!(over);
+        assert!(status.is_none_or(|s| !s.success()), "stopped, or ended by the closed pipe");
+        assert!(out.len() < 2 * 1024 * 1024, "{} bytes kept", out.len());
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+
+        // Under the cap it's the output, as `run_within` gives it.
+        let (status, out, _, over) = run_capped(&mut sh("printf abc"), None, Duration::from_secs(10), 3).unwrap();
+        assert!(status.is_some_and(|s| s.success()) && !over);
+        assert_eq!(out, b"abc");
     }
 }

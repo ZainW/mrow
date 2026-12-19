@@ -11,19 +11,18 @@ mod demo;
 
 use std::cell::Cell;
 
-use rune::{Anim, Curve, Easing, El, LiveRegion, Transition, Tx, col, el, icon, rich, row, text};
-use rune_kit::Kit;
+use rune::{Anim, Curve, Easing, El, LiveRegion, Tx, col, el, icon, rich, row, text};
+use rune_kit::{Dialog, Kit};
 
 use crate::app::App;
 use crate::data::releases::{self, Chapter, Demo, Feature, RELEASES, Release, Visual};
-use crate::ui::components::{action_button, filled_mark};
+use crate::ui::components::{action_button, filled_mark, keys};
 use crate::ui::icons as I;
-use crate::ui::motion::PRESENCE;
-use crate::ui::theme::{self, LineHeight as _, MEDIUM, Pal, SEMIBOLD, mono, serif, shade, ui};
+use crate::ui::overlay;
+use crate::ui::theme::{self, LineHeight as _, MEDIUM, Pal, SEMIBOLD, mono, serif, ui};
 
 const WIDTH: f32 = 760.0;
 const PAD: f32 = 28.0;
-const RADIUS: f32 = 14.0;
 const PILL_WIDTH: f32 = 84.0;
 
 /// The sheet while it's open: which release, and where its demo is.
@@ -242,41 +241,32 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, tour: &Tour, reduced: bool) -> Vec<El> {
         content = content.child(stage_block(s, p, k, tour, hero.demo, &hero.title, reduced));
     }
     if !release.features.is_empty() {
-        let mut cards = row().w_full().gap(12.0).items_stretch();
-        for f in &release.features {
-            cards = cards.child(card(p, f));
+        // Three cards to a row at most, so a fuller entry makes rows instead of slivers: four
+        // go two and two, and a short last row's cards share its width.
+        let across = match release.features.len() {
+            4 => 2,
+            n => n.min(3),
+        };
+        let mut cards = col().w_full().gap(12.0);
+        for features in release.features.chunks(across) {
+            let mut line = row().w_full().gap(12.0).items_stretch();
+            for f in features {
+                line = line.child(card(p, f));
+            }
+            cards = cards.child(line);
         }
         content = content.child(cards);
     }
-    let body = col()
-        .key("whats-new")
-        .role("dialog")
-        .label(format!("What’s new in Mrow {}", release.version))
-        .w(WIDTH)
-        // Shrinks to fit the window; everything above the footer scrolls inside.
-        .shrink()
-        .min_h(0.0)
-        .radius(RADIUS)
-        .clip_rounded(RADIUS)
-        .fill(p.elevated)
-        .border(1.0, p.line)
-        .shadow(12.0, 40.0, shade(if p.dark { 0.5 } else { 0.18 }))
-        .child(content.shrink().min_h(0.0).scroll(rune::ScrollSpec { stick_bottom: false }))
-        .child(footer(p, release))
-        .modal_tx(true, close);
-    vec![
-        el().key("whats-new-scrim").absolute(0.0, 0.0).w_full().h_full().fill(shade(0.25)).a11y_hidden().transition(Transition::opacity().springs(PRESENCE)),
-        col()
-            .key("whats-new-layer")
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .padding(16.0)
-            .center()
-            // A modal with no trigger to grow from: it scales about the window's centre, where it sits.
-            .transition(Transition::scale(0.96).springs(PRESENCE))
-            .child(body),
-    ]
+    // As tall as what it holds, shrinking to fit the window; everything above the footer scrolls.
+    let dialog = Dialog::new("whats-new", format!("What’s new in Mrow {}", release.version))
+        .content_key("whats-new")
+        .width(WIDTH)
+        .fit()
+        .body_scrollable(true)
+        .child(content)
+        .footer(footer(p, k, release))
+        .on_close_tx(close);
+    overlay::sheet(k, dialog)
 }
 
 /// The version over the headline on the left; the lead feature, said plainly, on the right.
@@ -285,7 +275,7 @@ fn head(p: &Pal, release: &Release) -> El {
         .w(300.0)
         .gap(8.0)
         .child(text(format!("Mrow {}", release.version)).font(mono(12.0, MEDIUM)).color(p.tertiary).single_line())
-        .child(text(release.headline.as_str()).font(serif(27.0, SEMIBOLD).lines(1.15).tracking(-0.2)).color(p.text).wrap());
+        .child(text(keys(&release.headline)).font(serif(27.0, SEMIBOLD).lines(1.15).tracking(-0.2)).color(p.text).wrap());
     let mut r = row().w_full().gap(32.0).items_start().child(title);
     if let Some(hero) = &release.hero {
         r = r.child(
@@ -294,8 +284,8 @@ fn head(p: &Pal, release: &Release) -> El {
                 .min_w(0.0)
                 .gap(6.0)
                 .pt(1.0)
-                .child(text(hero.title.as_str()).font(ui(14.0, SEMIBOLD)).color(p.text).wrap())
-                .child(text(hero.body.as_str()).font(ui(13.0, 400.0).lines(1.5)).color(p.secondary).wrap().selectable(true)),
+                .child(text(keys(&hero.title)).font(ui(14.0, SEMIBOLD)).color(p.text).wrap())
+                .child(text(keys(&hero.body)).font(ui(13.0, 400.0).lines(1.5)).color(p.secondary).wrap().selectable(true)),
         );
     }
     r
@@ -376,8 +366,8 @@ fn card(p: &Pal, feature: &Feature) -> El {
                 .px(10.0)
                 .pb(10.0)
                 .gap(4.0)
-                .child(text(feature.title.as_str()).font(ui(13.0, SEMIBOLD)).color(p.text).wrap())
-                .child(text(feature.body.as_str()).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap().selectable(true)),
+                .child(text(keys(&feature.title)).font(ui(13.0, SEMIBOLD)).color(p.text).wrap())
+                .child(text(keys(&feature.body)).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap().selectable(true)),
         )
 }
 
@@ -388,6 +378,10 @@ fn visual(p: &Pal, v: Visual) -> El {
         Visual::Reviewers => reviewer_picks(p),
         Visual::Shape => shape_rows(p),
         Visual::Panes => panes(p),
+        Visual::SinceReview => since_rows(p),
+        Visual::FinishReview => held_comments(p),
+        Visual::Threads => hung_thread(p),
+        Visual::AllAccounts => both_accounts(p),
     }
 }
 
@@ -529,18 +523,140 @@ fn panes(p: &Pal) -> El {
     row().w_full().h_full().padding(10.0).gap(6.0).fill(p.chrome).child(sidebar).child(card).child(slot)
 }
 
+/// The Changes file list on a return visit: each file's row says why it wants another look, in
+/// the words the list uses.
+fn since_rows(p: &Pal) -> El {
+    let files: [(&str, &str, bool); 3] =
+        [("src/export/job.rs", "Changed again", true), ("web/src/exports.ts", "Unseen reply", true), ("tests/export_retry.rs", "New in the diff", false)];
+    let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
+    for (path, why, mine) in files {
+        list = list.child(
+            row()
+                .w_full()
+                .h(15.0)
+                .gap(8.0)
+                .center_y()
+                .child(text(path).font(mono(11.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0))
+                .child(el().grow(1.0))
+                .child(text(why).font(ui(11.0, MEDIUM)).color(if mine { p.accent } else { p.secondary }).single_line()),
+        );
+    }
+    list
+}
+
+/// The Finish Review panel in small: the comments held in the review, each under its line, then
+/// how many there are beside the verdicts.
+fn held_comments(p: &Pal) -> El {
+    let held: [(&str, &str); 2] = [("job.rs:28", "A one-line comment here would settle it."), ("job.rs:31", "The docs call this a byte count.")];
+    let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
+    for (place, words) in held {
+        list = list.child(
+            row()
+                .w_full()
+                .h(15.0)
+                .gap(8.0)
+                .center_y()
+                .child(text(place).font(mono(11.0, 400.0)).color(p.tertiary).single_line())
+                .child(text(words).font(ui(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0)),
+        );
+    }
+    let verdict = |name: &'static str, filled: bool| {
+        let (fill, ink) = if filled { (p.accent, p.paper) } else { (p.paper, p.text) };
+        row()
+            .h(15.0)
+            .px(6.0)
+            .radius(4.0)
+            .center_y()
+            .fill(fill)
+            .border(1.0, if filled { p.accent } else { p.line })
+            .child(text(name).font(ui(10.0, MEDIUM)).color(ink).single_line())
+    };
+    list.child(
+        row()
+            .w_full()
+            .h(15.0)
+            .gap(5.0)
+            .center_y()
+            .child(text("2 pending comments").font(ui(11.0, 400.0)).color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+            .child(verdict("Comment", true))
+            .child(verdict("Approve", false)),
+    )
+}
+
+/// A changed line with a thread hanging from the mark in its gutter, and under it a resolved
+/// thread folded to its row.
+fn hung_thread(p: &Pal) -> El {
+    const GUTTER: f32 = 30.0;
+    let line = row()
+        .w_full()
+        .h(15.0)
+        .center_y()
+        .child(
+            row()
+                .w(GUTTER)
+                .gap(4.0)
+                .center_y()
+                .child(text("28").font(mono(10.0, 400.0)).color(p.tertiary).single_line())
+                .child(icon(&I::BUBBLE_LINE_12, 9.0).color(p.accent)),
+        )
+        .child(text("while let Some(rows) = self.next_batch()").font(mono(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
+    let card = |child: El| row().grow(1.0).min_w(0.0).h(17.0).px(6.0).gap(6.0).radius(4.0).center_y().fill(p.paper).border(1.0, p.line).child(child);
+    let open = card(text("Should the flush be optional?").font(ui(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
+    let folded = card(icon(&I::CHEVRON_RIGHT, 8.0).color(p.tertiary))
+        .child(text("Every two seconds feels eager").font(ui(11.0, 400.0)).color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+        .child(icon(&I::SMALL_CHECK, 9.0).color(p.green))
+        .child(text("Resolved").font(ui(10.0, MEDIUM)).color(p.green).single_line());
+    // The rule down from the mark, in the gutter beside both cards.
+    let rule = el().w(GUTTER).self_stretch().child(el().w(1.0).h_full().ml(21.0).fill(p.accent.alpha(0.5)));
+    col()
+        .w_full()
+        .h_full()
+        .px(12.0)
+        .py(7.0)
+        .justify_center()
+        .gap(3.0)
+        .child(line)
+        .child(row().w_full().child(rule).child(col().grow(1.0).min_w(0.0).gap(3.0).child(open).child(folded)))
+}
+
+/// One queue holding both accounts: each row opens with its forge's mark, as the list draws it.
+fn both_accounts(p: &Pal) -> El {
+    use crate::data::forge::Forge;
+    let rows: [(Forge, &str, &str); 3] = [
+        (Forge::Github, "cli#47", "Retry flaky registry pulls"),
+        (Forge::Gitlab, "ledger!214", "Stream ledger exports in batches"),
+        (Forge::Github, "cli#42", "Add a --dry-run flag"),
+    ];
+    let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
+    for (forge, reference, title) in rows {
+        list = list.child(
+            row()
+                .w_full()
+                .h(15.0)
+                .gap(7.0)
+                .center_y()
+                .child(crate::ui::components::forge_mark_quiet(p, forge, 13.0))
+                .child(text(reference).font(mono(11.0, 400.0)).color(p.tertiary).single_line())
+                .child(text(title).font(ui(12.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0)),
+        );
+    }
+    list
+}
+
 // MARK: Footer
 
-fn footer(p: &Pal, release: &Release) -> El {
+/// What else changed, and the two ways on, in the sheet's footer band: inset to line up with
+/// what scrolls above it.
+fn footer(p: &Pal, k: &Kit, release: &Release) -> El {
     let mut also = col().grow(1.0).min_w(0.0).gap(3.0);
     for line in &release.also {
-        also = also.child(text(line.as_str()).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
+        also = also.child(text(keys(line)).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
     }
-    row().w_full().px(PAD).pt(14.0).pb(20.0).gap(24.0).center_y().child(also).child(
+    row().w_full().px(PAD - overlay::footer_padding(k)).gap(24.0).center_y().child(also).child(
         row()
             .gap(8.0)
             .child(action_button(p, "whats-new-changelog", Some(&I::ARROW_UP_RIGHT), "Full Changelog", false, true).on_press(open_changelog))
-            .child(action_button(p, "whats-new-continue", None, "Continue", true, true).default_button().on_press(close)),
+            .child(action_button(p, "whats-new-continue", None, "Continue", true, true).default_button().autofocus().on_press(close)),
     )
 }
 

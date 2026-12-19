@@ -122,7 +122,7 @@ impl AgentKind {
     /// The process, for errors: "Cursor's agent stopped."
     pub fn process(self) -> &'static str {
         match self {
-            AgentKind::Cursor => "Cursor's agent",
+            AgentKind::Cursor => "Cursor’s agent",
             AgentKind::Claude => "Claude Code",
             AgentKind::Opencode => "opencode",
             AgentKind::Pi => "pi",
@@ -140,7 +140,7 @@ impl AgentKind {
     /// The line under its name in the agent menu.
     pub fn blurb(self) -> &'static str {
         match self {
-            AgentKind::Cursor => "Cursor's agent",
+            AgentKind::Cursor => "Cursor’s agent",
             AgentKind::Claude => "Claude Code, with your Claude plan",
             AgentKind::Opencode => "opencode",
             AgentKind::Pi => "pi",
@@ -157,16 +157,16 @@ impl AgentKind {
     /// What the agent can do in the folder, for the composer's tooltip.
     pub fn reach(self, reach: Reach) -> &'static str {
         match reach {
-            Reach::Read => "It can read and search files. It can't edit them or run commands.",
+            Reach::Read => "It can read and search files. It can’t edit them or run commands.",
             Reach::Edit => "It can edit files and run commands in this checkout.",
         }
     }
 
     pub fn sign_in(self) -> &'static str {
         match self {
-            AgentKind::Cursor => "Cursor isn't signed in. Run `agent login` in a terminal, then ask again.",
-            AgentKind::Claude => "Claude isn't signed in. Run `claude` in a terminal and sign in with /login, then ask again.",
-            AgentKind::Opencode => "opencode isn't signed in. Run `opencode auth login` in a terminal, then ask again.",
+            AgentKind::Cursor => "Cursor isn’t signed in. Run `agent login` in a terminal, then ask again.",
+            AgentKind::Claude => "Claude isn’t signed in. Run `claude` in a terminal and sign in with /login, then ask again.",
+            AgentKind::Opencode => "opencode isn’t signed in. Run `opencode auth login` in a terminal, then ask again.",
             AgentKind::Pi => "pi has no model it can use. Run `pi auth` in a terminal to sign in to a provider, then ask again.",
         }
     }
@@ -190,7 +190,7 @@ impl AgentKind {
             // Run what was found, not the bare name: the child's PATH may not have it.
             match find(&words[0]) {
                 Some(path) => words[0] = path,
-                None => return Err(format!("{} isn't at {}. Fix its command in settings.json.", self.process(), words[0])),
+                None => return Err(format!("{} isn’t at {}. Fix its command in settings.json.", self.process(), words[0])),
             }
             return Ok(words);
         }
@@ -201,17 +201,17 @@ impl AgentKind {
                 let local = format!("{home}/.local/bin/agent");
                 let found = if is_executable(Path::new(&local)) { Some(local) } else { find("cursor-agent") };
                 found.map(|p| with(p, &["acp"])).ok_or_else(|| {
-                    "Couldn't find Cursor's agent. Install it (curl https://cursor.com/install -fsS | bash) or set its path in Settings.".to_string()
+                    "Couldn’t find Cursor’s agent. Install it (curl https://cursor.com/install -fsS | bash) or set its path in Settings.".to_string()
                 })
             }
             AgentKind::Claude => find("claude").map(|p| vec![p]).ok_or_else(|| {
-                "Couldn't find Claude Code. Install it (curl -fsSL https://claude.ai/install.sh | bash), or set its command under agentCommands in settings.json.".to_string()
+                "Couldn’t find Claude Code. Install it (curl -fsSL https://claude.ai/install.sh | bash), or set its command under agentCommands in settings.json.".to_string()
             }),
             AgentKind::Opencode => find("opencode").map(|p| with(p, &["acp"])).ok_or_else(|| {
-                "Couldn't find opencode. Install it (npm i -g opencode-ai), or set its command under agentCommands in settings.json.".to_string()
+                "Couldn’t find opencode. Install it (npm i -g opencode-ai), or set its command under agentCommands in settings.json.".to_string()
             }),
             AgentKind::Pi => {
-                find("pi").map(|p| vec![p]).ok_or_else(|| "Couldn't find pi. Install it, or set its command under agentCommands in settings.json.".to_string())
+                find("pi").map(|p| vec![p]).ok_or_else(|| "Couldn’t find pi. Install it, or set its command under agentCommands in settings.json.".to_string())
             }
         }
     }

@@ -1,6 +1,5 @@
 //! Explicit, read-only comparisons of two pinned commits. All Git and parser work runs on a worker.
 use super::models::FileDiff;
-use super::shape::Kind;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -166,7 +165,7 @@ impl Report {
     }
 
     fn parse(&mut self, side: usize, path: &str, text: &str, language: &tree_sitter::Language) {
-        use sha2::{Digest, Sha256};
+        use rune_sha::sha256;
         let mut parser = tree_sitter::Parser::new();
         if parser.set_language(language).is_err() {
             self.skipped += 1;
@@ -196,8 +195,8 @@ impl Report {
                     let code = &text[node.byte_range()];
                     self.functions[side].push(Function {
                         name: text[name.byte_range()].into(),
-                        body: Sha256::digest(&text.as_bytes()[body.byte_range()]).into(),
-                        code: Sha256::digest(code.as_bytes()).into(),
+                        body: sha256(&text.as_bytes()[body.byte_range()]),
+                        code: sha256(code.as_bytes()),
                         substantial: body.byte_range().len() > 4,
                         source: Location { file: path.into(), line: node.start_position().row as i64 + 1 },
                     });
@@ -250,18 +249,18 @@ impl Report {
                 let candidates = by_body.get(&f.body)?;
                 (f.substantial && candidates.len() == 1 && new_bodies[&f.body] == 1 && matched.insert(candidates[0])).then_some(candidates[0])
             });
-            let (kind, title) = match previous.map(|j| &old[j]) {
+            let (change, title) = match previous.map(|j| &old[j]) {
                 Some(was) if was.code == f.code && was.source.file == f.source.file => continue,
                 Some(was) if was.name != f.name || was.source.file != f.source.file => (
-                    Kind::Changed,
+                    "Changed",
                     if was.source.file == f.source.file {
                         format!("{} → {}", was.name, f.name)
                     } else {
                         format!("{} · {} → {} · {}", was.source.file, was.name, f.source.file, f.name)
                     },
                 ),
-                Some(_) => (Kind::Changed, f.name.clone()),
-                None => (Kind::Added, f.name.clone()),
+                Some(_) => ("Changed", f.name.clone()),
+                None => ("Added", f.name.clone()),
             };
             if let Some(j) = previous {
                 let was = &old[j];
@@ -269,7 +268,7 @@ impl Report {
             }
             touched.entry(f.name.clone()).or_default().insert(f.source.file.clone());
             result.notes.entry(f.source.file.clone()).or_default().push(Note {
-                label: format!("{} {title}", if kind == Kind::Added { "Added" } else { "Changed" }),
+                label: format!("{change} {title}"),
                 path: f.source.file.clone(),
                 line: Some(f.source.line),
                 caller: false,

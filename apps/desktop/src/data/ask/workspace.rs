@@ -66,7 +66,7 @@ fn fits_in(root: &Path, folder: &Path, clone: Option<&Path>, project: &str, sour
 }
 
 fn prepare_in(root: &Path, clone: &Path, project: &str, source: Option<&str>, branch: &str) -> Result<Workspace, String> {
-    let fail = |error: String| format!("Couldn't check out {branch}: {}", error.trim());
+    let fail = |error: String| format!("Couldn’t check out {branch}: {}", error.trim());
     let run = |args: &[&str]| git(clone, args).map_err(fail);
     let fork = from_fork(project, source);
     run(&["worktree", "prune"])?;
@@ -124,12 +124,12 @@ fn prepare_in(root: &Path, clone: &Path, project: &str, source: Option<&str>, br
     }
     let base = match base {
         Some(base) => base,
-        None if errors.is_empty() && fork => return Err(fail(format!("none of the clone's remotes is {}.", source.unwrap_or(project)))),
+        None if errors.is_empty() && fork => return Err(fail(format!("none of the clone’s remotes is {}.", source.unwrap_or(project)))),
         None if errors.is_empty() => return Err(fail("the clone has no remotes.".into())),
         None => return Err(fail(errors.join("\n"))),
     };
     if folder.exists() {
-        return Err(fail(format!("{} is there already, and isn't a worktree of {}.", folder.display(), clone.display())));
+        return Err(fail(format!("{} is there already, and isn’t a worktree of {}.", folder.display(), clone.display())));
     }
     if let Some(parent) = folder.parent() {
         std::fs::create_dir_all(parent).map_err(|e| fail(e.to_string()))?;
@@ -254,7 +254,7 @@ fn run_git(dir: &Path, args: &[&str], env: Option<(&str, &str)>) -> Result<Strin
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     match cli::run_within(&mut command, None, TIMEOUT) {
         Err(e) => Err(e.to_string()),
-        Ok((None, ..)) => Err(format!("git {} didn't finish within a minute.", args.first().unwrap_or(&""))),
+        Ok((None, ..)) => Err(format!("git {} didn’t finish within a minute.", args.first().unwrap_or(&""))),
         Ok((Some(status), out, _)) if status.success() => Ok(String::from_utf8_lossy(&out).into_owned()),
         Ok((Some(_), _, err)) => Err(String::from_utf8_lossy(&err).into_owned()),
     }
@@ -344,7 +344,7 @@ mod tests {
         sh(&clone, &["checkout", "--quiet", "local-only"]);
 
         let gone = prepare_in(&root, &clone, P, None, "nowhere").unwrap_err();
-        assert!(gone.starts_with("Couldn't check out nowhere: "), "{gone}");
+        assert!(gone.starts_with("Couldn’t check out nowhere: "), "{gone}");
         let _ = std::fs::remove_dir_all(&base);
     }
 

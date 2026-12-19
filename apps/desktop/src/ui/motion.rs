@@ -4,9 +4,9 @@ use rune::{El, Spring, SpringPair, Transition, Vec2, el};
 pub const PRESENCE: SpringPair = SpringPair::new(Spring::new(0.25, 0.0), Spring::new(0.18, 0.0));
 pub const DISCLOSURE: Spring = Spring::new(0.28, 0.0);
 
-/// A popover hanging below its trigger. The top corner matches its horizontal alignment.
-pub fn popover(origin_x: f32) -> Transition {
-    Transition::scale_anchor(0.96, Vec2::new(origin_x, 0.0)).springs(SpringPair::new(Spring::new(0.20, 0.0), Spring::new(0.15, 0.0)))
+/// A panel hanging from its trigger grows from `origin`, the point of it nearest the trigger.
+pub fn popover(origin: Vec2) -> Transition {
+    Transition::scale_anchor(0.96, origin).springs(SpringPair::new(Spring::new(0.20, 0.0), Spring::new(0.15, 0.0)))
 }
 
 /// The slot gives up space while Rune retains the clipped, fixed-width exit visuals.

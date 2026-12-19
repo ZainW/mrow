@@ -321,6 +321,15 @@ pub fn changed_ranges(a: &str, b: &str) -> Option<(Vec<Range<usize>>, Vec<Range<
     if (kept_a.min(kept_b) as f64) < (a.len().min(b.len()) as f64) * 0.4 {
         return None;
     }
+    // Shared text isn't shared words: an indent and a few spaces took `return file.url;` and a
+    // comment a line long past that, and nearly the whole comment was marked. Under half the
+    // shorter line's words kept, spaces aside, the two are different lines.
+    let spoken = |word: &&Word<'_>| !word.text.iter().all(u8::is_ascii_whitespace);
+    let kept_mid = mid_a.iter().zip(&keep_a).filter(|(_, kept)| **kept).map(|(word, _)| word);
+    let kept = wa[..head].iter().chain(&wa[wa.len() - tail..]).chain(kept_mid).filter(spoken).count();
+    if kept * 2 < wa.iter().filter(spoken).count().min(wb.iter().filter(spoken).count()) {
+        return None;
+    }
     Some((ranges_a, ranges_b))
 }
 

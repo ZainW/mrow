@@ -7,12 +7,199 @@ use super::forge::Forge;
 use super::gitlab::{ActivityNote, request_notes};
 use super::models::*;
 
+mod review_stacks {
+    use super::super::stack::Direction;
+    use super::*;
+    use crate::data::{github, gitlab};
+
+    fn request() -> MergeRequest {
+        let (accounts, _, _) = crate::fixtures::load();
+        accounts[&Forge::Gitlab].open[0].clone()
+    }
+
+    #[test]
+    fn gitlab_filters_open_project_merge_requests_by_either_branch() {
+        let item = request();
+        assert_eq!(
+            gitlab::stack_path(&item, Direction::Below, "exports/v2+csv"),
+            "projects/fieldnotes%2Fledger/merge_requests?scope=all&state=opened&per_page=100&source_branch=exports%2Fv2%2Bcsv",
+        );
+        assert_eq!(
+            gitlab::stack_path(&item, Direction::Above, "exports/v2+csv"),
+            "projects/fieldnotes%2Fledger/merge_requests?scope=all&state=opened&per_page=100&target_branch=exports%2Fv2%2Bcsv",
+        );
+        let items = gitlab::stack_parts_from_json(
+            br#"[{"iid":7,"title":"Export rows","web_url":"https://gitlab.example/fieldnotes/ledger/-/merge_requests/7",
+            "state":"opened","draft":true,"work_in_progress":true,"source_branch":"exports/v2+csv","target_branch":"main",
+            "source_project_id":8,"target_project_id":3}]"#,
+        )
+        .unwrap();
+        assert_eq!(items[0].iid, "7");
+        assert_eq!(items[0].source, "exports/v2+csv");
+        assert_eq!(items[0].target, "main");
+        assert_eq!(items[0].source_in_project, Some(false));
+        assert_eq!(items[0].state_label(), "Draft");
+    }
+
+    #[test]
+    fn github_filters_open_pulls_by_owner_qualified_head_or_base() {
+        let item = request();
+        assert_eq!(
+            github::stack_path(&item, Direction::Below, "exports/v2+csv"),
+            "repos/fieldnotes/ledger/pulls?state=open&per_page=100&head=fieldnotes%3Aexports%2Fv2%2Bcsv",
+        );
+        assert_eq!(
+            github::stack_path(&item, Direction::Above, "exports/v2+csv"),
+            "repos/fieldnotes/ledger/pulls?state=open&per_page=100&base=exports%2Fv2%2Bcsv",
+        );
+        let items = github::stack_parts_from_json(
+            br#"[{"number":7,"title":"Export rows","html_url":"https://github.com/fieldnotes/ledger/pull/7",
+            "state":"open","draft":false,"head":{"ref":"exports/v2+csv","repo":{"id":3}},
+            "base":{"ref":"main","repo":{"id":3}}}]"#,
+        )
+        .unwrap();
+        assert_eq!(items[0].iid, "7");
+        assert_eq!(items[0].source, "exports/v2+csv");
+        assert_eq!(items[0].target, "main");
+        assert_eq!(items[0].source_in_project, Some(true));
+        assert_eq!(items[0].state_label(), "Open");
+    }
+
+    #[test]
+    fn opening_one_review_fills_places_for_other_loaded_parts_until_its_version_changes() {
+        let _serial = crate::test_support::serial();
+        let mut app = crate::app::App::default();
+        crate::scene_review_stack(&mut app);
+        let store = &mut app.store;
+        let current = store.selected().unwrap().clone();
+        let next = store.open().iter().find(|m| m.iid == "215").unwrap().clone();
+        assert_eq!(store.review_stack(&current).place(&current.iid), Some((2, 4)));
+        assert_eq!(store.review_stack(&next).place(&next.iid), Some((3, 4)));
+        assert_eq!(store.review_stack(&next).parts.iter().filter(|p| store.loaded_stack_part(&next, p).is_some()).count(), 2);
+
+        store.accounts.get_mut(&current.forge).unwrap().open.iter_mut().find(|m| m.id == current.id).unwrap().updated_at += chrono::Duration::seconds(1);
+        assert_eq!(store.review_stack(&next).place(&next.iid), Some((2, 2)));
+    }
+}
+
 #[test]
 fn crlf_diff_splits_into_lines() {
     let crlf = DiffLine::parse("@@ -1,2 +1,2 @@\r\n-a\r\n+b\r\n c\r\n");
     assert_eq!(crlf.iter().map(|l| l.kind).collect::<Vec<_>>(), [LineKind::Hunk, LineKind::Removed, LineKind::Added, LineKind::Context]);
     assert_eq!(crlf.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["@@ -1,2 +1,2 @@", "a", "b", "c"]);
     assert_eq!((crlf[3].old_number, crlf[3].new_number), (Some(2), Some(2)));
+}
+
+mod held_replies {
+    use std::rc::Rc;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::app::{App, DraftKey};
+    use crate::data::store::{Loadable, Msg};
+    use crate::data::{github, gitlab, prefs};
+    use crate::ui::detail::{ReviewAction, review_action};
+
+    fn app() -> (App, MergeRequest) {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut app = App::default();
+        crate::fixture(&mut app);
+        let item = app.store.selected().unwrap().clone();
+        (app, item)
+    }
+
+    #[test]
+    fn gitlab_replies_use_the_discussion_id_without_a_diff_position() {
+        let _serial = crate::test_support::serial();
+        let (app, item) = app();
+        let thread = &app.store.discussions[&item.id].value().unwrap()[0];
+        let (path, body) = gitlab::draft_reply_request(&item, thread, "That works.\nThanks!");
+        assert_eq!(path, "projects/fieldnotes%2Fledger/merge_requests/214/draft_notes");
+        assert_eq!(body, json!({ "note": "That works.\nThanks!", "in_reply_to_discussion_id": "t1" }));
+    }
+
+    #[test]
+    fn github_opens_a_review_without_submitting_it_then_replies_by_review_and_thread_id() {
+        let squeeze = |query: &str| query.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            squeeze(github::START_PENDING_REVIEW),
+            "mutation($pull: ID!) { addPullRequestReview(input: { pullRequestId: $pull }) { pullRequestReview { id } } }"
+        );
+        assert_eq!(
+            squeeze(github::DRAFT_REPLY),
+            "mutation($review: ID!, $thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewId: $review, pullRequestReviewThreadId: $thread, body: $body }) { comment { id fullDatabaseId } } }"
+        );
+        assert_eq!(github::database_id(&json!("3123456789")), Some(3_123_456_789));
+        assert_eq!(github::database_id(&json!(3_123_456_789_i64)), Some(3_123_456_789));
+    }
+
+    #[test]
+    fn the_reply_shortcut_adds_to_an_existing_review_and_posts_otherwise() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = app();
+        let key = DraftKey::Reply(item.id.clone(), "t1".into());
+        assert_eq!(review_action(&app, &key), ReviewAction::AddToReview);
+        let mut threads = app.store.discussions[&item.id].value().unwrap().as_ref().clone();
+        for thread in &mut threads {
+            thread.notes.retain(|n| !n.pending);
+        }
+        app.store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(threads)));
+        assert_eq!(review_action(&app, &key), ReviewAction::StartReview);
+
+        // A forge that keeps a separate review can already have one with no notes.
+        let threads = app.store.discussions[&item.id].value().unwrap().as_ref().clone();
+        app.store.bg.inert = true;
+        app.store.offline = false;
+        app.store.discussions.insert(item.id.clone(), Loadable::Failed("Try again".into()));
+        app.store.reload_details(&item);
+        app.store.offline = true;
+        app.store.bg.send(Msg::Threads { id: item.id.clone(), request: 1, result: Ok((threads, true)) });
+        app.store.poll(0.0);
+        assert_eq!(app.store.pending_count(&item), 0);
+        assert_eq!(review_action(&app, &key), ReviewAction::AddToReview);
+    }
+
+    #[test]
+    fn github_can_hold_replies_only_when_it_has_the_review_threads_id() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = app();
+        for account in app.store.accounts.values_mut() {
+            account.open.iter_mut().filter(|m| m.id == item.id).for_each(|m| m.forge = Forge::Github);
+        }
+        let mut threads = app.store.discussions[&item.id].value().unwrap().as_ref().clone();
+        threads[0].id = "rc-1".into();
+        threads[1].id = "ic-3".into();
+        let review = DraftKey::Reply(item.id.clone(), "rc-1".into());
+        let conversation = DraftKey::Reply(item.id.clone(), "ic-3".into());
+        app.store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(threads.clone())));
+        assert!(matches!(review_action(&app, &review), ReviewAction::PostOnly(Some(why)) if why.contains("Refresh")));
+        assert!(matches!(review_action(&app, &conversation), ReviewAction::PostOnly(Some(why)) if why.contains("conversation comments")));
+        threads[0].node_id = Some("PRRT_1".into());
+        app.store.discussions.insert(item.id, Loadable::Loaded(Rc::new(threads)));
+        assert_eq!(review_action(&app, &review), ReviewAction::AddToReview);
+    }
+
+    #[test]
+    fn a_refused_held_reply_stays_in_its_box() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = app();
+        let key = DraftKey::Reply(item.id.clone(), "t1".into());
+        let count = app.store.pending_count(&item);
+        app.replying.insert(format!("{}|t1", item.id));
+        app.draft_mut(&key).text = "Please keep these words.".into();
+        app.store.answer = Some(Err("Cannot add to your review".into()));
+        app.hold(key.clone());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while app.store.busy.is_some() && std::time::Instant::now() < until {
+            app.store.poll(0.0);
+            std::thread::yield_now();
+        }
+        assert!(app.settle_posts());
+        assert_eq!(app.draft_text(&key), "Please keep these words.");
+        assert!(app.replying.contains(&format!("{}|t1", item.id)));
+        assert_eq!(app.store.pending_count(&item), count);
+    }
 }
 
 #[test]
@@ -125,6 +312,10 @@ fn one_changed_word_on_each_side() {
     assert_eq!(&"let total = price * count;"[marks.0[0].clone()], "count");
     assert_eq!(&"let total = price * quantity;"[marks.1[0].clone()], "quantity");
     assert!(super::styler::changed_ranges("abc", "xyz completely different").is_none());
+    // An indent, a word and a mark in common aren't a line edited: a statement and the comment
+    // that took its place are two lines, and none of the comment is marked.
+    assert!(super::styler::changed_ranges("    return file.url;", "    // The export runs in the background now; poll until the file is there.").is_none());
+    assert!(super::styler::changed_ranges("    cursor: Option<RowId>,", "    cursor: Cursor,").is_some(), "half its words kept is still an edit");
 }
 
 #[test]
@@ -237,7 +428,9 @@ mod mine {
             merge_method: None,
             my_review_at: None,
             pushed_since_review: None,
+            head_sha: None,
             source_project: None,
+            default_branch: None,
             host: None,
         }
     }
@@ -474,6 +667,26 @@ mod mine {
         m.state = "merged".into();
         assert_eq!(review_reason(&m), None);
     }
+
+    #[test]
+    fn a_row_gives_its_reason_a_line_only_when_it_is_news() {
+        use crate::data::mine::news_reason;
+        let mut m = request("1", "One", "a", "main");
+        m.author = Person::new("maya", "Maya Lind");
+        m.my_state = ReviewState::Unreviewed;
+        m.requested_at_is_guess = true;
+        assert_eq!(news_reason(&m), None, "opened by its author: the meta line says so");
+        m.requested_at_is_guess = false;
+        m.requested_by = Some(Person::new("maya", "Maya Lind"));
+        assert_eq!(news_reason(&m), None, "asked by its author");
+        m.requested_by = Some(Person::new("sam", "Sam Achebe"));
+        assert_eq!(news_reason(&m).as_deref(), Some("Sam asked for your review"), "asked by someone else");
+        m.requested_by = Some(Person::new("maya", "Maya Lind"));
+        m.first_requested_at = m.requested_at - Duration::hours(5);
+        assert_eq!(news_reason(&m).as_deref(), Some("Maya asked again"));
+        m.my_state = ReviewState::Approved;
+        assert_eq!(news_reason(&m), None, "what I said is the row's mark");
+    }
 }
 
 mod mine_list {
@@ -675,7 +888,9 @@ mod inbox {
             merge_method: None,
             my_review_at: None,
             pushed_since_review: None,
+            head_sha: None,
             source_project: None,
+            default_branch: None,
             host: None,
         }
     }
@@ -775,6 +990,8 @@ mod inbox {
             ]
         );
         assert_eq!(events[0].reference, "project!7");
+        assert_eq!(events[3].target, crate::data::inbox::Target::Pipeline(Some("test:integration".into())));
+        assert_eq!(events[4].target, crate::data::inbox::Target::OpenThread);
 
         // The same queue again is no news.
         let (snapshot, events) = run(&snapshot, &q, &none);
@@ -837,6 +1054,7 @@ mod inbox {
         q.open[0].pushed_since_review = Some(pushed);
         let (snapshot, events) = run(&snapshot, &q, &none);
         assert_eq!(kinds(&events), [("id-1".to_string(), Kind::Pushed, "maya pushed new commits".to_string())]);
+        assert_eq!(events[0].target, crate::data::inbox::Target::NewCommits);
         assert!(run(&snapshot, &q, &none).1.is_empty());
 
         // Another push is news again.
@@ -914,6 +1132,7 @@ mod inbox {
             reference: format!("project!{request}"),
             url: String::new(),
             at,
+            target: Default::default(),
             done: false,
         }
     }
@@ -1433,15 +1652,51 @@ fn a_log_keeps_its_last_lines_as_a_terminal_shows_them() {
                   \u{1b}[31mFAILED\u{1b}[0m\n\
                   \u{1b}[0Ksection_end:2:step_script\r\u{1b}[0K\n\n\n";
     let log = JobLog::tail(gitlab.as_bytes(), 10);
-    assert_eq!(log.text, "Running the script\n100%\nFAILED");
+    assert_eq!(log.lines.plain_text(), "Running the script\n100%\nFAILED");
     assert!(!log.cut);
     let github = "2026-01-01T10:00:00.1234567Z ##[group]Run cargo test\n2026-01-01T10:00:01.0000000Z test a ... ok\nno stamp here";
-    assert_eq!(JobLog::tail(github.as_bytes(), 10).text, "##[group]Run cargo test\ntest a ... ok\nno stamp here");
+    assert_eq!(JobLog::tail(github.as_bytes(), 10).lines.plain_text(), "##[group]Run cargo test\ntest a ... ok\nno stamp here");
+}
+
+/// A log of any length keeps its last lines and no more, numbered as the whole log has them.
+#[test]
+fn a_long_log_is_cut_to_its_end() {
     let long: String = (1..=500).map(|n| format!("line {n}\n")).collect();
     let tail = JobLog::tail(long.as_bytes(), LOG_LINES);
     assert!(tail.cut);
-    assert_eq!(tail.text.lines().count(), LOG_LINES);
-    assert!(tail.text.starts_with("line 301\n") && tail.text.ends_with("line 500"));
+    assert_eq!(tail.lines.line_count(), LOG_LINES);
+    assert_eq!(tail.lines.evicted_lines(), 300);
+    let text = tail.lines.plain_text();
+    assert!(text.starts_with("line 301\n") && text.ends_with("line 500"));
+    assert_eq!(tail.lines.line(0).map(|l| l.line_number()), Some(301));
+    let whole = JobLog::tail(long.as_bytes(), 500);
+    assert!(!whole.cut, "a log that fits is all there");
+    assert_eq!(whole.lines.line_count(), 500);
+}
+
+/// The colours a job wrote in reach the viewer as runs over the text, and the codes that set
+/// them reach neither it nor a copy.
+#[test]
+fn a_log_keeps_its_colours_without_their_codes() {
+    use rune_kit::AnsiColor::Indexed;
+    let log = JobLog::tail(crate::fixtures::JOB_LOG.as_bytes(), LOG_LINES);
+    let text = log.lines.plain_text();
+    assert!(!text.contains('\u{1b}') && !text.contains("section_"), "{text}");
+    assert!(text.starts_with("Preparing environment\n") && text.ends_with("ERROR: Job failed: exit code 101"), "{text}");
+    let painted = |start: &str, word: &str| {
+        let line = log.lines.lines().find(|l| l.text().starts_with(start)).unwrap_or_else(|| panic!("a line starting {start}"));
+        let run = line.runs().iter().find(|r| &line.text()[r.start..r.end] == word).unwrap_or_else(|| panic!("{word} is styled in {:?}", line.text()));
+        run.style
+    };
+    assert_eq!(painted("test settings::caches_per_request", "FAILED").fg, Some(Indexed(1)), "a failure in red");
+    assert_eq!(painted("test deliveries::queues_in_order", "ok").fg, Some(Indexed(2)), "a pass in green");
+    assert!(painted("12:01:44.203", "12:01:44.203").dim, "a timestamp dimmed");
+    let heading = painted("Preparing environment", "Preparing environment");
+    assert!(heading.bold && heading.fg == Some(Indexed(6)), "GitLab's section headings in bold cyan");
+    // A colour set before the lines that are kept still holds in them.
+    let carried = format!("\u{1b}[33m{}", (1..=300).map(|n| format!("line {n}\n")).collect::<String>());
+    let tail = JobLog::tail(carried.as_bytes(), 50);
+    assert_eq!(tail.lines.line(0).and_then(|l| l.runs().first()).map(|r| r.style.fg), Some(Some(Indexed(3))));
 }
 
 #[test]
@@ -1509,10 +1764,9 @@ mod shown_on_success {
     }
 
     #[test]
-    fn guided_review_checkpoints_only_the_successfully_approved_revision() {
+    fn since_review_records_only_the_successfully_approved_revision() {
         let _serial = crate::test_support::serial();
         let (mut store, item) = store();
-        prefs::update(|p| p.experimental_guided_review = true);
         store
             .diff_refs
             .insert(item.id.clone(), crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) });
@@ -1525,6 +1779,12 @@ mod shown_on_success {
         store.diff_refs.get_mut(&item.id).unwrap().head_sha = "b".repeat(40);
         settle(&mut store);
         assert_eq!(saved(), Some("a".repeat(40)));
+        store.answer = Some(Ok(()));
+        store.comment(&item, "Only one thought on this file.".into());
+        settle(&mut store);
+        assert_eq!(saved(), Some("a".repeat(40)));
+        let head = prefs::read(|p| p.reviewed_revisions[&item.web_url].head.clone());
+        assert_eq!(head, Some("a".repeat(40)));
     }
 
     #[test]
@@ -1973,7 +2233,7 @@ mod saved {
     fn load(store: &mut Store, id: &str, files: Vec<FileDiff>, threads: Vec<Discussion>) {
         // The first load of each for this request is numbered 1.
         store.bg.send(Msg::Diffs { id: id.into(), request: 1, result: Ok((files, None)) });
-        store.bg.send(Msg::Threads { id: id.into(), request: 1, result: Ok(threads) });
+        store.bg.send(Msg::Threads { id: id.into(), request: 1, result: Ok((threads, false)) });
         store.poll(0.0);
     }
 
@@ -1993,7 +2253,7 @@ mod saved {
         let now = before + chrono::Duration::minutes(5);
         later.values_mut().flat_map(|a| a.open.iter_mut().chain(&mut a.mine)).filter(|m| m.id == id).for_each(|m| m.updated_at = now);
         fetch(&mut store, &later);
-        store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok(threads[&id].clone()) });
+        store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok((threads[&id].clone(), false)) });
         store.poll(0.0);
         assert!(dir.disk().read_detail(&id, now).is_none(), "the changes on screen are from before the push");
         store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((diffs[&id].clone(), None)) });
@@ -2197,12 +2457,14 @@ mod saved {
 mod snooze {
     use std::collections::{BTreeMap, HashSet};
 
-    use chrono::{Duration, FixedOffset, TimeZone, Utc};
+    use chrono::{Duration, FixedOffset, LocalResult, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
     use crate::data::forge::Forge;
     use crate::data::inbox::{Event, Kind, notices};
     use crate::data::models::*;
-    use crate::data::snooze::{Hold, Snooze, Wake, back_label, fold_label, morning_after, morning_word, prune, quiet, wake, wakes};
+    use crate::data::snooze::{
+        Hold, Snooze, Wake, back_label, first_day, fold_label, morning_after, morning_word, prune, quiet, until, until_day, wake, wakes,
+    };
 
     fn request(iid: &str) -> MergeRequest {
         let asked = Utc::now() - Duration::hours(5);
@@ -2244,7 +2506,9 @@ mod snooze {
             merge_method: None,
             my_review_at: None,
             pushed_since_review: None,
+            head_sha: None,
             source_project: None,
+            default_branch: None,
             host: None,
         }
     }
@@ -2282,6 +2546,109 @@ mod snooze {
         assert_eq!(back_label(Hold::Change, &now), "Back when it changes");
         assert_eq!(back_label(Hold::Mute, &now), "Muted");
         assert_eq!((fold_label(3, 0), fold_label(2, 1), fold_label(0, 1)), ("3 snoozed".into(), "2 snoozed, 1 muted".into(), "1 muted".into()));
+    }
+
+    #[test]
+    fn a_picked_day_wakes_that_morning() {
+        let zone = FixedOffset::east_opt(3600).unwrap();
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+        let wakes = |d: u32, now: chrono::DateTime<FixedOffset>| match until_day(day(d), &now) {
+            Some(Hold::Time(at)) => Some(at.with_timezone(&zone).format("%a %d %H:%M").to_string()),
+            _ => None,
+        };
+        let now = at(18, 15);
+        assert_eq!(wakes(19, now).as_deref(), Some("Thu 19 09:00"), "the same morning Snooze Until Tomorrow picks");
+        assert_eq!(until_day(day(19), &now), Some(Hold::Time(morning_after(&now))));
+        assert_eq!(wakes(21, now).as_deref(), Some("Sat 21 09:00"), "a picked Saturday is taken at its word");
+        assert_eq!(wakes(30, now).as_deref(), Some("Mon 30 09:00"));
+        // Days whose morning has passed can't be picked.
+        assert_eq!(wakes(18, now), None, "this morning is gone by the afternoon");
+        assert_eq!(wakes(17, now), None, "and so is yesterday's");
+        assert_eq!(first_day(&now), day(19));
+        // Before 9:00, today's morning is still to come.
+        assert_eq!(wakes(18, at(18, 2)).as_deref(), Some("Wed 18 09:00"));
+        assert_eq!(first_day(&at(18, 2)), day(18));
+        assert_eq!(first_day(&at(18, 9)), day(19), "at 9:30 it has just passed");
+    }
+
+    /// A zone that puts its clocks forward as Central Europe does: an hour east of UTC until
+    /// 2:00 on March 28, 2027, a Sunday, and two hours east from 3:00.
+    #[derive(Clone, Copy, Debug)]
+    struct Springs;
+
+    impl Springs {
+        fn local(day: u32, hour: u32) -> NaiveDateTime {
+            NaiveDate::from_ymd_opt(2027, 3, day).unwrap().and_hms_opt(hour, 0, 0).unwrap()
+        }
+    }
+
+    impl TimeZone for Springs {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            Springs
+        }
+
+        fn offset_from_local_date(&self, local: &NaiveDate) -> LocalResult<FixedOffset> {
+            self.offset_from_local_datetime(&local.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> LocalResult<FixedOffset> {
+            if *local < Self::local(28, 2) {
+                LocalResult::Single(FixedOffset::east_opt(3600).unwrap())
+            } else if *local < Self::local(28, 3) {
+                LocalResult::None
+            } else {
+                LocalResult::Single(FixedOffset::east_opt(7200).unwrap())
+            }
+        }
+
+        fn offset_from_utc_date(&self, utc: &NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&utc.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> FixedOffset {
+            FixedOffset::east_opt(if *utc < Self::local(28, 1) { 3600 } else { 7200 }).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_picked_day_is_nine_on_the_wall_clock_across_a_clock_change() {
+        // Friday afternoon, two days before the clocks go forward.
+        let now = Springs.from_local_datetime(&Springs::local(26, 15)).unwrap();
+        let day = |d: u32| NaiveDate::from_ymd_opt(2027, 3, d).unwrap();
+        let utc = |d: u32| match until_day(day(d), &now) {
+            Some(Hold::Time(at)) => at.format("%d %H:%M").to_string(),
+            other => panic!("no snooze until the {d}th: {other:?}"),
+        };
+        assert_eq!(utc(27), "27 08:00", "9:00 an hour east of UTC");
+        assert_eq!(utc(28), "28 07:00", "9:00 two hours east, on the day the clocks change");
+        assert_eq!(utc(29), "29 07:00", "and after it: not 72 hours on from Friday's 9:00");
+        // The fold and the confirmation still say 9:00.
+        let monday = until_day(day(29), &now).unwrap();
+        assert_eq!(back_label(monday, &now), "Back Monday at 9:00");
+        assert_eq!(back_label(until_day(day(27), &now).unwrap(), &now), "Back tomorrow at 9:00");
+    }
+
+    #[test]
+    fn a_day_further_off_is_said_by_its_date() {
+        let zone = FixedOffset::east_opt(3600).unwrap();
+        let now = at(18, 15);
+        let said = |y: i32, m: u32, d: u32| {
+            let hold = until_day(NaiveDate::from_ymd_opt(y, m, d).unwrap(), &now).expect("a morning to come");
+            let Hold::Time(when) = hold else { panic!("a time") };
+            assert_eq!(when.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string(), format!("{y}-{m:02}-{d:02} 09:00"));
+            (back_label(hold, &now), until(when, &now))
+        };
+        assert_eq!(said(2026, 11, 24), ("Back Tuesday at 9:00".into(), "Tuesday at 9:00".into()), "within the week, the weekday");
+        assert_eq!(said(2026, 11, 25), ("Back on Nov 25 at 9:00".into(), "Nov 25 at 9:00".into()), "a week on, the date");
+        assert_eq!(said(2026, 12, 3), ("Back on Dec 3 at 9:00".into(), "Dec 3 at 9:00".into()));
+        assert_eq!(said(2027, 1, 5), ("Back on Jan 5, 2027 at 9:00".into(), "Jan 5, 2027 at 9:00".into()), "next year says so");
+        assert_eq!(said(2028, 2, 29), ("Back on Feb 29, 2028 at 9:00".into(), "Feb 29, 2028 at 9:00".into()));
+        // New Year's Eve: tomorrow is next year, and still just tomorrow.
+        let eve = zone.with_ymd_and_hms(2026, 12, 31, 15, 0, 0).unwrap();
+        let first = until_day(NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), &eve).unwrap();
+        assert_eq!(back_label(first, &eve), "Back tomorrow at 9:00");
     }
 
     #[test]
@@ -2413,6 +2780,7 @@ mod snooze {
             reference: request.short_reference(),
             url: String::new(),
             at: Utc::now(),
+            target: Default::default(),
             done: false,
         }
     }
@@ -2447,7 +2815,7 @@ mod snooze_store {
     use crate::data::forge::Forge;
     use crate::data::prefs;
     use crate::data::snooze::Hold;
-    use crate::data::store::{QueueMode, Store};
+    use crate::data::store::{QueueMode, Reversal, Store};
 
     fn store(mode: QueueMode) -> Store {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
@@ -2457,6 +2825,93 @@ mod snooze_store {
         store.forge = Forge::Gitlab;
         store.mode = mode;
         store
+    }
+
+    /// What the last message offers to take back.
+    fn offer(store: &mut Store) -> Reversal {
+        store.take_said().pop().and_then(|said| said.undo).expect("the message offers an undo")
+    }
+
+    fn ids(store: &Store) -> Vec<String> {
+        store.visible_items().into_iter().map(|m| m.id).collect()
+    }
+
+    #[test]
+    fn undoing_a_snooze_puts_the_row_and_the_selection_back() {
+        let _serial = crate::test_support::serial();
+        let mut store = store(QueueMode::ToReview);
+        let list = ids(&store);
+        let count = store.count(QueueMode::ToReview);
+        store.select(Some(list[0].clone()));
+        store.snooze(&list[0], crate::fixtures::tomorrow());
+        assert_eq!(store.selected_id.as_deref(), Some(list[1].as_str()));
+        let undo = offer(&mut store);
+        assert!(store.undo(&undo));
+        assert_eq!((ids(&store), store.count(QueueMode::ToReview)), (list.clone(), count));
+        assert_eq!(store.selected_id.as_deref(), Some(list[0].as_str()), "back on the row it left");
+        assert!(!store.undo(&undo), "a second press has nothing to take back");
+
+        // A selection that has gone somewhere else since stays there.
+        store.snooze(&list[0], Hold::Mute);
+        let undo = offer(&mut store);
+        store.select(Some(list[2].clone()));
+        assert!(store.undo(&undo));
+        assert_eq!(store.selected_id.as_deref(), Some(list[2].as_str()));
+        assert!(store.hold_of(&list[0]).is_none());
+    }
+
+    #[test]
+    fn undoing_the_snooze_of_a_request_that_has_left_keeps_the_selection_on_one_thats_there() {
+        let _serial = crate::test_support::serial();
+        let mut store = store(QueueMode::ToReview);
+        let list = ids(&store);
+        store.select(Some(list[0].clone()));
+        store.snooze(&list[0], Hold::Change);
+        let undo = offer(&mut store);
+        assert_eq!(store.selected_id.as_deref(), Some(list[1].as_str()));
+        // Merged while its toast still offered Undo: the refresh drops it from every list.
+        store.accounts.values_mut().for_each(|a| a.open.retain(|m| m.id != list[0]));
+        assert!(store.undo(&undo), "the hold is still taken back");
+        assert!(store.hold_of(&list[0]).is_none());
+        assert_eq!(store.selected_id.as_deref(), Some(list[1].as_str()), "there is no row to go back to");
+        assert!(store.selected().is_some(), "and the card still has a request to show");
+    }
+
+    #[test]
+    fn undoing_a_snooze_makes_its_inbox_events_news_again() {
+        let _serial = crate::test_support::serial();
+        let mut store = store(QueueMode::Mine);
+        store.inbox = crate::fixtures::events();
+        let item = store.visible_items().into_iter().find(|m| store.has_news(&m.id) && store.can_snooze(m)).expect("one of mine with news");
+        store.snooze(&item.id, Hold::Change);
+        assert!(!store.has_news(&item.id), "snoozing deals with them");
+        let undo = offer(&mut store);
+        assert!(store.undo(&undo));
+        assert!(store.has_news(&item.id) && !store.is_held(&item));
+    }
+
+    #[test]
+    fn an_undo_is_refused_once_the_hold_has_moved_on() {
+        let _serial = crate::test_support::serial();
+        let mut store = store(QueueMode::ToReview);
+        let id = ids(&store)[0].clone();
+        store.snooze(&id, Hold::Change);
+        let snoozed = offer(&mut store);
+        // A snooze can be made a mute.
+        store.snooze(&id, Hold::Mute);
+        let muted = offer(&mut store);
+        assert!(!store.undo(&snoozed), "it isn't the snooze that message was about any more");
+        assert_eq!(store.hold_of(&id).map(|h| h.hold), Some(Hold::Mute));
+        assert!(store.undo(&muted));
+        assert_eq!(store.hold_of(&id).map(|h| h.hold), Some(Hold::Change), "the mute goes back to the snooze it replaced");
+
+        // Unsnoozing can be taken back too: the hold returns as it was.
+        let was = store.hold_of(&id).cloned();
+        store.unsnooze(&id);
+        let unsnoozed = offer(&mut store);
+        assert!(store.hold_of(&id).is_none());
+        assert!(store.undo(&unsnoozed));
+        assert_eq!(store.hold_of(&id).cloned(), was);
     }
 
     #[test]
@@ -3226,5 +3681,722 @@ mod favourite_reviewers {
         assert_eq!(read.favourite_reviewers.get(&scope(&other)), None);
         // Settings saved before favourites existed still load.
         assert!(serde_json::from_str::<Prefs>("{}").unwrap().favourite_reviewers.is_empty());
+    }
+}
+
+/// Comments on several lines (experimental). Nothing here reaches a forge: what would be sent
+/// is checked against the shapes the forges' API references give, and what they send back
+/// against the examples there.
+mod line_ranges {
+    use serde_json::json;
+
+    use crate::data::cache::Disk;
+    use crate::data::diff::{DiffLine, LineKind};
+    use crate::data::models::*;
+    use crate::data::{github, gitlab};
+
+    /// `sha1sum` of "src/a.rs", which starts its lines' codes.
+    const PATH_SHA: &str = "c46b6f3386ba91fc8fcb5f960fd24012ff3c1460";
+
+    /// `src/a.rs` with one hunk: old 10 unchanged, old 11 removed, new 11 and 12 added, old 12
+    /// unchanged as new 13.
+    fn file(diff: &str) -> FileDiff {
+        let mut file = crate::fixtures::big_diff(1, 8).remove(0);
+        file.old_path = "src/a.rs".into();
+        file.new_path = "src/a.rs".into();
+        file.diff = diff.into();
+        file.lines = DiffLine::parse(diff);
+        file
+    }
+
+    const HUNK: &str = "@@ -10,3 +10,4 @@ fn a() {\n ten\n-eleven\n+ELEVEN\n+eleven and a half\n twelve\n";
+
+    fn refs() -> DiffRefs {
+        DiffRefs { base_sha: "base".into(), start_sha: "start".into(), head_sha: "head".into() }
+    }
+
+    fn line<'a>(file: &'a FileDiff, text: &str) -> &'a DiffLine {
+        file.lines.iter().find(|l| l.text == text).unwrap_or_else(|| panic!("no line {text:?}"))
+    }
+
+    #[test]
+    fn gitlab_takes_the_lines_as_a_line_range_beside_the_last_lines_place() {
+        let file = file(HUNK);
+        // One line: exactly what went before the experiment.
+        let one = gitlab::line_position(&file, line(&file, "twelve"), None, &refs());
+        let place = json!({
+            "position_type": "text", "base_sha": "base", "start_sha": "start", "head_sha": "head",
+            "old_path": "src/a.rs", "new_path": "src/a.rs", "new_line": 13, "old_line": 12,
+        });
+        assert_eq!(one, place);
+
+        // From an added line to an unchanged one, on the new side. `position[line_range][start]`
+        // and `[end]` each take `line_code`, `type` ("new" for an added line, "old" for a removed
+        // one, left out for an unchanged one), `old_line` and `new_line`.
+        let from = CommentRange { first: line(&file, "ELEVEN").clone(), old_side: false };
+        let several = gitlab::line_position(&file, line(&file, "twelve"), Some(&from), &refs());
+        let mut want = place.clone();
+        want["line_range"] = json!({
+            "start": { "line_code": format!("{PATH_SHA}_12_11"), "type": "new", "new_line": 11 },
+            "end": { "line_code": format!("{PATH_SHA}_12_13"), "new_line": 13, "old_line": 12 },
+        });
+        assert_eq!(several, want);
+
+        // From a removed line, on the old side.
+        let from = CommentRange { first: line(&file, "eleven").clone(), old_side: true };
+        let several = gitlab::line_position(&file, line(&file, "twelve"), Some(&from), &refs());
+        assert_eq!(several["line_range"]["start"], json!({ "line_code": format!("{PATH_SHA}_11_11"), "type": "old", "old_line": 11 }));
+        assert_eq!(several["line_range"]["end"], want["line_range"]["end"]);
+    }
+
+    #[test]
+    fn gitlab_line_codes_count_on_from_the_hunks_header_as_gitlab_does() {
+        // A line code is `<SHA-1 of the path>_<old>_<new>`. An added line has no old number of
+        // its own: GitLab says where the old side had got to, counting from the hunk's header.
+        let code = |file: &FileDiff, text: &str, from: &str| {
+            let range = CommentRange { first: line(file, from).clone(), old_side: false };
+            let position = gitlab::line_position(file, line(file, text), Some(&range), &refs());
+            position["line_range"]["end"]["line_code"].as_str().map(str::to_string)
+        };
+        let first = file(HUNK);
+        assert_eq!(code(&first, "ten", "ten").as_deref(), Some(format!("{PATH_SHA}_10_10").as_str()));
+        assert_eq!(code(&first, "eleven and a half", "ELEVEN").as_deref(), Some(format!("{PATH_SHA}_12_12").as_str()));
+        // A hunk that only adds starts its old side on the line before it ("-10,0"), and a second
+        // hunk starts over from its own header.
+        let two = file("@@ -10,0 +11,2 @@\n+a\n+b\n@@ -40,2 +42,2 @@\n forty\n-forty-one\n+FORTY-ONE\n");
+        assert_eq!(code(&two, "b", "a").as_deref(), Some(format!("{PATH_SHA}_10_12").as_str()));
+        assert_eq!(code(&two, "FORTY-ONE", "forty").as_deref(), Some(format!("{PATH_SHA}_42_43").as_str()));
+        // A line shown from a gap has both its numbers, and needs no diff to say them.
+        let shown = DiffLine { kind: LineKind::Context, text: "elsewhere".into(), old_number: Some(70), new_number: Some(72) };
+        let range = CommentRange { first: shown.clone(), old_side: false };
+        let position = gitlab::line_position(&two, &shown, Some(&range), &refs());
+        assert_eq!(position["line_range"]["start"]["line_code"], json!(format!("{PATH_SHA}_70_72")));
+        // A new file is named by its new path.
+        let mut added = file("@@ -0,0 +1,2 @@\n+one\n+two\n");
+        added.old_path = "/dev/null".into();
+        assert_eq!(code(&added, "two", "one").as_deref(), Some(format!("{PATH_SHA}_0_2").as_str()));
+    }
+
+    #[test]
+    fn github_takes_the_first_line_and_its_side_beside_the_last() {
+        let file = file(HUNK);
+        // One line: exactly what went before the experiment.
+        let one = github::review_comment(&file, line(&file, "twelve"), None, &refs(), "Why?").unwrap();
+        let place = json!({ "body": "Why?", "commit_id": "head", "path": "src/a.rs", "line": 13, "side": "RIGHT" });
+        assert_eq!(one, place);
+
+        // `start_line` and `start_side` are the first line, `line` and `side` the last.
+        let from = CommentRange { first: line(&file, "ELEVEN").clone(), old_side: false };
+        let several = github::review_comment(&file, line(&file, "twelve"), Some(&from), &refs(), "Why?").unwrap();
+        let mut want = place.clone();
+        want["start_line"] = json!(11);
+        want["start_side"] = json!("RIGHT");
+        assert_eq!(several, want);
+
+        // Lines picked on the old side are all on the left, the unchanged ones by their old numbers.
+        let from = CommentRange { first: line(&file, "ten").clone(), old_side: true };
+        let several = github::review_comment(&file, line(&file, "eleven"), Some(&from), &refs(), "Why?").unwrap();
+        assert_eq!(
+            several,
+            json!({ "body": "Why?", "commit_id": "head", "path": "src/a.rs", "line": 11, "side": "LEFT", "start_line": 10, "start_side": "LEFT" })
+        );
+        let several = github::review_comment(&file, line(&file, "twelve"), Some(&from), &refs(), "Why?").unwrap();
+        assert_eq!((several["line"].clone(), several["side"].clone()), (json!(12), json!("LEFT")));
+    }
+
+    #[test]
+    fn a_comment_held_in_a_github_review_says_its_first_line_too() {
+        let squeeze = |query: String| query.split_whitespace().collect::<Vec<_>>().join(" ");
+        // One line: the mutations as they were.
+        assert_eq!(
+            squeeze(github::draft_thread(true, false)),
+            "mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!) { addPullRequestReviewThread(input: { pullRequestReviewId: $review, path: $path, line: $line, side: $side, body: $body }) { clientMutationId } }"
+        );
+        assert_eq!(
+            squeeze(github::draft_thread(false, false)),
+            "mutation($pull: ID!, $commit: GitObjectID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!) { addPullRequestReview(input: { pullRequestId: $pull, commitOID: $commit, threads: [{ path: $path, line: $line, side: $side, body: $body }] }) { clientMutationId } }"
+        );
+        // `AddPullRequestReviewThreadInput` and `DraftPullRequestReviewThread` both take
+        // `startLine: Int` and `startSide: DiffSide`.
+        assert_eq!(
+            squeeze(github::draft_thread(true, true)),
+            "mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!, $startLine: Int!, $startSide: DiffSide!) { addPullRequestReviewThread(input: { pullRequestReviewId: $review, path: $path, line: $line, side: $side, body: $body, startLine: $startLine, startSide: $startSide }) { clientMutationId } }"
+        );
+        assert_eq!(
+            squeeze(github::draft_thread(false, true)),
+            "mutation($pull: ID!, $commit: GitObjectID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!, $startLine: Int!, $startSide: DiffSide!) { addPullRequestReview(input: { pullRequestId: $pull, commitOID: $commit, threads: [{ path: $path, line: $line, side: $side, body: $body, startLine: $startLine, startSide: $startSide }] }) { clientMutationId } }"
+        );
+    }
+
+    /// A thread as GitLab's discussions API shows one on several lines (its example's position),
+    /// one on a single line, which GitLab writes as a range of that line, and one whose range
+    /// isn't in a shape Mrow knows.
+    const GITLAB: &str = r#"[
+      {"id":"d1","individual_note":false,"notes":[
+        {"id":1,"body":"These three?","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"base_sha":"b","start_sha":"s","head_sha":"h","old_path":"package.json","new_path":"package.json",
+           "position_type":"text","old_line":null,"new_line":12,"line_range":{
+             "start":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_10_10","type":"new","old_line":null,"new_line":10},
+             "end":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_10_12","type":"new","old_line":null,"new_line":12}}}}]},
+      {"id":"d2","individual_note":false,"notes":[
+        {"id":2,"body":"This one.","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"old_path":"package.json","new_path":"package.json","old_line":27,"new_line":27,"head_sha":"h","line_range":{
+             "start":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_27_27","type":null,"old_line":27,"new_line":27},
+             "end":{"line_code":"588440f66559714280628a4f9799f0c4eb880a4a_27_27","type":null,"old_line":27,"new_line":27}}}}]},
+      {"id":"d3","individual_note":false,"notes":[
+        {"id":3,"body":"Odd.","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"old_path":"a.rs","new_path":"a.rs","old_line":3,"new_line":null,"head_sha":"h","line_range":{"start":null,"end":7}}}]},
+      {"id":"d4","individual_note":false,"notes":[
+        {"id":4,"body":"Both gone.","author":{"username":"ann","name":"Ann"},"created_at":"2026-01-01T00:00:00Z","system":false,
+         "resolvable":true,"resolved":false,"position":{"old_path":"a.rs","new_path":"a.rs","old_line":9,"new_line":null,"head_sha":"h","line_range":{
+             "start":{"line_code":"x_7_7","type":"old","old_line":7,"new_line":null},"end":{"line_code":"x_9_7","type":"old","old_line":9,"new_line":null}}}}]}]"#;
+
+    #[test]
+    fn a_gitlab_thread_on_several_lines_reads_its_range() {
+        let threads = gitlab::discussions_from_json(GITLAB.as_bytes()).expect("threads decode");
+        let lines: Vec<_> = threads.iter().map(|t| t.position().and_then(Position::lines)).collect();
+        assert_eq!(lines, [Some((false, 10, 12)), None, None, Some((true, 7, 9))], "new lines 10–12; one line; a shape not known; old lines 7–9");
+        assert_eq!(threads[0].position().and_then(|p| p.new_line), Some(12), "the thread sits on its last line");
+        assert!(threads[1].position().is_some_and(|p| p.line_range.is_some()), "a range of one line is still read");
+        assert_eq!(threads[2].position().map(|p| (p.old_line, p.line_range.clone())), Some((Some(3), None)), "the thread still shows on its line");
+    }
+
+    #[test]
+    fn a_github_thread_on_several_lines_reads_its_range() {
+        // A review comment's `start_line`, `start_side`, `line` and `side`, and for one whose
+        // lines have since changed (`line` null) the `original_` ones.
+        let lines = r#"[
+          {"id":10,"body":"These?","user":{"login":"ann"},"created_at":"2026-01-01T00:00:00Z","path":"a.rs","start_line":3,"start_side":"RIGHT","line":5,"side":"RIGHT","node_id":"PRRC_10"},
+          {"id":11,"body":"And these.","user":{"login":"ann"},"created_at":"2026-01-01T01:00:00Z","path":"a.rs","start_line":7,"start_side":"LEFT","line":8,"side":"LEFT","node_id":"PRRC_11"},
+          {"id":12,"body":"Just this.","user":{"login":"ann"},"created_at":"2026-01-01T02:00:00Z","path":"a.rs","start_line":null,"start_side":null,"line":9,"side":"RIGHT","node_id":"PRRC_12"},
+          {"id":13,"body":"Long gone.","user":{"login":"ann"},"created_at":"2026-01-01T03:00:00Z","path":"a.rs","start_line":null,"original_start_line":20,"start_side":"RIGHT",
+           "line":null,"original_line":22,"side":"RIGHT","original_commit_id":"old","node_id":"PRRC_13"}]"#;
+        let threads = github::discussions_from_json("[]", lines, "[]", Default::default(), None).expect("comments decode");
+        let read: Vec<_> = threads.iter().map(|t| t.position().and_then(Position::lines)).collect();
+        assert_eq!(read, [Some((false, 3, 5)), Some((true, 7, 8)), None, Some((false, 20, 22))]);
+        assert_eq!(threads[1].position().map(|p| (p.old_line, p.new_line)), Some((Some(8), None)), "it sits on its last line, on the left");
+        assert_eq!(threads[3].position().and_then(|p| p.head_sha.clone()).as_deref(), Some("old"), "outdated, as before");
+    }
+
+    #[test]
+    fn a_range_is_kept_on_disk_and_what_was_kept_before_ranges_still_loads() {
+        let threads = gitlab::discussions_from_json(GITLAB.as_bytes()).expect("threads decode");
+        let turn = crate::test_support::serial();
+        let dir = std::env::temp_dir().join(format!("mrow-saved-{}-line-ranges", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let disk = Disk::at(&dir);
+        let at = chrono::Utc::now();
+        disk.write_detail("gitlab:a!1", at, &[], None, &threads);
+        // Written off the UI thread: wait for the file.
+        let mut read = None;
+        for _ in 0..200 {
+            read = disk.read_detail("gitlab:a!1", at);
+            if read.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let read = read.expect("the details were kept");
+        assert_eq!(read.threads, threads, "ranges and all");
+        assert_eq!(read.threads[0].position().and_then(Position::lines), Some((false, 10, 12)));
+
+        // The same file as a version before ranges wrote it: no `line_range` at all.
+        let file = std::fs::read_dir(dir.join("details")).unwrap().flatten().next().unwrap().path();
+        let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        for thread in saved["threads"].as_array_mut().unwrap() {
+            for note in thread["notes"].as_array_mut().unwrap() {
+                assert!(note["position"].as_object_mut().unwrap().remove("line_range").is_some());
+            }
+        }
+        std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+        let old = disk.read_detail("gitlab:a!1", at).expect("the older shape still loads");
+        assert_eq!(old.threads.len(), threads.len());
+        assert!(old.threads.iter().all(|t| t.position().is_some_and(|p| p.line_range.is_none())));
+        assert_eq!(old.threads[0].position().and_then(|p| p.new_line), Some(12));
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(turn);
+    }
+}
+
+/// An approval is for the head the reviewer read, and one over a newer head isn't sent.
+mod approving_what_was_read {
+    use crate::data::forge::Forge;
+    use crate::data::models::{DiffRefs, MergeRequest, ReviewState, Verdict};
+    use crate::data::store::{HEAD_MOVED, Store};
+    use crate::data::{github, gitlab, prefs};
+
+    fn store() -> (Store, MergeRequest) {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut store = Store::default();
+        store.load_fixture(accounts, diffs, threads);
+        let item = store.visible_items()[0].clone();
+        store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: "0".into(), start_sha: "0".into(), head_sha: "a".repeat(40) });
+        (store, item)
+    }
+
+    fn settle(store: &mut Store) {
+        for _ in 0..400 {
+            store.poll(0.0);
+            if store.busy.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the action never landed");
+    }
+
+    #[test]
+    fn gitlab_names_the_commit_it_approves() {
+        assert_eq!(gitlab::approval(Some("abc")), serde_json::json!({ "sha": "abc" }));
+        assert_eq!(gitlab::approval(None), serde_json::json!({}));
+        assert!(gitlab::head_moved("glab: SHA does not match HEAD of source branch (HTTP 409)"));
+        assert!(gitlab::head_moved("409 Conflict"));
+        assert!(!gitlab::head_moved("glab: 401 Unauthorized (HTTP 401)"));
+    }
+
+    #[test]
+    fn github_names_the_commit_of_an_approval_and_of_nothing_else() {
+        assert_eq!(github::review_of(Verdict::Approve, "", Some("abc")), serde_json::json!({ "event": "APPROVE", "commit_id": "abc" }));
+        assert_eq!(github::review_of(Verdict::Approve, "Nice", None), serde_json::json!({ "event": "APPROVE", "body": "Nice" }));
+        assert_eq!(github::review_of(Verdict::Comment, "Hm", Some("abc")), serde_json::json!({ "event": "COMMENT", "body": "Hm" }));
+        assert!(github::head_moved("Unprocessable Entity: commit_id is not part of the pull request (HTTP 422)"));
+        assert!(!github::head_moved("Bad credentials (HTTP 401)"));
+        assert!(Forge::Gitlab.head_moved("HTTP 409") && !Forge::Github.head_moved("HTTP 409"));
+    }
+
+    #[test]
+    fn the_notice_is_for_changes_that_trail_the_head() {
+        let (mut store, item) = store();
+        assert!(!store.changes_moved(&item), "the head isn't known");
+        store.set_head(&item.id, "a".repeat(40));
+        assert!(!store.changes_moved(&item), "the same head");
+        store.set_head(&item.id, "b".repeat(40));
+        assert!(store.changes_moved(&item));
+        store.diff_refs.remove(&item.id);
+        assert!(!store.changes_moved(&item), "nothing is loaded to trail it");
+    }
+
+    #[test]
+    fn an_approval_over_a_newer_head_isnt_sent() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        store.set_head(&item.id, "b".repeat(40));
+        store.answer = Some(Ok(()));
+        store.approve(&item);
+        assert!(store.busy.is_none(), "nothing was sent");
+        assert_eq!(store.toast.as_deref(), Some(HEAD_MOVED));
+        assert_eq!(store.item(&item.id).unwrap().my_state, item.my_state);
+        let ticket = store.submit_review(&item, Verdict::Approve, String::new());
+        assert!(store.busy.is_none());
+        assert_eq!(store.finished.get(&ticket), Some(&false));
+        // A comment says nothing of the code's state, so it goes.
+        store.answer = Some(Ok(()));
+        store.submit_review(&item, Verdict::Comment, "A thought".into());
+        assert!(store.busy.is_some());
+    }
+
+    #[test]
+    fn a_forge_refusing_the_head_reads_as_new_changes() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        store.answer = Some(Err(HEAD_MOVED.into()));
+        store.approve(&item);
+        settle(&mut store);
+        assert_eq!(store.toast.as_deref(), Some(HEAD_MOVED));
+        assert_ne!(store.item(&item.id).unwrap().my_state, ReviewState::Approved);
+    }
+}
+
+/// Both accounts in one list: how it sorts, counts and filters, and that what's done to a
+/// request goes to the forge the request came from.
+mod all_accounts {
+    use crate::data::cli::TAPE;
+    use crate::data::forge::Forge;
+    use crate::data::mine::Standing;
+    use crate::data::models::{MergeRequest, Person, Verdict};
+    use crate::data::prefs;
+    use crate::data::store::{Loadable, MineLine, QueueMode, Store};
+
+    /// The fictional queue with GitHub's side filled out, both accounts in one list, and the
+    /// account on show the one the test's requests are *not* from.
+    fn store() -> Store {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let (mut accounts, diffs, threads) = crate::fixtures::load();
+        crate::fixtures::github_extras(&mut accounts);
+        let mut store = Store::default();
+        store.load_fixture(accounts, diffs, threads);
+        store.forge = Forge::Gitlab;
+        store.set_all_accounts(true);
+        store
+    }
+
+    fn ids(items: &[MergeRequest]) -> Vec<String> {
+        items.iter().map(|m| m.id.clone()).collect()
+    }
+
+    fn only(store: &mut Store, forge: Forge) {
+        store.set_all_accounts(false);
+        store.forge = forge;
+    }
+
+    #[test]
+    fn the_choice_is_kept_beside_the_old_key_and_old_files_still_read() {
+        let _serial = crate::test_support::serial();
+        let old: prefs::Prefs = serde_json::from_str(r#"{"activeForge":"github"}"#).unwrap();
+        assert_eq!(old.active_forge, Forge::Github);
+        assert!(!old.all_accounts, "a settings file from before it has only the old key");
+        let mut store = store();
+        store.offline = false;
+        store.set_all_accounts(false);
+        store.set_all_accounts(true);
+        assert!(prefs::read(|p| p.all_accounts));
+        store.switch_forge(Forge::Github);
+        assert!(!store.combined(), "choosing one account leaves it");
+        assert!(prefs::read(|p| !p.all_accounts && p.active_forge == Forge::Github));
+    }
+
+    #[test]
+    fn it_is_offered_only_with_two_accounts() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        prefs::update(|p| p.github_enabled = false);
+        assert!(!store.combined(), "one account has nothing to combine");
+        store.set_all_accounts(false);
+        store.set_all_accounts(true);
+        assert!(!store.all_accounts, "and can't be chosen");
+    }
+
+    #[test]
+    fn every_list_is_both_accounts_sorted_as_one_and_the_counts_are_sums() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        for mode in QueueMode::ALL {
+            let both = store.items(mode);
+            let (mut gitlab, mut github) = (vec![], vec![]);
+            let count = store.count(mode);
+            only(&mut store, Forge::Gitlab);
+            gitlab.extend(store.items(mode));
+            let gitlab_count = store.count(mode);
+            only(&mut store, Forge::Github);
+            github.extend(store.items(mode));
+            let github_count = store.count(mode);
+            store.set_all_accounts(true);
+
+            let mut union = ids(&gitlab);
+            union.extend(ids(&github));
+            union.sort();
+            let mut found = ids(&both);
+            found.sort();
+            assert_eq!(found, union, "{mode:?} is each account's list, together");
+            assert!(!gitlab.is_empty() && !github.is_empty() || mode == QueueMode::Reviewed, "{mode:?} has both to mix");
+            assert_eq!(count, gitlab_count + github_count, "{mode:?}'s count is the sum");
+            // Newest ask first (Done: newest finish first), whichever account it's from.
+            let key = |m: &MergeRequest| if mode == QueueMode::Done { m.finished_at() } else { m.requested_at };
+            if mode != QueueMode::ToReview && mode != QueueMode::Mine {
+                assert!(both.windows(2).all(|w| key(&w[0]) >= key(&w[1])), "{mode:?} runs newest to oldest");
+            }
+        }
+        let forges: std::collections::HashSet<Forge> = store.items(QueueMode::ToReview).iter().map(|m| m.kind()).collect();
+        assert_eq!(forges.len(), 2, "To review mixes the two");
+    }
+
+    #[test]
+    fn to_review_groups_by_time_across_accounts() {
+        let _serial = crate::test_support::serial();
+        let store = store();
+        let sections = store.sections();
+        let titles: Vec<&str> = sections.iter().map(|s| s.title).collect();
+        let mut once = titles.clone();
+        once.dedup();
+        assert_eq!(titles, once, "one bucket per span of time, however many accounts are in it");
+        assert!(
+            sections.iter().any(|s| s.items.iter().any(|m| m.kind() == Forge::Gitlab) && s.items.iter().any(|m| m.kind() == Forge::Github)),
+            "a bucket holds both"
+        );
+        assert_eq!(sections.iter().map(|s| s.items.len()).sum::<usize>(), store.items(QueueMode::ToReview).len());
+        let oldest_first = |store: &mut Store| {
+            prefs::update(|p| p.oldest_first = true);
+            let first = store.items(QueueMode::ToReview);
+            prefs::update(|p| p.oldest_first = false);
+            first
+        };
+        let mut store = store;
+        let forward = ids(&oldest_first(&mut store));
+        let mut back = ids(&store.items(QueueMode::ToReview));
+        back.reverse();
+        assert_eq!(forward.len(), back.len());
+    }
+
+    #[test]
+    fn a_stack_never_spans_the_accounts() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        // GitHub's second part now targets a branch of GitLab's stack, in a project of the same name.
+        let gitlab_bottom = store.item_by_iid(Forge::Gitlab, "240").expect("GitLab's stack");
+        let github = store.accounts.get_mut(&Forge::Github).unwrap();
+        let part = github.mine.iter_mut().find(|m| m.iid == "45").unwrap();
+        part.target_branch = gitlab_bottom.source_branch.clone();
+        part.project_path = gitlab_bottom.project_path.clone();
+        let part = part.clone();
+        assert!(store.stack_of(&part).is_none(), "on another forge there's nothing for it to sit on");
+        for item in store.items(QueueMode::Mine) {
+            let Some((_, parts)) = store.stack_of(&item) else { continue };
+            assert!(parts.iter().all(|p| p.kind() == item.kind()), "{}'s stack stays on its forge", item.reference());
+        }
+        let lines = store.mine_lines();
+        assert!(lines.iter().any(|l| matches!(l, MineLine::StackHead { count: 4, .. })), "GitLab's of four is whole");
+        assert!(lines.iter().any(|l| matches!(l, MineLine::Item { item, .. } if item.id == part.id)));
+        assert!(store.mine_count(Standing::Ready) > 0);
+    }
+
+    #[test]
+    fn a_selection_from_either_account_leaves_the_list_and_its_filters_alone() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        store.author_filter = Some("jo-w".into());
+        let github = store.item_by_iid(Forge::Github, "42").unwrap();
+        store.select(Some(github.id.clone()));
+        assert_eq!(store.forge, Forge::Gitlab, "the account on show didn't move");
+        assert_eq!(store.author_filter.as_deref(), Some("jo-w"), "nor did the filter");
+        assert!(store.visible_items().iter().all(|m| m.author.username == "jo-w"));
+        assert!(store.visible_items().iter().any(|m| m.id == github.id));
+        store.author_filter = None;
+        store.filter = "retry".into();
+        let kinds: Vec<Forge> = store.visible_items().iter().map(|m| m.kind()).collect();
+        assert!(kinds.contains(&Forge::Gitlab) && kinds.contains(&Forge::Github), "a word finds requests of both: {kinds:?}");
+        // The people menu counts them across.
+        store.filter.clear();
+        let people = store.authors();
+        let jo = people.iter().find(|(p, _)| p.username == "jo-w").map(|(_, n)| *n);
+        assert!(jo.is_some_and(|n| n >= 2), "{people:?}");
+    }
+
+    #[test]
+    fn an_account_that_cannot_be_reached_keeps_its_rows_and_is_named() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let before = ids(&store.items(QueueMode::ToReview));
+        store.accounts.get_mut(&Forge::Github).unwrap().error = Some("gh couldn't reach github.com".into());
+        assert_eq!(ids(&store.items(QueueMode::ToReview)), before, "its rows are from the last good fetch");
+        assert_eq!(store.error(), None, "the list is still there");
+        assert!(store.is_offline(Forge::Github) && !store.is_offline(Forge::Gitlab));
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().error = Some("glab couldn't reach gitlab".into());
+        assert!(store.error().is_some(), "with neither, there's nothing to show but why");
+    }
+
+    // MARK: Where an action goes
+
+    /// What CLIs `act` reached, by name, with a refresh held back and the forge's own answer
+    /// replaced by the tape.
+    fn reached(store: &mut Store, act: impl FnOnce(&mut Store)) -> Vec<(&'static str, String)> {
+        *TAPE.lock().unwrap() = Some(Vec::new());
+        store.hold_refreshes();
+        act(store);
+        for _ in 0..60 {
+            store.poll(0.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let tape = TAPE.lock().unwrap().take().unwrap_or_default();
+        tape
+    }
+
+    /// Whether a call names a request other than `item`.
+    fn about_another(args: &str, item: &MergeRequest) -> bool {
+        ["merge_requests/", "pulls/"].iter().any(|marker| {
+            let Some(at) = args.find(marker) else { return false };
+            let number: String = args[at + marker.len()..].chars().take_while(char::is_ascii_digit).collect();
+            number != item.iid
+        })
+    }
+
+    fn cli_of(forge: Forge) -> &'static str {
+        forge.cli().name
+    }
+
+    /// Runs `act` on the request each account has under `iid`, with the other account on show,
+    /// and says each reached its own CLI and no other.
+    fn goes_home(label: &str, gitlab_iid: &str, github_iid: &str, act: impl Fn(&mut Store, &MergeRequest)) {
+        for (forge, iid) in [(Forge::Gitlab, gitlab_iid), (Forge::Github, github_iid)] {
+            let mut store = store();
+            let item = store.item_by_iid(forge, iid).unwrap_or_else(|| panic!("{label}: {forge:?} {iid}"));
+            store.forge = if forge == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+            // Not `select`, which also reads ahead the requests around it, on their own forges.
+            store.selected_id = Some(item.id.clone());
+            // Nothing is left to read ahead, which would go to the neighbours' forges and
+            // cloud what this says about the one request.
+            for id in store.every_id() {
+                store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
+                store.discussions.entry(id).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
+            }
+            let mut tape = reached(&mut store, |s| act(s, &item));
+            // What it reads ahead, of the requests around it, is theirs to send to theirs.
+            tape.retain(|(_, args)| !about_another(args, &item));
+            assert!(!tape.is_empty(), "{label} on {forge:?} reached nothing");
+            assert!(tape.iter().all(|(c, _)| *c == cli_of(forge)), "{label} on {forge:?} reached {tape:#?}");
+        }
+    }
+
+    #[test]
+    fn reviews_go_to_their_own_forge() {
+        let _serial = crate::test_support::serial();
+        goes_home("approve", "214", "42", |s, m| s.approve(m));
+        goes_home("revoke", "214", "42", |s, m| s.unapprove(m));
+        goes_home("submit", "214", "42", |s, m| {
+            s.submit_review(m, Verdict::Approve, "Fine.".into());
+        });
+        goes_home("request changes", "214", "42", |s, m| {
+            s.submit_review(m, Verdict::RequestChanges, "Not yet.".into());
+        });
+    }
+
+    #[test]
+    fn comments_and_threads_go_to_their_own_forge() {
+        let _serial = crate::test_support::serial();
+        goes_home("comment", "214", "42", |s, m| {
+            s.comment(m, "Hm.".into());
+        });
+        // GitHub resolves a thread by its own node, which it has to have said.
+        let mut thread = crate::fixtures::inbox_reply();
+        thread.node_id = Some("PRRT_thread".into());
+        goes_home("reply", "214", "42", |s, m| {
+            s.reply(m, &thread, "Yes.".into());
+        });
+        goes_home("resolve", "214", "42", |s, m| {
+            s.discussions.insert(m.id.clone(), Loadable::Loaded(std::rc::Rc::new(vec![thread.clone()])));
+            s.set_resolved(m, &thread, true);
+        });
+    }
+
+    #[test]
+    fn merging_and_the_state_of_a_request_go_to_its_own_forge() {
+        let _serial = crate::test_support::serial();
+        goes_home("merge", "231", "44", |s, m| s.merge(m));
+        goes_home("auto-merge", "231", "44", |s, m| s.set_auto_merge(m, true));
+        goes_home("close", "231", "44", |s, m| s.set_open(m, false));
+        goes_home("edit", "231", "44", |s, m| {
+            s.edit_request(m, "A new title", "A new description");
+        });
+        goes_home("update branch", "231", "44", |s, m| s.update_branch(m));
+    }
+
+    #[test]
+    fn asking_people_goes_to_the_requests_own_forge() {
+        let _serial = crate::test_support::serial();
+        let who = Person::new("zed", "Zed Zhao");
+        goes_home("add reviewer", "231", "44", |s, m| s.add_reviewer(m, &who));
+        goes_home("find people", "231", "44", |s, m| s.find_people(m, "ze"));
+    }
+
+    #[test]
+    fn what_a_request_shows_is_read_from_its_own_forge() {
+        let _serial = crate::test_support::serial();
+        // Opening one loads its changes and threads; the jobs come with the Overview.
+        goes_home("diffs and threads", "214", "42", |s, m| {
+            s.diffs.remove(&m.id);
+            s.discussions.remove(&m.id);
+            s.load_details_if_needed(m);
+        });
+        goes_home("jobs", "214", "42", |s, m| s.load_jobs(m));
+    }
+
+    #[test]
+    fn who_i_am_is_the_requests_own_account() {
+        let _serial = crate::test_support::serial();
+        let store = store();
+        assert_eq!(store.me_of(Forge::Github).map(|p| p.username.as_str()), Some("rokafor"));
+        assert_eq!(store.me_of(Forge::Gitlab).map(|p| p.username.as_str()), Some("robin"));
+        let github = store.item_by_iid(Forge::Github, "44").unwrap();
+        assert!(store.is_mine(&github), "mine is told by the request's own account");
+    }
+}
+
+/// A forge that asks Mrow to slow down is left alone by the timers until it's done, and only it.
+mod slowing_down {
+    use chrono::{Duration, Utc};
+
+    use crate::data::forge::Forge;
+    use crate::data::limits;
+    use crate::data::prefs;
+    use crate::data::store::Store;
+
+    fn store() -> Store {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut store = Store::default();
+        store.load_fixture(accounts, diffs, threads);
+        store
+    }
+
+    fn limited(store: &mut Store, forge: Forge) {
+        let fetch = store.start_refresh();
+        store.land_queue(fetch, vec![(forge, Err(limits::message::<Utc>(forge.cli().service, None)))]);
+    }
+
+    #[test]
+    fn a_refresh_that_hits_a_limit_pauses_that_forge_alone() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let now = Utc::now();
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab, Forge::Github]);
+        limited(&mut store, Forge::Github);
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab]);
+        let (forge, until) = store.slowed_down(now).expect("it says so");
+        assert_eq!(forge, Forge::Github);
+        assert!(until > now && until <= now + Duration::minutes(2), "a minute to begin with");
+        // Over, it's asked again.
+        assert_eq!(store.auto_forges(until + Duration::seconds(1)), [Forge::Gitlab, Forge::Github]);
+        assert!(store.slowed_down(until + Duration::seconds(1)).is_none());
+    }
+
+    #[test]
+    fn a_manual_refresh_isnt_held_back_and_a_success_ends_the_pause() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let now = Utc::now();
+        limited(&mut store, Forge::Gitlab);
+        assert!(store.slowed_down(now).is_some());
+        // `refresh` asks every enabled forge: what's held back is only the timers' (`auto_forges`).
+        assert_eq!(store.forges(), [Forge::Gitlab, Forge::Github]);
+        let fetch = store.start_refresh();
+        let ok = store.accounts.clone();
+        let results = ok
+            .iter()
+            .filter(|(f, _)| **f == Forge::Gitlab)
+            .map(|(f, a)| {
+                (
+                    *f,
+                    Ok(crate::data::forge::QueueResult {
+                        setting: a.setting.clone(),
+                        me: a.me.clone().unwrap(),
+                        open: a.open.clone(),
+                        done: a.done.clone(),
+                        mine: a.mine.clone(),
+                        mine_error: None,
+                    }),
+                )
+            })
+            .collect();
+        store.land_queue(fetch, results);
+        assert!(store.slowed_down(now).is_none());
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab, Forge::Github]);
+    }
+
+    #[test]
+    fn other_errors_pause_nothing() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let now = Utc::now();
+        let fetch = store.start_refresh();
+        store.land_queue(
+            fetch,
+            vec![
+                (Forge::Github, Err("gh: Not Found (HTTP 404)".into())),
+                (Forge::Gitlab, Err("glab didn't answer within a minute, so Mrow stopped it.".into())),
+            ],
+        );
+        assert!(store.slowed_down(now).is_none());
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab, Forge::Github]);
+        assert_eq!(store.accounts[&Forge::Github].error.as_deref(), Some("gh: Not Found (HTTP 404)"), "kept as it came");
     }
 }

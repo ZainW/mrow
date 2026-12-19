@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::exports::ByFile;
 use super::models::FileDiff;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -54,31 +55,50 @@ impl Category {
     }
 }
 
-/// The categories the quick filter hides, for every request.
+/// The categories the quick filter hides and whether it shows only exported changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Hide([bool; 3]);
+pub struct Hide {
+    categories: [bool; 3],
+    pub only_exports: bool,
+}
+
+pub const EXPORTED_CHANGES: &str = "exported-changes";
 
 impl Hide {
     /// From the keys settings keep; one this version doesn't know is skipped.
     pub fn from_keys<S: AsRef<str>>(keys: &[S]) -> Hide {
         let mut hide = Hide::default();
-        for c in keys.iter().filter_map(|k| Category::from_key(k.as_ref())) {
-            hide.0[c as usize] = true;
+        for key in keys.iter().map(AsRef::as_ref) {
+            if key == EXPORTED_CHANGES {
+                hide.only_exports = true;
+            } else if let Some(c) = Category::from_key(key) {
+                hide.categories[c as usize] = true;
+            }
         }
         hide
     }
 
     pub fn keys(self) -> Vec<String> {
-        Category::ALL.into_iter().filter(|&c| self.hides(c)).map(|c| c.key().to_string()).collect()
+        Category::ALL
+            .into_iter()
+            .filter(|&c| self.hides(c))
+            .map(Category::key)
+            .chain(self.only_exports.then_some(EXPORTED_CHANGES))
+            .map(str::to_string)
+            .collect()
     }
 
     pub fn hides(self, c: Category) -> bool {
-        self.0[c as usize]
+        self.categories[c as usize]
     }
 
     pub fn toggled(mut self, c: Category) -> Hide {
-        self.0[c as usize] = !self.0[c as usize];
+        self.categories[c as usize] = !self.categories[c as usize];
         self
+    }
+
+    pub fn excludes(self, category: Option<Category>, exported: bool) -> bool {
+        category.is_some_and(|c| self.hides(c)) || self.only_exports && !exported
     }
 }
 
@@ -88,30 +108,35 @@ impl Hide {
 pub struct Filtered {
     hidden: Vec<bool>,
     tally: [usize; 3],
+    pub exported: usize,
+    only_exports: bool,
 }
 
 impl Filtered {
     /// Nothing hidden and nothing to offer: the filter is off, or this isn't a list of files.
     pub fn off(files: usize) -> Filtered {
-        Filtered { hidden: vec![false; files], tally: [0; 3] }
+        Filtered { hidden: vec![false; files], ..Filtered::default() }
     }
 
     /// The files whose categories are `categories` (see `categories`) under `hide`, except those
     /// in `shown_anyway`, which a jump asked for.
-    pub fn new(categories: &[Option<Category>], hide: Hide, shown_anyway: &[usize]) -> Filtered {
+    pub fn new(categories: &[Option<Category>], exports: &ByFile, hide: Hide, shown_anyway: &[usize]) -> Filtered {
         let mut tally = [0; 3];
+        let mut exported = 0;
         let hidden = categories
             .iter()
+            .zip(exports)
             .enumerate()
-            .map(|(f, category)| match *category {
-                Some(c) => {
+            .map(|(f, (&category, lines))| {
+                if let Some(c) = category {
                     tally[c as usize] += 1;
-                    hide.hides(c) && !shown_anyway.contains(&f)
                 }
-                None => false,
+                let changed = !lines.is_empty();
+                exported += usize::from(changed);
+                hide.excludes(category, changed) && !shown_anyway.contains(&f)
             })
             .collect();
-        Filtered { hidden, tally }
+        Filtered { hidden, tally, exported, only_exports: hide.only_exports }
     }
 
     pub fn is_hidden(&self, f: usize) -> bool {
@@ -139,7 +164,11 @@ impl Filtered {
 
     /// The diff has a file the filter could hide, which is what puts its chips on screen.
     pub fn offers(&self) -> bool {
-        self.tally.iter().any(|&n| n > 0)
+        self.tally.iter().any(|&n| n > 0) || self.offers_exports()
+    }
+
+    pub fn offers_exports(&self) -> bool {
+        self.exported > 0 || self.only_exports
     }
 }
 
@@ -384,7 +413,8 @@ mod tests {
     }
 
     fn filtered(files: &[FileDiff], hide: Hide, shown_anyway: &[usize]) -> Filtered {
-        Filtered::new(&categories(files), hide, shown_anyway)
+        let exports = files.iter().map(|file| super::super::exports::declarations(file).collect()).collect();
+        Filtered::new(&categories(files), &exports, hide, shown_anyway)
     }
 
     fn all(paths: &[&str], wanted: Option<Category>) {
@@ -693,5 +723,23 @@ mod tests {
         assert_eq!(hide.keys(), ["tests", "generated"]);
         assert_eq!(Hide::from_keys(&hide.keys()), hide);
         assert_eq!(Hide::from_keys(&["stories", "from-the-future"]), Hide::default().toggled(Category::Stories), "an unknown key is skipped");
+    }
+
+    #[test]
+    fn exported_changes_compose_with_hidden_categories_and_revealed_files() {
+        let categories = [None, Some(Category::Tests), None];
+        let exports = vec![vec![1, 3], vec![2], vec![]];
+        let only = Hide::from_keys(&[EXPORTED_CHANGES]);
+        assert_eq!(only.keys(), [EXPORTED_CHANGES]);
+        let filtered = Filtered::new(&categories, &exports, only, &[]);
+        assert_eq!(filtered.exported, 2, "the chip counts files, not declarations");
+        assert_eq!(filtered.shown(), [0, 1]);
+        assert_eq!(filtered.hidden_count(), 1);
+        let hide_tests = only.toggled(Category::Tests);
+        assert_eq!(Filtered::new(&categories, &exports, hide_tests, &[]).shown(), [0]);
+        assert_eq!(Filtered::new(&categories, &exports, hide_tests, &[2]).shown(), [0, 2]);
+        let no_exports = Filtered::new(&[None], &vec![vec![]], only, &[]);
+        assert!(no_exports.offers_exports(), "the pressed chip must still be available to turn off");
+        assert_eq!(no_exports.hidden_count(), 1);
     }
 }

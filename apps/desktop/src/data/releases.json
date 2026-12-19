@@ -1,5 +1,41 @@
 [
   {
+    "version": "0.7.0",
+    "headline": "Pick a review up where you left it",
+    "hero": null,
+    "features": [
+      {
+        "title": "Since your review",
+        "body": "After a push, Overview opens on Continue Reading, and Changes lists the files to revisit first. Each file’s row says why it wants another look: changed again, new in the diff, an unseen reply, a thread on an older line. V goes through them in that order.",
+        "visual": "since-review"
+      },
+      {
+        "title": "Reread a review before you send it",
+        "body": "Finish Review (⇧⌘R) lists the comments pending in your review in the order of Changes, each with Edit and Delete, and how many files you viewed. Replies to threads wait there too. Approve sends the commit you read, and says so when newer changes have arrived instead of approving them.",
+        "visual": "finish-review"
+      },
+      {
+        "title": "Threads hang from their line",
+        "body": "In Changes a thread starts at a mark in its line’s gutter, with a rule down to its card; in Split it stays on its side. A resolved thread folds to one row, and opens from that row or its mark. E resolves or reopens the thread the keys are on.",
+        "visual": "threads"
+      },
+      {
+        "title": "Both accounts in one list",
+        "body": "All accounts, the last choice in the account switcher, puts GitLab and GitHub in every list and marks each row with its forge. The command palette finds a request in any list of either account.",
+        "visual": "all-accounts"
+      }
+    ],
+    "also": [
+      "L and H move between a diff’s hunks, and Go Back (⌘[) returns from a jump.",
+      "Tab reaches every action button in a review, on through a long diff.",
+      "Every hunk has Ask and Explain, and Check My Review puts your review to Ask.",
+      "A comment you were writing is still there after Mrow quits.",
+      "The inbox groups updates by request and opens the thing that changed.",
+      "Changes hides tests, stories and generated files without an experiment.",
+      "⌘Z takes back a snooze or a mute while its message is up."
+    ]
+  },
+  {
     "version": "0.6.0",
     "headline": "Everything slides into place",
     "hero": null,

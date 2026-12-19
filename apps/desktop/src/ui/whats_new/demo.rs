@@ -205,9 +205,11 @@ fn switch(k: &Kit, labels: &[&str], at: usize, label: &str) -> El {
 /// line that stays from one view to the next moves rather than being redrawn.
 fn file_view(p: &Pal, k: &Kit, mode: DiffMode) -> El {
     let f = &*CHANGE_FILE;
+    let digits = diff::file_digits(f);
     let mut rows = col().w_full();
     for item in diff::items(f, mode).iter() {
-        rows = rows.child(row_view(p, k, f, *item, mode).key(format!("line-{}", item.anchor())).transition(Transition::opacity().hold_layout().springs(ROWS)));
+        rows = rows
+            .child(row_view(p, k, f, *item, mode, digits).key(format!("line-{}", item.anchor())).transition(Transition::opacity().hold_layout().springs(ROWS)));
     }
     col()
         .w_full()
@@ -222,15 +224,15 @@ fn file_view(p: &Pal, k: &Kit, mode: DiffMode) -> El {
 
 /// One row of a diff, as the Changes tab draws it in `mode`. Its content is keyed by the mode,
 /// so a row that changes shape fades from one to the other while its height moves.
-fn row_view(p: &Pal, k: &Kit, f: &FileDiff, item: Item, mode: DiffMode) -> El {
-    let line = |l: usize| diff::line_view(p, &f.lines[l], diff::line_spans(p, k, f, l), None);
+fn row_view(p: &Pal, k: &Kit, f: &FileDiff, item: Item, mode: DiffMode, digits: usize) -> El {
+    let line = |l: usize| diff::line_view(p, &f.lines[l], diff::line_spans(p, k, f, l), digits, None);
     let content = match item {
         Item::Line(l) if mode == DiffMode::Split && f.lines[l].kind == LineKind::Context => {
-            diff::split_context(p, &f.lines[l], diff::line_spans(p, k, f, l), None, None)
+            diff::split_context(p, &f.lines[l], diff::line_spans(p, k, f, l), digits, None, None)
         }
         Item::Line(l) => line(l),
-        Item::Merged { old, new } => diff::merged_view(p, k, f, old, new, None),
-        Item::Pair(old, new) => diff::split_view(p, k, f, old.map(|l| (l, None)), new.map(|l| (l, None)), None),
+        Item::Merged { old, new } => diff::merged_view(p, k, f, old, new, digits, None),
+        Item::Pair(old, new) => diff::split_view(p, k, f, old.map(|l| (l, None)), new.map(|l| (l, None)), digits, None),
     };
     el().w_full().child(content.key(format!("{mode:?}")).transition(Transition::opacity().springs(SWAP)))
 }
@@ -285,9 +287,10 @@ fn commits_view(p: &Pal, k: &Kit, mode: DiffMode, open: usize, viewed: usize) ->
             .child(commit_header(p, sha, title, read));
         if c == open {
             let f = &COMMIT_FILES[c];
+            let digits = diff::file_digits(f);
             let mut rows = col().w_full().child(el().w_full().h(1.0).fill(p.strong_line));
             for item in diff::items(f, mode).iter().filter(|i| f.lines[i.anchor()].kind != LineKind::Hunk) {
-                rows = rows.child(row_view(p, k, f, *item, mode).key(format!("line-{}", item.anchor())));
+                rows = rows.child(row_view(p, k, f, *item, mode, digits).key(format!("line-{}", item.anchor())));
             }
             card = card.child(rows.key("diff").transition(Transition::opacity().hold_layout().springs(ROWS)));
         }

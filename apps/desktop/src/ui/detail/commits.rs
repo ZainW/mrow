@@ -10,6 +10,7 @@
 use super::*;
 use crate::data::models::{Commit, CommitMark, CommitSet, Cut, FilesRead};
 use crate::data::prefs;
+use rune_kit::Link;
 
 /// Whether the Changes tab lists commits.
 pub fn on() -> bool {
@@ -23,6 +24,10 @@ pub(super) fn expand_key(item: &MergeRequest, set: &CommitSet, f: usize) -> Stri
 
 fn open_key(item: &MergeRequest, commit: &Commit) -> String {
     format!("{}|{}", item.id, commit.sha)
+}
+
+pub(super) fn key_for_file(item: &MergeRequest, set: &CommitSet, f: usize) -> String {
+    open_key(item, &set.commits[set.owner[f]])
 }
 
 /// Whether commit `c` shows only its header: I've viewed or skipped it, and haven't asked for its files.
@@ -121,6 +126,7 @@ pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
             }
             prefs::update(|p| p.commits_mode = commits);
             if let Some(item) = s.store.selected().cloned() {
+                s.spies.remove(&item.id);
                 if commits && matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_))) {
                     // Switching to it again is the way to try again.
                     s.store.reload_commits(&item);
@@ -147,6 +153,14 @@ fn set_of(page: &Page) -> &CommitSet {
     page.commits.as_deref().expect("commit rows are drawn for a page with commits")
 }
 
+/// A commit's row in the list.
+pub(super) const ENTRY_HEIGHT: f32 = 28.0;
+
+/// How tall `head` is: its toolbar and hairline, and a line when the forge listed only some.
+pub(super) fn head_height(page: &Page) -> f32 {
+    6.0 + 34.0 + 9.0 + if set_of(page).cut.is_some() { 26.0 } else { 0.0 }
+}
+
 /// The list's head: how many of the commits I've reviewed, in words and as a bar.
 pub(super) fn head(s: &App, p: &Pal, page: &Page) -> El {
     let set = set_of(page);
@@ -154,22 +168,34 @@ pub(super) fn head(s: &App, p: &Pal, page: &Page) -> El {
     let total = set.commits.len();
     let reviewed = viewed + skipped;
     let done = reviewed == total && total > 0;
-    let mut said = format!("{reviewed} of {total} commits reviewed");
-    if skipped > 0 {
+    let narrow = page.room != Room::Wide;
+    // Below the Wide room the count shortens and leaves the skipped to the rows, which strike
+    // them through: the toolbar stays one line.
+    let mut said = if narrow { format!("{reviewed}/{total} reviewed") } else { format!("{reviewed} of {total} commits reviewed") };
+    if skipped > 0 && !narrow {
         said.push_str(&format!(" · {skipped} skipped"));
     }
-    let edge = list_edge(p, true).child(
-        row()
-            .h(34.0)
-            .px(12.0)
-            .gap(12.0)
-            .center_y()
-            .child(mode_switch(&page.look.k, true))
-            .child(text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
-            .child(el().grow(1.0))
-            .child(progress_bar(p, if total == 0 { 0.0 } else { reviewed as f32 / total as f32 }, 90.0))
-            .child(diff_switch(&page.look.k)),
-    );
+    // The Files head's toolbar, with commits counted in place of files: the count and its bar
+    // together after the switch, the diff's layout at the far end, a hairline under the row.
+    let progress = row()
+        .gap(8.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .child(
+            text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line().truncate().shrink().min_w(0.0),
+        )
+        .child(progress_bar(p, if total == 0 { 0.0 } else { reviewed as f32 / total as f32 }, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
+    let toolbar = row()
+        .min_h(34.0)
+        .px(12.0)
+        .gap(if narrow { 8.0 } else { 12.0 })
+        .center_y()
+        .flex_wrap()
+        .child(mode_switch(&page.look.k, true))
+        .child(progress)
+        .child(row().grow(1.0).justify_end().child(if narrow { diff_menu(p) } else { diff_switch(&page.look.k) }));
+    let edge = list_edge(p, true).child(toolbar).child(el().w_full().px(12.0).pt(4.0).pb(4.0).child(rule(p)));
     match set.cut {
         Some(cut) => edge.child(row().h(26.0).px(12.0).center_y().child(quiet(p, cut_said(cut, total)))),
         None => edge,
@@ -189,7 +215,7 @@ fn files_note(commit: &Commit, n: usize) -> Option<String> {
     match commit.files_read {
         FilesRead::Whole => None,
         FilesRead::Capped => Some(format!("Showing the first {n} files of this commit")),
-        FilesRead::Failed(_) => Some("Couldn't load this commit's files".into()),
+        FilesRead::Failed(_) => Some("Couldn’t load this commit’s files".into()),
     }
 }
 
@@ -236,7 +262,7 @@ fn toggle_mark(s: &mut App, item: &MergeRequest, sha: &str, want: CommitMark) {
 fn skip_button(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>) -> El {
     let (item, sha) = (item.clone(), sha.to_string());
     let label = skip_label(mark);
-    row()
+    let b = row()
         .key("skip")
         .role("button")
         .label(format!("{label} this commit"))
@@ -247,7 +273,8 @@ fn skip_button(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>
         .hover(p.hover)
         .help(if mark == Some(CommitMark::Skipped) { "Count it as not skipped" } else { "Set it aside: it folds, and counts as reviewed" })
         .child(text(label).font(ui(12.0, MEDIUM)).color(p.secondary).single_line())
-        .on_press(move |s: &mut App| toggle_mark(s, &item, &sha, CommitMark::Skipped))
+        .on_press(move |s: &mut App| toggle_mark(s, &item, &sha, CommitMark::Skipped));
+    reach(p, b)
 }
 
 /// A commit of the list: its mark, short sha and title, who wrote it and when, how much it
@@ -267,18 +294,19 @@ pub(super) fn entry(s: &App, p: &Pal, page: &Page, c: usize) -> El {
         .key(format!("commit-entry-{c}"))
         .role("button")
         .label(format!("{}, {}", commit.short(), commit.title))
-        .help(commit.title.clone())
-        .h(28.0)
+        .h(ENTRY_HEIGHT)
         .px(12.0)
         .gap(8.0)
         .center_y()
         .hover(p.hover)
         .child(mark_of(p, mark, p.well))
         .child(text(commit.short().to_string()).font(mono(12.0, 400.0)).color(p.tertiary).single_line().w(58.0))
-        .child(title_of(p, commit, mark, 12.0, 400.0).single_line().truncate().grow(1.0).shrink().min_w(0.0))
-        .child(avatar(s, p, &commit.author, 16.0).opacity(dim))
-        .child(text(relative(commit.authored_at)).font(ui(12.0, 400.0)).color(p.tertiary).single_line().w(88.0))
-        .child(cell(54.0, text(files).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line()))
+        .child(title_of(p, commit, mark, 12.0, 400.0).single_line().truncate().grow(1.0).shrink().min_w(0.0).help_when_truncated(commit.title.clone()))
+        // Who, when and how many files give way to the title where there's no room for all: the
+        // commit's own header says them.
+        .children((page.room == Room::Wide).then(|| avatar(s, p, &commit.author, 16.0).opacity(dim)))
+        .children((page.room == Room::Wide).then(|| text(relative(commit.authored_at)).font(ui(12.0, 400.0)).color(p.tertiary).single_line().w(88.0)))
+        .children((page.room == Room::Wide).then(|| cell(54.0, text(files).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())))
         .child(cell(104.0, count_columns(p, commit.added, commit.removed).opacity(dim)))
         .child(cell(46.0, skip_button(p, item, &commit.sha, mark)))
         .on_press(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::Commit(Some(c))));
@@ -289,7 +317,7 @@ pub(super) fn entry(s: &App, p: &Pal, page: &Page, c: usize) -> El {
 
 /// A commit's header: its sha, title and message, who wrote it, when, and how much it touches,
 /// with the checkbox that marks it viewed and the button that skips it. A commit I've dealt with
-/// says so, and has its files behind "Show files".
+/// says so, and has its files behind "Show Files".
 pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
     let set = set_of(page);
     let item = &page.item;
@@ -336,29 +364,20 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
         if fold && n > 0 {
             said.push(format!("{} folded", files_said(n)));
         }
-        let mut line = row().gap(10.0).center_y();
+        let mut line = row().min_h(22.0).gap(10.0).center_y();
         if !said.is_empty() {
             line = line.child(text(said.join(" · ")).font(ui(12.0, 400.0)).color(p.secondary).single_line());
         }
         if n > 0 {
-            line = line.child(
-                row()
-                    .key("fold")
-                    .role("button")
-                    .label(if fold { "Show files" } else { "Hide files" })
-                    .expanded(!fold)
-                    .h(22.0)
-                    .px(4.0)
-                    .center_y()
-                    .radius(6.0)
-                    .hover(p.hover)
-                    .child(text(if fold { "Show files" } else { "Hide files" }).font(ui(12.0, MEDIUM)).color(p.accent).single_line())
-                    .on_press(move |s: &mut App| {
-                        if !s.commits_open.remove(&open_key) {
-                            s.commits_open.insert(open_key.clone());
-                        }
-                    }),
-            );
+            // A commit's files are rows of the list under this card, so this says whether they're
+            // there rather than holding them.
+            let files = Link::new(if fold { "Show Files" } else { "Hide Files" }).font(ui(12.0, MEDIUM)).on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                if !s.commits_open.remove(&open_key) {
+                    s.commits_open.insert(open_key.clone());
+                }
+            });
+            line = line.child(files.build(&page.look.k).key("fold").role("button").expanded(!fold));
         }
         if !said.is_empty() || n > 0 {
             card = card.child(line);
@@ -384,9 +403,9 @@ fn viewed_box(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>)
         .radius(6.0)
         .child(box_)
         .child(text("Viewed").font(ui(12.0, MEDIUM)).color(p.secondary).single_line())
-        .help(keys(if on { "Mark as not viewed  V" } else { "Mark as viewed and fold the commit  V" }))
         .on_press(move |s: &mut App| toggle_mark(s, &item, &sha, CommitMark::Viewed));
-    if on { b.fill(p.accent_soft) } else { b.hover(p.hover) }
+    let tip = Tip::new(if on { "Mark as not viewed" } else { "Mark as viewed and fold the commit" }).command("toggle-viewed");
+    reach(p, down_the_page(tip, if on { b.fill(p.accent_soft) } else { b.hover(p.hover) }))
 }
 
 /// A file of a commit: its name and kind of change, and its lines. It doesn't fold.
@@ -398,7 +417,7 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
             .child(text(file.old_path.clone()).font(mono(12.0, 400.0)).color(p.tertiary).single_line().truncate_head().shrink().min_w(0.0))
             .child(text("→").font(ui(12.0, 400.0)).color(p.tertiary));
     }
-    name = name.child(text(file.path().to_string()).font(mono(12.0, MEDIUM)).color(p.text).single_line().truncate_head().shrink().min_w(0.0));
+    name = name.child(super::file_path(p, file.path()));
     if file.new_file {
         name = name.child(chip(p, None, "New", p.green, None, false));
     }
@@ -424,7 +443,8 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
 /// went to while the tab's end keeps it off the top.
 fn here(s: &App, id: &str) -> Option<usize> {
     let spy = s.spies.get(id)?;
-    spy.commit_aimed.or(spy.commit)
+    let hunk_commit = spy.hunks.aimed().and_then(|(f, _)| s.store.commits.get(id)?.value()?.owner.get(f).copied());
+    hunk_commit.or(spy.commit_aimed).or(spy.commit)
 }
 
 /// `[` and `]`, and J and K: the previous or next commit's header at the top, stopping at either

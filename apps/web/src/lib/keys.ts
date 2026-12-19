@@ -37,3 +37,11 @@ export function useKeyLabel() {
   const linux = useLocalBuild()?.startsWith('linux')
   return (mac: string) => (linux ? offMac(mac) : mac)
 }
+
+const IN_TEXT = /[⌃⌥⇧⌘]+(?:Tab|.)/gu
+
+/** A sentence that names shortcuts with Mac glyphs (a release's entry says "⌘W"), with them relabelled on Linux. */
+export function useKeyText() {
+  const label = useKeyLabel()
+  return (text: string) => text.replace(IN_TEXT, (keys) => label(keys))
+}

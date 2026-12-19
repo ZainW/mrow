@@ -15,6 +15,7 @@ use super::cli::{Cli, paged_rest, pages, parallel};
 use super::diff::{DiffLine, LineKind};
 use super::forge::{Forge, QueueResult};
 use super::models::*;
+use super::stack::{Direction, Part};
 
 const ACTOR: &str = "login avatarUrl ... on User { name }";
 
@@ -28,7 +29,7 @@ fn pull_fields(mine: bool) -> String {
         "id number title url createdAt updatedAt mergedAt closedAt state isDraft
     headRefName headRefOid baseRefName mergeStateStatus totalCommentsCount body
     additions deletions changedFiles
-    repository {{ nameWithOwner name{method} }}
+    repository {{ nameWithOwner name defaultBranchRef {{ name }}{method} }}
     headRepository {{ nameWithOwner name }}
     author {{ {ACTOR} }}
     reviewRequests(first: 20) {{
@@ -66,7 +67,7 @@ fn search_query(mine: bool) -> String {
 const REVIEW_THREADS: &str = "query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) {
-          reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { databaseId } } } }
+          reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { fullDatabaseId } } } }
         }
       }
     }";
@@ -236,7 +237,13 @@ struct PullNode {
 struct Repo {
     name_with_owner: String,
     name: String,
+    default_branch_ref: Option<BranchName>,
     viewer_default_merge_method: Option<String>,
+}
+
+#[derive(Deserialize, Clone)]
+struct BranchName {
+    name: String,
 }
 
 fn cli() -> Cli {
@@ -269,7 +276,7 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     jobs.push(Box::new(move || search(&on, &format!("{common} is:open author:@me"), 2, true)));
     let mut results = parallel(jobs).into_iter();
     let (asked, mine, done_a, done_b) = (results.next().unwrap()?, results.next().unwrap()?, results.next().unwrap()?, results.next().unwrap()?);
-    let viewer = asked.0.clone().or(mine.0.clone()).ok_or("gh isn't signed in.")?;
+    let viewer = asked.0.clone().or(mine.0.clone()).ok_or("gh isn’t signed in.")?;
     let me = Person { username: viewer.login.clone(), name: viewer.name.clone().unwrap_or(viewer.login.clone()), avatar_url: viewer.avatar_url.clone() };
 
     // Asked through a team still counts as asked, though no request names me.
@@ -472,7 +479,9 @@ fn build(node: &PullNode, me: &str, pending: bool, host: &str) -> MergeRequest {
         merge_method: node.repository.viewer_default_merge_method.as_ref().map(|m| m.to_lowercase()),
         my_review_at,
         pushed_since_review,
+        head_sha: node.head_ref_oid.clone(),
         source_project: node.head_repository.as_ref().map(|r| r.name_with_owner.clone()),
+        default_branch: node.repository.default_branch_ref.as_ref().map(|b| b.name.clone()),
         host: Some(host.into()),
     }
 }
@@ -491,6 +500,57 @@ pub fn text_color(hex: &str) -> String {
 }
 
 // MARK: Details
+
+pub(super) fn stack_parts(item: &MergeRequest, direction: Direction, branch: &str) -> Result<Vec<Part>, String> {
+    stack_parts_from_json(&item.cli().api(&[stack_path(item, direction, branch)], None)?)
+}
+
+pub(super) fn stack_path(item: &MergeRequest, direction: Direction, branch: &str) -> String {
+    let filter = match direction {
+        Direction::Below => {
+            let owner = item.project_path.split('/').next().unwrap_or_default();
+            format!("head={}", project_id(&format!("{owner}:{branch}")))
+        }
+        Direction::Above => format!("base={}", project_id(branch)),
+    };
+    format!("repos/{}/pulls?state=open&per_page=100&{filter}", item.project_path)
+}
+
+pub(super) fn stack_parts_from_json(raw: &[u8]) -> Result<Vec<Part>, String> {
+    #[derive(Deserialize)]
+    struct Pull {
+        number: u64,
+        title: String,
+        html_url: String,
+        state: String,
+        draft: bool,
+        head: Branch,
+        base: Branch,
+    }
+    #[derive(Deserialize)]
+    struct Branch {
+        r#ref: String,
+        repo: Option<Repository>,
+    }
+    #[derive(Deserialize)]
+    struct Repository {
+        id: u64,
+    }
+    let pulls: Vec<Pull> = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    Ok(pulls
+        .into_iter()
+        .map(|p| Part {
+            iid: p.number.to_string(),
+            title: p.title,
+            url: p.html_url,
+            state: if p.state == "open" { "opened".into() } else { p.state },
+            draft: p.draft,
+            source: p.head.r#ref,
+            target: p.base.r#ref,
+            source_in_project: p.head.repo.zip(p.base.repo).map(|(head, base)| head.id == base.id),
+        })
+        .collect())
+}
 
 fn base(item: &MergeRequest) -> String {
     format!("repos/{}/pulls/{}", item.project_path, item.iid)
@@ -645,6 +705,10 @@ struct GhComment {
     line: Option<i64>,
     original_line: Option<i64>,
     side: Option<String>,
+    /// The first line of a comment on several, as `line`, `original_line` and `side` are its last.
+    start_line: Option<i64>,
+    original_start_line: Option<i64>,
+    start_side: Option<String>,
     original_commit_id: Option<String>,
     in_reply_to_id: Option<i64>,
     pull_request_review_id: Option<i64>,
@@ -666,7 +730,7 @@ fn user(u: Option<&GhUser>) -> Person {
 }
 
 /// Conversation comments, review summaries and line threads, in the order they started.
-pub fn discussions(item: &MergeRequest) -> Result<Vec<Discussion>, String> {
+pub fn discussions(item: &MergeRequest) -> Result<(Vec<Discussion>, bool), String> {
     let repo = format!("repos/{}", item.project_path);
     let (issue_path, line_path, review_path) =
         (format!("{repo}/issues/{}/comments", item.iid), format!("{}/comments", base(item)), format!("{}/reviews", base(item)));
@@ -688,7 +752,8 @@ pub fn discussions(item: &MergeRequest) -> Result<Vec<Discussion>, String> {
         }
         None => None,
     };
-    Ok(threads_of(comments, lines, summaries, resolved, pending))
+    let has_pending_review = pending.is_some();
+    Ok((threads_of(comments, lines, summaries, resolved, pending), has_pending_review))
 }
 
 /// Recorded REST responses (and the review threads' resolution), for the self-tests.
@@ -800,7 +865,19 @@ fn line_position(c: &GhComment) -> Position {
         new_line: if c.line.is_some() { if left { None } else { c.line } } else { c.original_line },
         old_line: if c.line.is_some() && left { c.line } else { None },
         head_sha: if c.line.is_none() { Some(c.original_commit_id.clone().unwrap_or("outdated".into())) } else { None },
+        line_range: line_range(c),
     }
+}
+
+/// The lines of a comment on several, which GitHub says as a first line and its side beside
+/// the last's.
+fn line_range(c: &GhComment) -> Option<LineRange> {
+    let (first, last) = if c.line.is_some() { (c.start_line?, c.line?) } else { (c.original_start_line?, c.original_line?) };
+    let end = |number: i64, side: Option<&str>| {
+        let left = side == Some("LEFT");
+        RangeEnd { line_code: None, kind: Some(if left { "old" } else { "new" }.into()), old_line: left.then_some(number), new_line: (!left).then_some(number) }
+    };
+    Some(LineRange { start: end(first, c.start_side.as_deref().or(c.side.as_deref())), end: end(last, c.side.as_deref()) })
 }
 
 fn note(c: &GhComment, position: Option<Position>) -> Note {
@@ -845,19 +922,50 @@ fn resolved_threads(item: &MergeRequest) -> Option<HashMap<i64, (String, bool)>>
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct CommentT {
-        database_id: Option<i64>,
+        full_database_id: Value,
     }
     let (owner, name) = item.project_path.split_once('/')?;
     let number: i64 = item.iid.parse().ok()?;
     let payload: Payload = item.cli().graphql(REVIEW_THREADS, &[("owner", Some(owner.into())), ("name", Some(name.into()))], &[("number", number)]).ok()?;
     let threads = payload.repository?.pull_request?.review_threads.nodes;
-    Some(threads.into_iter().filter_map(|t| Some((t.comments.nodes.first()?.database_id?, (t.id, t.is_resolved)))).collect())
+    Some(threads.into_iter().filter_map(|t| Some((database_id(&t.comments.nodes.first()?.full_database_id)?, (t.id, t.is_resolved)))).collect())
+}
+
+pub(super) fn database_id(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_str()?.parse().ok())
 }
 
 // MARK: Actions
 
-pub fn approve(item: &MergeRequest) -> Result<(), String> {
-    item.cli().send(&format!("{}/reviews", base(item)), "POST", &json!({ "event": "APPROVE" })).map(drop)
+/// Approves the commit `sha`, which GitHub records the review against.
+pub fn approve(item: &MergeRequest, sha: Option<&str>) -> Result<Option<String>, String> {
+    post_review(item, &review_of(Verdict::Approve, "", sha))
+}
+
+/// The body of a review made in one call. `commit_id` goes only with an approval, which is the
+/// verdict that's about the code as it stands.
+pub(super) fn review_of(verdict: Verdict, body: &str, sha: Option<&str>) -> Value {
+    let mut review = json!({ "event": verdict.event() });
+    if !body.is_empty() {
+        review["body"] = json!(body);
+    }
+    if let (Verdict::Approve, Some(sha)) = (verdict, sha) {
+        review["commit_id"] = json!(sha);
+    }
+    review
+}
+
+/// Whether GitHub refused a review because its commit isn't one of the pull request's any more
+/// (a force-push drops it): a 422 about `commit_id`.
+pub(super) fn head_moved(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("commit_id") || error.contains("commit sha") && error.contains("not part of")
+}
+
+fn post_review(item: &MergeRequest, review: &Value) -> Result<Option<String>, String> {
+    let answer = item.cli().send(&format!("{}/reviews", base(item)), "POST", review)?;
+    // The review was posted even if an older server omits its commit.
+    Ok(serde_json::from_slice::<Value>(&answer).ok().and_then(|answer| answer["commit_id"].as_str().map(str::to_owned)))
 }
 
 /// GitHub has no "revoke approval"; the closest is dismissing my approving review, which the
@@ -869,7 +977,7 @@ pub fn unapprove(item: &MergeRequest) -> Result<(), String> {
         .iter()
         .rev()
         .find(|r| r.state == "APPROVED" && r.user.as_ref().is_some_and(|u| u.login.eq_ignore_ascii_case(&me.login)))
-        .ok_or("There's no approval of yours to revoke.")?;
+        .ok_or("There’s no approval of yours to revoke.")?;
     item.cli().send(&format!("{}/reviews/{}/dismissals", base(item), mine.id), "PUT", &json!({ "message": "Approval revoked.", "event": "DISMISS" })).map(drop)
 }
 
@@ -904,21 +1012,36 @@ pub fn comment(item: &MergeRequest, body: &str) -> Result<(), String> {
     item.cli().send(&format!("repos/{}/issues/{}/comments", item.project_path, item.iid), "POST", &json!({ "body": body })).map(drop)
 }
 
-pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    let (number, side) = side_of(line)?;
-    item.cli()
-        .send(
-            &format!("{}/comments", base(item)),
-            "POST",
-            &json!({ "body": body, "commit_id": refs.head_sha, "path": file.new_path, "line": number, "side": side }),
-        )
-        .map(drop)
+pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    item.cli().send(&format!("{}/comments", base(item)), "POST", &review_comment(file, line, from, refs, body)?).map(drop)
+}
+
+/// A review comment on `line`, as the REST API takes it. One on several lines says its first
+/// as `start_line` and `start_side`, `line` and `side` being its last.
+pub(super) fn review_comment(file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<Value, String> {
+    let (number, side) = side_in(line, from)?;
+    let mut comment = json!({ "body": body, "commit_id": refs.head_sha, "path": file.new_path, "line": number, "side": side });
+    if let Some(range) = from {
+        let (start, start_side) = side_in(&range.first, from)?;
+        comment["start_line"] = json!(start);
+        comment["start_side"] = json!(start_side);
+    }
+    Ok(comment)
+}
+
+/// `side_of` for an end of a comment on several lines (`range`), which are all on the side they
+/// were picked on: an unchanged line among the old side's is on the left there, by its old number.
+fn side_in(line: &DiffLine, range: Option<&CommentRange>) -> Result<(i64, &'static str), String> {
+    match (range, line.old_number) {
+        (Some(range), Some(old)) if range.old_side && line.kind != LineKind::Added => Ok((old, "LEFT")),
+        _ => side_of(line),
+    }
 }
 
 /// A line's number and side: a removed line lives on the left (old) side, everything else on the right.
 fn side_of(line: &DiffLine) -> Result<(i64, &'static str), String> {
     let left = line.kind == LineKind::Removed;
-    let number = if left { line.old_number } else { line.new_number }.ok_or("GitHub can't place a comment on that line.")?;
+    let number = if left { line.old_number } else { line.new_number }.ok_or("GitHub can’t place a comment on that line.")?;
     Ok((number, if left { "LEFT" } else { "RIGHT" }))
 }
 
@@ -931,7 +1054,7 @@ pub fn reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Result<(),
 }
 
 pub fn set_resolved(item: &MergeRequest, thread: &Discussion, resolved: bool) -> Result<(), String> {
-    let id = thread.node_id.clone().ok_or("GitHub didn't say which thread this is. Refresh, then try again.")?;
+    let id = thread.node_id.clone().ok_or("GitHub didn’t say which thread this is. Refresh, then try again.")?;
     let query = if resolved {
         "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { clientMutationId } }"
     } else {
@@ -966,62 +1089,102 @@ fn pending_review(item: &MergeRequest) -> Result<Option<String>, String> {
 }
 
 /// Adds a thread on a line to my pending review, starting one if there's none.
-pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    let (number, side) = side_of(line)?;
-    let vars = [("path", Some(file.new_path.clone())), ("side", Some(side.to_string())), ("body", Some(body.to_string()))];
-    match pending_review(item)? {
-        Some(review) => {
-            let query = "mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!) {
-                addPullRequestReviewThread(input: { pullRequestReviewId: $review, path: $path, line: $line, side: $side, body: $body }) { clientMutationId }
-            }";
-            let mut all = vars.to_vec();
-            all.push(("review", Some(review)));
-            item.cli().graphql::<Value>(query, &all, &[("line", number)]).map(drop)
-        }
+pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    let (number, side) = side_in(line, from)?;
+    let mut vars = vec![("path", Some(file.new_path.clone())), ("side", Some(side.to_string())), ("body", Some(body.to_string()))];
+    let mut numbers = vec![("line", number)];
+    if let Some(range) = from {
+        let (start, start_side) = side_in(&range.first, from)?;
+        vars.push(("startSide", Some(start_side.to_string())));
+        numbers.push(("startLine", start));
+    }
+    let review = pending_review(item)?;
+    match &review {
+        Some(review) => vars.push(("review", Some(review.clone()))),
         None => {
-            let query = "mutation($pull: ID!, $commit: GitObjectID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!) {
-                addPullRequestReview(input: { pullRequestId: $pull, commitOID: $commit, threads: [{ path: $path, line: $line, side: $side, body: $body }] }) { clientMutationId }
-            }";
-            let mut all = vars.to_vec();
-            all.push(("pull", Some(item.id.clone())));
-            all.push(("commit", Some(refs.head_sha.clone())));
-            item.cli().graphql::<Value>(query, &all, &[("line", number)]).map(drop)
+            vars.push(("pull", Some(item.id.clone())));
+            vars.push(("commit", Some(refs.head_sha.clone())));
         }
+    }
+    item.cli().graphql::<Value>(&draft_thread(review.is_some(), from.is_some()), &vars, &numbers).map(drop)
+}
+
+pub(super) const START_PENDING_REVIEW: &str = "mutation($pull: ID!) {
+    addPullRequestReview(input: { pullRequestId: $pull }) { pullRequestReview { id } }
+}";
+
+pub(super) const DRAFT_REPLY: &str = "mutation($review: ID!, $thread: ID!, $body: String!) {
+    addPullRequestReviewThreadReply(input: { pullRequestReviewId: $review, pullRequestReviewThreadId: $thread, body: $body }) {
+        comment { id fullDatabaseId }
+    }
+}";
+
+pub fn draft_reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Result<(i64, String), String> {
+    let thread = thread.node_id.clone().ok_or("GitHub didn’t say which thread this is. Refresh, then try again.")?;
+    let cli = item.cli();
+    let review = match pending_review(item)? {
+        Some(review) => review,
+        None => {
+            let data: Value = cli.graphql(START_PENDING_REVIEW, &[("pull", Some(item.id.clone()))], &[])?;
+            data["addPullRequestReview"]["pullRequestReview"]["id"].as_str().ok_or("GitHub didn’t return the new review’s ID.")?.to_string()
+        }
+    };
+    let data: Value = cli.graphql(DRAFT_REPLY, &[("review", Some(review)), ("thread", Some(thread)), ("body", Some(body.into()))], &[])?;
+    let comment = &data["addPullRequestReviewThreadReply"]["comment"];
+    match (database_id(&comment["fullDatabaseId"]), comment["id"].as_str()) {
+        (Some(id), Some(node)) => Ok((id, node.to_string())),
+        _ => Err("GitHub didn’t return the pending reply’s ID. Refresh before trying again.".into()),
+    }
+}
+
+/// The mutation that holds a thread on a line: into my pending review (`pending`), or as a new
+/// one. `ranged` adds the first line of a thread on several, as `startLine` and `startSide`.
+pub(super) fn draft_thread(pending: bool, ranged: bool) -> String {
+    let (start_vars, start) = if ranged { (", $startLine: Int!, $startSide: DiffSide!", ", startLine: $startLine, startSide: $startSide") } else { ("", "") };
+    if pending {
+        format!(
+            "mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!{start_vars}) {{
+                addPullRequestReviewThread(input: {{ pullRequestReviewId: $review, path: $path, line: $line, side: $side, body: $body{start} }}) {{ clientMutationId }}
+            }}"
+        )
+    } else {
+        format!(
+            "mutation($pull: ID!, $commit: GitObjectID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!{start_vars}) {{
+                addPullRequestReview(input: {{ pullRequestId: $pull, commitOID: $commit, threads: [{{ path: $path, line: $line, side: $side, body: $body{start} }}] }}) {{ clientMutationId }}
+            }}"
+        )
     }
 }
 
 pub fn edit_draft(item: &MergeRequest, note: &Note, body: &str) -> Result<(), String> {
-    let id = note.node_id.clone().ok_or("GitHub didn't say which comment this is. Refresh, then try again.")?;
+    let id = note.node_id.clone().ok_or("GitHub didn’t say which comment this is. Refresh, then try again.")?;
     let query =
         "mutation($id: ID!, $body: String!) { updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) { clientMutationId } }";
     item.cli().graphql::<Value>(query, &[("id", Some(id)), ("body", Some(body.to_string()))], &[]).map(drop)
 }
 
 pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
-    let id = note.node_id.clone().ok_or("GitHub didn't say which comment this is. Refresh, then try again.")?;
+    let id = note.node_id.clone().ok_or("GitHub didn’t say which comment this is. Refresh, then try again.")?;
     let query = "mutation($id: ID!) { deletePullRequestReviewComment(input: { id: $id }) { clientMutationId } }";
     item.cli().graphql::<Value>(query, &[("id", Some(id))], &[]).map(drop)
 }
 
 /// Submits my pending review with the verdict, or with none pending, posts a review that's
-/// only the verdict and the summary.
-pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Result<(), String> {
+/// only the verdict and the summary. A pending review was made against a commit, and submitting
+/// one takes none (neither the REST call nor the mutation), so only the review made here is
+/// given the one the reviewer read; the store has already refused an approval over a newer head.
+pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<Option<String>, String> {
     let body = body.trim();
     match pending_review(item)? {
         Some(review) => {
             let query = "mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
-                submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) { clientMutationId }
+                submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) { pullRequestReview { commit { oid } } }
             }";
             let body = (!body.is_empty()).then(|| body.to_string());
-            item.cli().graphql::<Value>(query, &[("review", Some(review)), ("event", Some(verdict.event().into())), ("body", body)], &[]).map(drop)
+            let data = item.cli().graphql::<Value>(query, &[("review", Some(review)), ("event", Some(verdict.event().into())), ("body", body)], &[])?;
+            Ok(data.pointer("/submitPullRequestReview/pullRequestReview/commit/oid").and_then(Value::as_str).map(str::to_owned))
         }
-        None => {
-            let mut review = json!({ "event": verdict.event() });
-            if !body.is_empty() {
-                review["body"] = json!(body);
-            }
-            item.cli().send(&format!("{}/reviews", base(item)), "POST", &review).map(drop)
-        }
+        None => post_review(item, &review_of(verdict, body, sha)),
     }
 }
 
@@ -1030,10 +1193,17 @@ pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Resul
 /// A file's bytes at a commit, as they are: the raw media type skips the JSON and its base64.
 /// The commit can be on a fork's branch: the base repository keeps each pull request's head.
 pub fn file_at(item: &MergeRequest, path: &str, sha: &str) -> Result<Vec<u8>, String> {
+    item.cli().api(&file_args(&item.project_path, path, sha), None)
+}
+
+/// What `gh api` is given for the bytes of `path` as it stands at `rev` (a commit, a branch or a
+/// tag) in `project` ("owner/repo"). The media type is the one without `+json`: asked for the
+/// documented `application/vnd.github.raw+json`, `gh` reads a picture's bytes as text and prints
+/// nothing ("transform: short source buffer").
+pub(super) fn file_args(project: &str, path: &str, rev: &str) -> Vec<String> {
     let path = super::forge::encode_path(path, true);
-    let args: Vec<String> =
-        ["-H", "Accept: application/vnd.github.raw", &format!("repos/{}/contents/{path}?ref={sha}", item.project_path)].into_iter().map(String::from).collect();
-    item.cli().api(&args, None)
+    let rev = super::forge::encode_path(rev, false);
+    ["-H", "Accept: application/vnd.github.raw", &format!("repos/{project}/contents/{path}?ref={rev}")].into_iter().map(String::from).collect()
 }
 
 // MARK: Managing my own
@@ -1057,7 +1227,7 @@ struct PeopleRepo {
 
 /// The people who can be asked to review: the repository's assignable users, matching `query`.
 pub fn find_people(item: &MergeRequest, query: &str) -> Result<Vec<Person>, String> {
-    let (owner, name) = item.project_path.split_once('/').ok_or("GitHub didn't say whose repository this is.")?;
+    let (owner, name) = item.project_path.split_once('/').ok_or("GitHub didn’t say whose repository this is.")?;
     let query = query.trim();
     let vars = [("owner", Some(owner.to_string())), ("name", Some(name.to_string())), ("query", (!query.is_empty()).then(|| query.to_string()))];
     let payload: PeoplePayload = item.cli().graphql(PEOPLE, &vars, &[])?;
@@ -1167,7 +1337,7 @@ pub fn note_endpoint(item: &MergeRequest, thread: &Discussion, note: &Note) -> R
         "ic" => Ok((format!("{repo}/issues/comments/{}", note.id), "PATCH")),
         "rc" => Ok((format!("{repo}/pulls/comments/{}", note.id), "PATCH")),
         "rv" => Ok((format!("{}/reviews/{}", base(item), note.id), "PUT")),
-        _ => Err("GitHub didn't say what kind of comment this is. Refresh, then try again.".into()),
+        _ => Err("GitHub didn’t say what kind of comment this is. Refresh, then try again.".into()),
     }
 }
 
@@ -1178,7 +1348,7 @@ pub fn edit_note(item: &MergeRequest, thread: &Discussion, note: &Note, body: &s
 
 pub fn delete_note(item: &MergeRequest, thread: &Discussion, note: &Note) -> Result<(), String> {
     if !deletes_note(thread) {
-        return Err("GitHub can't delete a review's summary. Edit it instead.".into());
+        return Err("GitHub can’t delete a review’s summary. Edit it instead.".into());
     }
     let (path, _) = note_endpoint(item, thread, note)?;
     item.cli().api(&["-X".into(), "DELETE".into(), path], None).map(drop)

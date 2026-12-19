@@ -138,11 +138,14 @@ type Undo = Box<dyn Fn(&mut MergeRequest, &MergeRequest) + Send>;
 /// threads say so. Nothing of it shows when the action fails.
 #[derive(Default)]
 struct Outcome {
-    checkpoint: Option<(String, String)>,
+    reviewed_revision: Option<(String, super::since::ReviewedRevision)>,
     /// The request it changes, and how.
     item: Option<(RequestKey, Rc<dyn Fn(&mut MergeRequest)>)>,
     /// How the request's loaded threads change; the reload that follows has the last word.
     threads: Option<(String, Box<dyn Fn(&mut Vec<Discussion>)>)>,
+    /// A failed write may have created the review before it failed to add the reply.
+    reload_on_failure: bool,
+    review_submitted: bool,
     /// Set while a draft is being marked ready.
     readies: Option<Readying>,
 }
@@ -209,6 +212,7 @@ pub enum Viewed {
 /// What comes back from the background.
 pub enum Msg {
     Comparison(analysis::Range, Result<analysis::Comparison, String>),
+    ReviewStack(RequestKey, Date, Vec<super::stack::Part>),
     /// Every account's queue, from the fetch numbered so (see `Store::refresh_gen`).
     Queue(u64, Vec<(Forge, Result<QueueResult, String>)>),
     Diffs {
@@ -219,7 +223,7 @@ pub enum Msg {
     Threads {
         id: String,
         request: u64,
-        result: Result<Vec<Discussion>, String>,
+        result: Result<(Vec<Discussion>, bool), String>,
     },
     /// A thread was resolved or reopened, already shown so; `was` is how it stood before, to
     /// go back to if the forge said no.
@@ -231,7 +235,7 @@ pub enum Msg {
     },
     /// An approve, comment or reply finished. `reload` names a merge request whose threads to reload.
     Done {
-        result: Result<(), String>,
+        result: Result<Option<String>, String>,
         message: String,
         refresh: bool,
         reload: Option<MergeRequest>,
@@ -305,6 +309,8 @@ pub struct Store {
     pub accounts: BTreeMap<Forge, Account>,
     /// The account the sidebar shows.
     pub forge: Forge,
+    /// Every enabled account's requests in one list, instead of the account on show's.
+    pub all_accounts: bool,
     pub is_loading: bool,
     pub mode: QueueMode,
     pub filter: String,
@@ -314,9 +320,14 @@ pub struct Store {
     pub mine_filter: Option<Standing>,
     /// Mine: the stacks showing every part, by `Stack::key`. The rest fold what isn't on me.
     pub open_stacks: HashSet<String>,
+    /// Branch evidence from opening a review, by request and the version it was read for.
+    pub(crate) review_stacks: HashMap<RequestKey, (Date, Vec<super::stack::Part>)>,
     /// Stacks being merged part by part.
     pub walks: Vec<Walk>,
     pub selected_id: Option<String>,
+    /// Requests showing in windows of their own (the experimental review windows). A refresh
+    /// keeps and loads their changes and threads again as it does the selected one's.
+    pub windowed: Vec<String>,
     /// Merge requests kept open in tabs, in order. The selected one may be outside it, as a
     /// preview (a single click), the way VS Code previews a file.
     pub tabs: Vec<String>,
@@ -350,6 +361,8 @@ pub struct Store {
     /// Shared, so drawing a page takes a reference rather than copying every line.
     pub diffs: HashMap<String, Loadable<Rc<Vec<FileDiff>>>>,
     pub discussions: HashMap<String, Loadable<Rc<Vec<Discussion>>>>,
+    /// A pending review can exist before its first comment is added.
+    pending_reviews: HashSet<String>,
     /// The commits the loaded diffs were taken between; a comment on a line needs them.
     pub diff_refs: HashMap<String, DiffRefs>,
     pub comparison: Option<(analysis::Range, Loadable<Rc<analysis::Comparison>>)>,
@@ -360,14 +373,20 @@ pub struct Store {
     pub expanded_notes: HashSet<String>,
     /// The action running on the selected merge request, e.g. "Approving…".
     pub busy: Option<String>,
-    /// A short message under the header, e.g. "Approved".
+    /// The last short message said, e.g. "Approved", for the self-tests. The window shows them
+    /// from `take_said`.
+    #[cfg(test)]
     pub toast: Option<String>,
-    /// When the toast goes, on the app clock.
-    pub toast_until: f64,
+    /// Each thread `set_resolved` was asked to resolve or reopen, for the self-tests: offline,
+    /// as they run, it changes nothing they could see.
+    #[cfg(test)]
+    pub asked_resolved: Vec<(String, bool)>,
     /// Snapshots and benchmarks: never ask a forge.
     pub offline: bool,
     refreshing: bool,
     refresh_again: bool,
+    /// Which forges asked Mrow to slow down, and until when (see `refresh_auto`).
+    slowdowns: super::limits::Slowdowns,
     /// Counts the queue fetches started, so one landing says whether it began after an action finished.
     refresh_gen: u64,
     /// Finished actions' changes, kept over queues fetched before them.
@@ -385,8 +404,8 @@ pub struct Store {
     pub finished: HashMap<u64, bool>,
     next_ticket: u64,
     pub bg: Bg<Msg>,
-    /// Asked to show a toast at the next `poll`, with the clock.
-    pending_toast: Option<String>,
+    /// Short messages the window hasn't taken yet (see `show`).
+    said: Vec<Said>,
     /// The pipeline's jobs (or the checks) of the requests looked at, loaded when their overview shows.
     pub jobs: HashMap<String, Loadable<Rc<Vec<Job>>>>,
     /// Jobs' logs, by `log_key`.
@@ -419,14 +438,17 @@ impl Default for Store {
         Store {
             accounts: BTreeMap::new(),
             forge: p.active_forge,
+            all_accounts: p.all_accounts,
             is_loading: false,
             mode: QueueMode::ToReview,
             filter: String::new(),
             author_filter: None,
             mine_filter: None,
             open_stacks: HashSet::new(),
+            review_stacks: HashMap::new(),
             walks: Vec::new(),
             selected_id: None,
+            windowed: Vec::new(),
             tabs: p.tabs,
             last_seen: p.last_seen,
             inbox: p.inbox,
@@ -444,6 +466,7 @@ impl Default for Store {
             commit_crawl: None,
             diffs: HashMap::new(),
             discussions: HashMap::new(),
+            pending_reviews: HashSet::new(),
             diff_refs: HashMap::new(),
             comparison: None,
             scope: None,
@@ -452,11 +475,14 @@ impl Default for Store {
             scoped_files: None,
             expanded_notes: HashSet::new(),
             busy: None,
+            #[cfg(test)]
             toast: None,
-            toast_until: 0.0,
+            #[cfg(test)]
+            asked_resolved: Vec::new(),
             offline: false,
             refreshing: false,
             refresh_again: false,
+            slowdowns: Default::default(),
             refresh_gen: 0,
             overlays: Vec::new(),
             outcomes: HashMap::new(),
@@ -468,7 +494,7 @@ impl Default for Store {
             finished: HashMap::new(),
             next_ticket: 0,
             bg: Bg::default(),
-            pending_toast: None,
+            said: Vec::new(),
             jobs: HashMap::new(),
             job_logs: HashMap::new(),
             open_logs: HashSet::new(),
@@ -487,6 +513,8 @@ impl Default for Store {
 impl Store {
     // MARK: Accounts
 
+    /// The account on show's lists. What a list shows, with every account in it while All
+    /// accounts is on, is `open_view`, `done_view` and `mine_view`.
     pub fn open(&self) -> &[MergeRequest] {
         self.accounts.get(&self.forge).map_or(&[], |a| &a.open)
     }
@@ -495,19 +523,62 @@ impl Store {
         self.accounts.get(&self.forge).map_or(&[], |a| &a.done)
     }
 
+    /// What a request is called: its forge's word, or the plain one while both are in the list.
+    pub fn noun(&self) -> &'static str {
+        if self.combined() { "request" } else { self.forge.noun() }
+    }
+
+    /// Whether the lists hold every enabled account's requests in one: All accounts is chosen,
+    /// and there's more than one account to put in them.
+    pub fn combined(&self) -> bool {
+        self.all_accounts && self.forges().len() > 1
+    }
+
+    /// The accounts the lists draw from: all of them while combined, otherwise the one on show.
+    pub fn viewed_forges(&self) -> Vec<Forge> {
+        if self.combined() { self.forges() } else { vec![self.forge] }
+    }
+
+    pub fn open_view(&self) -> Vec<&MergeRequest> {
+        self.viewed_forges().iter().filter_map(|f| self.accounts.get(f)).flat_map(|a| &a.open).collect()
+    }
+
+    pub fn done_view(&self) -> Vec<&MergeRequest> {
+        self.viewed_forges().iter().filter_map(|f| self.accounts.get(f)).flat_map(|a| &a.done).collect()
+    }
+
+    pub fn mine_view(&self) -> Vec<&MergeRequest> {
+        self.viewed_forges().iter().filter_map(|f| self.accounts.get(f)).flat_map(|a| &a.mine).collect()
+    }
+
+    /// Who I am on the account on show.
     pub fn me(&self) -> Option<&Person> {
-        self.accounts.get(&self.forge).and_then(|a| a.me.as_ref())
+        self.me_of(self.forge)
     }
 
+    /// Who I am on one account: what a request's own account says I am, whichever is on show.
+    pub fn me_of(&self, forge: Forge) -> Option<&Person> {
+        self.accounts.get(&forge).and_then(|a| a.me.as_ref())
+    }
+
+    /// When the lists on show were last fetched; combined, the oldest of the accounts that have
+    /// been, since the footer must not say fresher than the stalest rows.
     pub fn last_refreshed(&self) -> Option<Date> {
-        self.accounts.get(&self.forge).and_then(|a| a.last_refreshed)
+        self.viewed_forges().iter().filter_map(|f| self.accounts.get(f).and_then(|a| a.last_refreshed)).min()
     }
 
+    /// Why the lists on show can't be had: combined, only when no account answers.
     pub fn error(&self) -> Option<String> {
         if prefs::read(|p| p.enabled_forges().is_empty()) {
             return Some("Turn on GitLab or GitHub in Settings.".into());
         }
-        self.accounts.get(&self.forge).and_then(|a| a.error.clone())
+        let errors: Vec<String> = self.viewed_forges().iter().filter_map(|f| self.accounts.get(f).and_then(|a| a.error.clone())).collect();
+        (errors.len() == self.viewed_forges().len()).then(|| errors.into_iter().next()).flatten()
+    }
+
+    /// Whether an account on show couldn't be reached: its rows are from the last good fetch.
+    pub fn is_offline(&self, forge: Forge) -> bool {
+        self.accounts.get(&forge).is_some_and(|a| a.error.is_some())
     }
 
     /// The accounts the switcher offers.
@@ -524,15 +595,44 @@ impl Store {
     /// Shows another account's queue, keeping the selection if it's from there, otherwise moving
     /// to that account's first tab or first item.
     pub fn switch_forge(&mut self, forge: Forge) {
-        if forge == self.forge {
+        let was_combined = std::mem::replace(&mut self.all_accounts, false);
+        if was_combined {
+            self.save_all_accounts();
+        }
+        if forge == self.forge && !was_combined {
             return;
         }
-        self.set_forge(forge);
+        if forge != self.forge {
+            self.set_forge(forge);
+        }
         if self.selected().is_some_and(|s| s.kind() == forge) {
             return;
         }
         let next = self.tab_items().into_iter().find(|m| m.kind() == forge).map(|m| m.id).or_else(|| self.visible_items().first().map(|m| m.id.clone()));
         self.select(next);
+    }
+
+    /// Puts every account's requests in the one list, or goes back to the account on show. The
+    /// selection stays where it is, since every request it could be is still in the lists.
+    pub fn set_all_accounts(&mut self, on: bool) {
+        if on == self.all_accounts || (on && self.forges().len() < 2) {
+            return;
+        }
+        self.all_accounts = on;
+        self.author_filter = None;
+        self.save_all_accounts();
+        if !on && self.selected().is_some_and(|s| s.kind() != self.forge) {
+            let forge = self.forge;
+            let next = self.tab_items().into_iter().find(|m| m.kind() == forge).map(|m| m.id).or_else(|| self.visible_items().first().map(|m| m.id.clone()));
+            self.select(next);
+        }
+    }
+
+    fn save_all_accounts(&self) {
+        if !self.offline {
+            let on = self.all_accounts;
+            prefs::update(|p| p.all_accounts = on);
+        }
     }
 
     fn set_forge(&mut self, forge: Forge) {
@@ -548,8 +648,25 @@ impl Store {
         self.accounts.values().flat_map(|a| a.open.iter().chain(&a.done).chain(&a.mine))
     }
 
+    /// Every loaded request's id, once each, for a scene that opens them all in tabs.
+    pub fn every_id(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for item in self.every_item() {
+            if !ids.contains(&item.id) {
+                ids.push(item.id.clone());
+            }
+        }
+        ids
+    }
+
     pub fn item(&self, id: &str) -> Option<&MergeRequest> {
         self.every_item().find(|m| m.id == id)
+    }
+
+    /// The request an account lists under this number, for the self-tests.
+    #[cfg(test)]
+    pub fn item_by_iid(&self, forge: Forge, iid: &str) -> Option<MergeRequest> {
+        self.every_item().find(|m| m.kind() == forge && m.iid == iid).cloned()
     }
 
     pub fn selected(&self) -> Option<&MergeRequest> {
@@ -615,10 +732,12 @@ impl Store {
     pub fn items(&self, mode: QueueMode) -> Vec<MergeRequest> {
         let (drafts, oldest) = prefs::read(|p| (p.show_drafts, p.oldest_first));
         let mut items: Vec<MergeRequest> = match mode {
-            QueueMode::ToReview => self.open().iter().filter(|m| self.turn_of(m).to_review() && (drafts || !m.draft) && !self.is_held(m)).cloned().collect(),
-            QueueMode::Reviewed => self.open().iter().filter(|m| self.turn_of(m) == Turn::Done).cloned().collect(),
+            QueueMode::ToReview => {
+                self.open_view().into_iter().filter(|m| self.turn_of(m).to_review() && (drafts || !m.draft) && !self.is_held(m)).cloned().collect()
+            }
+            QueueMode::Reviewed => self.open_view().into_iter().filter(|m| self.turn_of(m) == Turn::Done).cloned().collect(),
             QueueMode::Mine => self.mine_listed().cloned().collect(),
-            QueueMode::Done => self.done().to_vec(),
+            QueueMode::Done => self.done_view().into_iter().cloned().collect(),
         };
         // What came back is ordered by when it did.
         let key = |m: &MergeRequest| match mode {
@@ -708,11 +827,12 @@ impl Store {
     /// Mine as the list shows it. One merged from here leaves the list at once, but stays on
     /// hand (and on screen, if selected) until the queue confirms it.
     fn mine_listed(&self) -> impl Iterator<Item = &MergeRequest> {
-        self.mine().iter().filter(|m| m.is_open() && !self.is_held(m))
+        self.mine_view().into_iter().filter(|m| m.is_open() && !self.is_held(m))
     }
 
+    /// Why Mine couldn't be fetched, for the first account on show that says.
     pub fn mine_error(&self) -> Option<&str> {
-        self.accounts.get(&self.forge).and_then(|a| a.mine_error.as_deref())
+        self.viewed_forges().iter().find_map(|f| self.accounts.get(f).and_then(|a| a.mine_error.as_deref()))
     }
 
     pub fn is_mine(&self, item: &MergeRequest) -> bool {
@@ -753,7 +873,7 @@ impl Store {
     /// selected it does the same to all of them, so a stack folded to one row can be opened
     /// from the keyboard.
     pub fn unfold_stacks(&mut self, open: bool) {
-        let refs: Vec<&MergeRequest> = self.mine().iter().collect();
+        let refs = self.mine_view();
         let stacks = mine::stacks(&refs);
         let selected = self.selected_id.as_deref();
         let keys: Vec<String> = match stacks.iter().find(|s| selected.is_some_and(|id| s.ids.iter().any(|i| i == id))) {
@@ -911,16 +1031,39 @@ impl Store {
         let Some(item) = self.selected().cloned() else { return };
         self.mark_seen(&item);
         self.mark_request_done(&item.id);
-        // A tab from the other account brings its account along, so the sidebar matches.
-        if item.kind() != self.forge {
+        // A tab from the other account brings its account along, so the sidebar matches. With
+        // every account in the list there's nothing to match.
+        if !self.combined() && item.kind() != self.forge {
             self.set_forge(item.kind());
         }
         if self.fetched_ahead.remove(&item.id).is_some_and(|at| stale_ahead(at, Utc::now())) {
             self.load_discussions(&item);
         }
         self.load_details_if_needed(&item);
+        self.load_review_stack(&item);
         self.keep_detail(&item.id);
         self.fetch_ahead();
+    }
+
+    /// Shows a merge request in a window of its own: seen, its news dealt with and its changes
+    /// and threads loading, as selecting it would, with the selection left where it is.
+    pub fn show_in_window(&mut self, id: &str) {
+        let Some(item) = self.item(id).cloned() else { return };
+        if !self.windowed.iter().any(|w| w == id) {
+            self.windowed.push(id.to_string());
+        }
+        if self.selected_id.as_deref() != Some(id) {
+            self.start_visit(id);
+        }
+        self.mark_seen(&item);
+        self.mark_request_done(&item.id);
+        self.load_details_if_needed(&item);
+        self.load_review_stack(&item);
+    }
+
+    /// Its window closed: a refresh keeps its details only while it's selected.
+    pub fn leave_window(&mut self, id: &str) {
+        self.windowed.retain(|w| w != id);
     }
 
     /// A project's people that failed to load are asked for again when its request is reopened.
@@ -936,6 +1079,59 @@ impl Store {
             Some(&at) => self.seen_before.insert(id.to_string(), at),
             None => self.seen_before.remove(id),
         };
+    }
+
+    /// Every loaded request of every enabled account once, with the list it's in: Mine for my
+    /// own open ones, Reviewed for those I've finished with, Done for what's ended, otherwise To
+    /// review (its folds too). What the command palette searches, whichever account is on show.
+    pub fn listed_everywhere(&self) -> Vec<(&MergeRequest, QueueMode)> {
+        let drafts = prefs::read(|p| p.show_drafts);
+        let mut found: Vec<(&MergeRequest, QueueMode)> = Vec::new();
+        for account in self.forges().iter().filter_map(|f| self.accounts.get(f)) {
+            let known = |found: &Vec<(&MergeRequest, QueueMode)>, m: &MergeRequest| found.iter().any(|(f, _)| f.id == m.id);
+            for m in account.mine.iter().filter(|m| m.is_open()) {
+                found.push((m, QueueMode::Mine));
+            }
+            for m in &account.open {
+                if known(&found, m) {
+                    continue;
+                }
+                if self.turn_of(m) == Turn::Done {
+                    found.push((m, QueueMode::Reviewed));
+                } else if drafts || !m.draft {
+                    found.push((m, QueueMode::ToReview));
+                }
+            }
+            for m in &account.done {
+                if !known(&found, m) {
+                    found.push((m, QueueMode::Done));
+                }
+            }
+        }
+        found
+    }
+
+    /// Shows a request in the list it belongs to, as the palette does: its account too, unless
+    /// every account is in the list, and whatever filter or closed fold would hide its row gives
+    /// way, so the row it's selected on is there.
+    pub fn go_to(&mut self, id: &str, mode: QueueMode) {
+        let Some(item) = self.item(id).cloned() else { return };
+        if !self.combined() && item.kind() != self.forge {
+            self.set_forge(item.kind());
+        }
+        self.mode = mode;
+        if !self.visible_items().iter().any(|m| m.id == id) {
+            self.filter.clear();
+            self.author_filter = None;
+            self.mine_filter = None;
+            if self.is_held(&item) {
+                self.snoozed_open = true;
+            }
+            if self.waits(&item) {
+                self.waiting_open = true;
+            }
+        }
+        self.select(Some(id.to_string()));
     }
 
     /// Opens or closes the folds at the end of the list. Closing them over a request inside
@@ -1013,6 +1209,24 @@ impl Store {
         self.select(Some(id.to_string()));
     }
 
+    /// Moves a kept tab to place `to` among the tabs the strip shows (`tab_items`). A tab whose
+    /// request isn't loaded takes no place there and keeps its own.
+    pub fn move_tab(&mut self, id: &str, to: usize) {
+        let places: Vec<usize> = (0..self.tabs.len()).filter(|&i| self.item(&self.tabs[i]).is_some()).collect();
+        let mut shown: Vec<String> = places.iter().map(|&i| self.tabs[i].clone()).collect();
+        let Some(from) = shown.iter().position(|t| t == id) else { return };
+        let to = to.min(shown.len() - 1);
+        if from == to {
+            return;
+        }
+        let tab = shown.remove(from);
+        shown.insert(to, tab);
+        for (place, tab) in places.into_iter().zip(shown) {
+            self.tabs[place] = tab;
+        }
+        self.save_tabs();
+    }
+
     /// The next or previous tab; from a preview, the queue's first or last.
     pub fn select_tab(&mut self, offset: i64) {
         if self.tabs.is_empty() {
@@ -1057,7 +1271,7 @@ impl Store {
 
     pub fn mark_all_seen(&mut self) {
         let now = Utc::now().timestamp() as f64;
-        for item in self.open().to_vec() {
+        for item in self.open_view().into_iter().cloned().collect::<Vec<_>>() {
             self.last_seen.insert(item.id.clone(), now.max(item.updated_at.timestamp() as f64));
         }
         if !self.offline {
@@ -1070,7 +1284,9 @@ impl Store {
     /// a first visit.
     pub fn is_fresh(&self, item: &MergeRequest, note: &Note) -> bool {
         let Some(&seen) = self.seen_before.get(&item.id) else { return false };
-        !note.system && self.me().is_none_or(|me| me.username != note.author.username) && note.created_at.timestamp() as f64 > seen
+        !note.system
+            && self.accounts.get(&item.forge).and_then(|account| account.me.as_ref()).is_none_or(|me| me.username != note.author.username)
+            && note.created_at.timestamp() as f64 > seen
     }
 
     pub fn has_fresh(&self, item: &MergeRequest, thread: &Discussion) -> bool {
@@ -1196,12 +1412,46 @@ impl Store {
             self.refresh_again = true;
             return;
         }
+        self.refresh_forges(self.forges());
+    }
+
+    /// The refresh a timer asks for: `refresh` without the forges that asked Mrow to slow down
+    /// and aren't done waiting, and no queued pass behind one that's running. A person's own
+    /// refresh always tries them all.
+    pub fn refresh_auto(&mut self) {
+        if self.offline || self.refreshing {
+            return;
+        }
+        let forges = self.auto_forges(Utc::now());
+        if !forges.is_empty() {
+            self.refresh_forges(forges);
+        }
+    }
+
+    /// The enabled forges an automatic refresh asks at `now`.
+    pub fn auto_forges(&self, now: chrono::DateTime<Utc>) -> Vec<Forge> {
+        self.forges().into_iter().filter(|f| !self.slowdowns.is_waiting(*f, now)).collect()
+    }
+
+    /// The forge to say has asked Mrow to slow down, and when its automatic refreshes go on:
+    /// the one on screen first.
+    pub fn slowed_down(&self, now: chrono::DateTime<Utc>) -> Option<(Forge, chrono::DateTime<Utc>)> {
+        let enabled = self.forges();
+        self.slowdowns.waiting(self.forge, now).filter(|(f, _)| enabled.contains(f))
+    }
+
+    /// Seconds until the soonest pause ends, to wake and refresh then.
+    pub fn slowdown_ends_in(&self, now: chrono::DateTime<Utc>) -> Option<f64> {
+        self.slowdowns.next_end(now).map(|at| (at - now).num_milliseconds().max(0) as f64 / 1000.0)
+    }
+
+    fn refresh_forges(&mut self, forges: Vec<Forge>) {
         self.refreshing = true;
         self.is_loading = true;
-        let forges = self.forges();
-        self.accounts.retain(|f, _| forges.contains(f));
-        if !forges.contains(&self.forge)
-            && let Some(first) = forges.first()
+        let enabled = self.forges();
+        self.accounts.retain(|f, _| enabled.contains(f));
+        if !enabled.contains(&self.forge)
+            && let Some(first) = enabled.first()
         {
             self.set_forge(*first);
         }
@@ -1242,8 +1492,14 @@ impl Store {
                     account.error = None;
                     account.last_refreshed = Some(Utc::now());
                     self.saved.restored.remove(&forge);
+                    self.slowdowns.succeeded(forge);
                 }
-                Err(e) => account.error = Some(e),
+                Err(e) => {
+                    if super::limits::is_slow_down(&e) {
+                        self.slowdowns.hit(forge, super::limits::resume_at(&e, Local::now()), Utc::now());
+                    }
+                    account.error = Some(e);
+                }
             }
         }
         if self.refresh_again {
@@ -1270,6 +1526,9 @@ impl Store {
                 self.start_visit(id);
             }
             self.selected_id = next;
+            if let Some(item) = self.selected().cloned() {
+                self.load_review_stack(&item);
+            }
         }
         // Changes and threads may have moved on; fetch them again when next shown.
         let selected = self.selected_id.clone();
@@ -1279,16 +1538,31 @@ impl Store {
             self.start_request(format!("diffs {id}"));
             self.start_request(format!("threads {id}"));
         }
-        self.diffs.retain(|k, _| Some(k) == selected.as_ref());
-        self.discussions.retain(|k, _| Some(k) == selected.as_ref());
+        let windowed = self.windowed.clone();
+        self.diffs.retain(|k, _| Some(k) == selected.as_ref() || windowed.contains(k));
+        self.discussions.retain(|k, _| Some(k) == selected.as_ref() || windowed.contains(k));
+        self.pending_reviews.retain(|k| self.discussions.contains_key(k));
         self.saved.forget(selected.as_deref());
         self.forget_jobs(selected.as_deref());
         self.forget_file_texts(selected.as_deref());
         if let Some(item) = self.selected().cloned() {
             // What's on screen has been seen, including the update my own approval made.
             self.mark_seen(&item);
-            self.load_diffs(&item);
+            // New commits aren't swapped in under a reader: the page says so and offers them.
+            if !self.changes_moved(&item) {
+                self.load_diffs(&item);
+            }
             self.load_discussions(&item);
+        }
+        // A window of its own is on screen too.
+        for id in windowed.iter().filter(|id| Some(*id) != selected.as_ref()) {
+            if let Some(item) = self.item(id).cloned() {
+                self.mark_seen(&item);
+                if !self.changes_moved(&item) {
+                    self.load_diffs(&item);
+                }
+                self.load_discussions(&item);
+            }
         }
         // Before the inbox looks, so a change that ends a snooze is told like any other.
         self.wake_holds();
@@ -1330,6 +1604,16 @@ impl Store {
         }
     }
 
+    /// Asks the forge again for whichever of `item`'s changes and threads failed to load.
+    pub fn reload_details(&mut self, item: &MergeRequest) {
+        if matches!(self.diffs.get(&item.id), Some(Loadable::Failed(_))) {
+            self.load_diffs(item);
+        }
+        if matches!(self.discussions.get(&item.id), Some(Loadable::Failed(_))) {
+            self.load_discussions(item);
+        }
+    }
+
     fn start_request(&mut self, key: String) -> u64 {
         let n = self.requests.entry(key).or_insert(0);
         *n += 1;
@@ -1364,28 +1648,76 @@ impl Store {
 
     // MARK: Actions
 
-    fn checkpoint_after(&self, item: &MergeRequest, mut shown: Outcome) -> Outcome {
-        if prefs::read(|p| p.experimental_guided_review)
-            && !self.is_mine(item)
-            && let Some(refs) = self.diff_refs.get(&item.id)
-        {
-            shown.checkpoint = Some((item.web_url.clone(), refs.head_sha.clone()));
+    fn review_after(&self, item: &MergeRequest, mut shown: Outcome) -> Outcome {
+        if !self.is_mine(item) {
+            let head = self.diff_refs.get(&item.id).map(|refs| refs.head_sha.clone());
+            let files = self.diffs.get(&item.id).and_then(Loadable::value);
+            let paths = files
+                .filter(|files| head.is_some() && files.len() as i64 == item.file_count)
+                .map(|files| files.iter().map(|file| file.path().to_owned()).collect());
+            shown.reviewed_revision = Some((item.web_url.clone(), super::since::ReviewedRevision { head, paths }));
         }
         shown
     }
 
+    /// What the reviewer has read of a request: the head its changes were loaded at.
+    pub fn read_head(&self, item: &MergeRequest) -> Option<String> {
+        self.diff_refs.get(&item.id).map(|r| r.head_sha.clone())
+    }
+
+    /// Whether the last refresh found the request past the head its changes on screen were
+    /// loaded at. False while either is unknown.
+    pub fn changes_moved(&self, item: &MergeRequest) -> bool {
+        let now = self.item(&item.id).and_then(|m| m.head_sha.as_deref());
+        matches!((self.diff_refs.get(&item.id), now), (Some(read), Some(now)) if read.head_sha != now)
+    }
+
+    /// Scenes: the head the last refresh found for a request.
+    pub fn set_head(&mut self, id: &str, sha: String) {
+        for account in self.accounts.values_mut() {
+            for m in account.open.iter_mut().chain(&mut account.done).chain(&mut account.mine) {
+                if m.id == id {
+                    m.head_sha = Some(sha.clone());
+                }
+            }
+        }
+    }
+
+    /// Loads the request's changes again, at the head it has now.
+    pub fn reload_changes(&mut self, item: &MergeRequest) {
+        let item = self.item(&item.id).cloned().unwrap_or_else(|| item.clone());
+        self.load_diffs(&item);
+        self.load_discussions(&item);
+    }
+
+    /// Stops an approval of changes the reviewer hasn't read: says so, and loads them.
+    fn refuse_unread(&mut self, item: &MergeRequest) {
+        self.show(HEAD_MOVED);
+        self.reload_changes(item);
+    }
+
     pub fn approve(&mut self, item: &MergeRequest) {
+        if self.changes_moved(item) {
+            self.refuse_unread(item);
+            return;
+        }
         let it = item.clone();
+        let sha = self.read_head(item);
         let shown = Outcome::item(item, reviewed(self.me_on(item.forge), ReviewState::Approved));
-        self.perform("Approving…", format!("Approved {}", item.short_reference()), true, None, self.checkpoint_after(item, shown), move || {
-            it.kind().approve(&it)
-        });
+        self.perform_with_head(
+            "Approving…",
+            format!("Approved {}", item.short_reference()),
+            true,
+            Some(item.clone()),
+            self.review_after(item, shown),
+            move || it.kind().approve(&it, sha.as_deref()).map_err(|e| head_moved_or(it.kind(), e)),
+        );
     }
 
     /// Merges one of my merge requests, if nothing blocks it.
     pub fn merge(&mut self, item: &MergeRequest) {
         if !self.is_mine(item) || self.status_of(item).standing != Standing::Ready {
-            self.show("It isn't ready to merge.");
+            self.show("It isn’t ready to merge.");
             return;
         }
         let it = item.clone();
@@ -1398,7 +1730,7 @@ impl Store {
     pub fn merge_stack(&mut self, bottom: &MergeRequest) {
         let Some((_, parts)) = self.stack_of(bottom) else { return };
         if parts.first().map(|m| &m.id) != Some(&bottom.id) || self.status_of(bottom).standing != Standing::Ready {
-            self.show("Start from the bottom of the stack, once it's ready to merge.");
+            self.show("Start from the bottom of the stack, once it’s ready to merge.");
             return;
         }
         let ids: Vec<String> = parts.iter().take_while(|m| self.is_mine(m)).map(|m| m.id.clone()).collect();
@@ -1461,7 +1793,7 @@ impl Store {
                 }
                 (WalkStep::Wait, Some(next)) if waited >= WALK_PATIENCE_MINUTES => {
                     self.walks.remove(at);
-                    self.show(&format!("Stopped merging the stack: {} still isn't ready after {waited} minutes", next.reference()));
+                    self.show(&format!("Stopped merging the stack: {} still isn’t ready after {waited} minutes", next.reference()));
                 }
                 (WalkStep::Wait, _) => at += 1,
                 (WalkStep::Retarget(branch), Some(next)) => {
@@ -1579,14 +1911,21 @@ impl Store {
             }
             None => Outcome::default(),
         };
-        self.perform("Posting comment…", "Comment posted".into(), true, Some(item.clone()), self.checkpoint_after(item, shown), move || {
-            it.kind().comment(&it, &body)
-        })
+        self.perform("Posting comment…", "Comment posted".into(), true, Some(item.clone()), shown, move || it.kind().comment(&it, &body))
     }
 
     /// Starts a thread on one line of a file's diff, against the commits that diff was taken
-    /// between (`refs`, kept from when the box was opened).
-    pub fn comment_on_line(&mut self, item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: Option<DiffRefs>, body: String) -> u64 {
+    /// between (`refs`, kept from when the box was opened). `from` is the first line when the
+    /// thread is on several, `line` being the last.
+    pub fn comment_on_line(
+        &mut self,
+        item: &MergeRequest,
+        file: &FileDiff,
+        line: &DiffLine,
+        from: Option<CommentRange>,
+        refs: Option<DiffRefs>,
+        body: String,
+    ) -> u64 {
         let Some(refs) = refs else {
             self.show("The changes moved while loading. Refresh, then comment on the line again.");
             let t = self.ticket();
@@ -1594,8 +1933,8 @@ impl Store {
             return t;
         };
         let (it, file, line) = (item.clone(), file.clone(), line.clone());
-        self.perform("Posting comment…", "Comment posted".into(), false, Some(item.clone()), self.checkpoint_after(item, Outcome::default()), move || {
-            it.kind().comment_on_line(&it, &file, &line, &refs, &body)
+        self.perform("Posting comment…", "Comment posted".into(), false, Some(item.clone()), Outcome::default(), move || {
+            it.kind().comment_on_line(&it, &file, &line, from.as_ref(), &refs, &body)
         })
     }
 
@@ -1620,6 +1959,8 @@ impl Store {
 
     /// Resolves a thread, or reopens it. It shows so at once, and goes back if the forge refuses.
     pub fn set_resolved(&mut self, item: &MergeRequest, thread: &Discussion, resolved: bool) {
+        #[cfg(test)]
+        self.asked_resolved.push((thread.id.clone(), resolved));
         if self.offline || !self.show_resolved(&item.id, &thread.id, resolved) {
             return;
         }
@@ -1648,6 +1989,10 @@ impl Store {
         threads.map_or(0, |t| t.iter().flat_map(|t| &t.notes).filter(|n| n.pending).count())
     }
 
+    pub fn has_pending_review(&self, item: &MergeRequest) -> bool {
+        self.pending_reviews.contains(&item.id) || self.pending_count(item) > 0
+    }
+
     /// Holds a comment on the whole request in my review. The ticket's result lands in `finished`.
     pub fn hold(&mut self, item: &MergeRequest, body: String) -> u64 {
         let it = item.clone();
@@ -1655,8 +2000,38 @@ impl Store {
         self.perform(label, "Added to your review".into(), false, Some(item.clone()), Outcome::default(), move || it.kind().draft_comment(&it, &body))
     }
 
+    pub fn hold_reply(&mut self, item: &MergeRequest, thread: &Discussion, body: String) -> u64 {
+        let (it, thread) = (item.clone(), thread.clone());
+        let me = self.me_on(item.forge).unwrap_or_else(|| Person::new("", "You"));
+        let created = Arc::new(OnceLock::new());
+        let shown = {
+            let (created, id) = (created.clone(), thread.id.clone());
+            Outcome::threads(item, move |threads| {
+                let Some(note): Option<&Note> = created.get() else { return };
+                let Some(thread) = threads.iter_mut().find(|t| t.id == id) else { return };
+                if !thread.notes.iter().any(|n| n.pending && n.id == note.id) {
+                    thread.notes.push(note.clone());
+                }
+            })
+        };
+        let shown = Outcome { reload_on_failure: true, ..shown };
+        self.perform("Adding to your review…", "Added to your review".into(), false, Some(item.clone()), shown, move || {
+            let (id, node_id) = it.kind().draft_reply(&it, &thread, &body)?;
+            let _ = created.set(Note { id, node_id, pending: true, ..posted(me, body) });
+            Ok(())
+        })
+    }
+
     /// Holds a comment on a line in my review, like `comment_on_line`.
-    pub fn hold_on_line(&mut self, item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: Option<DiffRefs>, body: String) -> u64 {
+    pub fn hold_on_line(
+        &mut self,
+        item: &MergeRequest,
+        file: &FileDiff,
+        line: &DiffLine,
+        from: Option<CommentRange>,
+        refs: Option<DiffRefs>,
+        body: String,
+    ) -> u64 {
         let Some(refs) = refs else {
             self.show("The changes moved while loading. Refresh, then comment on the line again.");
             let t = self.ticket();
@@ -1665,7 +2040,7 @@ impl Store {
         };
         let (it, file, line) = (item.clone(), file.clone(), line.clone());
         self.perform("Adding to your review…", "Added to your review".into(), false, Some(item.clone()), Outcome::default(), move || {
-            it.kind().draft_on_line(&it, &file, &line, &refs, &body)
+            it.kind().draft_on_line(&it, &file, &line, from.as_ref(), &refs, &body)
         })
     }
 
@@ -1695,6 +2070,13 @@ impl Store {
     /// Submits my review with a verdict and an optional summary, then reloads its threads and
     /// the queue, as approving does.
     pub fn submit_review(&mut self, item: &MergeRequest, verdict: Verdict, body: String) -> u64 {
+        if verdict == Verdict::Approve && self.changes_moved(item) {
+            self.refuse_unread(item);
+            let ticket = self.ticket();
+            self.finished.insert(ticket, false);
+            return ticket;
+        }
+        let sha = self.read_head(item);
         let done = match verdict {
             Verdict::Comment => format!("Reviewed {}", item.short_reference()),
             Verdict::Approve => format!("Approved {}", item.short_reference()),
@@ -1707,12 +2089,13 @@ impl Store {
             Verdict::Comment if item.my_state == ReviewState::Approved => ReviewState::Approved,
             Verdict::Comment => ReviewState::Reviewed,
         };
-        let shown = Outcome::item(item, reviewed(self.me_on(item.forge), state)).and_threads(item, |threads| {
+        let mut shown = Outcome::item(item, reviewed(self.me_on(item.forge), state)).and_threads(item, |threads| {
             threads.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
         });
+        shown.review_submitted = true;
         let it = item.clone();
-        self.perform("Submitting your review…", done, true, Some(item.clone()), self.checkpoint_after(item, shown), move || {
-            it.kind().submit_review(&it, verdict, &body)
+        self.perform_with_head("Submitting your review…", done, true, Some(item.clone()), self.review_after(item, shown), move || {
+            it.kind().submit_review(&it, verdict, &body, sha.as_deref()).map_err(|e| head_moved_or(it.kind(), e))
         })
     }
 
@@ -1813,16 +2196,14 @@ impl Store {
         ticket
     }
 
-    /// Starts a queue fetch that asks no one, for the self-tests: its number, for `land_queue`.
-    #[cfg(test)]
+    /// Starts a queue fetch that asks no one, for the self-tests and scenes: its number, for `land_queue`.
     pub fn start_refresh(&mut self) -> u64 {
         self.refreshing = true;
         self.refresh_gen += 1;
         self.refresh_gen
     }
 
-    /// Lands what the fetch numbered `fetch` brought back, for the self-tests.
-    #[cfg(test)]
+    /// Lands what the fetch numbered `fetch` brought back, for the self-tests and scenes.
     pub fn land_queue(&mut self, fetch: u64, results: Vec<(Forge, Result<QueueResult, String>)>) {
         self.landed_queue(fetch, results);
     }
@@ -1843,11 +2224,23 @@ impl Store {
         outcome: Outcome,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> u64 {
+        self.perform_with_head(label, message, refresh, reload, outcome, move || work().map(|()| None))
+    }
+
+    fn perform_with_head(
+        &mut self,
+        label: &str,
+        message: String,
+        refresh: bool,
+        reload: Option<MergeRequest>,
+        outcome: Outcome,
+        work: impl FnOnce() -> Result<Option<String>, String> + Send + 'static,
+    ) -> u64 {
         let ticket = self.ticket();
         #[cfg(test)]
-        let answer = self.answer.take();
+        let answer = self.answer.take().map(|answer| answer.map(|()| outcome.reviewed_revision.as_ref().and_then(|(_, revision)| revision.head.clone())));
         #[cfg(not(test))]
-        let answer: Option<Result<(), String>> = None;
+        let answer: Option<Result<Option<String>, String>> = None;
         if self.offline && answer.is_none() {
             self.finished.insert(ticket, false);
             return ticket;
@@ -1875,6 +2268,9 @@ impl Store {
     /// before now (see `Overlay`).
     fn show_outcome(&mut self, outcome: Outcome) {
         if let Some((key, change)) = outcome.item {
+            if outcome.review_submitted {
+                self.pending_reviews.remove(&key.id);
+            }
             self.reshape(&key, &*change);
             self.overlays.push(Overlay { key, from: self.refresh_gen + 1, change });
         }
@@ -1892,19 +2288,40 @@ impl Store {
         self.accounts.get(&forge).and_then(|a| a.me.clone())
     }
 
-    /// Shows a short message; `poll` gives it its time on screen.
+    /// Says a short message. The window takes it from `take_said` and gives it its time on screen.
     pub fn show(&mut self, message: &str) {
-        self.toast = Some(message.into());
-        self.pending_toast = Some(message.into());
+        self.say(message, None);
     }
 
-    /// Lands background results and expires the toast. Returns what the shell should do.
+    /// A message that offers to take back what it reports.
+    fn say(&mut self, message: &str, undo: Option<Reversal>) {
+        #[cfg(test)]
+        {
+            self.toast = Some(message.into());
+        }
+        self.said.push(Said { text: message.into(), undo });
+    }
+
+    /// The messages said since the last call, oldest first.
+    pub fn take_said(&mut self) -> Vec<Said> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// Lands background results. Returns what the shell should do.
     pub fn poll(&mut self, now: f64) -> (bool, Effects) {
         let mut changed = false;
         let mut effects = Effects::default();
+        let mut personal = Vec::new();
         for msg in self.bg.drain() {
             changed = true;
             match msg {
+                Msg::ReviewStack(key, at, parts) => {
+                    if let Some((version, saved)) = self.review_stacks.get_mut(&key)
+                        && *version == at
+                    {
+                        *saved = parts;
+                    }
+                }
                 Msg::Comparison(range, result) => {
                     if let Some((wanted, state)) = &mut self.comparison
                         && *wanted == range
@@ -1951,7 +2368,13 @@ impl Store {
                         continue;
                     }
                     match result {
-                        Ok(threads) => {
+                        Ok((threads, pending_review)) => {
+                            if pending_review {
+                                self.pending_reviews.insert(id.clone());
+                            } else {
+                                self.pending_reviews.remove(&id);
+                            }
+                            personal.extend(self.thread_events(&id, &threads));
                             let threads = threads.into_iter().filter(|t| !t.notes.iter().all(|n| n.system)).collect();
                             self.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(threads)));
                             self.saved.landed(format!("threads {id}"));
@@ -1984,15 +2407,20 @@ impl Store {
                     let ok = result.is_ok();
                     let outcome = ticket.and_then(|t| self.outcomes.remove(&t));
                     match result {
-                        Ok(()) => {
+                        Ok(reviewed_head) => {
                             let mut readied = None;
                             // Before `refresh`, so a fetch already on its way counts as stale.
                             if let Some(mut outcome) = outcome {
-                                if let Some((url, sha)) = outcome.checkpoint.take()
-                                    && prefs::read(|p| p.experimental_guided_review)
-                                {
+                                if let Some((url, mut revision)) = outcome.reviewed_revision.take() {
+                                    if revision.head != reviewed_head {
+                                        revision.paths = None;
+                                        revision.head = reviewed_head;
+                                    }
                                     prefs::update(|p| {
-                                        p.review_checkpoints.insert(url, sha);
+                                        if let Some(sha) = &revision.head {
+                                            p.review_checkpoints.insert(url.clone(), sha.clone());
+                                        }
+                                        p.reviewed_revisions.insert(url, revision);
                                     });
                                 }
                                 readied = outcome.readies.take();
@@ -2010,6 +2438,12 @@ impl Store {
                             }
                         }
                         Err(e) => {
+                            // The forge refused an approval of a head that's moved on: read it.
+                            if e == HEAD_MOVED
+                                && let Some(item) = &reload
+                            {
+                                self.reload_changes(item);
+                            }
                             // A failed step ends a stack's merge: nothing goes on without a look.
                             if self.walks.is_empty() {
                                 self.show(&e);
@@ -2020,6 +2454,11 @@ impl Store {
                             // A timeout may have gone through all the same.
                             if refresh {
                                 self.refresh();
+                            }
+                            if outcome.is_some_and(|o| o.reload_on_failure)
+                                && let Some(item) = reload
+                            {
+                                self.load_discussions(&item);
                             }
                         }
                     }
@@ -2077,19 +2516,7 @@ impl Store {
                 }
             }
         }
-        if let Some(message) = self.pending_toast.take() {
-            // Long enough to read: "Copied" goes in a couple of seconds, an error stays longer.
-            let words = message.split_whitespace().count() as f64;
-            let seconds = (1.5 + words * 0.3).clamp(2.5, 8.0);
-            self.toast_until = now + seconds;
-            effects.wake_at = Some(self.toast_until);
-            effects.announce = Some(message);
-            changed = true;
-        }
-        if self.toast.is_some() && now >= self.toast_until && self.toast_until > 0.0 {
-            self.toast = None;
-            changed = true;
-        }
+        effects.notify.extend(self.land_thread_events(personal));
         // A snooze until tomorrow ends on the clock, between refreshes too. Scenes and
         // benchmarks keep their snoozes as set.
         if let Some(at) = snooze::next_wake(&self.holds).filter(|_| !self.offline) {
@@ -2155,7 +2582,7 @@ impl Store {
         inbox::add(&mut self.inbox, found);
         // A review request is dealt with once it's no longer in To review.
         let waiting: HashSet<&str> = looks.iter().flat_map(|l| l.open.iter()).filter(|m| self.turn_of(m).to_review()).map(|m| m.id.as_str()).collect();
-        for e in self.inbox.iter_mut().filter(|e| !e.kind.on_mine() && forges.contains(&e.forge)) {
+        for e in self.inbox.iter_mut().filter(|e| e.kind.review_turn() && forges.contains(&e.forge)) {
             if !waiting.contains(e.request.as_str()) {
                 e.done = true;
             }
@@ -2178,6 +2605,39 @@ impl Store {
 
     // MARK: Inbox
 
+    fn land_thread_events(&mut self, mut found: Vec<Event>) -> Vec<Notice> {
+        if found.is_empty() {
+            return vec![];
+        }
+        let (levels, banners) = prefs::read(|p| (p.inbox_levels.clone(), p.notify));
+        let now = Utc::now();
+        let mut known: HashSet<_> = self.inbox.iter().map(|e| e.id.clone()).collect();
+        found.retain(|e| {
+            inbox::level(&levels, e.kind) != inbox::Level::Off && now - e.at < chrono::Duration::days(inbox::KEEP_DAYS) && known.insert(e.id.clone())
+        });
+        snooze::quiet(&mut found, &self.holds);
+        if found.is_empty() {
+            return vec![];
+        }
+        inbox::add(&mut self.inbox, found.clone());
+        inbox::prune(&mut self.inbox, now, None);
+        self.save_inbox();
+        // A very old note can fall outside the cap on a busy inbox. Only tell what stays.
+        found.retain(|e| !e.done && self.inbox.iter().any(|saved| saved.id == e.id));
+        inbox::notices(&found, &levels, banners)
+    }
+
+    fn thread_events(&self, id: &str, threads: &[Discussion]) -> Vec<Event> {
+        let Some(item) = self.item(id).filter(|_| !self.offline) else { return vec![] };
+        let Some(me) = self.accounts.get(&item.forge).and_then(|a| a.me.as_ref()) else { return vec![] };
+        // A visit marks the request seen before its threads come back. A load ahead instead
+        // measures against the last visit, and uses the username of the thread's own account.
+        let seen =
+            if self.selected_id.as_deref() == Some(id) || self.windowed.iter().any(|w| w == id) { self.seen_before.get(id) } else { self.last_seen.get(id) };
+        let Some(&seen) = seen else { return vec![] };
+        inbox::from_threads(item, &me.username, threads, |n| n.created_at.timestamp() as f64 > seen)
+    }
+
     /// The events not dealt with yet, newest first.
     pub fn new_events(&self) -> impl Iterator<Item = &Event> {
         self.inbox.iter().filter(|e| !e.done)
@@ -2185,7 +2645,7 @@ impl Store {
 
     /// The bell's count, across every account.
     pub fn news_count(&self) -> usize {
-        self.new_events().count()
+        self.new_events().map(|e| e.request.as_str()).collect::<HashSet<_>>().len()
     }
 
     /// Whether a merge request has an event not dealt with.
@@ -2200,13 +2660,6 @@ impl Store {
         }
     }
 
-    pub fn mark_done(&mut self, event: &str) {
-        if let Some(e) = self.inbox.iter_mut().find(|e| e.id == event && !e.done) {
-            e.done = true;
-            self.save_inbox();
-        }
-    }
-
     pub fn mark_all_done(&mut self) {
         if self.inbox.iter().any(|e| !e.done) {
             self.inbox.iter_mut().for_each(|e| e.done = true);
@@ -2215,7 +2668,7 @@ impl Store {
     }
 
     /// Opening a request deals with everything the inbox says about it.
-    fn mark_request_done(&mut self, id: &str) {
+    pub fn mark_request_done(&mut self, id: &str) {
         if self.has_news(id) {
             self.inbox.iter_mut().filter(|e| e.request == id).for_each(|e| e.done = true);
             self.save_inbox();
@@ -2252,7 +2705,6 @@ impl Store {
     /// Opens what an event is about and marks it done.
     pub fn open_event(&mut self, event: &str) -> Option<String> {
         let request = self.inbox.iter().find(|e| e.id == event)?.request.clone();
-        self.mark_done(event);
         self.open_request(&request)
     }
 
@@ -2293,8 +2745,8 @@ impl Store {
         let drafts = prefs::read(|p| p.show_drafts);
         let query = self.filter.trim().to_lowercase();
         let mut waiting: Vec<MergeRequest> = self
-            .open()
-            .iter()
+            .open_view()
+            .into_iter()
             .filter(|m| self.waits(m) && (drafts || !m.draft) && (query.is_empty() || matches(m, &query)))
             .filter(|m| self.author_filter.as_ref().is_none_or(|a| *a == m.author.username))
             .cloned()
@@ -2343,8 +2795,8 @@ impl Store {
     pub fn held_items(&self) -> Vec<(MergeRequest, Snooze)> {
         let drafts = prefs::read(|p| p.show_drafts);
         let items: Vec<&MergeRequest> = match self.mode {
-            QueueMode::ToReview => self.open().iter().filter(|m| self.turn_of(m).to_review() && (drafts || !m.draft)).collect(),
-            QueueMode::Mine => self.mine().iter().filter(|m| m.is_open()).collect(),
+            QueueMode::ToReview => self.open_view().into_iter().filter(|m| self.turn_of(m).to_review() && (drafts || !m.draft)).collect(),
+            QueueMode::Mine => self.mine_view().into_iter().filter(|m| m.is_open()).collect(),
             _ => return vec![],
         };
         // The list's filters hold for the fold too.
@@ -2373,20 +2825,26 @@ impl Store {
         }
         let before = self.visible_items();
         let mine = self.is_mine(&item);
-        self.holds.insert(item.id.clone(), Snooze::new(&item, hold, mine, Utc::now()));
+        let held = Snooze::new(&item, hold, mine, Utc::now());
+        let set = Some((held.hold, held.since));
+        let was = self.holds.insert(item.id.clone(), held);
         self.save_holds();
+        let news = self.inbox.iter().filter(|e| e.request == item.id && !e.done).map(|e| e.id.clone()).collect();
         self.mark_request_done(&item.id);
         // Snoozed from a tab while another list shows, it stays on screen.
+        let mut moved_to = None;
         if let Some(at) = before.iter().position(|m| m.id == id).filter(|_| self.selected_id.as_deref() == Some(id)) {
             let next = before[at + 1..].iter().chain(before[..at].iter().rev()).find(|m| !self.is_held(m)).map(|m| m.id.clone());
+            moved_to = Some(next.clone());
             self.select(next);
         }
         let noun = item.kind().noun();
-        self.show(&match hold {
+        let message = match hold {
             Hold::Time(at) => format!("Snoozed until {}", snooze::until(at, &Local::now())),
             Hold::Change => "Snoozed until it changes".into(),
             Hold::Mute => format!("Muted this {noun}"),
-        });
+        };
+        self.say(&message, Some(Reversal::Hold { id: item.id, was, set, news, moved_to }));
         self.badge_stale = true;
     }
 
@@ -2394,11 +2852,45 @@ impl Store {
     pub fn unsnooze(&mut self, id: &str) {
         let Some(was) = self.holds.remove(id) else { return };
         self.save_holds();
-        self.show(if was.hold.muted() { "Unmuted" } else { "Unsnoozed" });
+        let message = if was.hold.muted() { "Unmuted" } else { "Unsnoozed" };
+        self.say(message, Some(Reversal::Hold { id: id.into(), was: Some(was), set: None, news: vec![], moved_to: None }));
         if self.holds.is_empty() {
             self.snoozed_open = false;
         }
         self.badge_stale = true;
+    }
+
+    /// Takes back a change a message offered to undo: the request is held, or not, as it was
+    /// before, its inbox events are news again, and the selection returns to it unless it has
+    /// gone somewhere else since, or the request has left the lists. False when the change has
+    /// moved on and nothing is done.
+    pub fn undo(&mut self, undo: &Reversal) -> bool {
+        let Reversal::Hold { id, was, set, news, moved_to } = undo;
+        if self.holds.get(id).map(|h| (h.hold, h.since)) != *set {
+            return false;
+        }
+        match was {
+            Some(was) => self.holds.insert(id.clone(), was.clone()),
+            None => self.holds.remove(id),
+        };
+        self.save_holds();
+        if self.holds.is_empty() {
+            self.snoozed_open = false;
+        }
+        // Back to its row, if it still has one: a request merged since has left every list.
+        if moved_to.as_ref().is_some_and(|to| *to == self.selected_id) && self.item(id).is_some() {
+            self.select(Some(id.clone()));
+        }
+        // After the selection, which deals with them as a visit does.
+        let mut reopened = false;
+        for event in self.inbox.iter_mut().filter(|e| news.contains(&e.id)) {
+            reopened |= std::mem::take(&mut event.done);
+        }
+        if reopened {
+            self.save_inbox();
+        }
+        self.badge_stale = true;
+        true
     }
 
     /// Ends the holds that are due: on the clock, or because the request changed.
@@ -2446,9 +2938,19 @@ impl Store {
     pub fn load_fixture(&mut self, accounts: BTreeMap<Forge, Account>, diffs: HashMap<String, Vec<FileDiff>>, threads: HashMap<String, Vec<Discussion>>) {
         self.offline = true;
         self.accounts = accounts;
+        self.review_stacks.clear();
+        self.pending_reviews.clear();
         self.diffs = diffs.into_iter().map(|(k, v)| (k, Loadable::Loaded(Rc::new(v)))).collect();
         self.discussions = threads.into_iter().map(|(k, v)| (k, Loadable::Loaded(Rc::new(v)))).collect();
     }
+}
+
+/// Said when an approval is stopped because the request has commits the reviewer hasn't read.
+pub const HEAD_MOVED: &str = "New changes arrived, so your approval wasn’t sent. Read them, then approve again.";
+
+/// A forge's refusal of an approval as `HEAD_MOVED` when it's because the head moved.
+fn head_moved_or(forge: Forge, error: String) -> String {
+    if forge.head_moved(&error) { HEAD_MOVED.into() } else { error }
 }
 
 /// A review of mine as it stands now: my state, my place among the reviewers and approvers.
@@ -2573,7 +3075,7 @@ impl Store {
         }
     }
 
-    fn load_jobs(&mut self, item: &MergeRequest) {
+    pub(crate) fn load_jobs(&mut self, item: &MergeRequest) {
         if self.offline {
             return;
         }
@@ -3019,12 +3521,13 @@ impl Store {
             .or_else(|| self.tab_items().into_iter().find(|m| m.kind() == forge).map(|m| m.id))
             .or_else(|| self.visible_items().first().map(|m| m.id.clone()));
         let Some(item) = next.and_then(|id| self.item(&id).cloned()) else { return };
-        if item.kind() != self.forge {
+        if !self.combined() && item.kind() != self.forge {
             self.set_forge(item.kind());
         }
         // As a launch's first refresh opens one: what's new on it since last time stays new.
         self.start_visit(&item.id);
         self.selected_id = Some(item.id.clone());
+        self.load_review_stack(&item);
         // Read now, so the first frame has it. When it's there, the refresh's landing reloads it.
         let kept = self.saved.disk.as_ref().and_then(|d| d.read_detail(&item.id, item.updated_at));
         match kept {
@@ -3038,7 +3541,7 @@ impl Store {
 
     /// Whether the account on show is still showing lists from disk.
     pub fn from_cache(&self) -> bool {
-        self.saved.restored.contains(&self.forge)
+        self.viewed_forges().iter().any(|f| self.saved.restored.contains(f))
     }
 
     /// Every account as it stands, for the next launch.
@@ -3221,12 +3724,13 @@ impl Store {
         diff::gaps(&file.lines, len)
     }
 
-    /// After a refresh: keeps only the selected request's file texts at its current head, and
-    /// how much of its gaps show.
+    /// After a refresh: keeps only the file texts of the selected request (and of those in
+    /// windows of their own) at their current heads, and how much of their gaps show.
     fn forget_file_texts(&mut self, selected: Option<&str>) {
-        let head = selected.and_then(|id| self.diff_refs.get(id)).map(|r| format!("{}|", r.head_sha));
-        self.file_texts.retain(|k, _| head.as_ref().is_some_and(|h| k.starts_with(h.as_str())));
-        self.shown.retain(|k, _| selected.is_some_and(|id| k.starts_with(&format!("{id}|"))));
+        let kept: Vec<&str> = selected.into_iter().chain(self.windowed.iter().map(String::as_str)).collect();
+        let heads: Vec<String> = kept.iter().filter_map(|id| self.diff_refs.get(*id)).map(|r| format!("{}|", r.head_sha)).collect();
+        self.file_texts.retain(|k, _| heads.iter().any(|h| k.starts_with(h.as_str())));
+        self.shown.retain(|k, _| kept.iter().any(|id| k.starts_with(&format!("{id}|"))));
         self.context_version += 1;
     }
 
@@ -3302,7 +3806,6 @@ pub struct Effects {
     pub badge: Option<usize>,
     pub notify: Vec<Notice>,
     pub wake_at: Option<f64>,
-    pub announce: Option<String>,
 }
 
 impl Effects {
@@ -3310,8 +3813,34 @@ impl Effects {
         self.badge = other.badge.or(self.badge);
         self.notify.extend(other.notify);
         self.wake_at = other.wake_at.or(self.wake_at);
-        self.announce = other.announce.or(self.announce.take());
     }
+}
+
+/// A short message for the window to show, e.g. "Approved".
+#[derive(Clone, Debug, PartialEq)]
+pub struct Said {
+    pub text: String,
+    /// What takes it back, where that's a change to this device's own state.
+    pub undo: Option<Reversal>,
+}
+
+/// A change `Store::undo` can take back. Only ever one kept on this device: nothing a forge
+/// heard about is here.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reversal {
+    /// A snooze, a mute, or the end of one, on the request `id`.
+    Hold {
+        id: String,
+        /// The hold it had before, if it had one.
+        was: Option<Snooze>,
+        /// The hold the change left, by its kind and when it began. Once that has moved on
+        /// (snoozed again, woken) there's nothing left to take back.
+        set: Option<(Hold, Date)>,
+        /// The inbox events the snooze dealt with.
+        news: Vec<String>,
+        /// Where the selection went as the row left its list, if it moved.
+        moved_to: Option<Option<String>>,
+    },
 }
 
 pub fn matches(item: &MergeRequest, query: &str) -> bool {
