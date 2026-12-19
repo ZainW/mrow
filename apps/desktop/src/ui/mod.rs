@@ -5,6 +5,7 @@ pub mod ask;
 pub mod components;
 pub mod detail;
 pub mod diff;
+pub mod first_run;
 pub mod hover;
 pub mod icons;
 pub mod images;
@@ -301,6 +302,10 @@ fn card(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {
 
 fn placeholder(s: &App, p: &Pal) -> El {
     let store = &s.store;
+    // Nothing to review with yet: say what's missing, forge by forge, instead of an empty card.
+    if let Some(rows) = crate::data::first_run::rows(store) {
+        return first_run::card(s, p, &rows);
+    }
     let caught_up = store.mode == crate::data::store::QueueMode::ToReview
         && store.count(crate::data::store::QueueMode::ToReview) == 0
         && store.filter.is_empty()

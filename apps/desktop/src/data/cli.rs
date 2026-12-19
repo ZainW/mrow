@@ -77,7 +77,7 @@ impl Cli {
         let custom = self.custom_path();
         if !custom.is_empty() {
             if !is_executable(&custom) {
-                return Err(format!("{} isn't at {custom}. Fix the path in Settings.", self.name));
+                return Err(format!("{}{custom}. Fix the path in Settings.", self.not_at_prefix()));
             }
             return Ok(custom);
         }
@@ -96,7 +96,44 @@ impl Cli {
                 RESOLVED.lock().unwrap().insert(self.name, path.clone());
                 Ok(path)
             }
-            None => Err(format!("Couldn't find {0}. Install it ({1}) or set its path in Settings.", self.name, super::paths::install_hint(self.name))),
+            None => Err(format!("{} Install it ({}) or set its path in Settings.", self.not_found(), super::paths::install_hint(self.name))),
+        }
+    }
+
+    fn not_found(&self) -> String {
+        format!("Couldn't find {}.", self.name)
+    }
+
+    fn not_at_prefix(&self) -> String {
+        format!("{} isn't at ", self.name)
+    }
+
+    /// Whether an error is `executable`'s: the tool isn't installed. What tells that from being
+    /// signed out, which is the CLI answering.
+    pub fn is_missing(&self, error: &str) -> bool {
+        error.starts_with(&self.not_found())
+    }
+
+    /// Whether an error is `executable`'s other one: Settings names a path with no tool at it.
+    pub fn is_off_path(&self, error: &str) -> bool {
+        error.starts_with(&self.not_at_prefix())
+    }
+
+    /// Whether an error is the CLI saying it has no usable sign-in (see `tidy`).
+    pub fn is_signed_out(&self, error: &str) -> bool {
+        error == self.rejected()
+    }
+
+    fn rejected(&self) -> String {
+        format!("{} rejected {}'s token. Run `{}` in a terminal, then refresh.", self.service, self.name, self.login_command)
+    }
+
+    /// What to type to sign in on this account's host: `gh auth login`, with `--hostname` when
+    /// Settings names a host other than the CLI's own.
+    pub fn sign_in_command(&self) -> String {
+        match self.host() {
+            host if host.is_empty() => self.login_command.to_string(),
+            host => format!("{} --hostname {host}", self.login_command),
         }
     }
 
@@ -163,7 +200,10 @@ impl Cli {
         let response: Response<T> = serde_json::from_slice(&data).map_err(|e| format!("{} sent something unexpected: {e}", self.service))?;
         match (response.data, response.errors) {
             (Some(data), _) => Ok(data),
-            (None, Some(errors)) if !errors.is_empty() => Err(errors.into_iter().map(|e| e.message).collect::<Vec<_>>().join("\n")),
+            (None, Some(errors)) if !errors.is_empty() => {
+                let said = errors.into_iter().map(|e| e.message).collect::<Vec<_>>().join("\n");
+                Err(super::limits::recognize(&said).map_or(said, |hit| self.slowed_down(hit)))
+            }
             _ => Err(format!("{} returned no data.", self.service)),
         }
     }
@@ -208,6 +248,9 @@ impl Cli {
         if lines.is_empty() {
             return format!("{} exited with status {status}.", self.name);
         }
+        if let Some(hit) = super::limits::recognize(message) {
+            return self.slowed_down(hit);
+        }
         let text = lines.join(" ");
         let lower = text.to_lowercase();
         // The HTTP status, not any "401" (merge request !401, line 4010…).
@@ -215,11 +258,21 @@ impl Cli {
             || lower.contains("invalid_token")
             || lower.contains("bad credentials")
             || lower.contains("not logged in")
-            || lower.contains("gh auth login");
+            // glab's: "run `glab auth login --hostname …` to re-authenticate", and with no token at all
+            // "no authentication source is provided. Login first" (gitlab.com/gitlab-org/cli,
+            // `internal/api/client.go`).
+            || lower.contains("no authentication source")
+            || lower.contains(self.login_command);
         if auth {
-            return format!("{} rejected {}'s token. Run `{}` in a terminal, then refresh.", self.service, self.name, self.login_command);
+            return self.rejected();
         }
         text
+    }
+
+    /// What a rate limit becomes: the plain message, with the time of day when the CLI gave a wait.
+    fn slowed_down(&self, hit: super::limits::Hit) -> String {
+        let now = chrono::Local::now();
+        super::limits::message(self.service, hit.wait.map(|wait| now + wait))
     }
 }
 
@@ -370,6 +423,33 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         command
+    }
+
+    #[test]
+    fn a_rate_limit_is_said_plainly_and_other_errors_come_through_as_they_did() {
+        let gh = Cli::gh();
+        let said = gh.tidy("gh: API rate limit exceeded for user ID 1. (HTTP 403)\n", 1);
+        assert_eq!(said, "GitHub asked Mrow to slow down. Try again in a few minutes.");
+        // glab's own wait becomes a time of day.
+        let said = Cli::glab().tidy("glab: HTTP 429\nglab: rate limited by search_rate_limit, retry after 5m0s\n", 1);
+        assert!(said.starts_with("GitLab asked Mrow to slow down. Try again after "), "{said}");
+        assert!(super::super::limits::is_slow_down(&said));
+        assert_eq!(gh.tidy("\n ERROR \n gh: Not Found (HTTP 404)\n", 1), "gh: Not Found (HTTP 404)");
+        assert_eq!(
+            gh.tidy("To get started with GitHub CLI, please run:  gh auth login", 4),
+            "GitHub rejected gh's token. Run `gh auth login` in a terminal, then refresh."
+        );
+        assert_eq!(gh.tidy("", 7), "gh exited with status 7.");
+        // Each tool's own words for having no sign-in say the same thing.
+        let signed_out = "GitLab rejected glab's token. Run `glab auth login` in a terminal, then refresh.";
+        for said in [
+            "unable to initialize GitLab Client because no authentication source is provided. Login first",
+            "the token for \"gitlab.com\" is missing from the operating system keyring; run `glab auth login --hostname gitlab.com` to re-authenticate",
+            "glab: 401 Unauthorized",
+        ] {
+            assert_eq!(Cli::glab().tidy(said, 1), signed_out, "{said}");
+            assert!(Cli::glab().is_signed_out(&Cli::glab().tidy(said, 1)));
+        }
     }
 
     #[test]

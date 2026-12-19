@@ -158,7 +158,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if s.store.walking() && !s.store.offline {
         if clock >= s.walk_refresh {
             if s.walk_refresh > 0.0 {
-                s.store.refresh();
+                s.store.refresh_auto();
                 changed = true;
             }
             s.walk_refresh = clock + 20.0;
@@ -183,9 +183,14 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         if s.next_refresh == 0.0 {
             s.next_refresh = clock + every;
         } else if clock >= s.next_refresh {
-            s.store.refresh();
+            s.store.refresh_auto();
             s.next_refresh = clock + every;
             changed = true;
+        }
+        // A forge that asked Mrow to slow down is asked again when it's done, not a whole
+        // interval after.
+        if let Some(wait) = s.store.slowdown_ends_in(chrono::Utc::now()) {
+            s.next_refresh = s.next_refresh.min(clock + wait + 1.0);
         }
         tx.wake_at(s.next_refresh);
     }
@@ -1344,6 +1349,42 @@ fn scene_queue_loading(s: &mut App) {
     s.store.is_loading = true;
 }
 
+/// A forge that asked Mrow to slow down: the footer says so, and the lists are what it had.
+fn scene_slowed_down(s: &mut App) {
+    fixture(s);
+    s.store.switch_forge(Forge::Github);
+    let said = data::limits::message(Forge::Github.name(), Some(chrono::Local::now() + chrono::Duration::minutes(7)));
+    let fetch = s.store.start_refresh();
+    s.store.land_queue(fetch, vec![(Forge::Github, Err(said))]);
+}
+
+/// What each forge's last fetch said, as a first run hears it: the tool isn't there, or it's
+/// there with no sign-in. `fixture` is never loaded, so nothing is working yet.
+fn first_run_answers(s: &mut App, answers: [(Forge, &str); 2]) {
+    s.store.offline = true;
+    for (forge, answer) in answers {
+        let cli = forge.cli();
+        let error = match answer {
+            "missing" => format!("Couldn't find {}. Install it ({}) or set its path in Settings.", cli.name, data::paths::install_hint(cli.name)),
+            _ => cli.tidy("no authentication source is provided. Login first", 4),
+        };
+        s.store.accounts.insert(forge, data::store::Account { error: Some(error), ..Default::default() });
+    }
+}
+
+/// Neither tool signed in, GitLab on a host of its own: the first run's view.
+fn scene_first_run(s: &mut App) {
+    let mut p = prefs::get();
+    p.hostname = "git.fieldnotes.example".into();
+    prefs::set_ephemeral(Some(p));
+    first_run_answers(s, [(Forge::Gitlab, "signed-out"), (Forge::Github, "signed-out")]);
+}
+
+/// One tool missing and the other signed out.
+fn scene_first_run_one(s: &mut App) {
+    first_run_answers(s, [(Forge::Gitlab, "signed-out"), (Forge::Github, "missing")]);
+}
+
 fn scene_no_sidebar(s: &mut App) {
     fixture(s);
     s.sidebar_visible = false;
@@ -1793,6 +1834,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("all-accounts-offline", scene_all_accounts_offline),
     ("empty", scene_empty),
     ("queue-loading", scene_queue_loading),
+    ("slowed-down", scene_slowed_down),
+    ("first-run", scene_first_run),
+    ("first-run-one", scene_first_run_one),
     ("no-sidebar", scene_no_sidebar),
     ("settings", scene_settings),
     ("settings-queue", scene_settings_queue),

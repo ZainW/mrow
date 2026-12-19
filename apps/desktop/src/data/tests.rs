@@ -4306,3 +4306,93 @@ mod all_accounts {
         assert!(store.is_mine(&github), "mine is told by the request's own account");
     }
 }
+
+/// A forge that asks Mrow to slow down is left alone by the timers until it's done, and only it.
+mod slowing_down {
+    use chrono::{Duration, Utc};
+
+    use crate::data::forge::Forge;
+    use crate::data::limits;
+    use crate::data::prefs;
+    use crate::data::store::Store;
+
+    fn store() -> Store {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut store = Store::default();
+        store.load_fixture(accounts, diffs, threads);
+        store
+    }
+
+    fn limited(store: &mut Store, forge: Forge) {
+        let fetch = store.start_refresh();
+        store.land_queue(fetch, vec![(forge, Err(limits::message::<Utc>(forge.cli().service, None)))]);
+    }
+
+    #[test]
+    fn a_refresh_that_hits_a_limit_pauses_that_forge_alone() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let now = Utc::now();
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab, Forge::Github]);
+        limited(&mut store, Forge::Github);
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab]);
+        let (forge, until) = store.slowed_down(now).expect("it says so");
+        assert_eq!(forge, Forge::Github);
+        assert!(until > now && until <= now + Duration::minutes(2), "a minute to begin with");
+        // Over, it's asked again.
+        assert_eq!(store.auto_forges(until + Duration::seconds(1)), [Forge::Gitlab, Forge::Github]);
+        assert!(store.slowed_down(until + Duration::seconds(1)).is_none());
+    }
+
+    #[test]
+    fn a_manual_refresh_isnt_held_back_and_a_success_ends_the_pause() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let now = Utc::now();
+        limited(&mut store, Forge::Gitlab);
+        assert!(store.slowed_down(now).is_some());
+        // `refresh` asks every enabled forge: what's held back is only the timers' (`auto_forges`).
+        assert_eq!(store.forges(), [Forge::Gitlab, Forge::Github]);
+        let fetch = store.start_refresh();
+        let ok = store.accounts.clone();
+        let results = ok
+            .iter()
+            .filter(|(f, _)| **f == Forge::Gitlab)
+            .map(|(f, a)| {
+                (
+                    *f,
+                    Ok(crate::data::forge::QueueResult {
+                        setting: a.setting.clone(),
+                        me: a.me.clone().unwrap(),
+                        open: a.open.clone(),
+                        done: a.done.clone(),
+                        mine: a.mine.clone(),
+                        mine_error: None,
+                    }),
+                )
+            })
+            .collect();
+        store.land_queue(fetch, results);
+        assert!(store.slowed_down(now).is_none());
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab, Forge::Github]);
+    }
+
+    #[test]
+    fn other_errors_pause_nothing() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let now = Utc::now();
+        let fetch = store.start_refresh();
+        store.land_queue(
+            fetch,
+            vec![
+                (Forge::Github, Err("gh: Not Found (HTTP 404)".into())),
+                (Forge::Gitlab, Err("glab didn't answer within a minute, so Mrow stopped it.".into())),
+            ],
+        );
+        assert!(store.slowed_down(now).is_none());
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab, Forge::Github]);
+        assert_eq!(store.accounts[&Forge::Github].error.as_deref(), Some("gh: Not Found (HTTP 404)"), "kept as it came");
+    }
+}
