@@ -57,8 +57,7 @@ pub(super) fn item(p: &Pal, page: &Page, f: usize, l: usize) -> El {
     let id = page.item.id.clone();
     let files = page.files.clone();
     let line = &files[f].lines[l];
-    let (number, side, sign, ink) =
-        if line.kind == LineKind::Added { (line.new_number, "new", "+", p.green) } else { (line.old_number, "old", "−", p.removed) };
+    let (number, side, sign, ink) = if line.kind == LineKind::Added { (line.new_number, "new", "+", p.green) } else { (line.old_number, "old", "−", p.red) };
     let number = number.map(|n| n.to_string()).unwrap_or_default();
     let title = line.text.trim().to_owned();
     let link = row()
@@ -73,7 +72,15 @@ pub(super) fn item(p: &Pal, page: &Page, f: usize, l: usize) -> El {
         .center_y()
         .radius(5.0)
         .hover(p.hover)
-        .child(text(format!("{sign}{number}")).font(mono(11.5, MEDIUM)).color(ink).single_line().a11y_hidden())
+        // As a gutter says it: the line's number in quiet ink in its own column, then its sign.
+        .child(
+            row()
+                .w(7.0 * page.code.digits[f] as f32)
+                .justify_end()
+                .a11y_hidden()
+                .child(text(number.clone()).font(mono(11.0, 400.0).features("'tnum' 1")).color(p.secondary).single_line()),
+        )
+        .child(el().w(8.0).a11y_hidden().child(text(sign).font(mono(12.0, 400.0)).color(ink).single_line()))
         .child(text(title.clone()).font(mono(12.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0).help_when_truncated(title))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if s.store.selected_id.as_ref() == Some(&id)
