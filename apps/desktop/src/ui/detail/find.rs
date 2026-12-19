@@ -436,7 +436,7 @@ fn hay(s: &App, item: &MergeRequest, version: u64) -> Hay {
     let mode = prefs::read(|p| p.diff_mode);
     let scoped = s.store.scoped(&item.id);
     // The order the tab draws its files in: the walkthrough's, or the diff's own.
-    let order = if guide::enabled(s, item) { guide::order(s, item, &files, &Filtered::off(files.len())) } else { (0..files.len()).collect() };
+    let order = guide::listed(s, item, &files, &Filtered::off(files.len())).unwrap_or_else(|| (0..files.len()).collect());
     let mut texts = HashMap::new();
     let mut rows = Vec::new();
     for f in order {

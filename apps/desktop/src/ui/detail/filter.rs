@@ -285,7 +285,7 @@ fn threads_in(p: &Pal, page: &Page) -> Option<El> {
     )
 }
 
-fn show_all_button(p: &Pal, key: &'static str) -> El {
+pub(super) fn show_all_button(p: &Pal, key: &'static str) -> El {
     let button = row()
         .key(key)
         .role("button")

@@ -263,14 +263,14 @@ mod tests {
         let mut rt = window(crate::scene_to_review);
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
-        // A word in the description's first paragraph.
+        // A word in the description's first paragraph, under the review card.
         for _ in 0..2 {
-            rt.pointer_down(600.0, 331.0);
-            rt.pointer_up(600.0, 331.0);
+            rt.pointer_down(600.0, 410.0);
+            rt.pointer_up(600.0, 410.0);
             rt.frame(1.0 / 60.0);
         }
-        rt.secondary_down(600.0, 331.0);
-        rt.secondary_up(600.0, 331.0);
+        rt.secondary_down(600.0, 410.0);
+        rt.secondary_up(600.0, 410.0);
         frames(&mut rt);
         click(&mut rt, "popup-menu-item-copy");
         assert!(closed(&rt));

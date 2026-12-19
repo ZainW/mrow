@@ -396,6 +396,8 @@ struct Page {
     threads: Rc<Vec<Discussion>>,
     placed: Rc<Placed>,
     steps: Rc<guide::Steps>,
+    /// Changes lists the files in the reading order rather than the forge's tree.
+    ordered: bool,
     since: Option<Rc<crate::data::since::Since>>,
     /// A thread has a note written since I last looked.
     fresh: bool,
@@ -435,6 +437,7 @@ impl Page {
             threads: Rc::default(),
             placed: Rc::default(),
             steps: Rc::default(),
+            ordered: false,
             since: self.since.clone(),
             fresh: self.fresh,
             look: self.look.clone(),
@@ -502,6 +505,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         threads,
         placed: lists.conversation.clone(),
         steps: lists.steps.clone(),
+        ordered: lists.ordered,
         since: lists.since.clone(),
         fresh: lists.fresh,
         look,
@@ -521,7 +525,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     };
     let open = s.tab(&item.id);
     let filter_status = (open == Tab::Changes).then(|| filter::status(&page.look.p, &changes_page)).flatten();
-    let mut overview = if page.since.is_some() || guide::enabled(s, item) {
+    let mut overview = if page.since.is_some() || (guide::guided(s, item) && !page.files.is_empty()) {
         vec![Row::Header, Row::Standing, Row::Description]
     } else {
         vec![Row::Header, Row::Description, Row::Standing]
@@ -908,6 +912,7 @@ struct PageRows {
     placed: Rc<Placed>,
     conversation: Rc<Placed>,
     steps: Rc<guide::Steps>,
+    ordered: bool,
     since: Option<Rc<crate::data::since::Since>>,
     tree: Rc<FileTree>,
     fresh: bool,
@@ -950,8 +955,8 @@ struct Inputs {
     revealed: Vec<usize>,
     /// What the experimental filter narrows the file list to: none while it's off or empty.
     find: Option<files::Narrowing>,
-    // Reorder only when the walkthrough or viewed marks change.
-    guided: Option<(Rc<guide::Steps>, u64)>,
+    // Reorder only when the walkthrough or viewed marks change; the last is whether the reading order is showing.
+    guided: Option<(Rc<guide::Steps>, u64, bool)>,
     scoped: bool,
     /// Whether changed pictures are compared (experimental).
     pictures: bool,
@@ -1075,7 +1080,7 @@ fn page_rows(
         commits: commits.cloned(),
         commit_view: commits.and_then(Loadable::value).map_or_else(Vec::new, |set| commits::view_state(s, item, set)),
         quick,
-        guided: (commits.is_none() && guide::enabled(s, item)).then(|| (guide::steps(item), s.store.viewed_revision)),
+        guided: (commits.is_none() && guide::guided(s, item)).then(|| (guide::steps(item), s.store.viewed_revision, guide::applies(s, item, files))),
         scoped,
         revealed,
         find: files::narrowing(s, &item.id),
@@ -1125,7 +1130,7 @@ fn page_rows(
         Some(Loadable::Loaded(_)) if files.is_empty() => rows.push(Row::Empty("No changes.")),
         Some(Loadable::Loaded(_)) => {
             rows.push(Row::ListHead);
-            let guided = diff.filter(|_| inputs.guided.is_some()).map(|files| guide::order(s, item, files, &filter));
+            let guided = diff.filter(|_| inputs.guided.as_ref().is_some_and(|g| g.2)).map(|files| guide::order(s, item, files, &filter));
             rows.extend(files::rows(s, item, &tree, guided.as_deref(), kept.as_deref().map(Vec::as_slice)));
             if hidden == files.len() {
                 rows.push(Row::AllHidden);
@@ -1207,7 +1212,8 @@ fn page_rows(
         talk_keys: Rc::new(talk_keys),
         placed,
         conversation,
-        steps: inputs.guided.as_ref().map(|(steps, _)| steps.clone()).unwrap_or_default(),
+        steps: inputs.guided.as_ref().map(|(steps, ..)| steps.clone()).unwrap_or_default(),
+        ordered: inputs.guided.as_ref().is_some_and(|g| g.2),
         since,
         tree: Rc::new(tree),
         fresh,
@@ -1466,7 +1472,7 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
     let files = s.store.review_files(&id).and_then(Loadable::value).cloned();
     let from = s.spies.get(&id).and_then(|spy| spy.aimed.or(spy.top));
     if let (Some(files), Some(item)) = (&files, s.store.item(&id))
-        && guide::enabled(s, item)
+        && guide::applies(s, item, files)
     {
         let order = guide::order(s, item, files, &filter::current(s, item, files));
         let at = from.and_then(|f| order.iter().position(|&i| i == f));
@@ -1499,8 +1505,8 @@ pub fn step_thread(s: &mut App, tx: &mut Tx, forward: bool, open: bool) -> bool 
     let mut order: Vec<_> = places.iter().filter(|(_, t)| !open || is_open(&threads[*t])).copied().collect();
     if tab == Tab::Changes
         && !s.store.scoped(&id)
-        && let Some(item) = s.store.item(&id).filter(|m| guide::enabled(s, m))
         && let Some(files) = s.store.diffs.get(&id).and_then(Loadable::value)
+        && let Some(item) = s.store.item(&id).filter(|m| guide::applies(s, m, files))
     {
         let mut ranks = vec![0; files.len()];
         for (rank, f) in guide::order(s, item, files, &filter::current(s, item, files)).into_iter().enumerate() {
@@ -1610,12 +1616,16 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     // The quick filter's hidden files aren't on the page to be marked or gone on to.
     let filter = filter::current(s, &item, &files);
     let shown = filter.shown();
-    let every = if filter.hidden_count() > 0 { "You’ve viewed every file shown." } else { "You’ve viewed every file." };
+    let hidden = filter.hidden_count();
+    let every = match hidden {
+        0 => "You’ve viewed every file.".to_string(),
+        n => format!("You’ve viewed every file shown. {n} {} hidden by the quick filter.", if n == 1 { "file is" } else { "files are" }),
+    };
     let on = spy.file.map(|p| p.what).or(spy.aimed).or(spy.top).map(|f| f.min(files.len() - 1)).and_then(|f| shown.iter().position(|&o| o == f));
     let Some(at) = on else {
         match first_unviewed(s, &item) {
             Some(f) => go(s, tx, Jump::File(Some(f))),
-            None => s.store.show(every),
+            None => s.store.show(&every),
         }
         return true;
     };
@@ -1626,25 +1636,31 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
         walk::fold_takes_focus(s, tx, &item.id, f);
     }
     // Capture the chapter before marking the file removes it from the guide.
-    if now && guide::enabled(s, &item) {
+    if now && guide::applies(s, &item, &files) {
         let next = guide::plan(s, &item, &files, &filter).after(f);
         set_viewed(s, &item, &files[f], true);
         if let Some(next) = next {
             go(s, tx, Jump::File(Some(next)));
         } else {
             go(s, tx, Jump::Tab(Tab::Overview));
-            s.store.show(every);
+            s.store.show(&every);
         }
         return true;
     }
     set_viewed(s, &item, &files[f], now);
     let viewed: Vec<bool> = shown.iter().map(|&o| s.store.viewed(&files[o], &item) == Viewed::Yes).collect();
     let next = if now { next_unviewed(&viewed, at).map(|i| shown[i]) } else { Some(f) };
+    if next.is_none() && now && guide::guided(s, &item) {
+        // The last file of a review: back to Overview, where the card says what's left.
+        go(s, tx, Jump::Tab(Tab::Overview));
+        s.store.show(&every);
+        return true;
+    }
     go(s, tx, Jump::File(Some(next.unwrap_or(f))));
     if next.is_none() {
         // The jump back to its header unfolds it; the file just marked stays folded.
         s.collapsed.insert(format!("{}|{}", item.id, files[f].id()));
-        s.store.show(every);
+        s.store.show(&every);
     }
     true
 }
@@ -1716,7 +1732,7 @@ pub fn show_all_files(s: &mut App, tx: &mut Tx) {
 pub fn first_unviewed(s: &App, item: &MergeRequest) -> Option<usize> {
     let files = s.store.review_files(&item.id).and_then(Loadable::value)?;
     let filter = filter::current(s, item, files);
-    if guide::enabled(s, item) {
+    if guide::applies(s, item, files) {
         return guide::plan(s, item, files, &filter).first();
     }
     files.iter().enumerate().position(|(f, file)| !filter.is_hidden(f) && s.store.viewed(file, item) != Viewed::Yes)
@@ -1903,10 +1919,7 @@ fn sum_up(s: &App, page: &Page) -> String {
 /// The end of the overview of a request I'm reviewing: where the review stands, and the way into
 /// the changes at the first file not viewed yet.
 fn standing(s: &App, p: &Pal, page: &Page) -> El {
-    if let Some(since) = page.since.as_deref() {
-        return since::overview(since, p, page);
-    }
-    if guide::enabled(s, &page.item) && !page.files.is_empty() {
+    if page.since.is_some() || (guide::guided(s, &page.item) && !page.files.is_empty()) {
         return guide::overview(s, p, page);
     }
     let (title, jump) = match first_unviewed(s, &page.item) {
@@ -2184,7 +2197,7 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     let viewed = if s.store.scoped(&page.item.id) { s.store.scoped_marks.len() } else { s.store.viewed_count(files, &page.item) };
     let done = viewed == files.len() && viewed > 0;
     let narrow = page.room != Room::Wide;
-    let compact = narrow && guide::enabled(s, &page.item);
+    let compact = narrow && (guide::offers(s, &page.item, files) || guide::local_tools(s, &page.item));
     let status = if compact { format!("{viewed}/{} viewed", files.len()) } else { format!("{viewed} of {} viewed", files.len()) };
     let progress = row()
         .gap(8.0)
@@ -2225,8 +2238,11 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     };
     let toolbar = toolbar.child(row().grow(1.0).justify_end().child(mode));
     let mut head = list_edge(p, true).child(toolbar);
-    if guide::enabled(s, &page.item) {
+    if guide::local_tools(s, &page.item) {
         head = head.child(guide::toolbar(s, p, page));
+    }
+    if let Some(line) = guide::order_line(s, p, page) {
+        head = head.child(line);
     }
     match filter::bar(p, page) {
         Some(bar) => head.child(bar),
@@ -2353,8 +2369,8 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
         (&I::PENCIL_SQUARE, p.tertiary)
     };
     let path = file.path();
-    let guided = guide::enabled(s, &page.item);
-    let (label_at, depth) = if guided { (0, 0) } else { (page.tree.label_at[f], page.tree.depth[f]) };
+    let guided = guide::guided(s, &page.item);
+    let (label_at, depth) = if page.ordered { (0, 0) } else { (page.tree.label_at[f], page.tree.depth[f]) };
     let label =
         files::name(s, p, &page.item.id, path, label_at).font(mono(12.0, 400.0)).color(if state == Viewed::Yes { p.tertiary } else { p.text }).single_line();
     // A whole path loses its folders first; a name in a folder keeps its start and its extension.
@@ -2526,7 +2542,7 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
     } else {
         box_.radius(10.0).border(1.0, p.strong_line)
     };
-    if open && guide::enabled(s, item) {
+    if open && guide::guided(s, item) {
         let mut content = col().w_full().child(box_);
         if let Some((_, note)) = page.steps.get(file.path()).filter(|(_, note)| !note.is_empty()) {
             content = content.child(
@@ -3854,7 +3870,7 @@ mod tests {
     }
 
     #[test]
-    fn guided_review_revisits_changes_then_walks_visible_chapters() {
+    fn reading_order_revisits_changes_then_the_walkthrough_then_the_rest_with_nothing_switched_on() {
         let _serial = crate::test_support::serial();
         let files = crate::fixtures::filter_files(&["README.md", "src/a.rs", "api.proto", "src/a.test.ts", "src/b.rs"]);
         let marked = files.clone();
@@ -3863,23 +3879,17 @@ mod tests {
             old.diff.push_str("+previous version\n");
             app.store.set_viewed(true, &old.prepared(), item);
             app.store.set_viewed(true, &marked[4], item);
-            assert_eq!(first_unviewed(app, item), Some(0));
-            let mut prefs = quick_prefs(&["tests"]);
-            prefs.experimental_guided_review = true;
-            prefs::set_ephemeral(Some(prefs));
+            assert_eq!(first_unviewed(app, item), Some(1));
+            prefs::set_ephemeral(Some(quick_prefs(&["tests"])));
+            assert!(!prefs::read(|p| p.experimental_guided_review));
             assert_eq!(first_unviewed(app, item), Some(1));
             app.detail_tabs.insert(item.id.clone(), Tab::Overview);
         });
         let id = rt.state.store.selected_id.clone().unwrap();
-        for _ in 0..20 {
-            if rt.elements().iter().any(|e| e.key.as_deref() == Some("start-changes") && e.rect[1] < 740.0) {
-                break;
-            }
-            rt.wheel(800.0, 500.0, -200.0);
-            rt.frame(1.0 / 60.0);
-        }
+        to_start(&mut rt);
         press(&mut rt, "start-changes");
-        for index in [1, 2, 0] {
+        // The rest keep the forge's order: README before the contract.
+        for index in [1, 0, 2] {
             assert_eq!(rt.state.tab(&id), Tab::Changes);
             assert_eq!(rt.state.spies[&id].file.as_ref().map(|p| p.what).or(rt.state.spies[&id].aimed), Some(index));
             rt.update(|s, tx| {
@@ -3894,6 +3904,217 @@ mod tests {
         assert_eq!(rt.state.store.viewed_count(&marked, item), 4);
         assert_eq!(first_unviewed(&rt.state, item), None);
         assert_eq!(rt.state.store.viewed(&marked[3], item), Viewed::No);
+    }
+
+    /// Scrolls the overview until its card's button is in view.
+    fn to_start(rt: &mut rune::Runtime<App>) {
+        for _ in 0..20 {
+            if rt.elements().iter().any(|e| e.key.as_deref() == Some("start-changes") && e.rect[1] < 740.0) {
+                break;
+            }
+            rt.wheel(800.0, 500.0, -200.0);
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// Writes a "Review guide" of `steps` into the first review's description.
+    fn walkthrough(app: &mut App, item: &MergeRequest, steps: &[&str]) {
+        let mut words = String::from("Streams one batch at a time.\n\n## Review guide\n");
+        for step in steps {
+            words += &format!("- `{step}` — look here\n");
+        }
+        let request = app.store.accounts.get_mut(&item.forge).unwrap().open.iter_mut().find(|m| m.id == item.id).unwrap();
+        request.description = words;
+    }
+
+    /// The files in the order the list draws them, by path.
+    fn reading(rt: &rune::Runtime<App>) -> Vec<String> {
+        let s = &rt.state;
+        let item = s.store.selected().unwrap();
+        let files = s.store.review_files(&item.id).unwrap().value().unwrap();
+        let filter = filter::current(s, item, files);
+        let order = guide::listed(s, item, files, &filter).unwrap_or_else(|| filter.shown());
+        order.into_iter().map(|f| files[f].path().to_owned()).collect()
+    }
+
+    #[test]
+    fn without_a_walkthrough_or_a_changed_file_changes_lists_files_as_the_forge_does() {
+        let _serial = crate::test_support::serial();
+        let files = quick_files();
+        let marked = files.clone();
+        let rt = changes(files, |app, item| {
+            app.store.set_viewed(true, &marked[0], item);
+        });
+        let item = rt.state.store.selected().unwrap();
+        assert!(!guide::offers(&rt.state, item, &marked), "nothing to put first");
+        assert_eq!(reading(&rt), ["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"], "a viewed file stays where it is");
+        assert!(rt.find("reading-order").is_none(), "no line over the list, no order to choose");
+        assert!(rt.find("reading-order-menu").is_none());
+        assert!(rt.find("file-entry-0").is_some(), "the tree's rows, as before");
+    }
+
+    #[test]
+    fn a_walkthrough_puts_its_files_first_and_the_line_says_why() {
+        let _serial = crate::test_support::serial();
+        let files = quick_files();
+        let mut rt = changes(files, |app, item| walkthrough(app, item, &["pnpm-lock.yaml", "src/export.rs"]));
+        assert_eq!(reading(&rt), ["pnpm-lock.yaml", "src/export.rs", "src/export.test.ts", "web/Button.stories.tsx"]);
+        assert!(says(&rt, "2 walkthrough steps  ·  2 other files"));
+        // The order is mine to switch: the control is a Tab stop, and the choice is kept.
+        let choose = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("reading-order-menu")).expect("the control is in the list's head");
+        assert_eq!((choose.role, choose.focusable, choose.label.as_deref()), ("button", true, Some("Reading order")));
+        rt.update(|_, _| prefs::update(|p| p.reading_order = false));
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(reading(&rt), ["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"]);
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("reading-order-menu") && e.label.as_deref() == Some("As the forge lists them")));
+    }
+
+    #[test]
+    fn changed_again_files_come_first_and_the_filter_leaves_out_what_it_hides() {
+        let _serial = crate::test_support::serial();
+        let files = quick_files();
+        let marked = files.clone();
+        let rt = changes(files, |app, item| {
+            let mut old = marked[1].clone();
+            old.diff.push_str("+previous\n");
+            app.store.set_viewed(true, &old.prepared(), item);
+            walkthrough(app, item, &["pnpm-lock.yaml"]);
+            prefs::set_ephemeral(Some(quick_prefs(&[])));
+        });
+        assert_eq!(reading(&rt), ["src/export.test.ts", "pnpm-lock.yaml", "src/export.rs", "web/Button.stories.tsx"]);
+        assert!(says(&rt, "1 file changed again  ·  1 walkthrough step  ·  2 other files"));
+        let rt = changes(quick_files(), |app, item| {
+            let mut old = marked[1].clone();
+            old.diff.push_str("+previous\n");
+            app.store.set_viewed(true, &old.prepared(), item);
+            walkthrough(app, item, &["pnpm-lock.yaml", "src/export.rs"]);
+            prefs::set_ephemeral(Some(quick_prefs(&["tests", "generated"])));
+        });
+        assert_eq!(reading(&rt), ["src/export.rs", "web/Button.stories.tsx"], "the changed test file and the lock file are hidden");
+        assert!(says(&rt, "1 walkthrough step  ·  1 other file"));
+    }
+
+    #[test]
+    fn the_experiment_off_shows_no_checkpoint_or_analysis_controls() {
+        let _serial = crate::test_support::serial();
+        let prepare = |app: &mut App, item: &MergeRequest| {
+            walkthrough(app, item, &["src/export.rs"]);
+            app.detail_tabs.insert(item.id.clone(), Tab::Overview);
+        };
+        let mut rt = changes(quick_files(), prepare);
+        to_start(&mut rt);
+        assert!(rt.find("start-changes").is_some(), "the card is there for everyone");
+        assert!(rt.find("checkpoint-menu").is_none());
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.detail_tabs.insert(id, Tab::Changes);
+        });
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        for key in ["checkpoint-menu", "analyze-files", "compare-checkpoint"] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+        let mut rt = changes(quick_files(), |app, item| {
+            prepare(app, item);
+            prefs::update(|p| p.experimental_guided_review = true);
+        });
+        to_start(&mut rt);
+        assert!(rt.find("checkpoint-menu").is_some(), "the experiment joins its controls to the card");
+    }
+
+    #[test]
+    fn the_overview_card_starts_a_first_visit_and_continues_a_return() {
+        let _serial = crate::test_support::serial();
+        let files = quick_files();
+        let marked = files.clone();
+        let mut rt = changes(files, |app, item| {
+            walkthrough(app, item, &["web/Button.stories.tsx"]);
+            app.detail_tabs.insert(item.id.clone(), Tab::Overview);
+        });
+        to_start(&mut rt);
+        let label = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-changes")).and_then(|e| e.label);
+        assert_eq!(label(&rt).as_deref(), Some("Start review"));
+        assert!(says(&rt, "4 files to review"));
+        assert!(says(&rt, "The author wrote a walkthrough of 1 file, then 3 other files"));
+        rt.update(|s, _| {
+            let item = s.store.selected().unwrap().clone();
+            s.store.set_viewed(true, &marked[0], &item);
+        });
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(label(&rt).as_deref(), Some("Continue review"));
+        assert!(says(&rt, "Next  ·  web/Button.stories.tsx"));
+    }
+
+    #[test]
+    fn j_k_and_v_follow_the_order_that_is_showing() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(quick_files(), |app, item| walkthrough(app, item, &["pnpm-lock.yaml", "src/export.rs"]));
+        let id = rt.state.store.selected_id.clone().unwrap();
+        let at = |rt: &rune::Runtime<App>| rt.state.spies[&id].aimed.or(rt.state.spies[&id].file.as_ref().map(|p| p.what));
+        let settle = |rt: &mut rune::Runtime<App>| {
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        // Straight after one another, as the keys come: the page hasn't scrolled between them.
+        for expect in [3, 0, 1] {
+            rt.update(|s, tx| assert!(step(s, tx, 1)));
+            assert_eq!(at(&rt), Some(expect), "J goes down the reading order");
+        }
+        rt.update(|s, tx| assert!(step(s, tx, -1)));
+        assert_eq!(at(&rt), Some(0), "and K back up it");
+        // V on the first of the order marks it and goes to the second.
+        rt.update(|s, tx| go(s, tx, Jump::File(Some(3))));
+        settle(&mut rt);
+        rt.update(|s, tx| assert!(toggle_viewed(s, tx)));
+        settle(&mut rt);
+        assert_eq!(at(&rt), Some(0));
+        let item = rt.state.store.selected().unwrap().clone();
+        assert_eq!(first_unviewed(&rt.state, &item), Some(0));
+        // Switched to the forge's order, J and K and the first file follow that.
+        prefs::update(|p| p.reading_order = false);
+        settle(&mut rt);
+        assert_eq!(first_unviewed(&rt.state, &item), Some(0));
+        rt.update(|s, tx| go(s, tx, Jump::Tab(Tab::Changes)));
+        rt.update(|s, tx| {
+            s.spies.remove(&id);
+            assert!(step(s, tx, 1));
+        });
+        settle(&mut rt);
+        assert_eq!(at(&rt), Some(0));
+        rt.update(|s, tx| assert!(step(s, tx, 1)));
+        settle(&mut rt);
+        assert_eq!(at(&rt), Some(1), "the forge's second file, not the walkthrough's");
+    }
+
+    #[test]
+    fn viewing_the_last_file_shown_says_what_the_filter_hides_and_overview_can_show_all() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(quick_files(), |app, item| {
+            walkthrough(app, item, &["src/export.rs"]);
+            prefs::set_ephemeral(Some(quick_prefs(&["tests", "generated", "stories"])));
+        });
+        let id = rt.state.store.selected_id.clone().unwrap();
+        rt.update(|s, tx| go(s, tx, Jump::File(Some(0))));
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(|s, tx| assert!(toggle_viewed(s, tx)));
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.tab(&id), Tab::Overview);
+        let said = rt.state.store.toast.as_deref().unwrap_or_default();
+        assert!(said.contains("3 files are hidden by the quick filter"), "the message names how many the filter still hides: {said}");
+        to_start(&mut rt);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("3 hidden by the quick filter"))));
+        press(&mut rt, "overview-show-all");
+        assert!(prefs::read(|p| p.quick_filter_hidden.is_empty()));
     }
 
     #[test]

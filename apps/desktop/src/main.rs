@@ -372,6 +372,35 @@ fn scene_since_review(s: &mut App) {
     );
 }
 
+/// Gives the first review the author's walkthrough, as a description with a "Review guide".
+fn walkthrough(s: &mut App) {
+    let id = s.store.selected_id.clone().unwrap();
+    let request = s.store.accounts.get_mut(&Forge::Gitlab).unwrap().open.iter_mut().find(|m| m.id == id).unwrap();
+    request.description = "Stream one batch at a time and keep the export cursor on the replica.\n\n## Review guide\n- `web/src/exports.ts` — Start with the client: it asks for one batch at a time\n- `src/export/job.rs` — Check how the job resumes".into();
+}
+
+/// The overview of a request I haven't started, with the author's walkthrough: one card that says
+/// what's in it and offers Start review.
+fn scene_overview_first(s: &mut App) {
+    fixture(s);
+    walkthrough(s);
+}
+
+/// The Changes tab of a request with the author's walkthrough: the files in reading order, with
+/// the line over the list that says why and how to leave it.
+fn scene_changes_reading(s: &mut App) {
+    scene_changes(s);
+    walkthrough(s);
+}
+
+/// The overview on a return after a push: the same card leads with Since your review and reads
+/// Continue review.
+fn scene_overview_return(s: &mut App) {
+    scene_since_review(s);
+    walkthrough(s);
+    s.pending_jump = Some(Jump::Tab(Tab::Overview));
+}
+
 /// The experimental Insights sheet over a fuller queue: ten reviews waiting from six people, and
 /// a fortnight of reviews behind them.
 fn scene_insights(s: &mut App) {
@@ -1787,6 +1816,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("to-review", scene_to_review),
     ("changes", scene_changes),
     ("since-review", scene_since_review),
+    ("overview-first", scene_overview_first),
+    ("overview-return", scene_overview_return),
+    ("changes-reading", scene_changes_reading),
     ("guide", scene_guide),
     ("comparison", scene_comparison),
     ("functions", scene_functions),

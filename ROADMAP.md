@@ -45,6 +45,7 @@ roughly by value.
 
 ### Coming back to a review
 
+- **Start review / Continue review** is one card on Overview for every request you review: on a first visit it counts the files and the author's `## Review guide` steps; on a return it leads with Since your review. Changes lists files changed again first, then the walkthrough, then the rest, with a line saying why and a choice of "As the forge lists them"; V goes on through that order and, after the last file, back to Overview, saying how many files the quick filter still hides.
 - **Since your review** in Overview and Changes lists files to revisit after a push: changed patches, new or gone files, unseen replies, threads on older lines and unviewed files; it says when it can't compare.
 - A comment you were writing is still there after Mrow quits.
 - Mrow reopens where it was closed, at the size it had.
@@ -93,7 +94,7 @@ roughly by value.
 
 ### Experiments
 
-- Guided review (experimental): the author's `## Review guide` walkthrough sets the reading order, V marks the current file viewed and advances, and Changes compares a local checkpoint against the clone, with **Analyze functions** for changed functions and callers.
+- Checkpoints and function analysis (experimental, the old Guided review switch): save a checkpoint on this device, compare two revisions from your local clone and **Analyze functions** for changed functions and possible callers. Start and Continue review, the reading order and the author's walkthrough no longer need it.
 - Reorder tabs by dragging (experimental): move header tabs by drag or ⌥← and ⌥→, and keep the order.
 - Snooze until a date (experimental): **Pick a Date…** opens a calendar for the morning a request should come back.
 - Find in job logs (experimental): a Find bar on a job's open log marks matches and steps between them.

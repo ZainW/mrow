@@ -702,8 +702,10 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
             check(
                 p,
                 k,
-                "Guided review",
-                Some("Review changed files first, follow the author’s reading order and compare checkpoints in Changes. Local comparisons use your clone."),
+                "Checkpoints and function analysis",
+                Some(
+                    "Save a review checkpoint, compare two revisions and analyse changed functions, all read from your local clone. Start and Continue review, the reading order and the author’s walkthrough are on for everyone.",
+                ),
                 prefs.experimental_guided_review,
                 |p| p.experimental_guided_review = !p.experimental_guided_review,
                 false,
@@ -825,7 +827,7 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 k,
                 "Rune’s diff view",
                 Some(
-                    "Experimental. Draws the Changes tab’s diffs with Rune’s own diff view, under the file list, to compare with Mrow’s. Unified and Split only: Inline, Commits, a comparison between checkpoints, the guided review and the quick filter keep Mrow’s.",
+                    "Experimental. Draws the Changes tab’s diffs with Rune’s own diff view, under the file list, to compare with Mrow’s. Unified and Split only: Inline, Commits, a comparison between checkpoints, the reading order and the quick filter keep Mrow’s.",
                 ),
                 prefs.experimental_kit_diff,
                 |p| p.experimental_kit_diff = !p.experimental_kit_diff,
