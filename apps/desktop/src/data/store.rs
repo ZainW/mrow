@@ -2102,6 +2102,7 @@ impl Store {
     pub fn poll(&mut self, now: f64) -> (bool, Effects) {
         let mut changed = false;
         let mut effects = Effects::default();
+        let mut personal = Vec::new();
         for msg in self.bg.drain() {
             changed = true;
             match msg {
@@ -2157,6 +2158,7 @@ impl Store {
                             } else {
                                 self.pending_reviews.remove(&id);
                             }
+                            personal.extend(self.thread_events(&id, &threads));
                             let threads = threads.into_iter().filter(|t| !t.notes.iter().all(|n| n.system)).collect();
                             self.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(threads)));
                             self.saved.landed(format!("threads {id}"));
@@ -2293,6 +2295,7 @@ impl Store {
                 }
             }
         }
+        effects.notify.extend(self.land_thread_events(personal));
         // A snooze until tomorrow ends on the clock, between refreshes too. Scenes and
         // benchmarks keep their snoozes as set.
         if let Some(at) = snooze::next_wake(&self.holds).filter(|_| !self.offline) {
@@ -2358,7 +2361,7 @@ impl Store {
         inbox::add(&mut self.inbox, found);
         // A review request is dealt with once it's no longer in To review.
         let waiting: HashSet<&str> = looks.iter().flat_map(|l| l.open.iter()).filter(|m| self.turn_of(m).to_review()).map(|m| m.id.as_str()).collect();
-        for e in self.inbox.iter_mut().filter(|e| !e.kind.on_mine() && forges.contains(&e.forge)) {
+        for e in self.inbox.iter_mut().filter(|e| e.kind.review_turn() && forges.contains(&e.forge)) {
             if !waiting.contains(e.request.as_str()) {
                 e.done = true;
             }
@@ -2381,6 +2384,39 @@ impl Store {
 
     // MARK: Inbox
 
+    fn land_thread_events(&mut self, mut found: Vec<Event>) -> Vec<Notice> {
+        if found.is_empty() {
+            return vec![];
+        }
+        let (levels, banners) = prefs::read(|p| (p.inbox_levels.clone(), p.notify));
+        let now = Utc::now();
+        let mut known: HashSet<_> = self.inbox.iter().map(|e| e.id.clone()).collect();
+        found.retain(|e| {
+            inbox::level(&levels, e.kind) != inbox::Level::Off && now - e.at < chrono::Duration::days(inbox::KEEP_DAYS) && known.insert(e.id.clone())
+        });
+        snooze::quiet(&mut found, &self.holds);
+        if found.is_empty() {
+            return vec![];
+        }
+        inbox::add(&mut self.inbox, found.clone());
+        inbox::prune(&mut self.inbox, now, None);
+        self.save_inbox();
+        // A very old note can fall outside the cap on a busy inbox. Only tell what stays.
+        found.retain(|e| !e.done && self.inbox.iter().any(|saved| saved.id == e.id));
+        inbox::notices(&found, &levels, banners)
+    }
+
+    fn thread_events(&self, id: &str, threads: &[Discussion]) -> Vec<Event> {
+        let Some(item) = self.item(id).filter(|_| !self.offline) else { return vec![] };
+        let Some(me) = self.accounts.get(&item.forge).and_then(|a| a.me.as_ref()) else { return vec![] };
+        // A visit marks the request seen before its threads come back. A load ahead instead
+        // measures against the last visit, and uses the username of the thread's own account.
+        let seen =
+            if self.selected_id.as_deref() == Some(id) || self.windowed.iter().any(|w| w == id) { self.seen_before.get(id) } else { self.last_seen.get(id) };
+        let Some(&seen) = seen else { return vec![] };
+        inbox::from_threads(item, &me.username, threads, |n| n.created_at.timestamp() as f64 > seen)
+    }
+
     /// The events not dealt with yet, newest first.
     pub fn new_events(&self) -> impl Iterator<Item = &Event> {
         self.inbox.iter().filter(|e| !e.done)
@@ -2388,7 +2424,7 @@ impl Store {
 
     /// The bell's count, across every account.
     pub fn news_count(&self) -> usize {
-        self.new_events().count()
+        self.new_events().map(|e| e.request.as_str()).collect::<HashSet<_>>().len()
     }
 
     /// Whether a merge request has an event not dealt with.
@@ -2403,13 +2439,6 @@ impl Store {
         }
     }
 
-    pub fn mark_done(&mut self, event: &str) {
-        if let Some(e) = self.inbox.iter_mut().find(|e| e.id == event && !e.done) {
-            e.done = true;
-            self.save_inbox();
-        }
-    }
-
     pub fn mark_all_done(&mut self) {
         if self.inbox.iter().any(|e| !e.done) {
             self.inbox.iter_mut().for_each(|e| e.done = true);
@@ -2418,7 +2447,7 @@ impl Store {
     }
 
     /// Opening a request deals with everything the inbox says about it.
-    fn mark_request_done(&mut self, id: &str) {
+    pub fn mark_request_done(&mut self, id: &str) {
         if self.has_news(id) {
             self.inbox.iter_mut().filter(|e| e.request == id).for_each(|e| e.done = true);
             self.save_inbox();
@@ -2455,7 +2484,6 @@ impl Store {
     /// Opens what an event is about and marks it done.
     pub fn open_event(&mut self, event: &str) -> Option<String> {
         let request = self.inbox.iter().find(|e| e.id == event)?.request.clone();
-        self.mark_done(event);
         self.open_request(&request)
     }
 

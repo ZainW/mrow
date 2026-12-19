@@ -100,6 +100,10 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         ui::detail::go(s, tx, jump);
         changed = true;
     }
+    if ui::detail::destination::settle(s, tx) {
+        snapped = true;
+        changed = true;
+    }
     changed |= ui::detail::find::poll(s, tx);
     changed |= ui::detail::files::settle(s, tx);
     if s.ask_visible {
@@ -1220,6 +1224,23 @@ fn scene_inbox(s: &mut App) {
     s.inbox_open = true;
 }
 
+fn scene_inbox_grouped(s: &mut App) {
+    use data::store::Loadable;
+    use std::rc::Rc;
+
+    scene_inbox(s);
+    s.store.inbox = fixtures::grouped_events();
+    s.store.discussions.insert("github:fieldnotes/cli!42".into(), Loadable::Loaded(Rc::new(vec![fixtures::inbox_reply()])));
+    let failed = s.store.inbox.iter().find(|e| e.kind == data::inbox::Kind::PipelineFailed).unwrap();
+    let jobs = fixtures::jobs(&failed.url);
+    if let Some(job) = jobs.iter().find(|j| j.failed_hard()) {
+        let key = data::store::Store::log_key(&failed.request, job.id);
+        let log = data::models::JobLog::tail(fixtures::JOB_LOG.as_bytes(), data::models::LOG_LINES);
+        s.store.job_logs.insert(key, Loadable::Loaded(Rc::new(log)));
+    }
+    s.store.jobs.insert(failed.request.clone(), Loadable::Loaded(Rc::new(jobs)));
+}
+
 /// Mine, its rows dotted by what's new in the inbox.
 fn scene_inbox_mine(s: &mut App) {
     scene_mine(s);
@@ -1694,6 +1715,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("mine-rebase", scene_mine_rebase),
     ("mine-close", scene_mine_close),
     ("inbox", scene_inbox),
+    ("inbox-grouped", scene_inbox_grouped),
     ("inbox-mine", scene_inbox_mine),
     ("inbox-empty", scene_inbox_empty),
     ("palette", scene_palette),

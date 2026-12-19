@@ -853,6 +853,7 @@ pub fn events() -> Vec<Event> {
             reference: format!("{name}{}{iid}", forge.reference_mark()),
             url: format!("{host}/{project}/-/merge_requests/{iid}"),
             at,
+            target: Default::default(),
             done,
         }
     };
@@ -886,6 +887,45 @@ pub fn events() -> Vec<Event> {
         event(Gitlab, "fieldnotes/ledger", "229", Kind::Closed, "Merged", "Rename the export settings", 22 * 60, true),
         event(Gitlab, "fieldnotes/hooks", "88", Kind::AskedAgain, "Devika Rao asked again", "Retry webhook deliveries with jittered backoff", 30 * 60, true),
     ]
+}
+
+/// Both accounts, with reasons that share a row.
+pub fn grouped_events() -> Vec<Event> {
+    use crate::data::inbox::Target;
+
+    let mut events = events();
+    events.iter_mut().find(|e| e.kind == Kind::PipelineFailed).unwrap().target = Target::Pipeline(Some("test:integration".into()));
+    let review = events.iter_mut().find(|e| e.forge == Forge::Github).unwrap();
+    review.done = false;
+    review.at += Duration::hours(5);
+    let reply = Event {
+        id: format!("{}|reply", review.request),
+        kind: Kind::Reply,
+        title: "Ines replied to you".into(),
+        target: Target::Thread("t1".into()),
+        at: review.at + Duration::minutes(10),
+        ..review.clone()
+    };
+    review.kind = Kind::Pushed;
+    review.title = "Jo pushed new commits".into();
+    review.target = Target::NewCommits;
+    events.push(reply);
+    let threads = events.iter_mut().find(|e| e.kind == Kind::Threads).unwrap();
+    threads.done = false;
+    threads.target = Target::OpenThread;
+    events
+}
+
+pub fn inbox_reply() -> Discussion {
+    Discussion {
+        id: "t1".into(),
+        individual_note: false,
+        notes: vec![
+            note(1, ("robin", "Robin Okafor"), "Does this count rows it would skip?", 2, None),
+            note(2, ("ines", "Ines"), "Yes. The summary prints the number of rows that would be skipped.", 1, None),
+        ],
+        node_id: None,
+    }
 }
 
 /// Asked changes, then the author pushed again: it comes back to the top of To review. Kept out

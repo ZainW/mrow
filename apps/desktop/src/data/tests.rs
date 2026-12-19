@@ -889,6 +889,8 @@ mod inbox {
             ]
         );
         assert_eq!(events[0].reference, "project!7");
+        assert_eq!(events[3].target, crate::data::inbox::Target::Pipeline(Some("test:integration".into())));
+        assert_eq!(events[4].target, crate::data::inbox::Target::OpenThread);
 
         // The same queue again is no news.
         let (snapshot, events) = run(&snapshot, &q, &none);
@@ -951,6 +953,7 @@ mod inbox {
         q.open[0].pushed_since_review = Some(pushed);
         let (snapshot, events) = run(&snapshot, &q, &none);
         assert_eq!(kinds(&events), [("id-1".to_string(), Kind::Pushed, "maya pushed new commits".to_string())]);
+        assert_eq!(events[0].target, crate::data::inbox::Target::NewCommits);
         assert!(run(&snapshot, &q, &none).1.is_empty());
 
         // Another push is news again.
@@ -1028,6 +1031,7 @@ mod inbox {
             reference: format!("project!{request}"),
             url: String::new(),
             at,
+            target: Default::default(),
             done: false,
         }
     }
@@ -2669,6 +2673,7 @@ mod snooze {
             reference: request.short_reference(),
             url: String::new(),
             at: Utc::now(),
+            target: Default::default(),
             done: false,
         }
     }

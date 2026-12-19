@@ -44,6 +44,7 @@ Start site, pnpm).
     loaded with nothing in it).
     Tips have two: `tooltip` (a header button's tip held open, its keys as keycaps) and
     `tooltip-custom` (the same once the command has keys of my own).
+    `inbox-grouped` shows the inbox with grouped updates from both forges.
     The experimental Rune's diff view has six: `kit-diff` (unified, at a thread's line with a
     pending reply under it), `kit-diff-top` (as `changes` is), `kit-diff-split`, `kit-diff-picture`
     (a changed picture compared in it), and `kit-diff-big` and `kit-diff-huge` (`big-diff` and
@@ -199,7 +200,7 @@ Start site, pnpm).
   stand on in the order drawn: rune-kit's `list_nav` decodes the arrows, Home, End and the paging
   keys, which stop on the heads of folds and stacks too; j and k step through requests alone. A
   head is a real button (`sidebar::head`) the arrows focus, so a new kind of head needs a `Stop`.
-  The inbox's list (`src/ui/inbox.rs`) takes the same keys with the keyboard on an event's row.
+  The inbox's list (`src/ui/inbox.rs`) takes the same keys with the keyboard on a request's row.
   A first load draws `sidebar::loading`, rune-kit `Skeleton` rows as tall as the list's row estimate.
 - Toasts: `store.show(text)` says one and knows nothing of how it looks; `src/ui/toasts.rs` takes
   them each poll into rune-kit's `ToastStack` (stacking, one said again rings, timers held while

@@ -84,6 +84,7 @@ struct Stage {
     palette: palette::Palette,
     /// Find in the review this window shows: its bar is over this window's card.
     find: Option<detail::find::Find>,
+    detail_destination: Option<detail::destination::Pending>,
     /// The card under this window's pointer, timed on this window's clock.
     hover: hover::Hover,
     /// The calendar a snooze picks its day from: it's about the window's request, and hangs from
@@ -118,6 +119,7 @@ impl Stage {
             lightbox: Default::default(),
             palette: palette::Palette { query: rune::TextEdit::new(""), pick: 0, open: false },
             find: None,
+            detail_destination: None,
             hover: Default::default(),
             snooze_date: Default::default(),
             toasts: Default::default(),
@@ -144,6 +146,7 @@ impl Stage {
         std::mem::swap(&mut self.lightbox, &mut s.lightbox);
         std::mem::swap(&mut self.palette, &mut s.palette);
         std::mem::swap(&mut self.find, &mut s.find);
+        std::mem::swap(&mut self.detail_destination, &mut s.detail_destination);
         std::mem::swap(&mut self.hover, &mut s.hover);
         std::mem::swap(&mut self.snooze_date, &mut s.snooze_date);
         std::mem::swap(&mut self.toasts, &mut s.toasts);
@@ -580,6 +583,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= crate::fold_viewed(s);
     changed |= crate::load_commits(s);
     changed |= detail::find::poll(s, tx);
+    changed |= detail::destination::settle(s, tx);
     changed |= hover::poll(s, clock, tx, false);
     // After everything here that can say something, so it shows in this frame.
     changed |= toasts::poll(s, clock, tx, false);

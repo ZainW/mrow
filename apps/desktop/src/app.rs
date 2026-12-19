@@ -82,6 +82,7 @@ pub struct App {
     pub spies: HashMap<String, crate::ui::detail::Spy>,
     /// A tab, or a place on one, to go to on the next frame, for callers without a `Tx` (scenes).
     pub pending_jump: Option<crate::ui::detail::Jump>,
+    pub detail_destination: Option<crate::ui::detail::destination::Pending>,
     pub sidebar_width: f32,
     /// The drags on the sidebar's divider and Ask's.
     pub grips: crate::ui::panes::Grips,
@@ -288,6 +289,7 @@ impl Default for App {
             detail_tabs: HashMap::new(),
             spies: HashMap::new(),
             pending_jump: None,
+            detail_destination: None,
             sidebar_width: p.sidebar_width as f32,
             grips: Default::default(),
             collapsed: HashSet::new(),
