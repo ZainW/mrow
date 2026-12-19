@@ -56,6 +56,8 @@ mod walk;
 pub const LARGE_FILE: usize = 400;
 /// The Changes tab's column; the others keep the reading measure.
 const PAGE_WIDTH: f32 = 1100.0;
+const CHANGES_INSET: f32 = 18.0;
+const CHANGES_TOP: f32 = 16.0;
 /// Where a tab's page starts: the room above its first row.
 const PAGE_TOP: f32 = 34.0;
 /// How far under the top of the Changes tab a jump to a thread's line puts it, so the lines
@@ -529,7 +531,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open))
         .child(crate::ui::shape::page(s, &item.id, diffs, open, &page.look.p, &page.look.k));
     let review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room)).child(pages);
-    // Over the page, out of its flow: opening it moves nothing.
+    // Over the page, outside its scroll view.
     match find::bar(s, &page, open, room) {
         Some(bar) => review.child(bar),
         None => review,
@@ -560,15 +562,29 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     let id = page.item.id.clone();
     let count = rows.len();
     let built = (page.clone(), rows.clone());
+    let finding = find::open_on(s, &id);
+    // Leave the toolbar below the floating Find bar at the top of Changes.
+    let top = if tab == Tab::Changes && !finding { CHANGES_TOP } else { PAGE_TOP };
     let mut list = col().key(tab.list_key()).w_full().growth(GrowthSpec::default());
     if let Some(version) = version {
         list = list.virtual_rows_version(&(id.as_str(), version));
     }
-    list = list.virtual_rows(count, 22.0, move |_: &App, i| Cow::Owned(keys[i].clone()), move |s: &App, i| build_row(s, &built.0, tab, &built.1, i));
+    list = list.virtual_rows(
+        count,
+        22.0,
+        move |_: &App, i| Cow::Owned(keys[i].clone()),
+        move |s: &App, i| frame(tab, count, i, top, row_content(s, &built.0, tab, &built.1, i)),
+    );
     if tab == Tab::Changes {
         let (page, rows) = (page.clone(), rows.clone());
         let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
         let revision = page.copying.revision;
+        if let Some(version) = version {
+            let list_head = matches!(rows.first(), Some(Row::ListHead));
+            list = list
+                .virtual_row_estimates(move |_: &App, i| (i == 0).then_some(top + if list_head { 40.0 } else { 22.0 }))
+                .virtual_row_estimates_version((version, finding));
+        }
         list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
     }
     let view = col().key(scroll_key(&id, tab)).w_full().min_h(0.0);
@@ -623,7 +639,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     }
     let mut view = view.grow(1.0).role("tabpanel").label(tab.title()).child(list).scroll(ScrollSpec { stick_bottom: false });
     view = walk::watch(view, &id, tab);
-    if find::open_on(s, &id) {
+    if finding {
         // A match stepped to never lands under the find bar.
         view = view.scroll_margin(find::ROOM);
     }
@@ -1635,20 +1651,16 @@ fn threads_loading(p: &Pal, k: &Kit) -> El {
 
 /// Centres a row's content in its tab's column, the reading measure or the changes' wider one,
 /// with the page's margins.
-fn frame(tab: Tab, count: usize, i: usize, content: El) -> El {
-    let width = if tab == Tab::Changes { PAGE_WIDTH } else { READING_WIDTH };
-    let mut outer = row().w_full().px(44.0).justify_center();
+fn frame(tab: Tab, count: usize, i: usize, top: f32, content: El) -> El {
+    let (width, inset) = if tab == Tab::Changes { (PAGE_WIDTH, CHANGES_INSET) } else { (READING_WIDTH, 44.0) };
+    let mut outer = row().w_full().px(inset).justify_center();
     if i == 0 {
-        outer = outer.pt(PAGE_TOP);
+        outer = outer.pt(top);
     }
     if i + 1 == count {
         outer = outer.pb(60.0);
     }
     outer.child(col().w_full().max_w(width).child(content))
-}
-
-fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
-    frame(tab, rows.len(), i, row_content(s, page, tab, rows, i))
 }
 
 /// Row `i` of a tab's page, before the page's margins go round it.
