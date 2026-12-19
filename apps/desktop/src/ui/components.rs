@@ -37,6 +37,7 @@ pub struct ChromeButton {
     count: Option<usize>,
     badge: Option<usize>,
     dot: bool,
+    strong: bool,
 }
 
 impl ChromeButton {
@@ -56,6 +57,7 @@ impl ChromeButton {
             count: None,
             badge: None,
             dot: false,
+            strong: false,
         }
     }
     pub fn icon(mut self, i: &'static Icon, size: f32) -> Self {
@@ -105,6 +107,12 @@ impl ChromeButton {
         self.dot = on;
         self
     }
+    /// For a tab: while it's on, a stronger neutral surface and a 600 weight, so the open one
+    /// reads at a glance (no accent: that stays for unread and action).
+    pub fn strong(mut self, strong: bool) -> Self {
+        self.strong = strong;
+        self
+    }
     /// The space either side of a text button's title; 10 unless several sit in a tight row.
     pub fn pad(mut self, pad: f32) -> Self {
         self.pad = pad;
@@ -122,7 +130,15 @@ impl ChromeButton {
             p.text
         };
         let hovered = if self.enabled && !field { p.text } else { rest };
-        let fill = if field || (self.on && self.enabled) { p.hover } else { Color::TRANSPARENT };
+        let on = self.on && self.enabled;
+        let fill = if on && self.strong {
+            p.selected
+        } else if field || on {
+            p.hover
+        } else {
+            Color::TRANSPARENT
+        };
+        let weight = if on && self.strong { SEMIBOLD } else { MEDIUM };
         let skin = skin(fill, if field { p.selected } else { p.hover }, p.hover, rest);
         // An icon alone needs its title said, with its keys; a button written out has said it.
         let (title, keys) = (self.title.clone(), self.keys);
@@ -161,7 +177,7 @@ impl ChromeButton {
             (Chrome::Text | Chrome::Field, _) => {
                 let mut face = row().gap(7.0).center_y().child(
                     text(self.title.clone())
-                        .font(ui(13.0, if field { 400.0 } else { MEDIUM }).features("'tnum' 1"))
+                        .font(ui(13.0, if field { 400.0 } else { weight }).features("'tnum' 1"))
                         .color(rest)
                         .group_color(hovered)
                         .single_line(),
@@ -231,14 +247,16 @@ pub fn reach_within(p: &Pal, b: El) -> El {
 
 /// A count in an accent pill `size` tall: what waits behind a button.
 pub fn count_pill(p: &Pal, count: &str, size: f32) -> El {
-    Badge::new(count)
-        .non_live()
-        .font(ui(11.0, SEMIBOLD).features("'tnum' 1"))
-        .colors(p.accent, p.paper, None)
-        .build(&p.kit())
-        .h(size)
-        .min_w(size)
-        .radius(size / 2.0)
+    pill(p, count, size, p.accent, p.paper)
+}
+
+/// [`count_pill`] turned over for a button the accent fills: paper pill, accent figures.
+pub fn count_pill_on_accent(p: &Pal, count: &str, size: f32) -> El {
+    pill(p, count, size, p.paper, p.accent)
+}
+
+fn pill(p: &Pal, count: &str, size: f32, fill: Color, ink: Color) -> El {
+    Badge::new(count).non_live().font(ui(11.0, SEMIBOLD).features("'tnum' 1")).colors(fill, ink, None).build(&p.kit()).h(size).min_w(size).radius(size / 2.0)
 }
 
 /// A shortcut hint written with the Mac's glyphs ("⇧⌘A", "⌘↩ to post"), as this platform labels
