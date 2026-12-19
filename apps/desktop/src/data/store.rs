@@ -1717,7 +1717,7 @@ impl Store {
     /// Merges one of my merge requests, if nothing blocks it.
     pub fn merge(&mut self, item: &MergeRequest) {
         if !self.is_mine(item) || self.status_of(item).standing != Standing::Ready {
-            self.show("It isn't ready to merge.");
+            self.show("It isn’t ready to merge.");
             return;
         }
         let it = item.clone();
@@ -1730,7 +1730,7 @@ impl Store {
     pub fn merge_stack(&mut self, bottom: &MergeRequest) {
         let Some((_, parts)) = self.stack_of(bottom) else { return };
         if parts.first().map(|m| &m.id) != Some(&bottom.id) || self.status_of(bottom).standing != Standing::Ready {
-            self.show("Start from the bottom of the stack, once it's ready to merge.");
+            self.show("Start from the bottom of the stack, once it’s ready to merge.");
             return;
         }
         let ids: Vec<String> = parts.iter().take_while(|m| self.is_mine(m)).map(|m| m.id.clone()).collect();
@@ -1793,7 +1793,7 @@ impl Store {
                 }
                 (WalkStep::Wait, Some(next)) if waited >= WALK_PATIENCE_MINUTES => {
                     self.walks.remove(at);
-                    self.show(&format!("Stopped merging the stack: {} still isn't ready after {waited} minutes", next.reference()));
+                    self.show(&format!("Stopped merging the stack: {} still isn’t ready after {waited} minutes", next.reference()));
                 }
                 (WalkStep::Wait, _) => at += 1,
                 (WalkStep::Retarget(branch), Some(next)) => {
@@ -2946,7 +2946,7 @@ impl Store {
 }
 
 /// Said when an approval is stopped because the request has commits the reviewer hasn't read.
-pub const HEAD_MOVED: &str = "New changes arrived, so your approval wasn't sent. Read them, then approve again.";
+pub const HEAD_MOVED: &str = "New changes arrived, so your approval wasn’t sent. Read them, then approve again.";
 
 /// A forge's refusal of an approval as `HEAD_MOVED` when it's because the head moved.
 fn head_moved_or(forge: Forge, error: String) -> String {
