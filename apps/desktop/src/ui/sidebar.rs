@@ -1334,37 +1334,76 @@ fn empty_state(s: &App, p: &Pal) -> El {
     message(p, Some(glyph), &[&line])
 }
 
+/// What the footer says of the last refresh: its words, whether they're a warning, and its tip.
+fn refresh_status(store: &Store) -> Option<(String, bool, String)> {
+    let last = store.last_refreshed()?;
+    // With both accounts in the list, one down leaves the list up: the footer names it.
+    let down: Vec<Forge> = if store.combined() { store.forges().into_iter().filter(|f| is_down(store, *f)).collect() } else { vec![] };
+    let offline = store.error().filter(|e| !crate::data::limits::is_slow_down(e));
+    let warning = offline.is_some() || !down.is_empty();
+    let at = last.with_timezone(&chrono::Local).format("%H:%M").to_string();
+    let label = match (&offline, store.from_cache(), short_time(last)) {
+        (Some(_), _, _) => "Offline".to_string(),
+        _ if !down.is_empty() => format!("{} offline", down.iter().map(|f| f.name()).collect::<Vec<_>>().join(" and ")),
+        // Lists from the last run, until the refresh lands: say how old they are.
+        // A duration ("3d"), not a date ("Nov 3"), which reads fine without "ago".
+        (None, true, ago) if ago != "now" && !ago.ends_with(|c: char| c.is_ascii_digit()) => format!("Updated {ago} ago"),
+        (None, _, ago) => format!("Updated {ago}"),
+    };
+    let tip = match offline {
+        Some(error) => error,
+        None if !down.is_empty() => format!("Its rows are as the last fetch left them, at {at}."),
+        None if store.from_cache() => format!("Saved at {at}, from the last time Mrow ran. Refreshing…"),
+        None => at,
+    };
+    Some((label, warning, tip))
+}
+
+const RESTART: &str = "Restart to Update";
+
 fn footer(s: &App, p: &Pal, dark: bool) -> El {
     let store = &s.store;
-    // Dragged narrow, the keys give way to when the queue last updated, and move into a tip.
-    let wide = s.sidebar_shown() >= 280.0;
-    let settings =
-        ChromeButton::new("settings", "Settings").icon(&I::GEAR, 13.0).style(Chrome::Text).keys(actions::keys_for("settings").filter(|_| wide)).build(p);
-    let settings = if wide { settings } else { settings.tip_if_keys("Settings", "settings") };
+    let ready = s.updater.ready();
+    // An update waiting takes the place of when the queue last updated, and never of a warning:
+    // an account that's down is said beside it, with its error a tip away.
+    let status = refresh_status(store).filter(|(_, warning, _)| ready.is_none() || *warning);
+    let status_font = ui(12.0, 400.0);
+    // What the row holds between its padding: Settings, the status, the update, the appearance
+    // button, a gap between each and the spring. With an update waiting, its pill shortens to
+    // "Update" before Settings gives up its word, and the status is never what gives way first.
+    let room = s.sidebar_shown() - 16.0;
+    let settings_width = |word: bool| if word { 20.0 + 13.0 + 7.0 + rune::text::measure("Settings", &[], ui(13.0, MEDIUM), None).0.ceil() } else { 28.0 };
+    let status_width = status.as_ref().map_or(0.0, |(label, ..)| 4.0 + rune::text::measure(label, &[], status_font, None).0.ceil());
+    let needs = |word: bool, pill: &str| settings_width(word) + 4.0 + status_width + 4.0 + update_width(pill) + 4.0 + 28.0;
+    let (word, pill) = match ready {
+        None => (true, None),
+        Some(_) => {
+            let (word, pill) =
+                [(true, RESTART), (true, "Update"), (false, "Update")].into_iter().find(|&(word, pill)| needs(word, pill) <= room).unwrap_or((false, "Update"));
+            (word, Some(pill))
+        }
+    };
+    // Dragged narrow, or beside an update, the keys move into a tip.
+    let wide = word && pill.is_none() && s.sidebar_shown() >= 280.0;
+    let settings = ChromeButton::new("settings", "Settings").icon(&I::GEAR, 13.0);
+    let settings = if word { settings.style(Chrome::Text).keys(actions::keys_for("settings").filter(|_| wide)).build(p) } else { settings.build(p) };
+    let settings = if wide || !word { settings } else { settings.tip_if_keys("Settings", "settings") };
     let mut r = row().key("footer").padding(8.0).gap(4.0).center_y().child(settings.on_press(actions::show_settings)).child(el().grow(1.0));
-    if let Some(ready) = s.updater.ready() {
-        r = r.child(update_button(p, &ready.version));
-    } else if let Some(last) = store.last_refreshed() {
-        // With both accounts in the list, one down leaves the list up: the footer names it.
-        let down: Vec<Forge> = if store.combined() { store.forges().into_iter().filter(|f| store.is_offline(*f)).collect() } else { vec![] };
-        let offline = store.error().filter(|e| !crate::data::limits::is_slow_down(e));
-        let offline_now = offline.is_some();
-        let at = last.with_timezone(&chrono::Local).format("%H:%M").to_string();
-        let label = match (&offline, store.from_cache(), short_time(last)) {
-            (Some(_), _, _) => "Offline".to_string(),
-            _ if !down.is_empty() => format!("{} offline", down.iter().map(|f| f.name()).collect::<Vec<_>>().join(" and ")),
-            // Lists from the last run, until the refresh lands: say how old they are.
-            // A duration ("3d"), not a date ("Nov 3"), which reads fine without "ago".
-            (None, true, ago) if ago != "now" && !ago.ends_with(|c: char| c.is_ascii_digit()) => format!("Updated {ago} ago"),
-            (None, _, ago) => format!("Updated {ago}"),
-        };
-        let tip = match offline {
-            Some(error) => error,
-            None if !down.is_empty() => format!("Its rows are as the last fetch left them, at {at}."),
-            None if store.from_cache() => format!("Saved at {at}, from the last time Mrow ran. Refreshing…"),
-            None => at,
-        };
-        r = r.child(text(label).font(ui(12.0, 400.0)).color(if offline_now || !down.is_empty() { p.red } else { p.tertiary }).single_line().help(tip));
+    if let Some((label, warning, tip)) = status {
+        r = r.child(
+            text(label)
+                .key("refresh-status")
+                .font(status_font)
+                .color(if warning { p.red } else { p.tertiary })
+                .single_line()
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+                .help(tip),
+        );
+    }
+    if let (Some(ready), Some(pill)) = (ready, pill) {
+        r = r.child(update_button(p, &ready.version, pill));
     }
     let bar = r.child(ChromeButton::new("appearance", "Switch Appearance").icon(&I::APPEARANCE, 14.0).build(p).on_press(move |_: &mut App| {
         prefs::update(|p| p.appearance = if dark { Appearance::Light } else { Appearance::Dark });
@@ -1395,12 +1434,21 @@ fn slowed_note(store: &Store, p: &Pal) -> Option<El> {
     )
 }
 
-/// A downloaded update, waiting on a restart; it takes the place of the refresh time.
-fn update_button(p: &Pal, version: &str) -> El {
-    row()
-        .key("restart-update")
+fn update_font() -> rune::TextStyle {
+    ui(12.0, SEMIBOLD)
+}
+
+/// How wide [`update_button`] draws with `words` on it.
+fn update_width(words: &str) -> f32 {
+    18.0 + rune::text::measure(words, &[], update_font(), None).0.ceil()
+}
+
+/// A downloaded update, waiting on a restart: a Tab stop like every button, the last thing the
+/// footer says. `words` is what's on it ("Update" where there's no room for all of it).
+fn update_button(p: &Pal, version: &str, words: &str) -> El {
+    reach(p, row().key("restart-update"))
         .role("button")
-        .label("Restart to Update")
+        .label(RESTART)
         .h(22.0)
         .px(9.0)
         .center_y()
@@ -1408,7 +1456,7 @@ fn update_button(p: &Pal, version: &str) -> El {
         .fill(p.accent_soft)
         .hover(p.accent.alpha(0.22))
         .press(p.accent.alpha(0.28))
-        .child(text("Restart to Update").font(ui(12.0, SEMIBOLD)).color(p.accent).single_line())
+        .child(text(words.to_string()).font(update_font()).color(p.accent).single_line())
         .help(format!("Mrow {version} is downloaded. Restarting puts it in place."))
         .on_press(actions::restart_to_update)
 }
@@ -1996,6 +2044,127 @@ mod tests {
         // The row still says it all aloud.
         let said = told(&rt, id)["name"].as_str().unwrap_or_default().to_string();
         assert!(said.contains("Maya Lindqvist") && said.contains("part 2 of 4"), "{said}");
+    }
+
+    /// The element keyed `key`, when it's drawn.
+    fn keyed(rt: &Runtime<App>, key: &str) -> Option<rune::ElementInfo> {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))
+    }
+
+    /// The texts drawn inside the element keyed `key`, in order.
+    fn texts_in(rt: &Runtime<App>, key: &str) -> Vec<String> {
+        let within = keyed(rt, key).unwrap_or_else(|| panic!("no element {key}"));
+        rt.elements().into_iter().filter(|e| e.path.starts_with(&within.path)).filter_map(|e| e.text).collect()
+    }
+
+    #[test]
+    fn before_an_account_works_the_sidebar_shows_whose_it_would_be_and_nothing_to_press_but_settings() {
+        let _serial = crate::test_support::serial();
+        for (window, width) in [(1240.0, 300.0), (760.0, 300.0), (1240.0, 240.0)] {
+            let rt = window_at(window, width, crate::scene_first_run);
+            // The forge's monogram, its name, and where it stands.
+            assert_eq!(texts_in(&rt, "account"), ["GL", "GitLab", "Not signed in"]);
+            assert!(!keyed(&rt, "account").expect("the head").focusable, "there's no account to switch to");
+            for gone in ["mode-0", "filter", "author", "sort", "inbox-bell", "try-again"] {
+                assert!(keyed(&rt, gone).is_none(), "{gone} has nothing to act on");
+            }
+            // The card says what's wrong, once, and has the one button that looks again.
+            assert!(keyed(&rt, "check-again").is_some());
+            let said: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).filter(|t| t.contains("rejected") || t == "Offline").collect();
+            assert!(said.is_empty(), "{said:?}");
+            assert!(keyed(&rt, "settings").is_some() && keyed(&rt, "appearance").is_some());
+        }
+        // One account answering brings the whole sidebar back.
+        let mut rt = window_at(1240.0, 300.0, crate::scene_first_run);
+        rt.update(|s, _| {
+            let gitlab = s.store.accounts.entry(Forge::Gitlab).or_default();
+            gitlab.error = None;
+            gitlab.me = Some(crate::data::models::Person::new("robin", "Robin"));
+        });
+        frames(&mut rt);
+        assert!(keyed(&rt, "mode-0").is_some() && keyed(&rt, "inbox-bell").is_some() && keyed(&rt, "account").is_some_and(|e| e.focusable));
+    }
+
+    #[test]
+    fn a_failed_load_wraps_inside_the_sidebar_without_its_backticks() {
+        let _serial = crate::test_support::serial();
+        // Signed in, as far as the store knows, and the first fetch failed: no first-run card.
+        fn scene(s: &mut App) {
+            s.store.offline = true;
+            let cli = Forge::Gitlab.cli();
+            let error = cli.tidy("no authentication source is provided. Login first", 4);
+            s.store.accounts.insert(Forge::Gitlab, crate::data::store::Account { error: Some(error), ..Default::default() });
+            prefs::update(|p| p.github_enabled = false);
+        }
+        for (window, width) in [(760.0, 240.0), (760.0, 250.0), (1240.0, 300.0)] {
+            let mut rt = window_at(window, width, |_| {});
+            rt.update(|s, _| scene(s));
+            frames(&mut rt);
+            if crate::data::first_run::rows(&rt.state.store).is_some() {
+                // The store reads this failure as a sign-in missing: the card has it.
+                assert!(keyed(&rt, "try-again").is_none());
+                continue;
+            }
+            let message = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("rejected"))).expect("the message");
+            assert!(!message.text.as_deref().unwrap_or_default().contains('`'), "{:?}", message.text);
+            assert!(message.rect[0] >= 8.0 && message.rect[0] + message.rect[2] <= width - 8.0, "width {width}: {:?}", message.rect);
+        }
+    }
+
+    #[test]
+    fn all_accounts_names_the_one_thats_down_first_and_only_it_as_a_warning() {
+        let _serial = crate::test_support::serial();
+        for (window, width) in [(1240.0, 240.0), (1240.0, 300.0)] {
+            let rt = window_at(window, width, crate::scene_all_accounts_offline);
+            let said = texts_in(&rt, "account");
+            assert_eq!(said[2..], ["All accounts", "@rokafor offline", "·", "@robin"], "width {width}: after the two monograms");
+            // The one that's down is drawn whole, however narrow the sidebar.
+            let head = keyed(&rt, "account").expect("the head");
+            let down = rt.elements().into_iter().find(|e| e.path.starts_with(&head.path) && e.text.as_deref() == Some("@rokafor offline")).expect("its words");
+            let whole = rune::text::measure("@rokafor offline", &[], ui(12.0, 400.0), None).0;
+            assert!(down.rect[2] >= whole - 0.5, "width {width}: {} of {whole}", down.rect[2]);
+            assert_eq!(combined_subtitle(&rt.state.store), "@rokafor offline · @robin");
+        }
+    }
+
+    #[test]
+    fn the_footer_holds_an_update_a_warning_and_a_slow_down_at_every_width() {
+        let _serial = crate::test_support::serial();
+        for (window, width, words) in [(1240.0, 240.0, "Update"), (760.0, 250.0, "Update"), (1240.0, 300.0, "Update"), (1240.0, 520.0, RESTART)] {
+            let rt = window_at(window, width, crate::scene_footer_full);
+            let status = keyed(&rt, "refresh-status").expect("the warning");
+            assert_eq!(status.text.as_deref(), Some("GitHub offline"), "width {width}: an update doesn't hide an account that's down");
+            let whole = rune::text::measure("GitHub offline", &[], ui(12.0, 400.0), None).0;
+            assert!(status.rect[2] >= whole - 0.5, "width {width}: the warning is whole: {} of {whole}", status.rect[2]);
+            assert!(status.help.as_deref().is_some_and(|tip| !tip.is_empty()), "and its tip says more");
+            let pill = keyed(&rt, "restart-update").expect("the update");
+            assert_eq!(texts_in(&rt, "restart-update"), [words], "width {width}");
+            assert_eq!(pill.accessible_name.as_deref(), Some(RESTART), "whatever it has room to draw, it's named in full");
+            assert!(pill.focusable, "and Tab comes to it");
+            assert!(status.rect[0] + status.rect[2] <= pill.rect[0] + 0.5, "the update comes last");
+            let appearance = keyed(&rt, "appearance").expect("the appearance button");
+            assert!(pill.rect[0] + pill.rect[2] <= appearance.rect[0] + 0.5 && appearance.rect[0] + appearance.rect[2] <= width - 8.0 + 0.5, "width {width}");
+            // Beside an update the footer writes no keys out.
+            assert!(!texts_in(&rt, "footer").iter().any(|t| t.contains('+') || t.contains('⌘')), "{:?}", texts_in(&rt, "footer"));
+            assert!(keyed(&rt, "slowed-down").is_some(), "the slow-down keeps its own line");
+        }
+    }
+
+    #[test]
+    fn the_account_switcher_and_the_author_chips_clear_button_are_tab_stops() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_to_review);
+        rt.update(|s, _| s.store.author_filter = s.store.selected().map(|m| m.author.username.clone()));
+        frames(&mut rt);
+        for key in ["account", "everyone"] {
+            assert!(keyed(&rt, key).is_some_and(|e| e.focusable), "{key}");
+        }
+        rt.update(|_, tx| tx.focus("everyone", true));
+        frames(&mut rt);
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.store.author_filter, None, "Return clears the author, as a click does");
+        let rt = window(crate::scene_mine);
+        assert!(keyed(&rt, "ask-again").is_some_and(|e| e.focusable));
     }
 
     #[test]

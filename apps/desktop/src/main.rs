@@ -1434,6 +1434,16 @@ fn scene_queue_crowded(s: &mut App) {
     }
 }
 
+/// The most the sidebar's footer carries at once: an update waiting, one account down, and a
+/// forge that asked Mrow to slow down.
+fn scene_footer_full(s: &mut App) {
+    scene_all_accounts_offline(s);
+    let said = data::limits::message(Forge::Gitlab.name(), Some(chrono::Local::now() + chrono::Duration::minutes(7)));
+    let fetch = s.store.start_refresh();
+    s.store.land_queue(fetch, vec![(Forge::Gitlab, Err(said))]);
+    s.updater.insert_fixture("9.9.9");
+}
+
 /// The palette over both accounts, finding what's in any of the lists by one word.
 fn scene_all_accounts_palette(s: &mut App) {
     scene_all_accounts(s);
@@ -1956,6 +1966,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("all-accounts-palette", scene_all_accounts_palette),
     ("all-accounts-offline", scene_all_accounts_offline),
     ("queue-crowded", scene_queue_crowded),
+    ("footer-full", scene_footer_full),
     ("empty", scene_empty),
     ("queue-loading", scene_queue_loading),
     ("slowed-down", scene_slowed_down),
