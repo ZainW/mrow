@@ -145,7 +145,9 @@ Start site, pnpm).
   by hand alike: focus from the keyboard only, Return as Space, the accent ring (`reach_within`
   draws it inside a control that fills its row of a clipped card). In a review that's a file's
   fold head and Viewed, a thread's place, Reply and Resolve, a long file's "Show the diff", a
-  failed load's Try again, the branch chip, a job that opens on the forge and, while hover cards
+  failed load's Try again, the branch chip, a job that opens on the forge, on a return visit a
+  file row's reason that goes to its thread (`since::marks`: why a file wants another look is on
+  its row of the list, and the Since your review card is one line) and, while hover cards
   are on, the people at its head (`hover::person_stop`). A diff's lines and the faces down its
   threads stay out: C, N, P, R and E (resolve the thread the keys are on) reach those. A page is
   one virtual list and Rune's Tab walks only the rows that are built, so `src/ui/detail/walk.rs`
