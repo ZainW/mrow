@@ -62,7 +62,8 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
         }
     }
     c = c.child(list(s, p, k));
-    c.child(footer(s, p, dark))
+    // The list scrolls under a hairline, so a row cut off by the footer reads as cut, not as clipped.
+    c.child(crate::ui::components::rule(p)).child(footer(s, p, dark))
 }
 
 fn account_switcher(store: &Store, p: &Pal) -> El {
@@ -312,7 +313,7 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
     let rows = col()
         .key("rows")
         .w_full()
-        .pb(8.0)
+        .pb(12.0)
         .growth(GrowthSpec::default())
         .virtual_rows_version(&version)
         .virtual_rows(
