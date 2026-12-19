@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use rune::{El, Shortcut, Tx, col, el, row, text};
-use rune_kit::{Keybind, Kit, ShortcutRecorder, ShortcutRecorderState, ShortcutRejection, popover, shortcut_error_message, shortcut_rejection_message};
+use rune_kit::{Keybind, Kit, ShortcutRecorder, ShortcutRecorderState, ShortcutRejection, shortcut_error_message, shortcut_rejection_message};
 
 use crate::app::App;
 use crate::ui::actions::{self, Binding};
@@ -19,9 +19,11 @@ const RECORDER_WIDTH: f32 = 190.0;
 /// A row's Reset button, and the room kept for it on rows with nothing to reset.
 const RESET_WIDTH: f32 = 28.0;
 const ROW_HEIGHT: f32 = 32.0;
-/// A refusal's note under its recorder: how far under, and how tall.
-const NOTE_GAP: f32 = 3.0;
-const NOTE_HEIGHT: f32 = 24.0;
+/// The room a recorder's focus ring has above and below the field, inside the box that clips it.
+const RING_ROOM: f32 = 3.0;
+/// The line kept under every command's row for what its recorder refused. It's there whether
+/// or not anything is said, so a refusal coming or going moves no row.
+const NOTE_HEIGHT: f32 = 16.0;
 
 /// The recorders that have been pressed, by command, and whether Reset All waits on a second
 /// press.
@@ -79,7 +81,7 @@ fn refusal(holder: Option<&str>, error: &rune::ShortcutError, keys: Option<&Shor
 }
 
 /// One command: its title, the recorder for its keys, and Reset once they aren't its own.
-fn binding_row(s: &App, p: &Pal, k: &Kit, b: &Binding) -> El {
+fn binding_row(s: &App, p: &Pal, b: &Binding) -> El {
     let id = b.id;
     let title = el()
         .h(ROW_HEIGHT)
@@ -104,7 +106,7 @@ fn binding_row(s: &App, p: &Pal, k: &Kit, b: &Binding) -> El {
         .error_message(move |error, keys| refusal(holder.as_deref(), error, keys))
         // Edged as the sheet's other fields are (`settings::edged`).
         .build(&crate::ui::look(p.dark).sheet);
-    let recorder = refusing(p, k, id, recorder, said);
+    let recorder = kept(id, recorder);
     let reset = if b.changed() {
         let to = b.own.as_ref().map_or_else(|| "no shortcut".to_string(), Shortcut::menu_display);
         ChromeButton::new(format!("shortcut-reset-{id}"), format!("Reset {} to {to}", b.title))
@@ -124,30 +126,32 @@ fn binding_row(s: &App, p: &Pal, k: &Kit, b: &Binding) -> El {
     } else {
         el().w(RESET_WIDTH).h(RESET_WIDTH).a11y_hidden()
     };
-    row().key(format!("shortcut-row-{id}")).w_full().gap(8.0).items_start().child(title).child(recorder).child(el().h(ROW_HEIGHT).center_y().child(reset))
+    let controls = row().w_full().gap(8.0).items_start().child(title).child(recorder).child(el().h(ROW_HEIGHT).center_y().child(reset));
+    col().key(format!("shortcut-row-{id}")).w_full().child(controls).child(note(p, id, said))
 }
 
-/// A recorder in a box as tall as its row whatever it says, with what it refused in a note that
-/// floats under it. The kit writes a refusal as a line under the field, which made the recorder
-/// taller and pushed every row below down while keys were still being tried. That line is still
-/// there for a screen reader, which hears it as the alert it is; the eye gets the note, which
-/// takes no room.
-fn refusing(p: &Pal, k: &Kit, id: &str, recorder: El, said: Option<String>) -> El {
-    let cell = format!("shortcut-cell-{id}");
-    // A little taller than the field each way, for its focus ring; the line under it starts past that.
-    let kept = el().w(RECORDER_WIDTH).h(ROW_HEIGHT + 2.0 * NOTE_GAP).my(-NOTE_GAP).py(NOTE_GAP).clip_y().child(recorder);
-    let mut out = el().key(cell.clone()).w(RECORDER_WIDTH).h(ROW_HEIGHT).child(kept);
-    // Raised over the rows below, so not while it would hang out of the pane it scrolls in.
-    let room = match (rune::memo::layout(&cell), rune::memo::layout("settings-pane-Shortcuts")) {
-        (Some(at), Some(pane)) => at[1] >= pane[1] && at[1] + at[3] + NOTE_GAP + NOTE_HEIGHT <= pane[1] + pane[3],
-        _ => true,
-    };
-    if let Some(said) = said.filter(|_| room) {
-        let words = text(said).font(ui(12.0, MEDIUM)).color(p.red).single_line();
-        let note = popover::raised(k, row().h(NOTE_HEIGHT).px(8.0).center_y().child(words), 6.0);
-        out = out.child(note.key(format!("shortcut-note-{id}")).pin(None, Some(ROW_HEIGHT + NOTE_GAP), Some(0.0), None).raise().inert().a11y_hidden());
+/// The line under a command's row: what its recorder refused, ending where the field does, or
+/// nothing. Its height is the row's either way.
+fn note(p: &Pal, id: &str, said: Option<String>) -> El {
+    let line = row().w_full().h(NOTE_HEIGHT).pr(8.0 + RESET_WIDTH).justify_end().center_y();
+    match said {
+        Some(said) => {
+            let words = text(said.clone()).font(ui(12.0, MEDIUM)).color(p.red).single_line().truncate().shrink().min_w(0.0).help_when_truncated(said);
+            // The kit's own line, clipped out of sight in the recorder, is the one a screen reader hears.
+            line.child(words.key(format!("shortcut-note-{id}")).a11y_hidden())
+        }
+        None => line,
     }
-    out
+}
+
+/// A recorder in a box as tall as its row whatever it says. The kit writes a refusal as a line
+/// under the field, which made the recorder taller and pushed every row below down while keys
+/// were still being tried. That line is still there for a screen reader, which hears it as the
+/// alert it is; the eye gets `note`, in the line the row keeps for it.
+fn kept(id: &str, recorder: El) -> El {
+    // A little taller than the field each way, for its focus ring.
+    let kept = el().w(RECORDER_WIDTH).h(ROW_HEIGHT + 2.0 * RING_ROOM).my(-RING_ROOM).py(RING_ROOM).clip_y().child(recorder);
+    el().key(format!("shortcut-cell-{id}")).w(RECORDER_WIDTH).h(ROW_HEIGHT).child(kept)
 }
 
 /// A review letter: its title and its key, which isn't mine to change.
@@ -163,8 +167,12 @@ fn fixed_row(p: &Pal, k: &Kit, b: &Binding) -> El {
         .child(el().w(RECORDER_WIDTH + 8.0 + RESET_WIDTH).child(Keybind::new(&caps).build(k)))
 }
 
-fn section(p: &Pal, heading: &str, note: Option<&str>, rows: Vec<El>) -> El {
-    let mut c = col().key(format!("shortcuts-{heading}")).w_full().gap(6.0).child(text(heading.to_string()).font(ui(13.0, SEMIBOLD)).color(p.text).pb(2.0));
+/// From a section's heading to its first row, whatever the gap between its rows.
+const HEAD_GAP: f32 = 8.0;
+
+fn section(p: &Pal, heading: &str, note: Option<&str>, gap: f32, rows: Vec<El>) -> El {
+    let mut c =
+        col().key(format!("shortcuts-{heading}")).w_full().gap(gap).child(text(heading.to_string()).font(ui(13.0, SEMIBOLD)).color(p.text).pb(HEAD_GAP - gap));
     if let Some(note) = note {
         c = c.child(text(note.to_string()).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap().w_full().pb(2.0));
     }
@@ -228,11 +236,12 @@ pub(super) fn pane(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         .on_unmount(|s: &mut App, _: &mut Tx| s.shortcuts.resetting = false);
     let mut out = vec![head];
     for (menu, heading) in [(None, "Mrow"), (Some("File"), "File"), (Some("View"), "View"), (Some("Review"), "Review"), (Some("Window"), "Window")] {
-        let rows: Vec<El> = bindings.iter().filter(|b| b.menu == menu && !b.fixed).map(|b| binding_row(s, p, k, b)).collect();
-        out.push(section(p, heading, None, rows));
+        let rows: Vec<El> = bindings.iter().filter(|b| b.menu == menu && !b.fixed).map(|b| binding_row(s, p, b)).collect();
+        // A command's row ends in the line kept for its refusal, which is the room between rows.
+        out.push(section(p, heading, None, 0.0, rows));
     }
     let letters: Vec<El> = bindings.iter().filter(|b| b.fixed).map(|b| fixed_row(p, k, b)).collect();
-    out.push(section(p, "Through a review", Some("Keys that work while no text field has the keyboard. They stay as they are."), letters));
+    out.push(section(p, "Through a review", Some("Keys that work while no text field has the keyboard. They stay as they are."), 6.0, letters));
     out
 }
 
@@ -354,14 +363,14 @@ mod tests {
         click(&mut rt, &recorder_key("find"));
         key(&mut rt, Code::KeyK, 'k', CTRL, false);
         assert!(shows(&rt, "Ctrl+K already runs Filter the List."));
-        // The refusal is a note under its recorder, and no row moves to make room for it.
+        // The refusal is a line of its own row, in room every row keeps: no row moves for it,
+        // and it's clear of the next row's field.
         assert_eq!(rows(&rt), before);
-        let note = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("shortcut-note-find")).expect("the note").rect;
-        let field = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("shortcut-cell-find")).expect("its recorder").rect;
-        assert!(
-            (note[1] - (field[1] + field[3] + NOTE_GAP)).abs() < 0.5 && (note[0] + note[2] - (field[0] + field[2])).abs() < 0.5,
-            "under the field, to its right edge"
-        );
+        let rect = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
+        let (note, field, own, next) = (rect("shortcut-note-find"), rect("shortcut-cell-find"), rect("shortcut-row-find"), rect("shortcut-cell-find-next"));
+        assert!(note[1] >= field[1] + field[3] - 0.5 && (note[0] + note[2] - (field[0] + field[2])).abs() < 0.5, "under the field, to its right edge");
+        assert!(note[1] + note[3] <= own[1] + own[3] + 0.5, "inside its own row: {note:?} in {own:?}");
+        assert!(note[1] + note[3] <= next[1] + 0.5, "and over nothing of the next: {note:?} {next:?}");
         assert!(rt.a11y_json().contains("Ctrl+K already runs Filter the List."), "and a screen reader is told");
         assert_eq!(actions::keys_for("find"), Some(keys("ctrl+f")));
         assert!(prefs::read(|p| p.shortcuts.is_empty()));
