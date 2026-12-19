@@ -3087,7 +3087,8 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
     }
     for (index, note) in notes.iter().enumerate() {
         if index > 0 {
-            c = c.child(el().w_full().pl(46.0).child(rule(p)));
+            // A pending note's tint runs from the card's edge, so the rule over it does too.
+            c = c.child(el().w_full().pl(if note.pending { 0.0 } else { 46.0 }).child(rule(p)));
         }
         c = c.child(note_view(s, p, k, item, thread, note, live));
     }
@@ -3347,11 +3348,14 @@ fn delete_confirmation(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussio
 
 /// "Pending": a comment held in my review, which nobody else sees until it's submitted.
 fn pending_mark(p: &Pal) -> El {
+    // On paper the pill is two thirds of the soft accent: at the whole of it, over the note's own
+    // tint, the accent's ink falls a hair under 4.5 to 1 at this size.
+    let fill = if p.dark { p.accent_soft } else { p.accent_soft.alpha(p.accent_soft.a * 2.0 / 3.0) };
     el().h(18.0)
         .px(6.0)
         .radius(5.0)
         .center()
-        .fill(p.accent_soft)
+        .fill(fill)
         .help("Only you can see this until you submit your review")
         .child(text("Pending").font(ui(11.0, SEMIBOLD)).color(p.accent).single_line())
 }
