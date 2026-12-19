@@ -4,7 +4,7 @@
 
 use rune::{El, Orientation, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::headless::{RadioGroup, RadioItem, TabItem, Tabs};
-use rune_kit::{Checkbox, Dialog, Kit, NumberField, SegmentedControl, TextInput};
+use rune_kit::{Checkbox, CheckboxColors, Dialog, Kit, NumberField, SegmentedControl, TextInput};
 
 use crate::app::App;
 use crate::data::diff::DiffMode;
@@ -90,6 +90,10 @@ const PANE_PADDING: f32 = 28.0;
 const ROW_GAP: f32 = 12.0;
 const GROUP_GAP: f32 = 24.0;
 const LABEL_WIDTH: f32 = 156.0;
+/// The padding each side of the Updates pane's Release Notes button.
+const NOTES_PAD: f32 = 8.0;
+/// How much of a pane's cut edge fades while there's more of it to scroll to.
+const EDGE_FADE: f32 = 16.0;
 
 /// The scrim and the sheet, as layers over the window.
 pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
@@ -129,7 +133,11 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         .gap(GROUP_GAP)
         .px(PANE_PADDING)
         .pb(PANE_PADDING)
-        .scroll(ScrollSpec { stick_bottom: false });
+        .scroll(ScrollSpec { stick_bottom: false })
+        // A long pane fades out at the sheet's edge instead of ending in half a line, and only
+        // on the side with more to scroll to.
+        .scroll_edge_fade(EDGE_FADE)
+        .scroll_margin(EDGE_FADE);
     for g in groups {
         content = content.child(g);
     }
@@ -249,13 +257,38 @@ fn check_then(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: im
     if let Some(help) = help {
         c = c.description(help.to_string()).hide_description();
     }
-    let mut box_kit = k.clone();
-    box_kit.c.border_weak = p.secondary;
-    let mut out = col().w_full().gap(2.0).child(c.build(&box_kit));
+    let mut out = col().w_full().gap(2.0).child(c.build(&check_kit(p, k)));
     if let Some(help) = help {
-        out = out.child(text(help.to_string()).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap().pl(26.0).a11y_hidden());
+        out = out.child(text(help.to_string()).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap().pl(HELP_INDENT).a11y_hidden());
     }
     out
+}
+
+/// Where a checkbox's label starts, and so its help under it: the kit's 16-point box and the 12
+/// between it and its words.
+const HELP_INDENT: f32 = 28.0;
+
+/// The kit as a checkbox on a sheet reads it. Ticked is the louder of the two: the box filled
+/// with the accent and its check in `on_accent`, where the kit's own is a pale fill under a thin
+/// grey check. Unticked is an empty box edged in the secondary ink, which the sheet's paper
+/// doesn't lose as it does the kit's weak line.
+pub fn check_kit(p: &Pal, k: &Kit) -> Kit {
+    let mut k = k.clone();
+    k.metrics.checkbox =
+        Some(CheckboxColors { fill: p.accent, border: p.accent, mark: on_accent(p), unchecked_border: Some(p.secondary), ..CheckboxColors::kit(&k) });
+    k
+}
+
+/// How far apart two colours are, as WCAG counts it: 1 for none, 21 for black on white.
+fn contrast(a: rune::Color, b: rune::Color) -> f32 {
+    let (a, b) = (a.luminance(), b.luminance());
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The ink of a mark drawn on the accent: the paper's colour, unless a theme's accent is so near
+/// its paper that its text reads better there.
+pub fn on_accent(p: &Pal) -> rune::Color {
+    if contrast(p.paper, p.accent) >= contrast(p.text, p.accent) { p.paper } else { p.text }
 }
 
 fn account(s: &App, p: &Pal, k: &Kit, prefs: &Prefs, forge: Forge) -> El {
@@ -282,7 +315,10 @@ fn account(s: &App, p: &Pal, k: &Kit, prefs: &Prefs, forge: Forge) -> El {
             Some(a) if a.error.is_some() => (a.error.clone().unwrap(), true),
             _ => (format!("Not yet. Run “{}” in a terminal.", forge.cli().login_command), false),
         };
-        rows.push(line(p, "Signed in as", None, text(signed).font(ui(13.0, 400.0)).color(if failed { p.red } else { p.secondary }).wrap().max_lines(2)));
+        // A CLI's error can run long and ends in what to do about it: three lines, and the whole
+        // of it in a tip when even those cut it short.
+        let said = text(signed.clone()).font(ui(13.0, 400.0)).color(if failed { p.red } else { p.secondary }).wrap().max_lines(3).help_when_truncated(signed);
+        rows.push(line(p, "Signed in as", None, said));
         let (host, path) = match forge {
             Forge::Gitlab => (&s.settings.hostname, &s.settings.glab_path),
             Forge::Github => (&s.settings.github_host, &s.settings.gh_path),
@@ -376,7 +412,8 @@ fn popup_button(p: &Pal, key: impl Into<String>, label: String, title: String) -
         .key(key.into())
         .role("button")
         .label(label)
-        .h(26.0)
+        // As tall as the text fields it shares the sheet with.
+        .h(28.0)
         .pl(10.0)
         .pr(8.0)
         .gap(6.0)
@@ -609,6 +646,8 @@ fn appearance(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
 }
 
 const SWATCH_WIDTH: f32 = 108.0;
+/// Around a swatch's picture and name, inside the card that takes its hover and its ring.
+const SWATCH_PAD: f32 = 4.0;
 
 fn theme_group(p: &Pal, prefs: &Prefs, dark: bool, in_use: bool) -> El {
     let chosen = if dark { &prefs.dark_theme } else { &prefs.light_theme };
@@ -631,7 +670,9 @@ fn theme_group(p: &Pal, prefs: &Prefs, dark: bool, in_use: bool) -> El {
     if in_use {
         head = head.child(text("In use").font(ui(12.0, 400.0)).color(p.tertiary));
     }
-    col().key(if dark { "themes-dark" } else { "themes-light" }).w_full().gap(ROW_GAP).child(head).child(grid)
+    // A swatch's picture sits its card's padding in from the card's edge: the grid starts that
+    // much to the left, so the pictures line up under the heading.
+    col().key(if dark { "themes-dark" } else { "themes-light" }).w_full().gap(ROW_GAP).child(head).child(grid.ml(-SWATCH_PAD))
 }
 
 /// One theme, drawn in its own colours: the window, a card on it, text bars and the accent
@@ -661,8 +702,8 @@ fn swatch(p: &Pal, dark: bool, id: &'static str, name: &'static str, selected: b
     }
     let card = col()
         .key(format!("theme-{}-{id}", if dark { "dark" } else { "light" }))
-        .w(SWATCH_WIDTH + 8.0)
-        .padding(4.0)
+        .w(SWATCH_WIDTH + 2.0 * SWATCH_PAD)
+        .padding(SWATCH_PAD)
         .gap(6.0)
         .radius(12.0)
         .child(preview)
@@ -806,7 +847,7 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 p,
                 k,
                 "Comment on several lines",
-                Some("Experimental. Drag down the line numbers in Changes, or Shift-click one, to leave one comment on the lines between."),
+                Some("Drag down the line numbers in Changes, or Shift-click one, to leave one comment on the lines between."),
                 prefs.experimental_line_ranges,
                 |p| p.experimental_line_ranges = !p.experimental_line_ranges,
                 false,
@@ -827,7 +868,7 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 k,
                 "Rune’s diff view",
                 Some(
-                    "Experimental. Draws the Changes tab’s diffs with Rune’s own diff view, under the file list, to compare with Mrow’s. Unified and Split only: Inline, Commits, a comparison between checkpoints, the reading order and the quick filter keep Mrow’s.",
+                    "Draws the Changes tab’s diffs with Rune’s own diff view, under the file list, to compare with Mrow’s. Unified and Split only: Inline, Commits, a comparison between checkpoints, the reading order and the quick filter keep Mrow’s.",
                 ),
                 prefs.experimental_kit_diff,
                 |p| p.experimental_kit_diff = !p.experimental_kit_diff,
@@ -864,12 +905,14 @@ fn updates(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     } else {
         action_button(p, "check-updates", None, "Check Now", false, update::ENABLED && !u.busy()).on_press(actions::check_for_updates)
     };
-    let notes = ChromeButton::new("release-notes", "Release Notes").style(Chrome::Text).build(p).on_press(actions::release_notes);
-    let mut more = row().w_full().gap(16.0).center_y();
+    // A text button's words sit its padding in from its edge: pulled back by that much, they
+    // start where the labels over them do, and its hover fill reaches a little past them.
+    let notes = ChromeButton::new("release-notes", "Release Notes").style(Chrome::Text).pad(NOTES_PAD).build(p).on_press(actions::release_notes);
+    let mut rows = vec![line(p, "Version", None, row().grow(1.0).gap(8.0).center_y().child(version).child(button))];
     if update::ENABLED {
-        more = more.child(check(p, k, "Download updates automatically", None, prefs.auto_update, |p| p.auto_update = !p.auto_update, false));
+        rows.push(check(p, k, "Download updates automatically", None, prefs.auto_update, |p| p.auto_update = !p.auto_update, false));
     }
-    let rows = vec![line(p, "Version", None, row().grow(1.0).gap(8.0).center_y().child(version).child(button)), more.child(notes)];
+    rows.push(row().w_full().child(notes.ml(-NOTES_PAD)));
     vec![group(p, None, rows)]
 }
 
@@ -1127,6 +1170,36 @@ mod tests {
                 (k.c.bg_base, k.c.danger.border, k.c.border_focus),
                 "and nothing else of the field changes"
             );
+        }
+    }
+
+    #[test]
+    fn a_ticked_box_is_the_accent_with_a_check_that_reads_on_it_in_every_theme() {
+        for p in crate::ui::rex_themes::THEMES.iter().map(Pal::from_rex).chain([Pal::new(false), Pal::new(true)]) {
+            let boxes = check_kit(&p, &p.kit()).metrics.checkbox.expect("its own colours");
+            assert_eq!((boxes.fill, boxes.border), (p.accent, p.accent), "ticked is filled with the accent");
+            assert_eq!(boxes.unchecked_border, Some(p.secondary), "and unticked is an empty box with an edge that shows");
+            // The check is the better of the theme's two inks on its accent: never under the 3:1
+            // a glyph needs, in any theme.
+            assert!(contrast(boxes.mark, p.accent) >= 3.0, "{:?} on {:?}", boxes.mark, p.accent);
+        }
+        // In Mrow's own two themes it's the paper's colour, past the 4.5:1 of small text.
+        for p in [Pal::new(false), Pal::new(true)] {
+            assert_eq!(on_accent(&p), p.paper);
+            assert!(contrast(p.paper, p.accent) >= 4.5, "{}", contrast(p.paper, p.accent));
+        }
+    }
+
+    #[test]
+    fn a_light_themes_scrim_is_its_own_ink_and_a_dark_ones_is_black() {
+        for p in crate::ui::rex_themes::THEMES.iter().map(Pal::from_rex).chain([Pal::new(false), Pal::new(true)]) {
+            let scrim = p.kit().c.scrim;
+            assert_eq!(scrim, p.scrim());
+            if p.dark {
+                assert_eq!(scrim, theme::shade(0.25), "dark dims with black, as it did");
+            } else {
+                assert_eq!(scrim, p.text.alpha(0.3), "light dims with the theme's ink");
+            }
         }
     }
 
