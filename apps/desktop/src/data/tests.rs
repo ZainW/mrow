@@ -4416,7 +4416,7 @@ mod finishing_a_review {
     use crate::data::models::{DiffRefs, FileDiff, MergeRequest, ReviewState, Verdict};
     use crate::data::prefs;
     use crate::data::since::{self, Patch, Since};
-    use crate::data::store::{HEAD_MOVED, Loadable, NO_COMMIT, NOT_LOADED, Store};
+    use crate::data::store::{HEAD_MOVED, Loadable, NO_COMMIT, NOT_LOADED, Store, pending_elsewhere};
 
     fn sha(letter: &str) -> String {
         letter.repeat(40)
@@ -4649,6 +4649,75 @@ mod finishing_a_review {
         assert_eq!(app.store.pending_count(&item), 0);
         assert_eq!(app.draft_text(&DraftKey::Summary(item.id.clone())), "A thought.");
         assert!(app.review_panel.is_some());
+    }
+
+    /// GitHub's 42 in an app, a comment pending in my review of it, its changes on screen at the
+    /// commit `head` (which the queue has too), and the review panel open with a summary.
+    fn reviewing_on_github(head: &str) -> (App, MergeRequest) {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut app = App::default();
+        crate::fixture(&mut app);
+        let item = app.store.item_by_iid(Forge::Github, "42").expect("the fixture's pull request");
+        app.store.selected_id = Some(item.id.clone());
+        let mut thread = crate::fixtures::inbox_reply();
+        thread.notes.iter_mut().for_each(|n| n.pending = true);
+        app.store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(vec![thread])));
+        load(&mut app.store, &item, head, &["src/a.rs"]);
+        app.store.set_head(&item.id, head.into());
+        app.drafts.insert(DraftKey::Summary(item.id.clone()), rune::TextEdit::new("Looks right."));
+        app.review_panel = Some(item.id.clone());
+        (app, item)
+    }
+
+    /// What GitHub answers when asked for my pending review: one started on the commit `at`.
+    fn pending_at(at: &str) -> String {
+        format!(r#"{{"data":{{"node":{{"reviews":{{"nodes":[{{"id":"PRR_1","commit":{{"oid":"{at}"}}}}]}}}}}}}}"#)
+    }
+
+    const SUBMITTED: (&str, Result<&str, &str>) = ("submitPullRequestReview", Ok(r#"{"data":{"submitPullRequestReview":{"clientMutationId":null}}}"#));
+
+    /// A comment held while reading A starts GitHub's pending review on A, and submitting that
+    /// review takes no commit: approving with it would approve A's review of B's code. So it
+    /// isn't sent; the comments go with Comment, and the approval after names B.
+    #[test]
+    fn a_pending_review_started_on_another_commit_is_never_submitted_as_an_approval() {
+        let _serial = crate::test_support::serial();
+        // The comment was held on A; the author pushed B, and B is what's loaded and read now.
+        let (mut app, item) = reviewing_on_github(&sha("b"));
+        let pending = app.store.pending_count(&item);
+        let on_a = pending_at(&sha("a"));
+        let calls = send(&mut app, &item, Verdict::Approve, &[("reviews(states: PENDING", Ok(&on_a)), SUBMITTED]);
+        assert!(!calls.iter().any(|c| c.contains("submitPullRequestReview")), "the review on A was submitted as an approval: {calls:#?}");
+        assert!(!posts(&calls, "/reviews"), "{calls:#?}");
+        assert_eq!(app.store.toast.as_deref(), Some(pending_elsewhere(Forge::Github).as_str()));
+        assert!(pending_elsewhere(Forge::Github).ends_with("then approve the pull request."), "it says how to finish");
+        assert_eq!(app.store.pending_count(&item), pending, "every pending comment is kept");
+        assert_eq!(app.draft_text(&DraftKey::Summary(item.id.clone())), "Looks right.");
+        assert!(app.review_panel.is_some(), "the panel stays open on it");
+        assert_eq!(app.store.review_note(&item), Some(pending_elsewhere(Forge::Github).as_str()), "and goes on saying it");
+        assert_ne!(app.store.item(&item.id).unwrap().my_state, ReviewState::Approved);
+        // As it says: the comments go with Comment, which is no verdict on a commit.
+        let calls = send(&mut app, &item, Verdict::Comment, &[("reviews(states: PENDING", Ok(&on_a)), SUBMITTED]);
+        assert!(calls.iter().any(|c| c.contains("submitPullRequestReview") && c.contains("event=COMMENT")), "{calls:#?}");
+        assert!(app.review_panel.is_none() && app.store.pending_count(&item) == 0);
+        assert_eq!(app.store.review_note(&item), None);
+        // And with nothing pending, the approval is a review of its own, on the commit read.
+        app.review_panel = Some(item.id.clone());
+        let calls = send(&mut app, &item, Verdict::Approve, &[NO_PENDING, ("/reviews", Ok("{}"))]);
+        assert!(posts(&calls, "pulls/42/reviews"), "{calls:#?}");
+        assert_eq!(app.store.item(&item.id).unwrap().my_state, ReviewState::Approved);
+    }
+
+    /// A pending review started on the commit being approved is the approval, comments and all.
+    #[test]
+    fn a_pending_review_on_the_commit_read_is_submitted_as_the_approval() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = reviewing_on_github(&sha("b"));
+        let on_b = pending_at(&sha("b"));
+        let calls = send(&mut app, &item, Verdict::Approve, &[("reviews(states: PENDING", Ok(&on_b)), SUBMITTED]);
+        assert!(calls.iter().any(|c| c.contains("submitPullRequestReview") && c.contains("event=APPROVE")), "{calls:#?}");
+        assert_eq!(app.store.item(&item.id).unwrap().my_state, ReviewState::Approved);
+        assert!(app.review_panel.is_none());
     }
 
     /// A verdict given while reading A, after the author pushed B, records A as what was read:

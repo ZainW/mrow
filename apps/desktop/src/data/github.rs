@@ -1066,8 +1066,15 @@ pub fn set_resolved(item: &MergeRequest, thread: &Discussion, resolved: bool) ->
 // A review in progress is GitHub's one PENDING review per person per pull request: comments go
 // into it, and submitting it posts them all with the verdict.
 
-/// The node id of my pending review on it, if I have one.
-fn pending_review(item: &MergeRequest) -> Result<Option<String>, String> {
+/// My pending review on a pull request: its node id, and the commit it was started on, which
+/// is the one GitHub records it against when it's submitted.
+struct Pending {
+    id: String,
+    commit: Option<String>,
+}
+
+/// My pending review on it, if I have one.
+fn pending_review(item: &MergeRequest) -> Result<Option<Pending>, String> {
     #[derive(Deserialize)]
     struct Payload {
         node: Option<PullT>,
@@ -1079,12 +1086,22 @@ fn pending_review(item: &MergeRequest) -> Result<Option<String>, String> {
     #[derive(Deserialize)]
     struct ReviewT {
         id: String,
+        commit: Option<CommitT>,
+    }
+    #[derive(Deserialize)]
+    struct CommitT {
+        oid: String,
     }
     // Only its author sees a pending review, so the first is mine.
-    let query = "query($id: ID!) { node(id: $id) { ... on PullRequest { reviews(states: PENDING, first: 1) { nodes { id } } } } }";
+    let query = "query($id: ID!) { node(id: $id) { ... on PullRequest { reviews(states: PENDING, first: 1) { nodes { id commit { oid } } } } } }";
     let payload: Payload = item.cli().graphql(query, &[("id", Some(item.id.clone()))], &[])?;
-    Ok(payload.node.and_then(|p| p.reviews).and_then(|r| r.nodes.into_iter().next()).map(|r| r.id))
+    let review = payload.node.and_then(|p| p.reviews).and_then(|r| r.nodes.into_iter().next());
+    Ok(review.map(|r| Pending { id: r.id, commit: r.commit.map(|c| c.oid) }))
 }
+
+/// What `submit_review` answers instead of approving with a pending review that was started on
+/// a commit other than the one being approved. The store says it in the reviewer's words.
+pub(super) const PENDING_ELSEWHERE: &str = "The pending review is on another commit.";
 
 /// Adds a thread on a line to my pending review, starting one if there's none.
 pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
@@ -1098,7 +1115,7 @@ pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from
     }
     let review = pending_review(item)?;
     match &review {
-        Some(review) => vars.push(("review", Some(review.clone()))),
+        Some(review) => vars.push(("review", Some(review.id.clone()))),
         None => {
             vars.push(("pull", Some(item.id.clone())));
             vars.push(("commit", Some(refs.head_sha.clone())));
@@ -1121,7 +1138,7 @@ pub fn draft_reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Resu
     let thread = thread.node_id.clone().ok_or("GitHub didn’t say which thread this is. Refresh, then try again.")?;
     let cli = item.cli();
     let review = match pending_review(item)? {
-        Some(review) => review,
+        Some(review) => review.id,
         None => {
             let data: Value = cli.graphql(START_PENDING_REVIEW, &[("pull", Some(item.id.clone()))], &[])?;
             data["addPullRequestReview"]["pullRequestReview"]["id"].as_str().ok_or("GitHub didn’t return the new review’s ID.")?.to_string()
@@ -1168,21 +1185,23 @@ pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
 }
 
 /// Submits my pending review with the verdict, or with none pending, posts a review that's
-/// only the verdict and the summary. A pending review was made against a commit, and submitting
-/// one takes none (neither the REST call nor the mutation), so only the review made here is
-/// given the one the reviewer read; the store has already refused an approval over a newer head.
+/// only the verdict and the summary. A pending review was started on a commit, and submitting
+/// one takes none (neither the REST call nor the mutation): GitHub records it against the commit
+/// it was started on. So one started on any commit but `sha`, the one the reviewer read, is
+/// never submitted as an approval (`PENDING_ELSEWHERE`); a review made here is given `sha`.
 pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), String> {
     if verdict == Verdict::Approve && sha.is_none() {
         return Err(super::store::NOT_LOADED.into());
     }
     let body = body.trim();
     match pending_review(item)? {
+        Some(review) if verdict == Verdict::Approve && review.commit.as_deref() != sha => Err(PENDING_ELSEWHERE.into()),
         Some(review) => {
             let query = "mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
                 submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) { clientMutationId }
             }";
             let body = (!body.is_empty()).then(|| body.to_string());
-            item.cli().graphql::<Value>(query, &[("review", Some(review)), ("event", Some(verdict.event().into())), ("body", body)], &[]).map(drop)
+            item.cli().graphql::<Value>(query, &[("review", Some(review.id)), ("event", Some(verdict.event().into())), ("body", body)], &[]).map(drop)
         }
         None => post_review(item, &review_of(verdict, body, sha)),
     }

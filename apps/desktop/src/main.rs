@@ -639,6 +639,25 @@ fn scene_review_outbox(s: &mut App) {
     s.review_panel = Some(id);
 }
 
+/// The review panel after an approval that wasn't sent: the comment pending in my review of a
+/// pull request was written on a commit the author has since pushed past, so the panel says how
+/// to finish, under its message.
+fn scene_review_outbox_earlier(s: &mut App) {
+    fixture(s);
+    s.store.switch_forge(Forge::Github);
+    let Some(item) = s.store.open().iter().find(|m| m.iid == "42").cloned() else { return };
+    s.store.select(Some(item.id.clone()));
+    let mut thread = fixtures::inbox_reply();
+    thread.notes.iter_mut().for_each(|n| n.pending = true);
+    s.store.discussions.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(vec![thread])));
+    let files = fixtures::filter_files(&["src/import/dry_run.rs", "src/import/mod.rs", "tests/dry_run.rs"]);
+    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(files)));
+    s.drafts.insert(app::DraftKey::Summary(item.id.clone()), rune::TextEdit::new("Looks right to me now."));
+    s.store.set_review_note(&item);
+    s.store.show(&data::store::pending_elsewhere(Forge::Github));
+    s.review_panel = Some(item.id);
+}
+
 /// One more comment pending in the review of the request on the card, cloned from the fixture's
 /// own on a line: `note` is its id, and `path` and `line` are where it's left.
 fn pending_on(pattern: &data::models::Discussion, note: i64, path: &str, line: i64, body: &str) -> data::models::Discussion {
@@ -2062,6 +2081,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("file-keys", scene_file_keys),
     ("submit-review", scene_submit_review),
     ("review-outbox", scene_review_outbox),
+    ("review-outbox-earlier", scene_review_outbox_earlier),
     ("review-outbox-many", scene_review_outbox_many),
     ("review-outbox-one", scene_review_outbox_one),
     ("review-outbox-mine", scene_review_outbox_mine),

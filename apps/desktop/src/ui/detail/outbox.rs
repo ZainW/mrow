@@ -24,6 +24,9 @@ const LIST_MIN: f32 = 56.0;
 /// summary: what a short window has to leave room for.
 const PANEL_REST: f32 = 280.0;
 const SUMMARY_LINE: f32 = 17.0;
+/// What the panel's note (why an approval wasn't sent) takes of that room when it's there:
+/// three lines of it, and the gap over them.
+pub const NOTE_ROOM: f32 = 62.0;
 
 /// The most lines the summary grows to before it scrolls: eight where there's `room` under the
 /// review button, fewer in a short window, so the panel's parts never run into one another, and
@@ -617,6 +620,20 @@ mod tests {
                     assert!(summary.1 - summary.0 >= 60.0, "the summary has its three lines: {at}");
                     assert!(summary.1 <= keys.0 && keys.1 <= comment.0 && comment.1 <= panel.1, "the keys and the verdicts follow, whole: {at}");
                 }
+            }
+        }
+
+        /// The panel goes on saying why an approval wasn't sent, between its keys and its
+        /// verdicts, and a short window still has the summary and the verdicts whole.
+        #[test]
+        fn the_panel_keeps_saying_why_an_approval_wasnt_sent() {
+            let _serial = crate::test_support::serial();
+            for size in [(1240.0, 820.0), (1000.0, 480.0)] {
+                let rt = window(crate::scene_review_outbox_earlier, size);
+                let (panel, summary, keys) = (span(&rt, "review-panel"), span(&rt, "review-summary"), span(&rt, "review-keys"));
+                let (note, comment) = (span(&rt, "review-note"), span(&rt, "verdict-COMMENT"));
+                assert!(keys.1 <= note.0 && note.1 <= comment.0 && comment.1 <= panel.1 && panel.1 <= size.1, "in {size:?}: {note:?} {comment:?} {panel:?}");
+                assert!(summary.1 - summary.0 >= 60.0, "the summary has its three lines in {size:?}");
             }
         }
 

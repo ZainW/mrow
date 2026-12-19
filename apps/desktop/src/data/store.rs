@@ -366,6 +366,9 @@ pub struct Store {
     pub discussions: HashMap<String, Loadable<Rc<Vec<Discussion>>>>,
     /// A pending review can exist before its first comment is added.
     pending_reviews: HashSet<String>,
+    /// Why the approval in a request's review wasn't sent, when the way on is in its panel: it
+    /// stays there after the message has gone, while the comments it's about are pending.
+    review_notes: HashMap<String, String>,
     /// Requests whose review posted its comments or summary and then failed at the verdict.
     verdicts_owed: HashSet<String>,
     /// Tickets of reviews that stopped partway with their summary already posted: it comes out
@@ -475,6 +478,7 @@ impl Default for Store {
             diffs: HashMap::new(),
             discussions: HashMap::new(),
             pending_reviews: HashSet::new(),
+            review_notes: HashMap::new(),
             verdicts_owed: HashSet::new(),
             summaries_sent: HashSet::new(),
             diff_refs: HashMap::new(),
@@ -2024,6 +2028,17 @@ impl Store {
         threads.map_or(0, |t| t.iter().flat_map(|t| &t.notes).filter(|n| n.pending).count())
     }
 
+    /// What the review panel of `item` goes on saying after an approval there wasn't sent
+    /// (`pending_elsewhere`), until the pending comments it's about are sent or gone.
+    pub fn review_note(&self, item: &MergeRequest) -> Option<&str> {
+        self.review_notes.get(&item.id).filter(|_| self.has_pending_review(item)).map(String::as_str)
+    }
+
+    /// Scenes: the review panel of `item` saying its approval waits on the pending comments.
+    pub fn set_review_note(&mut self, item: &MergeRequest) {
+        self.review_notes.insert(item.id.clone(), pending_elsewhere(item.kind()));
+    }
+
     /// Whether a review of `item` got its words out and not its verdict (see `Sent`), which is
     /// then there to send with nothing more said.
     pub fn verdict_owed(&self, item: &MergeRequest) -> bool {
@@ -2138,6 +2153,7 @@ impl Store {
             threads.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
         });
         shown.review_submitted = true;
+        self.review_notes.remove(&item.id);
         let sent = Arc::new(OnceLock::new());
         shown.sent = Some(sent.clone());
         let it = item.clone();
@@ -2506,6 +2522,10 @@ impl Store {
                                 && let Some(item) = &reload
                             {
                                 self.reload_changes(item);
+                            }
+                            // The way on from this one is in the review panel: it stays said there.
+                            if let Some(item) = reload.as_ref().filter(|item| e == pending_elsewhere(item.kind())) {
+                                self.review_notes.insert(item.id.clone(), e.clone());
                             }
                             // A failed step ends a stack's merge: nothing goes on without a look.
                             if self.walks.is_empty() {
@@ -3020,9 +3040,25 @@ pub const NO_COMMIT: &str = "The changes moved while loading, so your approval w
 /// Said when an approval is stopped because the request has commits the reviewer hasn't read.
 pub const HEAD_MOVED: &str = "New changes arrived, so your approval wasn’t sent. Read them, then approve again.";
 
-/// A forge's refusal of an approval as `HEAD_MOVED` when it's because the head moved.
+/// Said when an approval is stopped because the comments pending in my review were started on
+/// a commit other than the one being approved, and the forge would put the approval on theirs.
+pub fn pending_elsewhere(forge: Forge) -> String {
+    format!(
+        "Your pending comments were written on a different commit from the one you’ve read, so your approval wasn’t sent. Send them with Comment, then approve the {}.",
+        forge.noun()
+    )
+}
+
+/// A forge's refusal of an approval in the reviewer's words when it's one Mrow knows: the head
+/// moved (`HEAD_MOVED`), or the pending review is on another commit.
 fn head_moved_or(forge: Forge, error: String) -> String {
-    if forge.head_moved(&error) { HEAD_MOVED.into() } else { error }
+    if forge.head_moved(&error) {
+        HEAD_MOVED.into()
+    } else if forge.pending_elsewhere(&error) {
+        pending_elsewhere(forge)
+    } else {
+        error
+    }
 }
 
 /// Keeps what a verdict was given on: the diff that was on screen when it was sent, whichever

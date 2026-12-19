@@ -115,6 +115,9 @@ roughly by value.
   run against either forge; GitLab's Request Changes needs 17.x, and GitHub can't hold a
   comment on the whole pull request in a review, so there the summary stands in.
 - Approvals that send the commit that was read haven't been run against either forge.
+- GitHub is asked which commit a pending review was started on (`commit { oid }` on the review,
+  from its GraphQL schema), so an approval is never submitted with one started on another
+  commit; that answer hasn't been read from GitHub itself.
 - On GitLab an approving review now approves first and publishes the comments and the summary
   after; that order, and what Mrow says and shows when a later step fails, haven't been run
   against a GitLab host.

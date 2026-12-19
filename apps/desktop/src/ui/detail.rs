@@ -1055,6 +1055,7 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let empty = TextEditHolder::empty();
     let summary = s.draft(&key).unwrap_or(&empty.0);
     let idle = s.store.busy.is_none();
+    let note = s.store.review_note(item);
     // A review needs something in it: a held comment, a summary, or a verdict that says enough.
     // One whose words went out without their verdict has said it already.
     let said = pending > 0 || !summary.text.trim().is_empty() || s.store.verdict_owed(item);
@@ -1064,7 +1065,7 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let field = TextArea::new(summary)
         .width(None)
         .placeholder("Sum up your review, if you like. Markdown works.")
-        .auto_grow(3, outbox::summary_lines(room, pending > 0))
+        .auto_grow(3, outbox::summary_lines(room.map(|room| room - if note.is_some() { outbox::NOTE_ROOM } else { 0.0 }), pending > 0))
         .on_edit(move |s: &mut App| s.draft_mut(&edit_key))
         .on_key({
             let id = id.clone();
@@ -1125,6 +1126,12 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     body = body.child(row().key("review-keys").w_full().flex_wrap().gaps(14.0, 4.0).center_y().a11y_hidden().children(hints));
     if mine {
         body = body.child(text(format!("This {} is yours, so you can only comment on it.", item.kind().noun())).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
+    }
+    // Why an approval here wasn't sent, and how to finish: it stays after its message has gone.
+    if let Some(note) = note {
+        let mark = icon(&I::EXCLAIM_CIRCLE, 13.0).color(p.amber).a11y_hidden();
+        let words = text(note.to_string()).font(ui(12.0, MEDIUM)).color(p.text).wrap().grow(1.0).shrink().min_w(0.0);
+        body = body.child(row().key("review-note").w_full().gap(8.0).child(el().pt(2.0).child(mark)).child(words));
     }
     let content = col()
         .w(outbox::WIDTH)

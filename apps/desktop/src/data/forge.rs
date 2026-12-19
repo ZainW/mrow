@@ -171,6 +171,12 @@ impl Forge {
         }
     }
 
+    /// Whether an error from `submit_review` says my pending review is on a commit other than
+    /// the one I'm approving, so the approval wasn't sent (GitHub alone: see its `submit_review`).
+    pub fn pending_elsewhere(self, error: &str) -> bool {
+        self == Forge::Github && error == github::PENDING_ELSEWHERE
+    }
+
     pub fn unapprove(self, item: &MergeRequest) -> Result<(), String> {
         match self {
             Forge::Gitlab => gitlab::unapprove(item),
