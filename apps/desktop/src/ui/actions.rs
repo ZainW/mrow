@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use rune::{MenuItem, Tx};
 
 use crate::app::App;
+use crate::data::mine::Standing;
 use crate::data::prefs;
 use crate::data::store::QueueMode;
 use crate::ui::detail::hunks::Command as DiffCommand;
@@ -213,6 +214,12 @@ pub fn previous_tab(s: &mut App, tx: &mut Tx) {
 fn mode(s: &mut App, tx: &mut Tx, mode: QueueMode) {
     tx.instant();
     s.store.set_mode(mode);
+}
+
+/// Shows the Mine list standing one way, or all of it.
+fn mine_filter(s: &mut App, tx: &mut Tx, standing: Option<Standing>) {
+    tx.instant();
+    s.store.mine_filter = standing;
 }
 
 fn account(s: &mut App, tx: &mut Tx, index: usize) {
@@ -443,6 +450,12 @@ const COMMANDS: &[Command] = &[
     cmd(V, "mode-1", "Reviewed", Some("cmd+2"), |s, tx| mode(s, tx, QueueMode::Reviewed)),
     cmd(V, "mode-2", "Mine", Some("cmd+3"), |s, tx| mode(s, tx, QueueMode::Mine)),
     cmd(V, "mode-3", "Done", Some("cmd+4"), |s, tx| mode(s, tx, QueueMode::Done)),
+    // The Mine list's filters, which its chips press too (`mine::filters`).
+    cmd(V, "mine-all", "Show Mine: All", None, |s, tx| mine_filter(s, tx, None)),
+    cmd(V, "mine-ready", "Show Mine: Ready", None, |s, tx| mine_filter(s, tx, Some(Standing::Ready))),
+    cmd(V, "mine-needs-you", "Show Mine: Needs You", None, |s, tx| mine_filter(s, tx, Some(Standing::NeedsYou))),
+    cmd(V, "mine-waiting", "Show Mine: Waiting", None, |s, tx| mine_filter(s, tx, Some(Standing::Waiting))),
+    cmd(V, "mine-draft", "Show Mine: Draft", None, |s, tx| mine_filter(s, tx, Some(Standing::Draft))),
     sep("View"),
     // Ctrl+1 is "To review" off macOS, so the accounts take Alt there.
     Command { other: Some("alt+1"), ..cmd(V, "account-0", "Account 1", Some("ctrl+1"), |s, tx| account(s, tx, 0)) },
@@ -695,6 +708,9 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         "go-back" => return crate::ui::detail::history::unavailable(s),
         "find-next" | "find-previous" => {
             return (!crate::ui::detail::find::is_open(s)).then(|| "Open Find in a review first.".into());
+        }
+        "mine-all" | "mine-ready" | "mine-needs-you" | "mine-waiting" | "mine-draft" => {
+            return (store.mode != QueueMode::Mine).then(|| "Show Mine first.".into());
         }
         "account-0" | "account-1" => {
             let index = if id == "account-0" { 0 } else { 1 };

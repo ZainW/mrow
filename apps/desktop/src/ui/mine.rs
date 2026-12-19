@@ -4,13 +4,13 @@
 
 use std::rc::Rc;
 
-use rune::{El, GrowthSpec, PointerPress, Tx, col, el, icon, row, text};
+use rune::{El, FocusGroupAxis, GrowthSpec, PointerPress, Tx, col, el, icon, row, text};
 
 use crate::app::{App, Confirm};
 use crate::data::mine::{self, Standing, Status};
 use crate::data::models::{MergeRequest, PipelineStatus, ReviewState};
 use crate::data::store::{MineLine, Rail, Store};
-use crate::ui::components::{action_button, filled_mark, forge_mark, short_time, state_icon};
+use crate::ui::components::{action_button, filled_mark, forge_mark, reach, short_time, state_icon};
 use crate::ui::icons as I;
 use crate::ui::menus;
 use crate::ui::sidebar::{Folds, HEAD, Head, Stop};
@@ -45,38 +45,65 @@ pub fn standing_mark(p: &Pal, standing: Standing, size: f32, ground: rune::Color
 
 // MARK: Sidebar
 
+/// The command that shows the Mine list standing one way, or all of it: the palette's and a
+/// shortcut's way to a filter, and where a chip's tip gets its keys.
+pub fn filter_command(standing: Option<Standing>) -> &'static str {
+    match standing {
+        None => "mine-all",
+        Some(Standing::Ready) => "mine-ready",
+        Some(Standing::NeedsYou) => "mine-needs-you",
+        Some(Standing::Draft) => "mine-draft",
+        Some(_) => "mine-waiting",
+    }
+}
+
 /// The status filters above the Mine list: everything, or only the requests standing one way.
+///
+/// The row is one Tab stop: the arrows, Home and End move among its chips, and Return or Space
+/// presses the one in focus. Each says whether it's the one on, as a pressed button does.
 pub fn filters(store: &Store, p: &Pal) -> El {
     let chip = |key: &str, on: bool, label: &str| {
-        let c =
-            row().key(key.to_string()).role("button").label(label.to_string()).h(26.0).gap(5.0).center_y().radius(13.0).help(label.to_string()).press(p.hover);
+        let c = row().key(key.to_string()).role("button").label(label.to_string()).h(26.0).gap(5.0).center_y().radius(13.0).press(p.hover);
         if on { c.fill(p.elevated).border(1.0, p.strong_line) } else { c.border(1.0, p.line).hover(p.hover) }
+    };
+    // The arrows pass over the chips, so a chip's tip is the pointer's alone; Tab comes to the
+    // one that's on.
+    let stop = |c: El, on: bool, standing: Option<Standing>, tip: &str| {
+        Tip::new(tip).command(filter_command(standing)).for_pointer(reach(p, c)).checked(on).focus_selected(on)
     };
     let ink = |on: bool| if on { p.text } else { p.secondary };
     let all = store.mine_filter.is_none();
-    let mut r = row().key("mine-filters").gap(4.0).center_y().child(
-        chip("standing-all", all, "Everything of yours").px(11.0).child(text("All").font(ui(12.0, MEDIUM)).color(ink(all)).single_line()).on_press(
-            |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                s.store.mine_filter = None;
-            },
-        ),
-    );
+    let everything = chip("standing-all", all, "Everything of yours")
+        .px(11.0)
+        .child(text("All").font(ui(12.0, MEDIUM)).color(ink(all)).single_line())
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            s.store.mine_filter = None;
+        });
+    let mut r = row()
+        .key("mine-filters")
+        .role("group")
+        .label("Show yours standing")
+        .focus_group()
+        .focus_group_axis(FocusGroupAxis::Horizontal)
+        .no_focus_follows()
+        .gap(4.0)
+        .center_y()
+        .child(stop(everything, all, None, "Everything of yours"));
     for standing in Standing::FILTERS {
         let on = store.mine_filter == Some(standing);
         let count = store.mine_count(standing);
-        r = r.child(
-            chip(&format!("standing-{}", standing.word()), on, &format!("{}: {count}", standing.label()))
-                .pl(7.0)
-                .pr(10.0)
-                .child(standing_mark(p, standing, 12.0, if on { p.elevated } else { p.chrome }))
-                .child(text(count.to_string()).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(ink(on)).single_line())
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    // A filter is flipped often while triaging: the list changes at once.
-                    tx.instant();
-                    s.store.mine_filter = if on { None } else { Some(standing) };
-                }),
-        );
+        let c = chip(&format!("standing-{}", standing.word()), on, &format!("{}: {count}", standing.label()))
+            .pl(7.0)
+            .pr(10.0)
+            .child(standing_mark(p, standing, 12.0, if on { p.elevated } else { p.chrome }).a11y_hidden())
+            .child(text(count.to_string()).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(ink(on)).single_line().a11y_hidden())
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                // A filter is flipped often while triaging: the list changes at once.
+                tx.instant();
+                s.store.mine_filter = if on { None } else { Some(standing) };
+            });
+        r = r.child(stop(c, on, Some(standing), standing.label()));
     }
     r
 }
