@@ -1663,10 +1663,9 @@ mod shown_on_success {
     }
 
     #[test]
-    fn guided_review_checkpoints_only_the_successfully_approved_revision() {
+    fn since_review_records_only_the_successfully_approved_revision() {
         let _serial = crate::test_support::serial();
         let (mut store, item) = store();
-        prefs::update(|p| p.experimental_guided_review = true);
         store
             .diff_refs
             .insert(item.id.clone(), crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) });
@@ -1679,6 +1678,12 @@ mod shown_on_success {
         store.diff_refs.get_mut(&item.id).unwrap().head_sha = "b".repeat(40);
         settle(&mut store);
         assert_eq!(saved(), Some("a".repeat(40)));
+        store.answer = Some(Ok(()));
+        store.comment(&item, "Only one thought on this file.".into());
+        settle(&mut store);
+        assert_eq!(saved(), Some("a".repeat(40)));
+        let head = prefs::read(|p| p.reviewed_revisions[&item.web_url].head.clone());
+        assert_eq!(head, Some("a".repeat(40)));
     }
 
     #[test]

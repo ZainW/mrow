@@ -53,6 +53,7 @@ pub(crate) mod kit_diff;
 mod moved;
 mod outbox;
 pub(crate) mod ranges;
+mod since;
 mod walk;
 
 /// Files longer than this wait for a click before their lines are drawn.
@@ -275,6 +276,8 @@ enum Row {
     Loading,
     Failed(String),
     Empty(&'static str),
+    SinceHead,
+    SinceFile(String, bool),
     /// The file list's first row: how many files I've viewed.
     ListHead,
     /// In commit mode: the switch alone, over a list that isn't there yet.
@@ -343,6 +346,8 @@ impl Row {
             Row::Loading => "loading".into(),
             Row::Failed(_) => "failed".into(),
             Row::Empty(_) => "empty".into(),
+            Row::SinceHead => "since-review".into(),
+            Row::SinceFile(path, _) => format!("since:{path}"),
             Row::ListHead => "files".into(),
             Row::ModeBar => "mode".into(),
             Row::CommitHead => "commits".into(),
@@ -386,6 +391,7 @@ struct Page {
     threads: Rc<Vec<Discussion>>,
     placed: Rc<Placed>,
     steps: Rc<guide::Steps>,
+    since: Option<Rc<crate::data::since::Since>>,
     /// A thread has a note written since I last looked.
     fresh: bool,
     look: Rc<Look>,
@@ -422,6 +428,7 @@ impl Page {
             threads: Rc::default(),
             placed: Rc::default(),
             steps: Rc::default(),
+            since: self.since.clone(),
             fresh: self.fresh,
             look: self.look.clone(),
             mine: self.mine,
@@ -488,6 +495,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         threads,
         placed: lists.conversation.clone(),
         steps: lists.steps.clone(),
+        since: lists.since.clone(),
         fresh: lists.fresh,
         look,
         mine,
@@ -510,8 +518,11 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     if open == Tab::Shape && !prefs::read(|p| p.experimental_shape) {
         open = Tab::Overview;
     }
-    let mut overview =
-        if guide::enabled(s, item) { vec![Row::Header, Row::Standing, Row::Description] } else { vec![Row::Header, Row::Description, Row::Standing] };
+    let mut overview = if page.since.is_some() || guide::enabled(s, item) {
+        vec![Row::Header, Row::Standing, Row::Description]
+    } else {
+        vec![Row::Header, Row::Description, Row::Standing]
+    };
     if crate::ui::pipeline::shows(s, item) {
         overview.push(Row::Pipeline);
     }
@@ -881,6 +892,7 @@ struct PageRows {
     placed: Rc<Placed>,
     conversation: Rc<Placed>,
     steps: Rc<guide::Steps>,
+    since: Option<Rc<crate::data::since::Since>>,
     tree: Rc<FileTree>,
     fresh: bool,
     /// Counts the times the rows were worked out, so the list re-reads its keys only then.
@@ -900,6 +912,11 @@ struct Inputs {
     full: Option<Loadable<Rc<Vec<FileDiff>>>>,
     talk: Option<Loadable<Rc<Vec<Discussion>>>>,
     head: Option<String>,
+    reviewed_head: Option<Option<String>>,
+    review_history: bool,
+    file_count: i64,
+    viewed_revision: u64,
+    viewer: Option<String>,
     /// How each file is folded: 0 open, 1 collapsed, 2 a large file expanded.
     folds: Vec<u8>,
     /// The file list's folders opened or closed by hand: their paths, and whether they're open.
@@ -941,6 +958,11 @@ impl Inputs {
             && same(&self.full, &other.full)
             && same(&self.talk, &other.talk)
             && self.head == other.head
+            && self.reviewed_head == other.reviewed_head
+            && self.review_history == other.review_history
+            && self.file_count == other.file_count
+            && self.viewed_revision == other.viewed_revision
+            && self.viewer == other.viewer
             && self.folds == other.folds
             && self.folders == other.folders
             && self.context == other.context
@@ -1004,13 +1026,29 @@ fn page_rows(
     let mut folders: Vec<(String, bool)> = s.folders.iter().filter_map(|(key, &open)| key.strip_prefix(&prefix).map(|path| (path.to_string(), open))).collect();
     folders.sort();
     let scoped = s.store.scoped(&item.id);
+    let viewed = s.store.viewed_files.get(&item.id);
+    let (reviewed_head, saved_checkpoint) =
+        prefs::read(|p| (p.reviewed_revisions.get(&item.web_url).map(|r| r.head.clone()), p.review_checkpoints.contains_key(&item.web_url)));
+    let seen = s.store.seen_before.get(&item.id).copied();
+    let review_history = item.is_open()
+        && !s.store.is_mine(item)
+        && (reviewed_head.is_some()
+            || saved_checkpoint
+            || item.my_review_at.is_some()
+            || item.pushed_since_review.is_some()
+            || (seen.is_some() && viewed.is_some()));
     let inputs = Inputs {
         item: item.id.clone(),
-        seen: s.store.seen_before.get(&item.id).copied(),
+        seen,
         diffs: diffs.cloned(),
         full: if scoped { s.store.diffs.get(&item.id).cloned() } else { None },
         talk: talk.cloned(),
         head,
+        reviewed_head,
+        review_history,
+        file_count: item.file_count,
+        viewed_revision: if review_history { s.store.viewed_revision } else { 0 },
+        viewer: s.store.accounts.get(&item.forge).and_then(|account| account.me.as_ref()).map(|me| me.username.clone()),
         folds,
         folders,
         context: s.store.context_version,
@@ -1030,6 +1068,24 @@ fn page_rows(
         return rows;
     }
     let threads: &[Discussion] = talk.and_then(Loadable::value).map_or(&[], |t| t.as_slice());
+    let since = if inputs.review_history {
+        let files = s.store.diffs.get(&item.id).and_then(Loadable::value).map(|files| files.as_slice());
+        let compare =
+            crate::data::since::Changes { head: inputs.head.as_deref(), files, complete: files.is_some_and(|files| files.len() as i64 == item.file_count) };
+        let since = prefs::read(|p| {
+            crate::data::since::compare(
+                p.reviewed_revisions.get(&item.web_url),
+                compare,
+                viewed,
+                talk.and_then(Loadable::value).map(|threads| threads.as_slice()),
+                inputs.viewer.as_deref(),
+                |note| s.store.is_fresh(item, note),
+            )
+        });
+        (!matches!(since, crate::data::since::Since::SameHead)).then(|| Rc::new(since))
+    } else {
+        None
+    };
     let mut placed = Placed::new(if inputs.scoped { &[] } else { threads }, inputs.head.as_deref(), files);
     let filter = Rc::new(match (inputs.quick, diff) {
         (Some(hide), Some(diff)) => Filtered::new(&filter::categories(diff), hide, &inputs.revealed),
@@ -1041,7 +1097,7 @@ fn page_rows(
     }
     let tree = if hidden == 0 { FileTree::new(files) } else { FileTree::of_kept(files, &filter.shown()) };
     let kept = inputs.find.as_ref().map(|find| Rc::new(files::matching(files, find)));
-    let mut rows = Vec::new();
+    let mut rows: Vec<Row> = since::rows(since.as_deref()).collect();
     match diffs {
         _ if commits.is_some() => {}
         Some(Loadable::Loaded(_)) if files.is_empty() && inputs.scoped => {
@@ -1090,7 +1146,7 @@ fn page_rows(
     }
     let keys = match commits {
         Some(Loadable::Loaded(set)) => {
-            rows = commits::rows(s, item, set);
+            rows.extend(commits::rows(s, item, set));
             commits::row_keys(&rows, set)
         }
         Some(commits) => {
@@ -1126,6 +1182,7 @@ fn page_rows(
         placed,
         conversation,
         steps: inputs.guided.as_ref().map(|(steps, _)| steps.clone()).unwrap_or_default(),
+        since,
         tree: Rc::new(tree),
         fresh,
         version,
@@ -1579,18 +1636,6 @@ fn set_viewed(s: &mut App, item: &MergeRequest, file: &FileDiff, now: bool) {
     } else {
         s.store.set_viewed(now, file, item);
     }
-    if now
-        && guide::enabled(s, item)
-        && let Some(full) = s.store.diffs.get(&item.id).and_then(Loadable::value)
-        && !full.is_empty()
-        && (if s.store.scoped(&item.id) {
-            s.store.review_files(&item.id).and_then(Loadable::value).is_some_and(|f| f.len() == s.store.scoped_marks.len())
-        } else {
-            s.store.viewed_count(full, item) == full.len()
-        })
-    {
-        guide::save(s, item, false);
-    }
     if now {
         s.collapsed.insert(key);
     } else {
@@ -1721,6 +1766,11 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
             .child(text(format!("Loading the {what}…")).font(ui(13.0, 400.0)).color(p.secondary)),
         Row::Failed(message) => load_failed(p, k, item, tab, what, message),
         Row::Empty(message) => el().child(text(*message).font(ui(13.0, 400.0)).color(p.tertiary)),
+        Row::SinceHead => since::head(p, page, page.since.as_deref().unwrap(), !matches!(rows.get(i + 1), Some(Row::SinceFile(..)))),
+        Row::SinceFile(path, _) => {
+            let Some(crate::data::since::Since::Updated(update)) = page.since.as_deref() else { unreachable!() };
+            since::file(p, page, path, &update.files[path], !matches!(rows.get(i + 1), Some(Row::SinceFile(..))))
+        }
         Row::ListHead => list_head(s, p, page),
         Row::ModeBar => commits::mode_bar(page),
         Row::CommitHead => commits::head(s, p, page),
@@ -1815,6 +1865,9 @@ fn sum_up(s: &App, page: &Page) -> String {
 /// The end of the overview of a request I'm reviewing: where the review stands, and the way into
 /// the changes at the first file not viewed yet.
 fn standing(s: &App, p: &Pal, page: &Page) -> El {
+    if let Some(since) = page.since.as_deref() {
+        return since::overview(since, p, page);
+    }
     if guide::enabled(s, &page.item) && !page.files.is_empty() {
         return guide::overview(s, p, page);
     }
@@ -3612,8 +3665,8 @@ mod tests {
             assert!(!s.collapsed.contains(&format!("{}|{}", item.id, full[1].id())));
             set_viewed(s, &item, &files[0], true);
             set_viewed(s, &item, &files[2], true);
-            assert!(!s.store.scoped(&item.id));
-            assert_eq!(guide::checkpoint(&item), Some(s.store.diff_refs[&item.id].head_sha.clone()));
+            assert!(s.store.scoped(&item.id), "marking files viewed keeps the comparison open");
+            assert_eq!(guide::checkpoint(&item), s.store.scope.as_ref().map(|range| range.from.clone()));
             assert_eq!(s.store.viewed(&full[1], &item), Viewed::No);
         });
     }

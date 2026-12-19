@@ -330,6 +330,28 @@ fn scene_changes(s: &mut App) {
     s.pending_jump = Some(Jump::Tab(Tab::Changes));
 }
 
+fn scene_since_review(s: &mut App) {
+    scene_changes(s);
+    let item = s.store.selected().unwrap().clone();
+    let files = s.store.diffs[&item.id].value().unwrap().clone();
+    let mut threads = s.store.discussions[&item.id].value().unwrap().as_ref().clone();
+    let (review, updated) = fixtures::since_review(&files, &mut threads);
+    prefs::update(|p| {
+        p.reviewed_revisions.insert(item.web_url.clone(), review);
+    });
+    for file in &files[..2] {
+        s.store.set_viewed(true, file, &item);
+    }
+    let request = s.store.accounts.get_mut(&item.forge).unwrap().open.iter_mut().find(|m| m.id == item.id).unwrap();
+    request.file_count = updated.len() as i64;
+    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(updated)));
+    s.store.discussions.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
+    s.store.diff_refs.insert(
+        item.id,
+        data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "5e1f0a9c2b7db84372a1520bd84e2ba9a29f0491".into() },
+    );
+}
+
 /// The experimental Shape tab, on a request whose diff the fixture already has.
 fn scene_shape(s: &mut App) {
     fixture(s);
@@ -1662,6 +1684,7 @@ fn scene_window_review_gone(s: &mut App) {
 const SCENES: &[(&str, fn(&mut App))] = &[
     ("to-review", scene_to_review),
     ("changes", scene_changes),
+    ("since-review", scene_since_review),
     ("shape", scene_shape),
     ("guide", scene_guide),
     ("comparison", scene_comparison),

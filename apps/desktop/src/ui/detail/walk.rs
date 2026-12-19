@@ -106,7 +106,8 @@ impl Drawn {
     /// Try again.
     fn stops(&self, i: usize) -> bool {
         match &self.rows[i] {
-            Row::ListHead | Row::ModeBar | Row::CommitSection(_) | Row::Failed(_) | Row::FileHeader(_) | Row::Composer => true,
+            Row::SinceHead | Row::ListHead | Row::ModeBar | Row::CommitSection(_) | Row::Failed(_) | Row::FileHeader(_) | Row::Composer => true,
+            Row::SinceFile(_, stops) => *stops,
             Row::Notice(_, _, expands) => *expands,
             Row::Thread(t) => self.threads.get(*t).is_some_and(takes_replies),
             Row::Line(..) | Row::Merged(..) | Row::Split(..) => self.written(i) || self.under(i).into_iter().any(takes_replies),
@@ -130,6 +131,8 @@ impl Drawn {
             (takes_replies(thread) && !replying).then(|| (format!("thread-{}", thread.id), key))
         };
         match &self.rows[i] {
+            Row::SinceHead => Some(("since-review".into(), "since-all")),
+            Row::SinceFile(_, true) => Some((self.keys[i].clone(), "revisit")),
             Row::FileHeader(f) => Some((format!("file-{f}"), "viewed")),
             Row::Thread(t) => foot(self.threads.get(*t)?),
             Row::Line(..) | Row::Merged(..) | Row::Split(..) if !self.written(i) => foot(self.under(i).last()?),
@@ -314,6 +317,23 @@ mod tests {
         assert_eq!((fold.role, fold.expanded, fold.accessible_name.as_deref()), ("button", Some(true), Some("src/export/job.rs")));
         let viewed = stops.iter().find(|e| e.key.as_deref() == Some("viewed")).unwrap();
         assert_eq!((viewed.role, viewed.accessible_name.as_deref()), ("checkbox", Some("Viewed")));
+    }
+
+    #[test]
+    fn since_review_rows_are_named_and_return_can_jump_to_an_older_thread() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(crate::scene_since_review);
+        focus(&mut rt, "since-review", "since-all");
+        tab(&mut rt);
+        let first = at(&rt);
+        assert_eq!(first.role, "button");
+        assert_eq!(first.accessible_name.as_deref(), Some("Show file: docs/exports.md, Not marked viewed"));
+        tab(&mut rt);
+        assert_eq!(at(&rt).accessible_name.as_deref(), Some("Show thread: src/export/job.rs, Changed again, Unseen reply, Thread on older lines"));
+        enter(&mut rt);
+        let id = rt.state.store.selected_id.as_deref().unwrap();
+        assert_eq!(rt.state.tab(id), Tab::Conversation);
+        assert!(find(&rt, "thread-t1", "reply").rect[1] < 820.0, "the older thread is in view");
     }
 
     #[test]

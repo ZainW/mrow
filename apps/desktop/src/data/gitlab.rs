@@ -691,6 +691,15 @@ fn discussion(d: RestDiscussion) -> Discussion {
 
 // MARK: Actions
 
+/// GitLab's verdict responses don't identify a reviewed commit. Record the head only when
+/// both reads surrounding the action agree, so a push during submission doesn't guess a SHA.
+pub(super) fn review_head(item: &MergeRequest, action: impl FnOnce() -> Result<(), String>) -> Result<Option<String>, String> {
+    let head = || item.cli().api_json::<Value>(&base(item)).ok().and_then(|data| data["sha"].as_str().filter(|sha| !sha.is_empty()).map(str::to_owned));
+    let before = head();
+    action()?;
+    Ok(before.filter(|before| head().as_ref() == Some(before)))
+}
+
 /// Approves the commit `sha`: GitLab refuses with a 409 when it isn't the head any more.
 pub fn approve(item: &MergeRequest, sha: Option<&str>) -> Result<(), String> {
     item.cli().send(&format!("{}/approve", base(item)), "POST", &approval(sha)).map(drop)

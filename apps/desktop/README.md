@@ -100,6 +100,13 @@ badge is macOS-only for now.
 GitHub keeps no per-reviewer state, so yours is pieced together from review requests and your
 latest review. Revoking an approval dismisses your review, which needs maintainer rights there.
 
+## Return to a review
+
+After you submit a review in Mrow and the author pushes again, Overview and Changes
+summarize the files to revisit. Mrow compares patches against your Viewed marks and
+points out new files and replies in threads you took part in. It says when it lacks
+enough information to compare. This works without Guided review and without a clone.
+
 ## Guided review (experimental)
 
 Turn on **Guided review** in Settings → Experimental. On an open request you review,
@@ -123,10 +130,10 @@ other outstanding files. A path outside the diff never opens a local file.
 
 ### Compare two revisions
 
-Mrow saves a checkpoint on this device after a successful approval, posted comment,
-review submission, or marking every file in the current scope viewed. Use **⋯** in
-Changes to save or clear it manually. After another push, **Continue review** opens
-**Since checkpoint**. Switch to **All changes** to comment on lines in the forge diff.
+Guided review also saves a local comparison checkpoint after an approval or a submitted
+review. Use **⋯** in Changes to save or clear this checkpoint manually. After another
+push, use **Since checkpoint** in the Changes toolbar for the local comparison.
+Switch to **All changes** to comment on lines in the forge diff.
 Viewing a partial patch leaves the full file unviewed unless the patches match.
 
 Comparison reads both commits from the clone configured in Ask. It never checks out

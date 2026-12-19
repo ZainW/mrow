@@ -1065,6 +1065,22 @@ pub fn big_diff(files: usize, lines: usize) -> Vec<FileDiff> {
         .collect()
 }
 
+/// An author pushed after Robin reviewed the export: two patches to revisit, a new file, and
+/// a file no longer in the diff. The author also replied to Robin on an earlier revision.
+pub fn since_review(files: &[FileDiff], threads: &mut [Discussion]) -> (crate::data::since::ReviewedRevision, Vec<FileDiff>) {
+    let previous = "a8b3741d15492c59b33704e76549ea14f3d65593".to_string();
+    let mut paths: std::collections::BTreeSet<_> = files.iter().map(|file| file.path().to_owned()).collect();
+    paths.insert("src/export/retry.rs".into());
+    let mut updated = files.to_vec();
+    updated[0].diff = updated[0].diff.replace("written", "rows_written");
+    updated[0] = updated[0].clone().prepared();
+    updated.push(file("/dev/null", "tests/export_retry.rs", "@@ -0,0 +1,3 @@\n+#[test]\n+fn retry_resumes_at_the_cursor() {}\n+\n", true));
+    let first = &mut threads[0];
+    first.notes[0].position.as_mut().unwrap().head_sha = Some(previous.clone());
+    first.notes.push(note(42, ("maya.lind", "Maya Lindqvist"), "I’ve pushed the retry and renamed the counter. Does this read better?", 1, None));
+    (crate::data::since::ReviewedRevision { head: Some(previous), paths: Some(paths) }, updated)
+}
+
 /// A ledger export's changes with every kind of file the Changes tab's quick filter hides among
 /// the source: long paths, 41 files, sorted as a forge lists them.
 pub const FILTER_PATHS: &[&str] = &[

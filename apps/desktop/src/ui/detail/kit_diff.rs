@@ -595,15 +595,21 @@ pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Opt
     let panel = col().key(super::scroll_key(&id, Tab::Changes)).w_full().min_h(0.0);
     let rows = lists.rows.clone();
     // The list's rows are Mrow's: its head, the files and folders, and its closing edge.
-    let (Some(Row::ListHead), Some(Row::ListEnd)) = (rows.first(), rows.last()) else { return None };
+    let head = rows.iter().position(|row| *row == Row::ListHead)?;
+    if rows.last() != Some(&Row::ListEnd) {
+        return None;
+    }
     let last = rows.len() - 1;
+    // On a return visit the summary and the file list scroll together. The All changes button
+    // can land at the file list's toolbar even if many files are listed above it.
+    let start = if head == 0 { 1 } else { 0 };
     let files = {
         let (page, rows, keys) = (page.clone(), rows.clone(), lists.keys.clone());
         let list = col().key(Tab::Changes.list_key()).w_full().growth(GrowthSpec::default()).virtual_rows_version(&(id.as_str(), lists.version)).virtual_rows(
-            last - 1,
+            last - start,
             26.0,
-            move |_: &App, i| std::borrow::Cow::Owned(keys[i + 1].clone()),
-            move |s: &App, i| row_content(s, &page, Tab::Changes, &rows, i + 1),
+            move |_: &App, i| std::borrow::Cow::Owned(keys[i + start].clone()),
+            move |s: &App, i| row_content(s, &page, Tab::Changes, &rows, i + start),
         );
         col().key(FILES).w_full().max_h(FILES_ROOM).min_h(0.0).shrink().child(list).scroll(ScrollSpec { stick_bottom: false })
     };
@@ -612,7 +618,7 @@ pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Opt
         .max_w(PAGE_WIDTH)
         .grow(1.0)
         .min_h(0.0)
-        .child(row_content(s, page, Tab::Changes, &rows, 0))
+        .children((head == 0).then(|| row_content(s, page, Tab::Changes, &rows, 0)))
         .child(files)
         .child(row_content(s, page, Tab::Changes, &rows, last))
         .child(card(s, page));
