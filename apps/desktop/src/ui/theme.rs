@@ -171,6 +171,12 @@ impl Pal {
         for (role, ink) in [(&mut k.c.success, self.green), (&mut k.c.danger, self.red), (&mut k.c.warning, self.amber), (&mut k.c.info, self.blue)] {
             *role = StateColors { fg: ink, bg: self.paper.mix(ink, 0.12), border: self.paper.mix(ink, 0.35), ..*role };
         }
+        // On dark paper that wash of red is a saturated slab, the heaviest thing on the screen
+        // where light's is a whisper: an error card there is the paper barely warmed, inside the
+        // same red line.
+        if self.dark {
+            k.c.danger.bg = self.paper.mix(self.red, 0.02);
+        }
         k.c.border_focus = self.accent.alpha(0.55);
         // What floats over the window (`ui::overlay`): a sheet's surface, scrim and shadow, and
         // those of a panel hanging from a button.
