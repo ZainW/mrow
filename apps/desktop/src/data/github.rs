@@ -872,8 +872,14 @@ fn resolved_threads(item: &MergeRequest) -> Option<HashMap<i64, (String, bool)>>
 
 // MARK: Actions
 
-pub fn approve(item: &MergeRequest) -> Result<(), String> {
-    item.cli().send(&format!("{}/reviews", base(item)), "POST", &json!({ "event": "APPROVE" })).map(drop)
+pub fn approve(item: &MergeRequest) -> Result<Option<String>, String> {
+    post_review(item, &json!({ "event": "APPROVE" }))
+}
+
+fn post_review(item: &MergeRequest, review: &Value) -> Result<Option<String>, String> {
+    let answer = item.cli().send(&format!("{}/reviews", base(item)), "POST", review)?;
+    // The review was posted even if an older server omits its commit.
+    Ok(serde_json::from_slice::<Value>(&answer).ok().and_then(|answer| answer["commit_id"].as_str().map(str::to_owned)))
 }
 
 /// GitHub has no "revoke approval"; the closest is dismissing my approving review, which the
@@ -1051,22 +1057,23 @@ pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
 
 /// Submits my pending review with the verdict, or with none pending, posts a review that's
 /// only the verdict and the summary.
-pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Result<(), String> {
+pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Result<Option<String>, String> {
     let body = body.trim();
     match pending_review(item)? {
         Some(review) => {
             let query = "mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
-                submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) { clientMutationId }
+                submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) { pullRequestReview { commit { oid } } }
             }";
             let body = (!body.is_empty()).then(|| body.to_string());
-            item.cli().graphql::<Value>(query, &[("review", Some(review)), ("event", Some(verdict.event().into())), ("body", body)], &[]).map(drop)
+            let data = item.cli().graphql::<Value>(query, &[("review", Some(review)), ("event", Some(verdict.event().into())), ("body", body)], &[])?;
+            Ok(data.pointer("/submitPullRequestReview/pullRequestReview/commit/oid").and_then(Value::as_str).map(str::to_owned))
         }
         None => {
             let mut review = json!({ "event": verdict.event() });
             if !body.is_empty() {
                 review["body"] = json!(body);
             }
-            item.cli().send(&format!("{}/reviews", base(item)), "POST", &review).map(drop)
+            post_review(item, &review)
         }
     }
 }

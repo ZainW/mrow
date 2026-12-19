@@ -19,7 +19,7 @@ Start site, pnpm).
     device, a surface it couldn't replace), which a window launcher from the dock has no console to
     show. Headless runs fail on duplicate sibling keys; `RUNE_STRICT_KEYS=1` does the same live.
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
-    include `to-review`, `changes`, `discussion` (a review's three tabs), `load-failed` (a load that failed, as the card and Ask say it), `start-file` and `thread-line`
+    include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `start-file` and `thread-line`
     (jumps into the Changes tab), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter),

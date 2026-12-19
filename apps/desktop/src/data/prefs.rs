@@ -73,7 +73,10 @@ pub struct Prefs {
     pub experimental_line_ranges: bool,
     /// Experimental: the Changes tab's diffs drawn by rune-kit's `DiffView` (`ui::detail::kit_diff`).
     pub experimental_kit_diff: bool,
+    /// Local comparison anchors. Older settings don't say which action saved these, so they
+    /// remain usable in Guided review without being treated as submitted verdicts.
     pub review_checkpoints: BTreeMap<String, String>,
+    pub reviewed_revisions: BTreeMap<String, super::since::ReviewedRevision>,
     /// How the Changes tab lays out a diff.
     pub diff_mode: DiffMode,
     pub oldest_first: bool,
@@ -234,6 +237,7 @@ impl Default for Prefs {
             experimental_line_ranges: false,
             experimental_kit_diff: false,
             review_checkpoints: BTreeMap::new(),
+            reviewed_revisions: BTreeMap::new(),
             diff_mode: DiffMode::Unified,
             oldest_first: false,
             notify: true,

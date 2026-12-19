@@ -138,7 +138,7 @@ type Undo = Box<dyn Fn(&mut MergeRequest, &MergeRequest) + Send>;
 /// threads say so. Nothing of it shows when the action fails.
 #[derive(Default)]
 struct Outcome {
-    checkpoint: Option<(String, String)>,
+    reviewed_revision: Option<(String, super::since::ReviewedRevision)>,
     /// The request it changes, and how.
     item: Option<(RequestKey, Rc<dyn Fn(&mut MergeRequest)>)>,
     /// How the request's loaded threads change; the reload that follows has the last word.
@@ -231,7 +231,7 @@ pub enum Msg {
     },
     /// An approve, comment or reply finished. `reload` names a merge request whose threads to reload.
     Done {
-        result: Result<(), String>,
+        result: Result<Option<String>, String>,
         message: String,
         refresh: bool,
         reload: Option<MergeRequest>,
@@ -1129,7 +1129,9 @@ impl Store {
     /// a first visit.
     pub fn is_fresh(&self, item: &MergeRequest, note: &Note) -> bool {
         let Some(&seen) = self.seen_before.get(&item.id) else { return false };
-        !note.system && self.me().is_none_or(|me| me.username != note.author.username) && note.created_at.timestamp() as f64 > seen
+        !note.system
+            && self.accounts.get(&item.forge).and_then(|account| account.me.as_ref()).is_none_or(|me| me.username != note.author.username)
+            && note.created_at.timestamp() as f64 > seen
     }
 
     pub fn has_fresh(&self, item: &MergeRequest, thread: &Discussion) -> bool {
@@ -1442,12 +1444,14 @@ impl Store {
 
     // MARK: Actions
 
-    fn checkpoint_after(&self, item: &MergeRequest, mut shown: Outcome) -> Outcome {
-        if prefs::read(|p| p.experimental_guided_review)
-            && !self.is_mine(item)
-            && let Some(refs) = self.diff_refs.get(&item.id)
-        {
-            shown.checkpoint = Some((item.web_url.clone(), refs.head_sha.clone()));
+    fn review_after(&self, item: &MergeRequest, mut shown: Outcome) -> Outcome {
+        if !self.is_mine(item) {
+            let head = self.diff_refs.get(&item.id).map(|refs| refs.head_sha.clone());
+            let files = self.diffs.get(&item.id).and_then(Loadable::value);
+            let paths = files
+                .filter(|files| head.is_some() && files.len() as i64 == item.file_count)
+                .map(|files| files.iter().map(|file| file.path().to_owned()).collect());
+            shown.reviewed_revision = Some((item.web_url.clone(), super::since::ReviewedRevision { head, paths }));
         }
         shown
     }
@@ -1455,7 +1459,7 @@ impl Store {
     pub fn approve(&mut self, item: &MergeRequest) {
         let it = item.clone();
         let shown = Outcome::item(item, reviewed(self.me_on(item.forge), ReviewState::Approved));
-        self.perform("Approving…", format!("Approved {}", item.short_reference()), true, None, self.checkpoint_after(item, shown), move || {
+        self.perform_with_head("Approving…", format!("Approved {}", item.short_reference()), true, None, self.review_after(item, shown), move || {
             it.kind().approve(&it)
         });
     }
@@ -1657,9 +1661,7 @@ impl Store {
             }
             None => Outcome::default(),
         };
-        self.perform("Posting comment…", "Comment posted".into(), true, Some(item.clone()), self.checkpoint_after(item, shown), move || {
-            it.kind().comment(&it, &body)
-        })
+        self.perform("Posting comment…", "Comment posted".into(), true, Some(item.clone()), shown, move || it.kind().comment(&it, &body))
     }
 
     /// Starts a thread on one line of a file's diff, against the commits that diff was taken
@@ -1681,7 +1683,7 @@ impl Store {
             return t;
         };
         let (it, file, line) = (item.clone(), file.clone(), line.clone());
-        self.perform("Posting comment…", "Comment posted".into(), false, Some(item.clone()), self.checkpoint_after(item, Outcome::default()), move || {
+        self.perform("Posting comment…", "Comment posted".into(), false, Some(item.clone()), Outcome::default(), move || {
             it.kind().comment_on_line(&it, &file, &line, from.as_ref(), &refs, &body)
         })
     }
@@ -1808,7 +1810,7 @@ impl Store {
             threads.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
         });
         let it = item.clone();
-        self.perform("Submitting your review…", done, true, Some(item.clone()), self.checkpoint_after(item, shown), move || {
+        self.perform_with_head("Submitting your review…", done, true, Some(item.clone()), self.review_after(item, shown), move || {
             it.kind().submit_review(&it, verdict, &body)
         })
     }
@@ -1940,11 +1942,23 @@ impl Store {
         outcome: Outcome,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> u64 {
+        self.perform_with_head(label, message, refresh, reload, outcome, move || work().map(|()| None))
+    }
+
+    fn perform_with_head(
+        &mut self,
+        label: &str,
+        message: String,
+        refresh: bool,
+        reload: Option<MergeRequest>,
+        outcome: Outcome,
+        work: impl FnOnce() -> Result<Option<String>, String> + Send + 'static,
+    ) -> u64 {
         let ticket = self.ticket();
         #[cfg(test)]
-        let answer = self.answer.take();
+        let answer = self.answer.take().map(|answer| answer.map(|()| outcome.reviewed_revision.as_ref().and_then(|(_, revision)| revision.head.clone())));
         #[cfg(not(test))]
-        let answer: Option<Result<(), String>> = None;
+        let answer: Option<Result<Option<String>, String>> = None;
         if self.offline && answer.is_none() {
             self.finished.insert(ticket, false);
             return ticket;
@@ -2094,15 +2108,20 @@ impl Store {
                     let ok = result.is_ok();
                     let outcome = ticket.and_then(|t| self.outcomes.remove(&t));
                     match result {
-                        Ok(()) => {
+                        Ok(reviewed_head) => {
                             let mut readied = None;
                             // Before `refresh`, so a fetch already on its way counts as stale.
                             if let Some(mut outcome) = outcome {
-                                if let Some((url, sha)) = outcome.checkpoint.take()
-                                    && prefs::read(|p| p.experimental_guided_review)
-                                {
+                                if let Some((url, mut revision)) = outcome.reviewed_revision.take() {
+                                    if revision.head != reviewed_head {
+                                        revision.paths = None;
+                                        revision.head = reviewed_head;
+                                    }
                                     prefs::update(|p| {
-                                        p.review_checkpoints.insert(url, sha);
+                                        if let Some(sha) = &revision.head {
+                                            p.review_checkpoints.insert(url.clone(), sha.clone());
+                                        }
+                                        p.reviewed_revisions.insert(url, revision);
                                     });
                                 }
                                 readied = outcome.readies.take();

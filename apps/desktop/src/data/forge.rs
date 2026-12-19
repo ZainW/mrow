@@ -137,9 +137,9 @@ impl Forge {
         }
     }
 
-    pub fn approve(self, item: &MergeRequest) -> Result<(), String> {
+    pub fn approve(self, item: &MergeRequest) -> Result<Option<String>, String> {
         match self {
-            Forge::Gitlab => gitlab::approve(item),
+            Forge::Gitlab => gitlab::review_head(item, || gitlab::approve(item)),
             Forge::Github => github::approve(item),
         }
     }
@@ -259,9 +259,9 @@ impl Forge {
     }
 
     /// Posts the held comments and the summary (when there is one) with the verdict.
-    pub fn submit_review(self, item: &MergeRequest, verdict: Verdict, body: &str) -> Result<(), String> {
+    pub fn submit_review(self, item: &MergeRequest, verdict: Verdict, body: &str) -> Result<Option<String>, String> {
         match self {
-            Forge::Gitlab => gitlab::submit_review(item, verdict, body),
+            Forge::Gitlab => gitlab::review_head(item, || gitlab::submit_review(item, verdict, body)),
             Forge::Github => github::submit_review(item, verdict, body),
         }
     }
