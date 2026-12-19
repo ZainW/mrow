@@ -280,7 +280,7 @@ fn show_all_button(p: &Pal, key: &'static str) -> El {
 fn chip(p: &Pal, c: Category, n: usize, on: bool) -> El {
     let word = c.name().to_lowercase();
     let mark = el().size(13.0, 13.0).radius(3.5).center().a11y_hidden();
-    let mark = if on { mark.fill(p.accent).child(icon(&I::CHECK, 9.0).color(p.paper)) } else { mark.border(1.0, p.strong_line).fill(p.paper) };
+    let mark = if on { mark.fill(p.accent).child(icon(&I::CHECK, 9.0).color(p.paper)) } else { mark.border(1.0, p.secondary).fill(p.paper) };
     let chip = row()
         .key(format!("quick-filter-{}", c.key()))
         .role("button")
@@ -295,14 +295,13 @@ fn chip(p: &Pal, c: Category, n: usize, on: bool) -> El {
         .gap(6.0)
         .center_y()
         .radius(7.0)
-        .border(1.0, if on { p.strong_line } else { p.line })
         .hover(p.hover)
         .press(p.selected)
         .child(mark)
         .child(text(c.name()).font(ui(12.0, MEDIUM)).color(if on { p.text } else { p.secondary }).single_line())
         .child(text(n.to_string()).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())
         .on_press(move |s: &mut App, tx: &mut Tx| change(s, tx, |hide| hide.toggled(c)));
-    if on { chip.fill(p.paper) } else { chip }
+    if on { chip.fill(p.paper).border(1.0, p.strong_line) } else { chip }
 }
 
 /// In place of the file list when the filter leaves no file.
