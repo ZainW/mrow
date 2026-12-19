@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { Chapter, KeyList, PageHead } from '../components/Chapter'
+import { Chapter, KeyList, Keys, PageHead } from '../components/Chapter'
 import { InboxFigure, MergeFigure, MineFigure, StackFigure } from '../components/figures'
 import { Page } from '../components/Layout'
 import { seo } from '../lib/site'
@@ -10,7 +10,7 @@ export const Route = createFileRoute('/mine')({
       path: '/mine',
       title: 'Your own requests in Mrow',
       description:
-        'The pull requests you opened, sorted by whose move it is, with the next step on each, what’s left before it merges, stacks, and an inbox for what changed. GitLab merge requests too.',
+        'The pull requests you opened, sorted by whose move it is, with the next step on each, what’s left before it merges, stacks, and an inbox that opens what changed. GitLab merge requests too.',
     }),
   component: Mine,
 })
@@ -74,8 +74,12 @@ function Mine() {
         aside={
           <>
             <p>
-              Mrow finds stacks among your own requests, by matching branches within a project. It has to stay open while
-              it merges one.
+              Mrow finds stacks by matching branches within a project. It has to stay open while it merges one. A review
+              that’s part of a stack{' '}
+              <Link to="/reviewing" hash="review" className="text-link inline">
+                shows where it sits
+              </Link>
+              .
             </p>
             <KeyList items={[[['→', '←'], 'Show every part of the stacks, fold them again']]} />
           </>
@@ -104,26 +108,39 @@ function Mine() {
               Settings → Notifications sets each kind to Notify, Inbox or Off. Banners work on macOS and on Linux,
               through the desktop’s notification daemon.
             </p>
-            <KeyList items={[[['⇧⌘I'], 'Inbox']]} />
+            <KeyList
+              items={[
+                [['⇧⌘I'], 'Inbox'],
+                [['↑', '↓'], 'Move through its rows'],
+                [['↩'], 'Open what changed'],
+                [['Delete'], 'Mark the row done'],
+              ]}
+            />
           </>
         }
         figure={<InboxFigure />}
       >
         <p>
-          The bell at the top of the sidebar counts what changed: a review asked of you or asked again, new commits on one
-          you asked changes on, and on your own requests an approval, changes asked for, failed CI, new threads, ready to
-          merge, merged or closed. Click
-          a row to open its request, and mark one or all of them done.
+          The bell at the top of the sidebar counts the requests with something new since you last looked. Each gets one
+          row, however much happened on it: a review asked of you or asked again, new commits on one you asked changes
+          on, a reply to you, a mention, and on your own requests an approval, changes asked for, failed CI, new
+          threads, ready to merge, merged or closed. The row leads with the change that matters most and names the
+          others beside the request’s number.
+        </p>
+        <p>
+          Click a row and Mrow opens the thing that changed: the thread, the failed job, the new commits. Mark one or all
+          of them done, or press <Keys keys={['Delete']} /> on a row and go on to the next.
         </p>
         <p>
           Mrow works these out by comparing each refresh with the one before, and remembers that one across launches. The
-          very first refresh only takes note of what’s there, and your own approvals and merges don’t count. Events stay
-          for 14 days.
+          very first refresh only takes note of what’s there, and your own approvals and merges don’t count. Replies and
+          mentions come from the threads Mrow has loaded, so one on a request it hasn’t loaded shows up once it has.
+          Events stay for 14 days.
         </p>
         <p>
           Notifications come from the same events, one per request. By default a review asked of you or asked again, new
-          commits after you asked for changes, changes asked for, failed CI and ready to merge send one; approvals, new threads, and merged or closed only go in
-          the inbox.
+          commits after you asked for changes, a reply to you, a mention, changes asked for, failed CI and ready to merge
+          send one; approvals, new threads, and merged or closed only go in the inbox.
         </p>
       </Chapter>
     </Page>
