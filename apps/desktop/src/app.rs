@@ -90,6 +90,15 @@ pub struct App {
     /// The width a compact window's sidebar was dragged to, if any; `sidebar_width` stays the
     /// width chosen for wide windows. Cleared when the window changes layouts.
     pub compact_sidebar_width: std::cell::Cell<Option<f32>>,
+    /// How wide the window is, set each time its view is built; nothing before the first. With
+    /// Ask open, it's what says whether the review's card has its floor (`App::fit`).
+    pub window_width: std::cell::Cell<f32>,
+    /// The width Ask was dragged to while the window has no room for the width chosen, if any;
+    /// `ask_width` stays the one chosen. Cleared when the window has room for it again.
+    pub squeezed_ask_width: std::cell::Cell<Option<f32>>,
+    /// Whether the sidebar was held to its compact width, and Ask drawn narrower than chosen,
+    /// the last time the view was built: a change of either lets go of the width dragged to.
+    pub fitted: std::cell::Cell<(bool, bool)>,
     /// The drags on the sidebar's divider and Ask's.
     pub grips: crate::ui::panes::Grips,
     /// Files folded away, as "merge request id|file id".
@@ -309,6 +318,9 @@ impl Default for App {
             sidebar_width: p.sidebar_width as f32,
             compact: std::cell::Cell::new(false),
             compact_sidebar_width: std::cell::Cell::new(None),
+            window_width: std::cell::Cell::new(0.0),
+            squeezed_ask_width: std::cell::Cell::new(None),
+            fitted: std::cell::Cell::new((false, false)),
             grips: Default::default(),
             collapsed: HashSet::new(),
             folders: HashMap::new(),
@@ -382,13 +394,75 @@ impl Default for App {
     }
 }
 
+/// The least the review's card is drawn at beside Ask: its tabs and its bar's buttons whole.
+pub const CARD_FLOOR: f32 = 360.0;
+/// Ask's narrowest, by its divider and in a window with no room for more.
+pub const ASK_NARROWEST: f32 = 320.0;
+
+/// How the panes fit a window with Ask open. The review's card keeps `CARD_FLOOR` where it can:
+/// Ask is drawn narrower than chosen, down to `ASK_NARROWEST`, and under that the sidebar is held
+/// to its compact width. Neither chosen width changes: a wider window draws them again.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fit {
+    /// The most Ask can be drawn at, while it's on screen and the window's width is known.
+    pub ask: Option<f32>,
+    pub sidebar_capped: bool,
+}
+
+impl Fit {
+    /// `sidebar` and `ask` are the widths chosen, of the panes on screen.
+    pub fn of(window: f32, sidebar: Option<f32>, ask: Option<f32>) -> Fit {
+        use crate::ui::theme::GUTTER;
+        if window <= 0.0 || ask.is_none() {
+            return Fit::default();
+        }
+        // Beside the card: the sidebar or the window's margin, the card's own margin, and the
+        // gutter before Ask.
+        let room = |sidebar: Option<f32>| (window - sidebar.unwrap_or(GUTTER) - 2.0 * GUTTER - CARD_FLOOR).floor();
+        let sidebar_capped = room(sidebar) < ASK_NARROWEST && sidebar.is_some_and(|width| width > crate::ui::COMPACT_SIDEBAR);
+        let sidebar = if sidebar_capped { Some(crate::ui::COMPACT_SIDEBAR) } else { sidebar };
+        Fit { ask: Some(room(sidebar).max(ASK_NARROWEST)), sidebar_capped }
+    }
+}
+
 impl App {
-    /// The sidebar's width on screen: the one chosen, held to `COMPACT_SIDEBAR` in a narrow window.
+    /// Whether Ask's pane is on screen: it's open, and there's a request to ask about.
+    pub fn asking(&self) -> bool {
+        self.ask_visible && self.store.selected().is_some()
+    }
+
+    /// How the panes fit the window with Ask open: see [`Fit::of`].
+    pub fn fit(&self) -> Fit {
+        let sidebar = self.sidebar_visible.then(|| if self.compact.get() { self.sidebar_width.min(crate::ui::COMPACT_SIDEBAR) } else { self.sidebar_width });
+        Fit::of(self.window_width.get(), sidebar, self.asking().then_some(self.ask_width))
+    }
+
+    /// Whether the sidebar shows at no more than `COMPACT_SIDEBAR`: in a narrow window, and in
+    /// one too small for the review's card beside Ask at its narrowest.
+    pub fn sidebar_capped(&self) -> bool {
+        self.compact.get() || self.fit().sidebar_capped
+    }
+
+    /// The sidebar's width on screen: the one chosen, held to `COMPACT_SIDEBAR` while it's capped.
     pub fn sidebar_shown(&self) -> f32 {
-        if self.compact.get() {
+        if self.sidebar_capped() {
             self.compact_sidebar_width.get().unwrap_or_else(|| self.sidebar_width.min(crate::ui::COMPACT_SIDEBAR))
         } else {
             self.sidebar_width
+        }
+    }
+
+    /// Whether the window has no room for Ask at the width chosen beside the review's card.
+    pub fn ask_squeezed(&self) -> bool {
+        self.fit().ask.is_some_and(|room| room < self.ask_width)
+    }
+
+    /// Ask's width on screen: the one chosen, or as much of it as leaves the review's card its
+    /// floor, or the width it was dragged to since.
+    pub fn ask_shown(&self) -> f32 {
+        match self.fit().ask {
+            Some(room) if room < self.ask_width => self.squeezed_ask_width.get().unwrap_or(room).min(room),
+            _ => self.ask_width,
         }
     }
 
