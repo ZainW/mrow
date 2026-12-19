@@ -2147,7 +2147,7 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
 /// the whole page has once, so the keyboard stays on it while the load runs and fails again.
 fn load_failed(p: &Pal, k: &Kit, item: &MergeRequest, tab: Tab, what: &str, message: &str) -> El {
     let it = item.clone();
-    let again = action_button(p, "load-again", Some(&I::REFRESH), "Try again", false, true).label(format!("Try loading the {what} again")).on_press(
+    let again = action_button(p, "load-again", Some(&I::REFRESH), "Try Again", false, true).label(format!("Try loading the {what} again")).on_press(
         move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             match tab {
@@ -2831,7 +2831,7 @@ fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&
                     tx,
                     {
                         let menu = PopupMenu::new().item(PopupItem::new("copy", "Copy Path"));
-                        if full { menu.item(PopupItem::new("all", "Show in All changes")) } else { menu }
+                        if full { menu.item(PopupItem::new("all", "Show in All Changes")) } else { menu }
                     },
                     PopupAnchor::Point(at.x, at.y),
                     move |s: &mut App, picked, tx| {
@@ -3150,7 +3150,7 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
         }
         Some(Loadable::Failed(e)) => {
             // Said whole, however long, with the way to try again in it; the row grows to hold it.
-            let again = reveal(Reveal::Down, &I::REFRESH, "Try again".into(), "Load the file again").focusable(true).press_on_return();
+            let again = reveal(Reveal::Down, &I::REFRESH, "Try Again".into(), "Load the file again").focusable(true).press_on_return();
             let said = Callout::danger().role("alert").description(format!("Couldn’t load the file: {e}")).trailing(again).build(k);
             return row()
                 .w_full()
@@ -4455,13 +4455,13 @@ mod tests {
         assert!(says(&rt, "2 walkthrough steps  ·  2 other files"));
         // The order is mine to switch: the control is a Tab stop, and the choice is kept.
         let choose = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("reading-order-menu")).expect("the control is in the list's head");
-        assert_eq!((choose.role, choose.focusable, choose.label.as_deref()), ("button", true, Some("Reading order")));
+        assert_eq!((choose.role, choose.focusable, choose.label.as_deref()), ("button", true, Some("Reading Order")));
         rt.update(|_, _| prefs::update(|p| p.reading_order = false));
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);
         }
         assert_eq!(reading(&rt), ["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"]);
-        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("reading-order-menu") && e.label.as_deref() == Some("As the forge lists them")));
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("reading-order-menu") && e.label.as_deref() == Some("As the Forge Lists Them")));
     }
 
     #[test]
@@ -4969,10 +4969,10 @@ mod tests {
         }
         let fold = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("fold")).expect("a viewed commit folds its files");
         let shut = fold(&rt);
-        assert_eq!((shut.role, shut.expanded, shut.focusable, shut.label.as_deref()), ("button", Some(false), true, Some("Show files")));
+        assert_eq!((shut.role, shut.expanded, shut.focusable, shut.label.as_deref()), ("button", Some(false), true, Some("Show Files")));
         press(&mut rt, "fold");
         let open = fold(&rt);
-        assert_eq!((open.expanded, open.label.as_deref()), (Some(true), Some("Hide files")));
+        assert_eq!((open.expanded, open.label.as_deref()), (Some(true), Some("Hide Files")));
         assert_eq!(rt.state.commits_open.len(), 1);
     }
 

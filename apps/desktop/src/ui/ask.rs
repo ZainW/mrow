@@ -862,7 +862,7 @@ fn failure(p: &Pal, k: &Kit, item: &MergeRequest, e: &Entry, retry: bool) -> El 
     if retry {
         let id = item.id.clone();
         c = c.action(
-            action_button(p, "ask-retry", Some(&I::REFRESH), "Try again", false, true)
+            action_button(p, "ask-retry", Some(&I::REFRESH), "Try Again", false, true)
                 .focusable(true)
                 .press_on_return()
                 .on_press(move |s: &mut App| s.ask.retry(&id)),
@@ -1600,7 +1600,7 @@ mod tests {
         let failure = keyed(&rt, "f-", "").expect("the answer that stopped");
         assert_eq!(failure.role, "alert");
         let again = keyed(&rt, "ask-retry", "").expect("a way to try again");
-        assert_eq!((again.role, again.focusable, again.label.as_deref()), ("button", true, Some("Try again")));
+        assert_eq!((again.role, again.focusable, again.label.as_deref()), ("button", true, Some("Try Again")));
         // The conversation that didn't load says so the same way, in the card.
         let said = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Couldn’t load the conversation")));
         assert!(said.is_some());
