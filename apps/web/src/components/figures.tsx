@@ -1,15 +1,18 @@
 import { useState } from 'react'
+import { CopyButton } from './CopyButton'
 import {
   AccountPicker,
   AskChat,
   Checklist,
   DiffView,
   FileList,
+  heldIn,
   InboxList,
   NextStep,
   pendingIn,
   ProviderMark,
   QueueRow,
+  ReadingCard,
   ReviewBar,
   ReviewPanel,
   StackGroup,
@@ -29,7 +32,8 @@ const need = (id: string) => {
   return r
 }
 
-type MiniRow = { title: string; ref: string; reason: string; note: string; fresh?: boolean; old?: boolean }
+/** `reason` is the line a row gets only when why it's here is news: asked again, new commits. */
+type MiniRow = { title: string; ref: string; author: string; reason?: string; note: string; fresh?: boolean; old?: boolean }
 
 /** The same queue twice: before and after someone asks again. */
 export function QueueFigure() {
@@ -41,8 +45,8 @@ export function QueueFigure() {
         <MiniQueue
           when="Tuesday, 4:10 pm"
           groups={[
-            { name: 'Today', rows: [{ title: api.title, ref: shortRef(api), reason: 'Marcus asked for your review', note: '2h' }] },
-            { name: 'This week', rows: [{ title: docs.title, ref: shortRef(docs), reason: 'Ada asked for your review', note: '1d' }] },
+            { name: 'Today', rows: [{ title: api.title, ref: shortRef(api), author: api.author, note: '2h' }] },
+            { name: 'This week', rows: [{ title: docs.title, ref: shortRef(docs), author: docs.author, note: '1d' }] },
           ]}
         />
         <MiniQueue
@@ -50,11 +54,11 @@ export function QueueFigure() {
           groups={[
             {
               name: 'Today',
-              rows: [{ title: api.title, ref: shortRef(api), reason: 'Marcus asked again', note: '5m', fresh: true }],
+              rows: [{ title: api.title, ref: shortRef(api), author: api.author, reason: 'Marcus asked again', note: '5m', fresh: true }],
             },
             {
               name: 'This week',
-              rows: [{ title: docs.title, ref: shortRef(docs), reason: 'Ada asked for your review', note: '3d', old: true }],
+              rows: [{ title: docs.title, ref: shortRef(docs), author: docs.author, note: '3d', old: true }],
             },
           ]}
         />
@@ -98,8 +102,10 @@ function MiniQueue({ when, groups }: { when: string; groups: { name: string; row
                   <span className="mini-title">{r.title}</span>
                   <span className={r.old ? 'mini-age old' : 'mini-age'}>{r.note}</span>
                 </span>
-                <span className={r.fresh ? 'mini-reason again' : 'mini-reason'}>{r.reason}</span>
-                <span className="mini-ref">{r.ref}</span>
+                {r.reason && <span className={r.fresh ? 'mini-reason again' : 'mini-reason'}>{r.reason}</span>}
+                <span className="mini-ref">
+                  {r.ref} <span className="mini-author">· {r.author}</span>
+                </span>
               </div>
             ))}
           </div>
@@ -109,15 +115,14 @@ function MiniQueue({ when, groups }: { when: string; groups: { name: string; row
   )
 }
 
-/** A review on its Changes tab: the file list, then a diff with a thread under its line. */
+/** A review on its Changes tab: the file list, then two diffs, one thread open under its line and one folded. */
 export function ReviewFigure() {
   const r = need('gh-482')
   const threads = threadsOf(r)
-  const file = r.files[0]
   return (
     <figure
       className="review-figure"
-      aria-label="A review in Mrow on its Changes tab. The bar holds the tabs Overview, Changes and Conversation, then Open in GitHub, Review with one pending comment, and Approve. Below it, 2 of 3 files viewed, then the diff of IssueList.tsx with a thread under a line: a question, its answer and your pending comment, with Reply and Resolve."
+      aria-label="A review in Mrow on its Changes tab. The bar holds the tabs Overview, Changes and Conversation, then Open in GitHub, Review with one pending comment, and Approve. Below it, 1 of 3 files viewed. In the diff of IssueList.tsx a thread hangs from the line it’s about: a question, its answer and your pending comment, with Reply and Resolve. In the diff of useSearchParam.ts a resolved thread is folded to one row under its line: who is in it, its first words, 1 reply, Resolved."
     >
       <div className="card" inert>
         <ReviewBar
@@ -134,42 +139,106 @@ export function ReviewFigure() {
           panelOpen={false}
         />
         <div className="pane">
-          <FileList files={r.files} viewed={new Set(r.files.slice(1).map((f) => f.path))} />
-          {file && (
-            <div className="page-file">
-              <DiffView file={file.path} lines={file.lines} />
+          <FileList files={r.files} viewed={new Set(r.files.slice(2).map((f) => f.path))} />
+          {r.files.slice(0, 2).map((f) => (
+            <div key={f.path} className="page-file">
+              <DiffView file={f.path} lines={f.lines} />
             </div>
-          )}
+          ))}
         </div>
       </div>
     </figure>
   )
 }
 
-/** The Conversation tab with a comment held in a review, and the panel that finishes it. */
+/** Back at a review after a push: the card on Overview, and the reasons on the files' rows in Changes. */
+export function SinceFigure() {
+  const r = need('gh-482')
+  const [list, hook, test] = r.files
+  if (!list || !hook || !test) throw new Error('The made-up review lost a file')
+  const found = '2 files to revisit; 1 viewed patch is unchanged.'
+  return (
+    <figure
+      className="since-figure"
+      aria-label="Back at a review after its author pushed. On Overview one card says: 2 files to revisit; 1 viewed patch is unchanged. 1 of 3 viewed, 1 open thread, with Continue Reading. In Changes a line headed Since your review says the same, with All Changes beside it, and the file list puts the two files to revisit first: IssueList.tsx, with an unseen reply and changed again, then IssueList.test.tsx, new in the diff. useSearchParam.ts is viewed and unchanged."
+    >
+      <div className="since-part" inert>
+        <p className="figure-label">On Overview</p>
+        <ReadingCard files={3} viewed={1} next={list.path} openThreads={1} status={found} progress="1 of 3 viewed · 1 open thread" />
+      </div>
+      <div className="since-part" inert>
+        <p className="figure-label">In Changes</p>
+        <p className="since-line">
+          <strong>Since your review</strong>
+          <span>{found}</span>
+          <span className="since-all">All Changes</span>
+        </p>
+        <FileList
+          files={[list, test, hook]}
+          viewed={new Set([hook.path])}
+          changed={new Set([list.path])}
+          notes={{ [list.path]: 'Unseen reply · Changed again', [test.path]: 'New in the diff' }}
+        />
+      </div>
+    </figure>
+  )
+}
+
+/** A walkthrough as its author writes it in the description. The paths and notes are made up. */
+const GUIDE = `## Review guide
+- \`src/lib/useSearchParam.ts\` — Start with the hook
+- \`src/issues/IssueList.tsx\` — Then where the filter reads it`
+
+export function GuideFigure() {
+  return (
+    <div className="terminal">
+      <div className="terminal-head">
+        <span>In the description, in Markdown</span>
+        <CopyButton text={GUIDE} />
+      </div>
+      <pre className="guide-text">
+        <code>{GUIDE}</code>
+      </pre>
+    </div>
+  )
+}
+
+/** The Changes tab with comments held in a review, and the panel that lists them before they go. */
 export function FinishFigure() {
   const r = need('gh-482')
-  const threads = threadsOf(r).filter((t) => t.file)
+  // A second comment held on a line, so the panel has a list to show.
+  const threads = [
+    ...threadsOf(r).filter((t) => t.file),
+    {
+      id: 'second',
+      file: 'src/issues/IssueList.test.tsx',
+      line: 42,
+      comments: [{ author: 'You', when: '', body: 'Could this start from a URL with two filters, so the order is covered too?', pending: true }],
+      resolvable: true,
+      resolved: false,
+    },
+  ]
+  const held = heldIn(threads)
   return (
     <figure
       className="review-figure finish-figure"
-      aria-label="The Conversation tab of a review. A thread on IssueList.tsx ends with your comment marked Pending, then Reply and Resolve; a thread on useSearchParam.ts is marked Resolved. The Finish your review panel hangs from the Review button: one pending comment posts with it, a summary, then Comment, Request Changes and Approve."
+      aria-label="The Conversation tab of a review, with the Finish your review panel hanging from the Review button. The panel lists the 2 pending comments that post with it, each with its file and line, Edit and Delete. Under them: 1 of 3 files viewed, a summary, the keys for Comment, Request Changes and Approve, and the three buttons."
     >
       <div className="card" inert>
         <ReviewBar
           id="finish-figure"
           tab="conversation"
           files={r.files.length}
-          threads={threadsOf(r).length}
+          threads={threads.length + r.conversation.length}
           unseen
           account={accounts.github}
-          pending={pendingIn(threads)}
+          pending={held.length}
           reviews
           approves
           approved={false}
           panelOpen
         />
-        <ReviewPanel pending={pendingIn(threads)} mine={false} noun={accounts.github.noun} summary="Looks right to me. One small thing inline; it doesn’t block." />
+        <ReviewPanel held={held} viewed={1} files={r.files.length} mine={false} noun={accounts.github.noun} summary="Looks right to me. Two small things inline; neither blocks." />
         <div className="pane">
           {threads.map((t) => (
             <ThreadView key={t.id} thread={t} live flat />
@@ -198,6 +267,13 @@ export function AccountsFigure() {
           <span>
             Merge requests, through <code>glab</code>
           </span>
+        </li>
+        <li>
+          <span className="mark-both" aria-hidden="true">
+            <ProviderMark provider="gitlab" />
+            <ProviderMark provider="github" />
+          </span>
+          <span>Or both, in one list</span>
         </li>
       </ul>
     </div>
