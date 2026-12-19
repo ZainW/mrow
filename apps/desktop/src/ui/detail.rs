@@ -2075,43 +2075,47 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     let files = &page.files;
     let viewed = if s.store.scoped(&page.item.id) { s.store.scoped_marks.len() } else { s.store.viewed_count(files, &page.item) };
     let done = viewed == files.len() && viewed > 0;
-    let compact = page.room != Room::Wide && guide::enabled(s, &page.item);
+    let narrow = page.room != Room::Wide;
+    let compact = narrow && guide::enabled(s, &page.item);
     let status = if compact { format!("{viewed}/{} viewed", files.len()) } else { format!("{viewed} of {} viewed", files.len()) };
+    let progress = row()
+        .gap(8.0)
+        .center_y()
+        .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
+        .child(progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
     let toolbar = row()
         .min_h(34.0)
         .px(12.0)
-        .gap(if compact { 6.0 } else { 12.0 })
+        .gap(if narrow { 8.0 } else { 12.0 })
         .center_y()
         .flex_wrap()
         .child(commits::mode_switch(&page.look.k, false))
-        .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }))
-        .children(files::field(s, p, &page.look.k, page))
-        .child(el().grow(1.0));
-    let toolbar = if compact {
+        .child(progress)
+        .children(files::field(s, p, &page.look.k, page));
+    let mode = if compact {
         let now = prefs::read(|p| p.diff_mode);
-        toolbar.child(
-            ChromeButton::new("diff-view-menu", now.name())
-                .icon(&I::CHEVRON_DOWN, 10.0)
-                .style(Chrome::Text)
-                .build(p)
-                .help("Diff view")
-                .focusable(true)
-                .press_on_return()
-                .on_press(|_: &mut App, tx: &mut Tx| {
-                    let mut menu = PopupMenu::new();
-                    for mode in DiffMode::ALL {
-                        menu = menu.item(PopupItem::new(mode.name(), mode.name()));
+        ChromeButton::new("diff-view-menu", now.name())
+            .icon(&I::CHEVRON_DOWN, 10.0)
+            .style(Chrome::Text)
+            .build(p)
+            .help("Diff view")
+            .focusable(true)
+            .press_on_return()
+            .on_press(|_: &mut App, tx: &mut Tx| {
+                let mut menu = PopupMenu::new();
+                for mode in DiffMode::ALL {
+                    menu = menu.item(PopupItem::new(mode.name(), mode.name()));
+                }
+                crate::ui::popup::menu(tx, menu, "diff-view-menu", |_: &mut App, pick, _| {
+                    if let Some(mode) = DiffMode::ALL.iter().find(|m| Some(m.name()) == pick.as_deref()) {
+                        prefs::update(|p| p.diff_mode = *mode);
                     }
-                    crate::ui::popup::menu(tx, menu, "diff-view-menu", |_: &mut App, pick, _| {
-                        if let Some(mode) = DiffMode::ALL.iter().find(|m| Some(m.name()) == pick.as_deref()) {
-                            prefs::update(|p| p.diff_mode = *mode);
-                        }
-                    });
-                }),
-        )
+                });
+            })
     } else {
-        toolbar.child(progress_bar(p, if files.is_empty() { 0.0 } else { viewed as f32 / files.len() as f32 }, 90.0)).child(diff_switch(&page.look.k))
+        diff_switch(&page.look.k)
     };
+    let toolbar = toolbar.child(row().grow(1.0).justify_end().child(mode));
     let mut head = list_edge(p, true).child(toolbar);
     if guide::enabled(s, &page.item) {
         head = head.child(guide::toolbar(s, p, page));
