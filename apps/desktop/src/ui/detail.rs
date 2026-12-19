@@ -612,7 +612,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
                     _ if i == 0 => Some(top + 22.0),
                     _ => None,
                 })
-                .virtual_row_estimates_version((version, finding));
+                .virtual_row_estimates_version((version, finding, s.thread_folds_version));
         }
         list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
     }
@@ -1385,6 +1385,7 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
             filter::reveal(s, &id, &files, f);
             let (row, anchor) = row_for(&files, f, l);
             s.spies.entry(id.clone()).or_default().file = Some(Picked::new(f, row));
+            threads::unfold(s, &id, &thread);
             let key = format!("{id}|{}", files[f].id());
             s.collapsed.remove(&key);
             if waits_for_click(&files[f]) {
@@ -1587,6 +1588,16 @@ fn picked_thread(s: &App, id: &str) -> Option<String> {
     s.spies.get(id)?.thread[slot(tab)].as_ref().map(|p| p.what.clone())
 }
 
+/// Fold Thread: folds the thread N or P is on, or opens it again.
+pub fn fold_picked(s: &mut App, tx: &mut Tx) -> bool {
+    threads::toggle_picked(s, tx)
+}
+
+/// Fold All Threads, or with `open` Unfold All Threads: the threads on the changes' lines.
+pub fn fold_all(s: &mut App, tx: &mut Tx, open: bool) -> bool {
+    threads::set_all(s, tx, open)
+}
+
 /// V, on the Changes tab: marks the file the reader is on viewed, folding it, and goes on to the
 /// next file not viewed yet, as the checkbox on its header and then J would; on a file already
 /// viewed, unmarks and unfolds it and stays. Above the first file it goes to the first not
@@ -1693,6 +1704,8 @@ pub fn reply_to_picked(s: &mut App, tx: &mut Tx) -> bool {
         return true;
     }
     tx.instant();
+    // On a folded thread the box needs the card.
+    threads::unfold(s, &item.id, &thread.id);
     s.replying.insert(format!("{}|{}", item.id, thread.id));
     focus_draft(s, tx, &DraftKey::Reply(item.id.clone(), thread.id.clone()));
     true
@@ -2718,7 +2731,7 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
         ranges::RowLines::sides(&item.id, file, line(old), line(new))
     });
     let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(halves);
-    let hung: Vec<(usize, threads::Side)> = lines.iter().map(|&l| (l, threads::split_side(l, old, new))).collect();
+    let hung: Vec<(usize, threads::Side)> = lines.iter().map(|&l| (l, threads::split_side(page, f, l, old, new))).collect();
     under_lines(s, p, k, page, f, &hung, card)
 }
 
@@ -3045,6 +3058,7 @@ fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: b
     let face = if here { face.tip_if_keys(name, "resolve-thread") } else { face };
     reach_within(p, face).on_press(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
+        threads::stay(s, &it, &th);
         s.store.set_resolved(&it, &th, !resolved);
     })
 }
@@ -3084,7 +3098,10 @@ pub fn resolve_picked(s: &mut App, tx: &mut Tx) -> bool {
     }
     tx.instant();
     match resolving(s) {
-        Ok((item, thread, done)) => s.store.set_resolved(&item, &thread, !done),
+        Ok((item, thread, done)) => {
+            threads::stay(s, &item, &thread);
+            s.store.set_resolved(&item, &thread, !done)
+        }
         Err(why) => s.store.show(why),
     }
     true
@@ -3511,6 +3528,8 @@ mod tests {
         let mut rt = changes(Vec::new(), |app, item| {
             let files = diffs.remove(&item.id).expect("the review's diff");
             app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Rc::new(files)));
+            // The thread is resolved, so it starts folded: its words are in the open card.
+            app.thread_folds.insert(format!("{}|t4", item.id), true);
         });
         let mut found = None;
         for _ in 0..40 {

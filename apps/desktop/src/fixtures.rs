@@ -582,6 +582,32 @@ fn at(path: &str, line: i64) -> Position {
     Position { new_path: Some(path.into()), old_path: Some(path.into()), new_line: Some(line), old_line: None, head_sha: None, line_range: None }
 }
 
+/// An open thread of the old comments (read long ago, nothing of mine pending) on the line of
+/// `web/src/exports.ts` the resolved thread `t4` is on, for the scenes of folding.
+pub fn read_thread() -> Discussion {
+    Discussion {
+        id: "t5".into(),
+        individual_note: false,
+        notes: vec![
+            note(
+                31,
+                ("tomas.v", "Tomás Varga"),
+                "Should the poll stop after a while? A job that never finishes keeps this loop going.",
+                80,
+                Some(at("web/src/exports.ts", 6)),
+            ),
+            note(
+                32,
+                ("maya.lind", "Maya Lindqvist"),
+                "The job fails itself after ten minutes, and `exportStatus` throws then.",
+                79,
+                Some(at("web/src/exports.ts", 6)),
+            ),
+        ],
+        node_id: None,
+    }
+}
+
 pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, HashMap<String, Vec<Discussion>>) {
     let maya = ("maya.lind", "Maya Lindqvist");
     let dev = ("dev.k", "Devika Rao");

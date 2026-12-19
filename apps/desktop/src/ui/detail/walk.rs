@@ -13,11 +13,12 @@
 //! control among its lines had focus hands focus to its head.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune::{El, Key, KeyEvent, Tx};
 
-use super::{LINE_ROOM, PAGE_ROWS, Placed, Row, Tab, commits, land, resolved, takes_replies};
+use super::{LINE_ROOM, PAGE_ROWS, Placed, Row, Tab, commits, land, resolved, takes_replies, threads};
 use crate::app::{App, DraftKey};
 use crate::data::models::{Discussion, FileDiff};
 use crate::data::store::Loadable;
@@ -52,6 +53,8 @@ struct Drawn {
     threads: Rc<Vec<Discussion>>,
     /// The line a comment is being written on: its file's id and its index.
     writing: Option<(String, usize)>,
+    /// The threads (by id) folded to their row on the changes, which has one stop of its own.
+    folded: HashSet<String>,
 }
 
 impl Drawn {
@@ -64,6 +67,10 @@ impl Drawn {
             _ => None,
         };
         let threaded = !commits::on() && !s.store.scoped(id);
+        let folded = match s.store.item(id) {
+            Some(item) if threaded && tab == Tab::Changes => threads.iter().filter(|t| !threads::shows_open(s, item, t)).map(|t| t.id.clone()).collect(),
+            _ => HashSet::new(),
+        };
         PAGE_ROWS.with(|cache| {
             let cache = cache.borrow();
             let (_, page) = cache.as_ref().filter(|(inputs, _)| inputs.item == id)?;
@@ -72,7 +79,7 @@ impl Drawn {
                 Tab::Conversation => (page.talk_rows.clone(), page.talk_keys.clone(), None),
                 Tab::Overview => return None,
             };
-            Some(Drawn { rows, keys, placed, files, threads, writing })
+            Some(Drawn { rows, keys, placed, files, threads, writing, folded })
         })
     }
 
@@ -101,7 +108,8 @@ impl Drawn {
     }
 
     /// Whether Tab is sure of somewhere to stop in row `i`: a file's head (its fold and Viewed), a
-    /// long file's "Show the diff", a thread (its Reply, or its comment box), a comment being
+    /// long file's "Show the diff", a thread (its Reply, or its comment box; a thread folded to
+    /// its row is one stop whatever it takes), a comment being
     /// written, the end's comment box, the head of the file list or of a commit, a failed load's
     /// Try again.
     fn stops(&self, i: usize) -> bool {
@@ -118,7 +126,9 @@ impl Drawn {
             Row::SinceFile(_, stops) => *stops,
             Row::Notice(_, _, expands) => *expands,
             Row::Thread(t) => self.threads.get(*t).is_some_and(takes_replies),
-            Row::Line(..) | Row::Merged(..) | Row::Split(..) => self.written(i) || self.under(i).into_iter().any(takes_replies),
+            Row::Line(..) | Row::Merged(..) | Row::Split(..) => {
+                self.written(i) || self.under(i).into_iter().any(|t| self.folded.contains(&t.id) || takes_replies(t))
+            }
             _ => false,
         }
     }
@@ -133,6 +143,9 @@ impl Drawn {
     fn last_stop(&self, s: &App, id: &str, i: usize) -> Option<(String, &'static str)> {
         let open = s.store.item(id).is_some_and(|item| item.is_open());
         let foot = |thread: &Discussion| {
+            if self.folded.contains(&thread.id) {
+                return Some((format!("thread-{}", thread.id), "fold"));
+            }
             // A thread being replied to ends in its comment box's buttons, which come and go.
             let replying = s.replying.contains(&format!("{id}|{}", thread.id));
             let key = if resolved(thread).is_some() && open { "resolve" } else { "reply" };
@@ -308,7 +321,8 @@ mod tests {
         let place = |key: &str| keys.iter().position(|k| k == key).unwrap_or_else(|| panic!("Tab never reaches {key}: {keys:?}"));
         assert!(place("toggle-sidebar") < place("queue") && place("queue") < place("tab-1") && place("tab-1") < place("approve"), "{keys:?}");
         // Then the page: the file list is one stop, and under it each file's fold, Viewed and any
-        // export disclosure. Threads on its lines follow: a comment's own buttons, Reply, Resolve.
+        // export disclosure. Threads on its lines follow: a comment's own buttons, Reply, Resolve,
+        // and for a resolved thread, folded to its row, that row alone.
         let page = keys_from(&stops, "approve");
         let list: Vec<&String> = page.iter().filter(|k| k.starts_with("file-entry-") || k.starts_with("folder-")).collect();
         assert_eq!(list.len(), 1, "{page:?}");
@@ -316,11 +330,11 @@ mod tests {
         #[rustfmt::skip]
         assert_eq!(files, [
             "fold", "viewed", "exports-0-trigger", "edit-7", "delete-7", "edit-21", "delete-21", "reply", "resolve", "edit-22", "delete-22",
-            "fold", "viewed", "reply", "resolve",
+            "fold", "viewed", "fold",
             "fold", "viewed",
         ]);
         // No line of a diff is a stop, nor the comment button on one.
-        assert!(stops.iter().all(|e| e.key.as_deref() != Some("comment") && !e.path.ends_with("/line")), "{keys:?}");
+        assert!(stops.iter().all(|e| e.key.as_deref() != Some("comment") && e.key.as_deref() != Some("thread-mark") && !e.path.ends_with("/line")), "{keys:?}");
         let fold = stops.iter().find(|e| e.key.as_deref() == Some("fold")).unwrap();
         assert_eq!((fold.role, fold.expanded, fold.accessible_name.as_deref()), ("button", Some(true), Some("src/export/job.rs")));
         let viewed = stops.iter().find(|e| e.key.as_deref() == Some("viewed")).unwrap();
@@ -556,7 +570,7 @@ mod tests {
         frames(&mut rt, 3);
         assert_eq!(at(&rt).key.as_deref(), Some("refresh"));
 
-        // A thread under a line far down is a stop on the way, entered backwards at its Resolve.
+        // A thread under a line far down is a stop on the way, entered backwards at its last.
         rt.update(|s, tx| go(s, tx, Jump::File(Some(0))));
         frames(&mut rt, 6);
         focus(&mut rt, "file-0", "viewed");
@@ -566,12 +580,12 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(on(&rt, "thread-t3").as_deref(), Some("reply"));
-        tab(&mut rt);
+        // It's resolved, so it starts folded: its one row is the stop.
+        assert_eq!(on(&rt, "thread-t3").as_deref(), Some("fold"));
         tab(&mut rt);
         assert_eq!(on(&rt, "/file-12/").as_deref(), Some("fold"));
         back_tab(&mut rt);
-        assert_eq!(on(&rt, "thread-t3").as_deref(), Some("resolve"));
+        assert_eq!(on(&rt, "thread-t3").as_deref(), Some("fold"));
 
         // Past the last file there is nothing more to stop at: Tab leaves the page.
         rt.update(|s, tx| go(s, tx, Jump::File(Some(39))));
