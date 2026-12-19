@@ -2,7 +2,11 @@
   {
     "version": "0.7.0",
     "headline": "Pick a review up where you left it",
-    "hero": null,
+    "hero": {
+      "title": "Come back to a review and finish it",
+      "body": "After a push, Changes lists the files to read again and says why. Threads hang from their lines and fold once resolved. Finish Review (⇧⌘R) shows your pending comments before you send them, and All accounts puts both accounts in one list.",
+      "demo": "return-visit"
+    },
     "features": [
       {
         "title": "Since your review",

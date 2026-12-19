@@ -56,7 +56,7 @@ pub(crate) mod kit_diff;
 mod moved;
 pub(crate) mod outbox;
 pub(crate) mod ranges;
-mod since;
+pub(crate) mod since;
 mod threads;
 pub(crate) mod unplaced;
 mod walk;

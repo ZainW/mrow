@@ -81,8 +81,8 @@ impl Tour {
     fn jump(&mut self, chapter: usize, clock: f64) {
         let Some(demo) = self.demo() else { return };
         self.chapter = chapter;
-        self.beat = demo::ENTRY;
-        self.start = clock - demo::beats(demo, chapter)[demo::ENTRY];
+        self.beat = demo::entry(demo);
+        self.start = clock - demo::beats(demo, chapter)[self.beat];
         if self.held.is_some() {
             self.held = Some(clock);
         }
@@ -135,11 +135,25 @@ impl Tour {
         (changed, Some(self.start + next))
     }
 
+    /// Whether the pose the demo just came to arrives with motion, or lands at once.
+    fn moves(&self) -> bool {
+        self.demo().is_some_and(|demo| demo::moves(demo, self.beat))
+    }
+
     /// How far through its chapter the demo is, 0 to 1.
     fn progress(&self, now: f64) -> f32 {
         let Some(demo) = self.demo() else { return 0.0 };
         (self.elapsed(now) / demo::length(demo, self.chapter)).clamp(0.0, 1.0) as f32
     }
+}
+
+/// One loop of `release`'s demo as a recording of the sheet runs, for the script that records
+/// it: `{"version", "seconds", "poster"}`. None for an entry with no demo.
+pub fn timing(release: &Release) -> Option<String> {
+    let timing = demo::timing(release.hero.as_ref()?.demo);
+    // To the hundredth: beats are written in tenths, and their sums pick up rounding.
+    let hundredths = |seconds: f64| (seconds * 100.0).round() / 100.0;
+    Some(serde_json::json!({ "version": release.version, "seconds": hundredths(timing.seconds), "poster": hundredths(timing.poster) }).to_string())
 }
 
 // MARK: Opening and closing
@@ -183,7 +197,7 @@ pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if let Some(at) = wake {
         tx.wake_at(at);
     }
-    if changed {
+    if changed && tour.moves() {
         // A beat is the demo moving on its own: animate it as an input would.
         tx.animated();
     }
@@ -297,7 +311,7 @@ fn stage_block(s: &App, p: &Pal, k: &Kit, tour: &Tour, demo: Demo, title: &str, 
     let chapters = demo.chapters();
     let pose = demo::pose(demo, tour.chapter, if reduced { demo::still(demo, tour.chapter) } else { tour.beat });
     let caption = chapters.get(tour.chapter).map_or("", |c| c.caption);
-    let stage = demo::stage(p, k, demo, &pose).key("whats-new-stage").role("img").label(format!("{title}: {caption}"));
+    let stage = demo::stage(p, k, &pose).key("whats-new-stage").role("img").label(format!("{title}: {caption}"));
     let mut pills = row().key("whats-new-chapters").role("tablist").label(title.to_string()).focus_group().gap(4.0);
     for (i, chapter) in chapters.iter().enumerate() {
         pills = pills.child(pill(s, p, tour, i, chapter, reduced));
@@ -664,51 +678,102 @@ fn footer(p: &Pal, k: &Kit, release: &Release) -> El {
 mod tests {
     use super::*;
 
-    fn tour() -> Tour {
-        Tour::new(RELEASES.iter().find(|r| r.hero.is_some()).unwrap(), 10.0)
+    /// A sheet for each entry that has a demo.
+    fn tours() -> Vec<Tour> {
+        RELEASES.iter().filter(|r| r.hero.is_some()).map(|r| Tour::new(r, 10.0)).collect()
     }
 
     #[test]
     fn the_demo_plays_through_its_chapters_and_loops() {
-        let mut t = tour();
-        let demo = t.demo().unwrap();
-        assert_eq!(t.chapter, 0);
-        let mut clock = 10.0;
-        let mut seen = vec![0];
-        for _ in 0..200 {
-            let (_, wake) = t.tick(clock);
-            clock = wake.unwrap();
-            if seen.last() != Some(&t.chapter) {
-                seen.push(t.chapter);
+        for mut t in tours() {
+            let demo = t.demo().unwrap();
+            assert_eq!(t.chapter, 0);
+            let mut clock = 10.0;
+            let mut seen = vec![0];
+            for _ in 0..200 {
+                let (_, wake) = t.tick(clock);
+                clock = wake.unwrap();
+                if seen.last() != Some(&t.chapter) {
+                    seen.push(t.chapter);
+                }
             }
+            let n = demo.chapters().len();
+            assert_eq!(&seen[..n + 1], &(0..n).chain([0]).collect::<Vec<_>>()[..], "{demo:?}");
         }
-        let n = demo.chapters().len();
-        assert_eq!(&seen[..n + 1], &(0..n).chain([0]).collect::<Vec<_>>()[..]);
     }
 
     #[test]
     fn a_pause_holds_the_chapter_and_its_progress() {
-        let mut t = tour();
-        t.tick(11.0);
-        let before = t.progress(11.0);
-        t.hovered = true;
-        t.repause(11.0);
-        assert_eq!(t.tick(30.0), (false, None));
-        assert_eq!(t.chapter, 0);
-        assert_eq!(t.progress(30.0), before);
-        t.hovered = false;
-        t.repause(30.0);
-        t.tick(30.0);
-        assert_eq!(t.progress(30.0), before);
+        for mut t in tours() {
+            t.tick(11.0);
+            let before = t.progress(11.0);
+            t.hovered = true;
+            t.repause(11.0);
+            assert_eq!(t.tick(30.0), (false, None));
+            assert_eq!(t.chapter, 0);
+            assert_eq!(t.progress(30.0), before);
+            t.hovered = false;
+            t.repause(30.0);
+            t.tick(30.0);
+            assert_eq!(t.progress(30.0), before);
+        }
     }
 
     #[test]
     fn arrows_wrap_around_the_chapters() {
-        let mut t = tour();
-        let n = t.chapters().len();
-        t.step(-1, 12.0);
-        assert_eq!(t.chapter, n - 1);
-        t.step(1, 12.0);
-        assert_eq!(t.chapter, 0);
+        for mut t in tours() {
+            let n = t.chapters().len();
+            t.step(-1, 12.0);
+            assert_eq!(t.chapter, n - 1);
+            t.step(1, 12.0);
+            assert_eq!(t.chapter, 0);
+        }
+    }
+
+    #[test]
+    fn the_recorder_is_told_how_long_a_demo_is() {
+        let timed = |version: &str| timing(releases::entry(version).unwrap());
+        assert_eq!(timed("0.4.0").as_deref(), Some(r#"{"poster":6.4,"seconds":15.0,"version":"0.4.0"}"#));
+        assert_eq!(timed("0.6.0"), None, "an entry with no demo has nothing to record");
+    }
+
+    /// Each demo drawn in the window at every beat of its loop: the stage says the chapter it's
+    /// on, and a pose never puts two rows under one key (a headless frame fails on that).
+    #[test]
+    fn each_demo_is_drawn_at_every_beat() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        for release in RELEASES.iter().filter(|r| r.hero.is_some()) {
+            let hero = release.hero.as_ref().unwrap();
+            let demo = hero.demo;
+            let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+            rt.update(|s, _| {
+                crate::fixture(s);
+                s.whats_new = Some(Tour::new(release, 0.0));
+            });
+            rt.frame(1.0 / 60.0);
+            let mut clock = 1.0 / 60.0;
+            // The sheet opens on its first chapter's entry beat, that far into the chapter.
+            let mut start = -demo::beats(demo, 0)[demo::entry(demo)];
+            for (chapter, said) in demo.chapters().iter().enumerate() {
+                for (beat, at) in demo::beats(demo, chapter).iter().enumerate() {
+                    let to = start + at + 0.05;
+                    // The beat before the sheet's first isn't played.
+                    if to < clock {
+                        continue;
+                    }
+                    rt.frame(to - clock);
+                    clock = to;
+                    let tour = rt.state.whats_new.as_ref().unwrap();
+                    assert_eq!((tour.chapter, tour.beat), (chapter, beat), "{demo:?} at {to:.2} s");
+                    let all = rt.elements();
+                    let stage =
+                        all.iter().find(|e| e.key.as_deref() == Some("whats-new-stage")).unwrap_or_else(|| panic!("{demo:?} has no stage at {to:.2} s"));
+                    assert_eq!(stage.accessible_name, Some(format!("{}: {}", hero.title, said.caption)), "{demo:?} at {to:.2} s");
+                }
+                start += demo::length(demo, chapter);
+            }
+        }
     }
 }

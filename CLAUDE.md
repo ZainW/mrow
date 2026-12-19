@@ -47,6 +47,12 @@ Start site, pnpm).
     Tips have two: `tooltip` (a header button's tip held open, its keys as keycaps) and
     `tooltip-custom` (the same once the command has keys of my own).
     `inbox-grouped` shows the inbox with grouped updates from both forges.
+    What's New's demos: `whats-new` is the newest entry that has one, playing from its first
+    chapter (`MROW_WHATS_NEW=<version>` shows that version's instead, and `--at <seconds>` draws
+    any moment of the loop). A chapter held still, as a pick of its pill leaves it:
+    `whats-new-inline`, `whats-new-split` and `whats-new-commits` (0.4.0's review commit by
+    commit), and `whats-new-revisit`, `whats-new-threads`, `whats-new-finish` and
+    `whats-new-accounts` (0.7.0's return to a review).
     `review-stack` shows the second of four open requests, two of them there for context.
     The experimental Rune's diff view has six: `kit-diff` (unified, at a thread's line with a
     pending reply under it), `kit-diff-top` (as `changes` is), `kit-diff-split`, `kit-diff-picture`
@@ -157,6 +163,12 @@ Start site, pnpm).
   pointer (`detail::down_the_page`), so Tab down a long page opens no card at each; one-off stops
   show theirs on focus. A comment box takes the caret through `detail::focus_draft`: a thread on a line has a
   card on both tabs, and only the open tab's builds its box.
+- The What's New sheet (`src/ui/whats_new.rs`) plays its entry's demo on a timeline of chapters
+  and beats, each beat a pose. `whats_new/demo.rs` says every demo's beats, lengths, stills and
+  poster moment, and draws review commit by commit; `demo/returning.rs` draws the return to a
+  review. A demo is a `releases::Demo` variant drawn with the app's own pieces over made-up data,
+  on a stage that takes no pointer. `demo::moves` says which beats arrive with motion: a
+  chapter's arrival always, and what happens inside one only where the app itself would move.
 - A list moved through from the search field over it (the command palette, the reviewer picker)
   goes through `src/ui/listnav.rs`: rune-kit's headless `list_nav` says which keys are the list's
   (↑ ↓, ⌃N ⌃P, Page Up and Down; Home and End while nothing is typed), a press goes round the
