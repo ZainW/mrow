@@ -673,7 +673,6 @@ fn scene_big_diff(s: &mut App) {
 fn scene_quick_filter(s: &mut App, paths: &[&str], hide: &[data::file_category::Category]) {
     scene_changes(s);
     let mut p = prefs::get();
-    p.experimental_quick_filter = true;
     p.quick_filter_hidden = hide.iter().map(|c| c.key().to_string()).collect();
     prefs::set_ephemeral(Some(p));
     let Some(id) = s.store.selected_id.clone() else { return };

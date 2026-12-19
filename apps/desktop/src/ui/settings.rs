@@ -700,15 +700,6 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
             check(
                 p,
                 k,
-                "Hide tests, stories and generated files",
-                Some("Adds chips to a review\u{2019}s Changes tab that hide those files from its list and its diffs."),
-                prefs.experimental_quick_filter,
-                |p| p.experimental_quick_filter = !p.experimental_quick_filter,
-                false,
-            ),
-            check(
-                p,
-                k,
                 "Guided review",
                 Some("Review changed files first, follow the author’s reading order and compare checkpoints in Changes. Local comparisons use your clone."),
                 prefs.experimental_guided_review,

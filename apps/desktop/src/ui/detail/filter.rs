@@ -1,11 +1,11 @@
-//! The Changes tab's quick filter (experimental; Settings → Experimental). A row of chips under
-//! the Files and Commits switch hides tests, stories and generated files, in the file list and
-//! in the diffs under it, until a chip is pressed again or Show all is.
+//! The Changes tab's quick filter. A row of chips under the Files and Commits switch hides tests,
+//! stories and generated files, in the file list and in the diffs under it, until a chip is
+//! pressed again or Show all is.
 //!
 //! It only leaves files out. Every row still speaks of a file by its place among all the
-//! request's files, so viewed marks, threads and the keys agree with the tab as it is without
-//! the filter, which is what's drawn with the experiment off. The viewed count and its bar stay
-//! the whole request's: hiding a file never makes the diff look read.
+//! request's files, so viewed marks, threads and the keys agree with the tab as it is with no
+//! chip pressed. The viewed count and its bar stay the whole request's: hiding a file never
+//! makes the diff look read.
 //!
 //! In Commits mode the filter has no say: a commit's files are shown whole, and the chips
 //! aren't drawn there.
@@ -49,13 +49,13 @@ struct Resolved {
     indices: Vec<usize>,
 }
 
-/// What the experiment hides on the tab as it's drawn now: none while it's off, and none in
-/// Commits mode, where a commit's files are shown whole.
+/// What the quick filter hides on the tab as it's drawn now: none in Commits mode, where a
+/// commit's files are shown whole.
 pub(super) fn hide() -> Option<Hide> {
     if commits::on() {
         return None;
     }
-    prefs::read(|p| p.experimental_quick_filter.then(|| p.quick_hide()))
+    Some(prefs::read(|p| p.quick_hide()))
 }
 
 /// What's cached of `files`, which is read afresh when the store hands out another diff.
@@ -76,7 +76,7 @@ pub(super) fn categories(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Option<Category>>>
 
 /// How many threads were left on the files `filter` hides, on a line the diff shows or not,
 /// outdated or not. Looked up through a path map made once per diff, and not at all when no file
-/// is hidden, so the experiment costs nothing off.
+/// is hidden, so nothing is counted while every file shows.
 pub(super) fn threads_on_hidden(files: &Rc<Vec<FileDiff>>, threads: &[Discussion], filter: &Filtered) -> usize {
     if filter.hidden_count() == 0 || threads.is_empty() {
         return 0;
@@ -131,7 +131,7 @@ pub(super) fn current(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -
 }
 
 /// The files the filter leaves, by index, when it hides any; None with nothing hidden, which is
-/// the tab as it is without the experiment and costs it no pass over the files.
+/// the tab with every file showing and costs it no pass over the files.
 pub(super) fn shown(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Option<Vec<usize>> {
     let hide = hide().filter(|&hide| hide != Hide::default())?;
     let filter = Filtered::new(&categories(files), hide, &revealed(s, item, files));
@@ -182,7 +182,7 @@ fn describes(c: Category) -> &'static str {
 }
 
 /// The row under the file list's toolbar: the chips, and what they're hiding. None when the
-/// diff has nothing the filter could hide, or the experiment is off.
+/// diff has nothing the filter could hide.
 pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
     let filter = &page.filter;
     if !filter.offers() {

@@ -146,7 +146,7 @@ pub(super) fn shows(s: &App, item: &MergeRequest) -> bool {
         && !commits::on()
         && !s.store.scoped(&item.id)
         && !guide::enabled(s, item)
-        && filter::hide().is_none()
+        && filter::hide().is_none_or(|hide| hide == crate::data::file_category::Hide::default())
         && s.store.review_files(&item.id).and_then(Loadable::value).is_some_and(|files| !files.is_empty())
 }
 
