@@ -224,11 +224,12 @@ pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
         chips = chips.child(text("Hide").font(ui(12.0, 400.0)).color(p.tertiary).single_line().a11y_hidden());
     }
     for c in Category::ALL.into_iter().filter(|&c| filter.count(c) > 0) {
-        chips = chips.child(chip(p, Choice::Hide(c), filter.count(c), hide.hides(c)));
+        chips = chips.child(chip(p, &page.look.k, Choice::Hide(c), filter.count(c), hide.hides(c)));
     }
     if filter.offers_exports() {
         chips = chips.child(row().center_y().gap(6.0).child(text("Only").font(ui(12.0, 400.0)).color(p.tertiary).single_line().a11y_hidden()).child(chip(
             p,
+            &page.look.k,
             Choice::Exports,
             filter.exported,
             hide.only_exports,
@@ -283,7 +284,7 @@ enum Choice {
     Exports,
 }
 
-fn chip(p: &Pal, choice: Choice, n: usize, on: bool) -> El {
+fn chip(p: &Pal, k: &rune_kit::Kit, choice: Choice, n: usize, on: bool) -> El {
     let (key, title, label, tip) = match choice {
         Choice::Hide(c) => (c.key(), c.name(), format!("Hide {}", c.name().to_lowercase()), describes(c)),
         Choice::Exports => (
@@ -293,8 +294,14 @@ fn chip(p: &Pal, choice: Choice, n: usize, on: bool) -> El {
             "Show only files with changed Rust, JavaScript or TypeScript export declarations",
         ),
     };
-    let mark = el().size(13.0, 13.0).radius(3.5).center().a11y_hidden();
-    let mark = if on { mark.fill(p.accent).child(icon(&I::CHECK, 9.0).color(p.paper)) } else { mark.border(1.0, p.secondary).fill(p.paper) };
+    // The box Settings' checkboxes are: 16 points, the accent filled under its check when on, an
+    // empty box edged in the secondary ink when off.
+    let mark = el().size(16.0, 16.0).radius(k.radius.sm).center().a11y_hidden();
+    let mark = if on {
+        mark.fill(p.accent).border(1.0, p.accent).child(icon(k.glyph.check, 10.0).color(crate::ui::settings::on_accent(p)))
+    } else {
+        mark.border(1.0, p.secondary)
+    };
     let chip = row()
         .key(format!("quick-filter-{key}"))
         .role("button")
