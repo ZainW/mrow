@@ -108,14 +108,14 @@ use std::rc::Rc;
 
 use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::Kit;
-use rune_kit::diff::{self as kit, Annotation, DiffAction, DiffLook, DiffRowKind, DiffState, DiffView, LineRange, LineRef, PreparedDiff, Side};
+use rune_kit::diff::{self as kit, Annotation, DiffAction, DiffLook, DiffRowKind, DiffRowMeta, DiffState, DiffView, LineRange, LineRef, PreparedDiff, Side};
 
 use super::{
-    Head, PAGE_WIDTH, Page, PageRows, Row, Tab, commits, composer, exports, file_bar, filter, find, guide, image_diff, is_here, ranges, row_content,
+    Head, PAGE_WIDTH, Page, PageRows, Row, Tab, commits, composer, exports, file_bar, filter, find, guide, hunks, image_diff, is_here, ranges, row_content,
     thread_card, unshown,
 };
 use crate::app::{App, DraftKey};
-use crate::data::diff::DiffMode;
+use crate::data::diff::{DiffMode, Gap, LineKind, Reveal};
 use crate::data::kit_diff as model;
 use crate::data::models::{Discussion, FileDiff, MergeRequest, fnv1a};
 use crate::data::prefs;
@@ -164,6 +164,10 @@ struct Shown {
     files: Rc<Vec<FileDiff>>,
     head: Option<String>,
     diff: DiffState,
+    /// Mrow's hunk-header indices, in the kit's ordinal order.
+    headers: Vec<Vec<usize>>,
+    /// Diff indices for the two line numbers reported by the kit's virtual rows.
+    indices: Vec<HashMap<(Side, u32), usize>>,
     /// What its annotations were made from: the threads, and the line being commented on.
     threads: Option<Rc<Vec<Discussion>>>,
     composing: Option<DraftKey>,
@@ -174,6 +178,18 @@ struct Shown {
     /// Whether a file waits for a click (a long or a generated one), or was folded last time.
     waits: bool,
     folded: bool,
+}
+
+fn line_indices(file: &FileDiff) -> HashMap<(Side, u32), usize> {
+    let mut indices = HashMap::new();
+    for (l, line) in file.lines.iter().enumerate() {
+        for (side, number) in [(Side::New, line.new_number), (Side::Old, line.old_number)] {
+            if let Some(n) = number.and_then(|n| u32::try_from(n).ok()) {
+                indices.entry((side, n)).or_insert(l);
+            }
+        }
+    }
+    indices
 }
 
 impl State {
@@ -255,6 +271,11 @@ fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
             files: files.clone(),
             head: head.map(str::to_string),
             diff,
+            headers: files
+                .iter()
+                .map(|file| file.lines.iter().enumerate().filter_map(|(l, line)| (line.kind == LineKind::Hunk).then_some(l)).collect())
+                .collect(),
+            indices: files.iter().map(line_indices).collect(),
             threads: None,
             composing: None,
             marked: HashSet::new(),
@@ -444,6 +465,48 @@ pub(super) fn to_line(s: &mut App, tx: &mut Tx, id: &str, f: usize, l: usize) ->
     true
 }
 
+pub(super) fn to_hunk(s: &mut App, tx: &mut Tx, id: &str, f: usize, l: usize) -> bool {
+    let Some(shown) = ready(s, tx, id) else { return false };
+    if let Some((ordinal, at)) = shown.headers[f].binary_search(&l).ok().and_then(|h| Some((h, first_line(shown, f, h)?))) {
+        shown.diff.scroll_to_line(f, at, tx);
+        if shown.diff.hidden(f, ordinal).is_some_and(|n| n > 0) {
+            // A kit hunk header is part of its gap row, above the first line. The gap has
+            // no public scroll target; address the same virtual row the kit gives its gap.
+            let root = view_key(id);
+            let gap = format!("df{f}.g{ordinal}");
+            tx.scroll_into_view_in(root.clone(), gap.clone());
+            tx.scroll_key_to(format!("{root}/scroll-scroll-area/scroll/rows/{gap}"), HEADER);
+        }
+    }
+    true
+}
+
+fn first_line(shown: &Shown, f: usize, h: usize) -> Option<LineRef> {
+    let line = shown.diff.files().get(f)?.hunks.get(h)?.lines.first()?;
+    line.new.map(|n| LineRef::new(Side::New, n)).or(line.old.map(|n| LineRef::new(Side::Old, n)))
+}
+
+pub(super) fn hidden(s: &App, id: &str, f: usize, gap: usize) -> Option<i64> {
+    s.kit_diff.shown.get(id)?.diff.hidden(f, gap).map(i64::from)
+}
+
+pub(super) fn reveal_context(s: &mut App, tx: &mut Tx, id: &str, f: usize, gaps: &[(usize, Gap, Reveal)]) -> bool {
+    let Some(shown) = ready(s, tx, id) else { return false };
+    let mut needs_text = false;
+    for &(gap, _, how) in gaps {
+        let how = match how {
+            Reveal::Down => kit::Expand::Down,
+            Reveal::Up => kit::Expand::Up,
+            Reveal::All => kit::Expand::All,
+        };
+        needs_text |= shown.diff.request_expand(f, gap, how);
+    }
+    if needs_text {
+        fetch(s, id, f);
+    }
+    true
+}
+
 /// Find's current match, on line `l` of file `f`: scrolled to unless it's on screen already.
 pub(super) fn to_found(s: &mut App, tx: &mut Tx, id: &str, f: usize, l: usize) -> bool {
     let Some(shown) = ready(s, tx, id) else { return false };
@@ -543,6 +606,10 @@ pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// The key of a request's `DiffView`: a request's id has slashes, which a key's path can't.
 fn view_key(id: &str) -> String {
     format!("kit-diff-{:x}", fnv1a(id))
+}
+
+pub(super) fn scroll_key(id: &str) -> String {
+    format!("{}/scroll-scroll-area/scroll", view_key(id))
 }
 
 /// A translucent `tint` over `under`, as the renderer blends one: in sRGB's own encoding. The
@@ -649,6 +716,7 @@ fn card(s: &App, page: &Rc<Page>) -> El {
         .code_font(code_font())
         .header_height(HEADER)
         .scroll_bar(true)
+        .on_scroll_offset(s.review_history.watch(&id, Tab::Changes, true))
         .file_header({
             let page = page.clone();
             move |s: &App, f, collapsed| header(s, &page, f, collapsed)
@@ -691,13 +759,13 @@ fn card(s: &App, page: &Rc<Page>) -> El {
     }
     let keys = id.clone();
     let exported = crate::data::exports::by_file(&page.files);
-    if exported.iter().any(|lines| !lines.is_empty()) {
+    {
         let page = page.clone();
         view = view.decorate_row(move |s, meta, header| {
             let f = meta.file;
             let lines = &exported[f];
             if meta.kind != DiffRowKind::FileHeader || lines.is_empty() {
-                return header;
+                return hunk_header(s, &page, meta, header);
             }
             let mut row = col().w_full().child(header);
             if s.kit_diff.diff(&page.item.id).collapsed(f) {
@@ -732,6 +800,43 @@ fn card(s: &App, page: &Rc<Page>) -> El {
         .hover_motion_within(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .on_key(move |s: &mut App, ev: &KeyEvent, tx: &mut Tx| key(s, ev, tx, &keys))
         .child(view.build(s, k))
+}
+
+fn ordinal(shown: &Shown, meta: DiffRowMeta) -> Option<usize> {
+    let hunks = &shown.diff.files().get(meta.file)?.hunks;
+    if let DiffRowKind::Gap(gap) = meta.kind {
+        return (!hunks.is_empty()).then(|| gap.min(hunks.len() - 1));
+    }
+    let (side, n) = meta.new_line.map(|n| (Side::New, n)).or(meta.old_line.map(|n| (Side::Old, n)))?;
+    hunks.partition_point(|h| h.first(side) <= n).checked_sub(1)
+}
+
+fn header_on(shown: &Shown, meta: DiffRowMeta) -> Option<(usize, usize)> {
+    let h = ordinal(shown, meta)?;
+    match meta.kind {
+        DiffRowKind::Gap(g) => (g == h).then_some((h, *shown.headers.get(meta.file)?.get(h)?)),
+        DiffRowKind::Line if shown.diff.hidden(meta.file, h) == Some(0) => {
+            let first = first_line(shown, meta.file, h)?;
+            let here = match first.side {
+                Side::New => meta.new_line,
+                Side::Old => meta.old_line,
+            };
+            (here == Some(first.line)).then_some((h, *shown.headers.get(meta.file)?.get(h)?))
+        }
+        _ => None,
+    }
+}
+
+fn hunk_header(s: &App, page: &Page, meta: DiffRowMeta, body: El) -> El {
+    let id = &page.item.id;
+    let Some((_, l)) = s.kit_diff.shown.get(id).and_then(|shown| header_on(shown, meta)) else { return body };
+    let p = &page.look.p;
+    let picked = hunks::is_current(s, id, meta.file, l);
+    if matches!(meta.kind, DiffRowKind::Gap(_)) {
+        return el().w_full().child(body).children(hunks::header_mark(p, picked));
+    }
+    let title = &page.files[meta.file].lines[l].text;
+    col().w_full().child(el().w_full().child(super::diff::hunk(p, title)).children(hunks::header_mark(p, picked))).child(body)
 }
 
 /// A file's header in the kit's view: Mrow's bar, flat, with a hairline under it while its lines show.
@@ -804,11 +909,13 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
     let metas = || rows.clone().filter_map(|r| diff.row_meta(r));
     let first = diff.row_meta(rows.start);
     spy.top = first.map(|m| m.file);
+    let top_hunk = first.and_then(|m| Some((m.file, *shown.headers.get(m.file)?.get(ordinal(shown, m)?)?)));
+    let mut unmarked = spy.hunks.observe(top_hunk, s.review_history.user_turn(id, true));
     // Where the first row sits in the order N and P go: its file, and its line in the file's diff.
     spy.first[0] = match first {
         Some(m) => {
             let at = m.new_line.map(|n| LineRef::new(Side::New, n)).or(m.old_line.map(|n| LineRef::new(Side::Old, n)));
-            let line = at.and_then(|at| model::index(files.get(m.file)?, at));
+            let line = at.and_then(|at| shown.indices.get(m.file)?.get(&(at.side, at.line)).copied());
             (m.file, line.unwrap_or(if m.kind == DiffRowKind::FileHeader { 0 } else { usize::MAX }))
         }
         None => (0, 0),
@@ -820,7 +927,6 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
             spy.aimed = None;
         }
     }
-    let mut unmarked = false;
     if let Some(picked) = &mut spy.file {
         let here = spy.top == Some(picked.what) || header(picked.what);
         picked.shown |= here;

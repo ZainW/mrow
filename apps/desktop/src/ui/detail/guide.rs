@@ -439,14 +439,8 @@ pub(super) fn ask(_: &App, p: &Pal, page: &Page, f: usize, l: usize) -> El {
     ))
 }
 
-/// The file the reader is on in Changes, as J, K and V see it.
-fn reading(s: &App, item: &MergeRequest) -> Option<usize> {
-    let spy = s.spies.get(&item.id)?;
-    spy.file.as_ref().map(|p| p.what).or(spy.aimed).or(spy.top)
-}
-
 /// Why "Ask About This Hunk" and "Explain This Hunk" can't act now, or the file and line of the
-/// hunk they would: the first hunk of the file the reader is on (the page tracks files, not lines).
+/// current hunk.
 fn hunk_in_reach(s: &App) -> Result<(usize, usize), &'static str> {
     let Some(item) = s.store.selected().filter(|m| asks(m)) else { return Err("Open a review that’s still open first.") };
     if s.tab(&item.id) != Tab::Changes {
@@ -455,16 +449,7 @@ fn hunk_in_reach(s: &App) -> Result<(usize, usize), &'static str> {
     if commits::on() {
         return Err("Switch the Changes tab to Files first.");
     }
-    let Some(files) = s.store.review_files(&item.id).and_then(Loadable::value) else { return Err("The changes haven’t loaded yet.") };
-    if files.is_empty() {
-        return Err("There are no changed files to ask about.");
-    }
-    // Nothing tracked yet means the reader is at the top, on the first file.
-    let f = reading(s, item).unwrap_or(0).min(files.len() - 1);
-    match files[f].lines.iter().position(|l| l.kind == LineKind::Hunk) {
-        Some(l) => Ok((f, l)),
-        None => Err("This file has no hunk to ask about."),
-    }
+    super::hunks::current(s)
 }
 
 pub fn cannot_ask_hunk(s: &App) -> Option<&'static str> {

@@ -78,6 +78,7 @@ pub struct App {
     pub detail_tabs: HashMap<String, crate::ui::detail::Tab>,
     /// Where the reader is in each merge request's changes, for J and K.
     pub spies: HashMap<String, crate::ui::detail::Spy>,
+    pub review_history: crate::ui::detail::history::State,
     /// A tab, or a place on one, to go to on the next frame, for callers without a `Tx` (scenes).
     pub pending_jump: Option<crate::ui::detail::Jump>,
     pub detail_destination: Option<crate::ui::detail::destination::Pending>,
@@ -302,6 +303,7 @@ impl Default for App {
             filter: TextEdit::new(""),
             detail_tabs: HashMap::new(),
             spies: HashMap::new(),
+            review_history: Default::default(),
             pending_jump: None,
             detail_destination: None,
             sidebar_width: p.sidebar_width as f32,

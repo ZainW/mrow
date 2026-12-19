@@ -2,7 +2,7 @@
 
 use rune::Tx;
 
-use super::{Jump, Tab, go, is_open, land, scroll_key};
+use super::{Jump, Tab, go_untracked, history, is_open, land, scroll_key};
 use crate::app::App;
 use crate::data::store::{Loadable, Store};
 
@@ -29,7 +29,8 @@ impl Place {
 
 fn jump(s: &mut App, tx: &mut Tx, place: Place) {
     let Some(request) = s.store.selected_id.clone() else { return };
-    go(s, tx, Jump::Tab(place.tab()));
+    history::remember(s);
+    go_untracked(s, tx, Jump::Tab(place.tab()));
     s.detail_destination = Some(Pending { request, place });
     settle(s, tx);
 }
@@ -52,7 +53,7 @@ pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
                 let target = id.as_ref().and_then(|id| threads.iter().find(|t| &t.id == id));
                 let open = target.or_else(|| threads.iter().find(|t| is_open(t))).or_else(|| threads.iter().find(|t| s.store.has_fresh(&item, t)));
                 if let Some(thread) = open {
-                    go(s, tx, Jump::Thread(thread.id.clone()));
+                    go_untracked(s, tx, Jump::Thread(thread.id.clone()));
                 } else {
                     tx.scroll_to_instant(scroll_key(&request, Tab::Conversation), 0.0, 0.0);
                 }

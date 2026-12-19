@@ -522,7 +522,7 @@ fn hovering(r: El, commentable: bool) -> El {
 
 pub const HUNK_HEIGHT: f32 = 27.0;
 
-fn hunk(p: &Pal, header: &str) -> El {
+pub(super) fn hunk(p: &Pal, header: &str) -> El {
     let context = header.strip_prefix("@@").and_then(|rest| rest.find("@@")).map_or(header.len(), |close| 2 + close + 2);
     let spans = vec![Span::new(context, header.len()).color(p.secondary).weight(MEDIUM)];
     row()

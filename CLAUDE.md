@@ -21,6 +21,7 @@ Start site, pnpm).
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
     include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `start-file` and `thread-line`
     (jumps into the Changes tab; `thread-line-inline` and `thread-line-split` are the same in those views; `thread-fold`, `thread-fold-inline` and `thread-fold-split` have a resolved thread folded to its row over an open one), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-review` (my held comments attached to Ask, "Check my review" typed and unsent), `hunk-ask` (a hunk's Ask and Explain, with Ask open beside it; they shrink to icons there, and `changes` at 1500 wide shows them written out), `ask-comment` (drafted comments with Add to Review, since the fixture's review holds comments), `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four held comments, one on a line that has changed, and how much was viewed), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
+    `hunk-mark` and `hunk-mark-split` (the hunk H and L are on),
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the quick filter in Changes), `changes-exports`
     (export counts, the Exported changes chip and an open disclosure),
@@ -193,8 +194,7 @@ Start site, pnpm).
   held-comments attachment). Every hunk header of an open request has Ask (attaches the hunk, asks
   nothing) and Explain (attaches it and sends `EXPLAIN_HUNK`; mid-answer it only fills the box).
   They're for the pointer, not Tab stops (a hunk repeats down the page); the commands "Ask About
-  This Hunk" and "Explain This Hunk" (no default keys) act on the first hunk of the file the reader
-  is on, the first file when none is tracked yet.
+   This Hunk" and "Explain This Hunk" (no default keys) act on the current hunk.
   The Finish Review panel's "Check my review" attaches my held comments (40 at most, 2,000
   characters each) and types `CHECK_REVIEW` into the box without sending: they're private drafts,
   so they leave only when I press Return, with the attachment shown and removable. A drafted
@@ -217,6 +217,10 @@ Start site, pnpm).
   between checkpoints, the guided review and the quick filter keep Mrow's renderer (`kit_diff::shows`).
   A comment box there is found through `kit_diff::holds` (`detail::focus_draft`), and the page's
   Tab walk (`detail::walk`) isn't on it: Tab stops at what the kit's view has built.
+- `src/ui/detail/hunks.rs` tracks the hunk keyed by the first visible diff row, or the one a jump
+  aimed at until the reader scrolls. L and H move between hunks, within a single commit in
+  Commits mode. Commands reach the current file, its context, and the hunk's first changed line.
+  Go Back keeps 16 places per request in memory (`detail::history`).
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.
