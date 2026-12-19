@@ -146,7 +146,7 @@ pub(super) fn shows(s: &App, item: &MergeRequest) -> bool {
         && !commits::on()
         && !s.store.scoped(&item.id)
         && !guide::enabled(s, item)
-        && filter::hide().is_none()
+        && filter::hide().is_none_or(|hide| hide == crate::data::file_category::Hide::default())
         && s.store.review_files(&item.id).and_then(Loadable::value).is_some_and(|files| !files.is_empty())
 }
 
@@ -281,15 +281,19 @@ fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
             if shown.diff.collapsed(f) != folded {
                 // Folded from its header stuck at the top, the file's own header comes back there.
                 let stuck = folded && shown.diff.sticky_file() == Some(f);
-                // A control under one of its lines (a thread's Reply, a comment being written)
-                // goes with them: the keyboard is handed to the file's head, which stays, as
-                // `walk::fold_takes_focus` hands it in Mrow's own page. A row of file 3 is keyed "df3.…".
+                // Hand focus back to the file header if folding removes the focused control.
                 let under = format!("/rows/df{f}.");
-                if folded && tx.focused_path().is_some_and(|path| path.contains(&under) && path.contains("/notes/")) {
-                    tx.focus_in(format!("file-{f}"), "fold", tx.focus_visible());
+                let loses_focus = folded
+                    && tx.focused_path().is_some_and(|path| {
+                        (path.contains(&under) && path.contains("/notes/"))
+                            || (path.contains("/kit-diff/")
+                                && (path.ends_with(&format!("/exports-{f}-trigger")) || path.contains(&format!("/export-jump-{f}-"))))
+                    });
+                if loses_focus {
+                    tx.focus_when_shown_in(format!("file-{f}"), "fold", tx.focus_visible());
                 }
                 shown.diff.set_collapsed(f, folded);
-                if stuck {
+                if stuck || loses_focus {
                     tx.instant();
                     shown.diff.scroll_to_file(f, tx);
                 }
@@ -692,12 +696,16 @@ fn card(s: &App, page: &Rc<Page>) -> El {
         view = view.decorate_row(move |s, meta, header| {
             let f = meta.file;
             let lines = &exported[f];
-            if meta.kind != DiffRowKind::FileHeader || lines.is_empty() || s.kit_diff.diff(&page.item.id).collapsed(f) {
+            if meta.kind != DiffRowKind::FileHeader || lines.is_empty() {
                 return header;
+            }
+            let mut row = col().w_full().child(header);
+            if s.kit_diff.diff(&page.item.id).collapsed(f) {
+                return row;
             }
             let p = &page.look.p;
             let key = s.fold_key(&page.item.id, &page.files[f].id());
-            let mut row = col().w_full().child(header).child(exports::disclosure(s, p, &page, f));
+            row = row.child(exports::disclosure(s, p, &page, f));
             if s.expanded_exports.contains(&key) {
                 row = row.children(lines.iter().map(|&l| exports::item(p, &page, f, l)));
             }

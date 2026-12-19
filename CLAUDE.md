@@ -22,7 +22,7 @@ Start site, pnpm).
     include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `start-file` and `thread-line`
     (jumps into the Changes tab), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four held comments, one on a line that has changed, and how much was viewed), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
-    `changes-filtered-empty`, `changes-filtered-thread` (the experimental quick filter), `changes-exports`
+    `changes-filtered-empty`, `changes-filtered-thread` (the quick filter in Changes), `changes-exports`
     (export counts, the Exported changes chip and an open disclosure),
     `settings-experimental`, `settings-shortcuts` (the experimental custom shortcuts), `snooze-date` and
     `snooze-date-command` (the experimental calendar of the snooze menus' Pick a Date…, hung from a
@@ -35,7 +35,7 @@ Start site, pnpm).
     sheet as an update shows it, hero or not), `lightbox-thread` (a thread with screenshots and a
     diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
     `toast-stack` (one toast; three stacked, two offering Undo), `toast-over-sheet` and `toast-over-panel` (the stack over Settings and over the inbox), `hover-reference` and
-    `hover-person` (the experimental hover cards: a request named in a comment, a reviewer), `queue-loading` (the queue's outline on a first load)). `MROW_SCENE_THEME=<rex theme id>` draws one in
+    `hover-person` (the experimental hover cards: a request named in a comment, a reviewer), `queue-loading` (the queue's outline on a first load), `slowed-down` (the footer once a forge has asked Mrow to slow down), `first-run` and `first-run-one` (the card before any account works: neither tool signed in; one missing and one signed out; draw them at `--size 1240x820` and `760x820`), `all-accounts`, `all-accounts-mine`, `all-accounts-palette` and `all-accounts-offline` (both accounts in one list, Mine with a stack on each forge, the palette finding a request in any list of either, and one account down)). `MROW_SCENE_THEME=<rex theme id>` draws one in
     that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
     The header's tabs have three more: `tabs-overflow` (more tabs than fit; draw it at `--size 900x700`),
@@ -46,6 +46,7 @@ Start site, pnpm).
     Tips have two: `tooltip` (a header button's tip held open, its keys as keycaps) and
     `tooltip-custom` (the same once the command has keys of my own).
     `inbox-grouped` shows the inbox with grouped updates from both forges.
+    `review-stack` shows the second of four open requests, two of them there for context.
     The experimental Rune's diff view has six: `kit-diff` (unified, at a thread's line with a
     pending reply under it), `kit-diff-top` (as `changes` is), `kit-diff-split`, `kit-diff-picture`
     (a changed picture compared in it), and `kit-diff-big` and `kit-diff-huge` (`big-diff` and
@@ -108,6 +109,18 @@ Start site, pnpm).
 ## App architecture
 
 - All forge access goes through CLIs (`glab`, `gh`) via `src/data/cli.rs`. Never handle tokens.
+- Before any account works the card is `src/ui/first_run.rs` instead of "Pick a review": one row per
+  forge saying where it stands and the next step (install it, sign in with `--hostname` for a host
+  of Settings', switched off, or signed in). `data/first_run.rs` reads that from what the last fetch
+  said: `Cli::executable`'s errors are "not installed" (`Cli::is_missing`), `Cli::tidy`'s rejected-token
+  message is "signed out" (`Cli::is_signed_out`), and anything else (the network, a limit) leaves the
+  old placeholder. Nothing runs a tool to find out. It goes when one account has a user.
+- A rate limit is recognized in `Cli::tidy` from the CLI's own words (`src/data/limits.rs` cites what
+  each prints) and comes out as one plain error ("GitHub asked Mrow to slow down. Try again after
+  14:32."), which actions show as any error and the store matches (`limits::is_slow_down`). A refresh
+  that lands one pauses that forge for the timers alone (`Store::refresh_auto`): until the time glab
+  gave, else 1, 2, 4… up to 30 minutes, starting over at the next success. A person's refresh always
+  asks. `gh` prints no reset time, so GitHub's wait is always the backoff.
 - `src/data/gitlab.rs` and `github.rs` map each API onto the shared models in `src/data/models.rs`
   (`MergeRequest` is used for GitHub PRs too; `item.kind` is its forge). Views must stay
   forge-agnostic: use `kind.name()`, `.noun()` and `.reference_mark()` instead of hard-coding
@@ -195,6 +208,16 @@ Start site, pnpm).
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.
+- All accounts (the account switcher's last choice, ⌃0 or Alt+0; `prefs.all_accounts`, only while two
+  accounts are enabled) puts both queues in each list. `Store::combined()` says so; `open_view`,
+  `done_view` and `mine_view` are what the lists draw from (`open`, `done`, `mine` stay the account
+  on show's), and `store.forge` goes on being the account on show, which selecting a row doesn't
+  move while combined. Every action goes by the request's own `item.kind()` and `item.cli()`, never
+  `store.forge`; who I am is `me_of(item.kind())`. Rows then open their meta line with the forge's
+  mark (`mark` through `sidebar_row`, `quiet_row` and Mine's `item_row`). The palette's "Go to"
+  searches `Store::listed_everywhere` (all four lists of every enabled account) and `go_to` opens a
+  pick in its list and, unless combined, its account. Self-tests read which CLI an action reached
+  from `cli::TAPE`.
 - The queue (`src/ui/sidebar.rs`) is a list box that keeps the keyboard itself: its rows are
   `option`s that never take focus, the selected one named with `active_descendant`, each with its
   place among the requests (`places`). The keys go through `sidebar::stops`, the rows they can

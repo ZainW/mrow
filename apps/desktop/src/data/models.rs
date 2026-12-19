@@ -204,6 +204,9 @@ pub struct MergeRequest {
     /// request from one.
     #[serde(default)]
     pub source_project: Option<String>,
+    /// The target project's default branch, when the forge says.
+    #[serde(default)]
+    pub default_branch: Option<String>,
     /// The Settings host its queue was fetched under, blank for the CLI's default. None for
     /// one saved before this was kept.
     #[serde(default)]
@@ -211,7 +214,7 @@ pub struct MergeRequest {
 }
 
 /// Which request this is. Two hosts can hand out the same ID, so the ID alone doesn't say.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RequestKey {
     pub forge: Forge,
     pub host: String,

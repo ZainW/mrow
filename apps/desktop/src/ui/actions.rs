@@ -222,6 +222,11 @@ fn account(s: &mut App, tx: &mut Tx, index: usize) {
     }
 }
 
+fn all_accounts(s: &mut App, tx: &mut Tx) {
+    tx.instant();
+    s.store.set_all_accounts(true);
+}
+
 fn detail_tab(s: &mut App, tx: &mut Tx, tab: Tab) {
     crate::ui::detail::go(s, tx, Jump::Tab(tab));
 }
@@ -260,6 +265,10 @@ fn previous_thread(s: &mut App, tx: &mut Tx) {
 
 fn toggle_viewed(s: &mut App, tx: &mut Tx) {
     crate::ui::detail::toggle_viewed(s, tx);
+}
+
+fn show_all_files(s: &mut App, tx: &mut Tx) {
+    crate::ui::detail::show_all_files(s, tx);
 }
 
 fn reply(s: &mut App, tx: &mut Tx) {
@@ -425,6 +434,7 @@ const COMMANDS: &[Command] = &[
     // Ctrl+1 is "To review" off macOS, so the accounts take Alt there.
     Command { other: Some("alt+1"), ..cmd(V, "account-0", "Account 1", Some("ctrl+1"), |s, tx| account(s, tx, 0)) },
     Command { other: Some("alt+2"), ..cmd(V, "account-1", "Account 2", Some("ctrl+2"), |s, tx| account(s, tx, 1)) },
+    Command { other: Some("alt+0"), ..cmd(V, "account-all", "All Accounts", Some("ctrl+0"), all_accounts) },
     sep("View"),
     cmd(V, "go-overview", "Overview", Some("cmd+alt+1"), |s, tx| detail_tab(s, tx, Tab::Overview)),
     cmd(V, "go-changes", "Changes", Some("cmd+alt+2"), |s, tx| detail_tab(s, tx, Tab::Changes)),
@@ -440,6 +450,7 @@ const COMMANDS: &[Command] = &[
     cmd(V, "next-thread", "Next Thread", None, next_thread),
     cmd(V, "previous-thread", "Previous Thread", None, previous_thread),
     cmd(V, "toggle-viewed", "Toggle File Viewed", None, toggle_viewed),
+    cmd(V, "show-all-files", "Show All Files", None, show_all_files),
     cmd(V, "reply", "Reply to Thread", None, reply),
     cmd(V, "resolve-thread", "Resolve Thread", None, resolve_thread),
     cmd(V, "comment", "Write a Comment", None, comment),
@@ -456,6 +467,8 @@ const COMMANDS: &[Command] = &[
     cmd(V, "refresh", "Refresh", Some("cmd+r"), refresh),
     cmd(R, "next", "Next Review", Some("cmd+alt+bracketright"), next_item),
     cmd(R, "previous", "Previous Review", Some("cmd+alt+bracketleft"), previous_item),
+    cmd(R, "next-in-stack", "Next in stack", None, |s, tx| crate::ui::stack::step(s, tx, crate::data::stack::Direction::Above)),
+    cmd(R, "previous-in-stack", "Previous in stack", None, |s, tx| crate::ui::stack::step(s, tx, crate::data::stack::Direction::Below)),
     sep("Review"),
     cmd(R, "open", "Open in Browser", Some("cmd+o"), open_in_browser),
     cmd(R, "copy-link", "Copy Link", Some("cmd+shift+c"), copy_link),
@@ -536,6 +549,7 @@ fn title(s: &App, c: &Command) -> String {
     let account = match c.id {
         "account-0" => 0,
         "account-1" => 1,
+        "account-all" => return "Show All Accounts".into(),
         // Friday's morning after is Monday's.
         "snooze-morning" => return format!("Snooze Until {}", crate::data::snooze::morning_word(&chrono::Local::now())),
         "mode-0" | "mode-1" | "mode-2" | "mode-3" => return format!("Show {}", c.title),
@@ -631,7 +645,7 @@ pub fn tab_command(tab: Tab) -> &'static str {
 /// the selected request; some on a request of mine, or one I can still review.
 fn not_now(s: &App, id: &str) -> Option<String> {
     let store = &s.store;
-    let noun = store.forge.noun();
+    let noun = store.noun();
     let idle = store.busy.is_none();
     let wait = || "Wait for the last change to land.".to_string();
     if prefs::read(|p| switched_off(p, id)) {
@@ -646,11 +660,26 @@ fn not_now(s: &App, id: &str) -> Option<String> {
             let index = if id == "account-0" { 0 } else { 1 };
             return match store.forges().get(index) {
                 None => Some("Add a second account in Settings first.".into()),
-                Some(f) if *f == store.forge => Some(format!("You’re on {} already.", f.name())),
+                Some(f) if *f == store.forge && !store.combined() => Some(format!("You’re on {} already.", f.name())),
                 Some(_) => None,
             };
         }
+        "account-all" => {
+            return match (store.forges().len() > 1, store.combined()) {
+                (false, _) => Some("Add a second account in Settings first.".into()),
+                (true, true) => Some("You’re on All accounts already.".into()),
+                _ => None,
+            };
+        }
         "next" | "previous" => return store.visible_items().is_empty().then(|| "The list is empty.".into()),
+        "next-in-stack" | "previous-in-stack" => {
+            let direction = if id == "next-in-stack" { crate::data::stack::Direction::Above } else { crate::data::stack::Direction::Below };
+            return store
+                .selected()
+                .and_then(|item| crate::ui::stack::adjacent(s, item, direction))
+                .is_none()
+                .then(|| "There’s no request in that direction in this stack.".into());
+        }
         "toasts" => return s.toasts.is_empty().then(|| "No message is showing.".into()),
         "undo" => return crate::ui::toasts::undo_title(s).is_none().then(|| crate::ui::toasts::NOTHING_TO_UNDO.into()),
         "next-tab" | "previous-tab" => {
@@ -700,6 +729,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         _ => return None,
     }
     let Some(item) = store.selected() else { return Some(format!("Open a {noun} first.")) };
+    let noun = item.kind().noun();
     let mine = store.is_mine(item);
     let held = store.hold_of(&item.id).map(|h| h.hold);
     let closed = || format!("This {noun} isn’t open.");
@@ -759,6 +789,9 @@ pub fn menu_items() -> Vec<MenuItem<App>> {
         prefs::read(|p| COMMANDS.iter().filter(|c| !switched_off(p, c.id)).map(|c| (c, menu_keys(c, mine(p), platform))).collect());
     shown
         .into_iter()
+        // Only the palette can decide which stack steps are available in the current review.
+        // Keep a native menu item when it has to carry a custom shortcut.
+        .filter(|(c, keys)| keys.is_some() || !matches!(c.id, "next-in-stack" | "previous-in-stack"))
         .map(|(c, keys)| {
             let item = if c.id.is_empty() {
                 MenuItem::separator()
@@ -1126,11 +1159,29 @@ mod tests {
         assert_eq!(of("sidebar").as_deref(), Some("ctrl+s"));
         assert_eq!(of("settings").as_deref(), Some("ctrl+comma"));
         assert_eq!(of("account-0").as_deref(), Some("alt+1"));
+        assert_eq!(of("account-all").as_deref(), Some("alt+0"));
         let mac = table(None, rune::KeyPlatform::Mac);
         let of = |id: &str| mac.iter().find(|(i, _)| *i == id).map(|(_, k)| k.to_string());
         assert_eq!(of("approve").as_deref(), Some("shift+super+a"));
         assert_eq!(of("sidebar").as_deref(), Some("ctrl+super+s"));
         assert_eq!(of("account-0").as_deref(), Some("ctrl+1"));
+        assert_eq!(of("account-all").as_deref(), Some("ctrl+0"));
+    }
+
+    #[test]
+    fn all_accounts_is_offered_with_two_accounts_and_not_while_on() {
+        let _serial = crate::test_support::serial();
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut s = App::default();
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        s.store.load_fixture(accounts, diffs, threads);
+        assert_eq!(not_now(&s, "account-all"), None);
+        s.store.set_all_accounts(true);
+        assert_eq!(not_now(&s, "account-all").as_deref(), Some("You’re on All accounts already."));
+        assert_eq!(not_now(&s, "account-0"), None, "an account can still be chosen from it");
+        crate::data::prefs::update(|p| p.github_enabled = false);
+        s.store.set_all_accounts(false);
+        assert_eq!(not_now(&s, "account-all").as_deref(), Some("Add a second account in Settings first."));
     }
 
     #[test]

@@ -7,11 +7,12 @@ use super::cli::{Cli, paged_rest, pages, parallel};
 use super::diff::{DiffLine, LineKind};
 use super::forge::{Forge, QueueResult};
 use super::models::*;
+use super::stack::{Direction, Part};
 
 const MR_FIELDS: &str = "
     id iid title webUrl createdAt updatedAt mergedAt closedAt state draft
     sourceBranch targetBranch diffHeadSha detailedMergeStatus userNotesCount description
-    project { fullPath name }
+    project { fullPath name repository { rootRef } }
     sourceProject { fullPath name }
     author { username name avatarUrl }
     reviewers { nodes { username name avatarUrl mergeRequestInteraction { reviewState approved } } }
@@ -177,6 +178,13 @@ struct MrNode {
 struct ProjectNode {
     full_path: String,
     name: String,
+    repository: Option<Repository>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Repository {
+    root_ref: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -453,6 +461,7 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote], host: &str) -> MergeRe
         pushed_since_review,
         head_sha: node.diff_head_sha.clone(),
         source_project: node.source_project.as_ref().map(|p| p.full_path.clone()),
+        default_branch: node.project.repository.as_ref().and_then(|r| r.root_ref.clone()),
         host: Some(host.into()),
         unresolved_threads: node.resolvable_discussions_count.map(|all| (all - node.resolved_discussions_count.unwrap_or(0)).max(0)),
         failed_job: node.head_pipeline.as_ref().and_then(|p| p.jobs.as_ref()).and_then(|j| j.nodes.iter().find_map(|n| n.name.clone())),
@@ -460,6 +469,48 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote], host: &str) -> MergeRe
 }
 
 // MARK: Details
+
+pub(super) fn stack_parts(item: &MergeRequest, direction: Direction, branch: &str) -> Result<Vec<Part>, String> {
+    stack_parts_from_json(&item.cli().api(&[stack_path(item, direction, branch)], None)?)
+}
+
+pub(super) fn stack_path(item: &MergeRequest, direction: Direction, branch: &str) -> String {
+    let field = match direction {
+        Direction::Below => "source_branch",
+        Direction::Above => "target_branch",
+    };
+    format!("projects/{}/merge_requests?scope=all&state=opened&per_page=100&{field}={}", item.project_id(), escape(branch))
+}
+
+pub(super) fn stack_parts_from_json(raw: &[u8]) -> Result<Vec<Part>, String> {
+    #[derive(Deserialize)]
+    struct Request {
+        iid: u64,
+        title: String,
+        web_url: String,
+        state: String,
+        draft: Option<bool>,
+        work_in_progress: Option<bool>,
+        source_branch: String,
+        target_branch: String,
+        source_project_id: Option<u64>,
+        target_project_id: u64,
+    }
+    let requests: Vec<Request> = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    Ok(requests
+        .into_iter()
+        .map(|m| Part {
+            iid: m.iid.to_string(),
+            title: m.title,
+            url: m.web_url,
+            state: m.state,
+            draft: m.draft.or(m.work_in_progress).unwrap_or_default(),
+            source: m.source_branch,
+            target: m.target_branch,
+            source_in_project: m.source_project_id.map(|id| id == m.target_project_id),
+        })
+        .collect())
+}
 
 fn base(item: &MergeRequest) -> String {
     format!("projects/{}/merge_requests/{}", item.project_id(), item.iid)

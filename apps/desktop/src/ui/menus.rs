@@ -9,6 +9,9 @@ use crate::data::prefs;
 use crate::data::snooze::{self, Hold};
 use crate::ui::{actions, popup, snooze_date};
 
+/// The switcher's id for the one list of every account. No forge's raw name is this.
+const ALL_ACCOUNTS: &str = "all-accounts";
+
 pub fn accounts(s: &mut App, tx: &mut Tx) {
     let mut menu = PopupMenu::new();
     for (index, forge) in s.store.forges().into_iter().enumerate() {
@@ -27,8 +30,15 @@ pub fn accounts(s: &mut App, tx: &mut Tx) {
         if waiting > 0 {
             title.push_str(&format!("  ({waiting} waiting)"));
         }
-        let mut item = PopupItem::new(forge.raw(), title).checked(forge == s.store.forge);
+        let mut item = PopupItem::new(forge.raw(), title).checked(forge == s.store.forge && !s.store.combined());
         if let Some(key) = actions::keys_for(&format!("account-{index}")) {
+            item = item.key_equivalent(key);
+        }
+        menu = menu.item(item);
+    }
+    if s.store.forges().len() > 1 {
+        let mut item = PopupItem::new(ALL_ACCOUNTS, "All Accounts — one list").checked(s.store.combined());
+        if let Some(key) = actions::keys_for("account-all") {
             item = item.key_equivalent(key);
         }
         menu = menu.item(item);
@@ -37,6 +47,7 @@ pub fn accounts(s: &mut App, tx: &mut Tx) {
     menu = menu.separator().item(PopupItem::new("settings", if all { "Account Settings…" } else { "Add an Account…" }));
     popup::menu(tx, menu, "account", |s: &mut App, picked, tx| match picked {
         Some("settings") => actions::show_settings(s, tx),
+        Some(ALL_ACCOUNTS) => s.store.set_all_accounts(true),
         Some(raw) => {
             if let Some(f) = Forge::from_raw(raw) {
                 s.store.switch_forge(f);

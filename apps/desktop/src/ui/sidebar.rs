@@ -9,6 +9,7 @@ use rune_kit::list_nav::{self, NavAction, NavPolicy, NavStep};
 use rune_kit::{Kit, Skeleton, TextInput};
 
 use crate::app::App;
+use crate::data::forge::Forge;
 use crate::data::models::{Date, MergeRequest, PipelineStatus, ReviewState};
 use crate::data::prefs::{self, Appearance};
 use crate::data::snooze;
@@ -42,7 +43,7 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
     let mut c = col().key("sidebar").w(s.sidebar_shown()).h_full().min_h(0.0).fill(p.chrome);
     let top = row().key("account-bar").w_full().gap(2.0).center_y().child(account_switcher(store, p)).child(crate::ui::inbox::bell(s, p));
     c = c.child(el().px(8.0).pt(2.0).pb(6.0).child(top));
-    c = c.child(mode_bar(store, p).px(8.0));
+    c = c.child(mode_bar(s, p).px(8.0));
     let oldest = prefs::read(|p| p.oldest_first);
     let mut filter_row = row().key("filter-row").gap(2.0).pl(10.0).pr(6.0).pt(10.0).center_y().child(filter_box(s, p, k));
     // Mine is all one author, sorted by whose move it is: it filters by standing instead.
@@ -66,9 +67,42 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
     c.child(crate::ui::components::rule(p)).child(footer(s, p, dark))
 }
 
+/// What the switcher's head says under "All accounts": each account's name on it, and a word
+/// for one that couldn't be reached, whose rows are as the last fetch left them.
+pub fn combined_subtitle(store: &Store) -> String {
+    store
+        .forges()
+        .into_iter()
+        .map(|f| {
+            let who = store.me_of(f).map_or_else(|| f.name().to_string(), |me| format!("@{}", me.username));
+            if store.is_offline(f) { format!("{who} offline") } else { who }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Both accounts' marks overlapped in one square: the head of All accounts.
+fn both_marks(p: &Pal, forges: &[Forge], size: f32) -> El {
+    let small = (size * 0.55).round();
+    let mut stack = el().size(size, size);
+    for (i, f) in forges.iter().enumerate() {
+        let at = (size - small) * i as f32 / forges.len().saturating_sub(1).max(1) as f32;
+        // A ring in the sidebar's colour keeps the one on top from running into the other.
+        stack = stack.child(
+            el().pin(Some(at), Some(at), None, None).size(small + 2.0, small + 2.0).radius(small * 0.3).fill(p.chrome).center().child(forge_mark(p, *f, small)),
+        );
+    }
+    stack
+}
+
 fn account_switcher(store: &Store, p: &Pal) -> El {
     let forge = store.forge;
-    let subtitle = if store.error().is_some() {
+    let combined = store.combined();
+    // A forge that asked Mrow to slow down isn't offline: the footer says what it asked.
+    let offline = store.error().filter(|e| !crate::data::limits::is_slow_down(e)).is_some();
+    let subtitle = if combined {
+        Some(combined_subtitle(store))
+    } else if offline {
         Some("Offline".to_string())
     } else {
         store.me().map(|me| {
@@ -76,14 +110,16 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
             if host.is_empty() { format!("@{}", me.username) } else { format!("@{} · {host}", me.username) }
         })
     };
-    let mut names = col().child(text(forge.name()).font(ui(13.0, SEMIBOLD)).color(p.text).single_line());
+    let title = if combined { "All accounts" } else { forge.name() };
+    let mut names = col().child(text(title).font(ui(13.0, SEMIBOLD)).color(p.text).single_line());
     if let Some(sub) = subtitle {
-        let color = if store.error().is_some() { p.red } else { p.tertiary };
+        let color = if offline || (combined && store.forges().iter().any(|f| store.is_offline(*f))) { p.red } else { p.tertiary };
         names = names.child(text(sub).font(ui(12.0, 400.0)).color(color).single_line().truncate());
     }
     // What waits in the other accounts, each beside its forge's mark, so the count says where.
-    let others: Vec<_> = store.forges().into_iter().filter(|f| *f != forge).map(|f| (f, store.waiting_count(f))).filter(|(_, n)| *n > 0).collect();
-    let mut label = format!("Account: {}", forge.name());
+    // With both in the list, the room goes to naming them and the rows carry the accounts.
+    let others: Vec<_> = store.forges().into_iter().filter(|f| !combined && *f != forge).map(|f| (f, store.waiting_count(f))).filter(|(_, n)| *n > 0).collect();
+    let mut label = if combined { format!("Accounts: all, {}", combined_subtitle(store)) } else { format!("Account: {}", forge.name()) };
     for (other, n) in &others {
         label.push_str(&format!(", {n} waiting in {}", other.name()));
     }
@@ -101,7 +137,7 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
         .radius(8.0)
         .hover(p.hover)
         .press(p.hover)
-        .child(forge_mark(p, forge, 20.0))
+        .child(if combined { both_marks(p, &store.forges(), 20.0) } else { forge_mark(p, forge, 20.0) })
         .child(names.shrink().min_w(0.0))
         .child(icon(&I::CHEVRON_UP_DOWN, 10.0).color(p.tertiary))
         .child(el().grow(1.0));
@@ -126,19 +162,49 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
     for (index, account) in accounts.iter().enumerate().take(2).filter(|_| accounts.len() > 1) {
         tip = tip.row(account.name()).command(&format!("account-{index}"));
     }
+    if accounts.len() > 1 {
+        tip = tip.row("All accounts").command("account-all");
+    }
     tip.on(r).on_press(|s: &mut App, tx: &mut Tx| menus::accounts(s, tx))
 }
 
-fn mode_bar(store: &Store, p: &Pal) -> El {
-    // Four titles and their counts fit the default width on one line; a narrower sidebar or
-    // longer counts wrap them onto a second instead of clipping the last.
-    let mut r = row().key("modes").w_full().gap(2.0).center_y().flex_wrap();
-    for (index, mode) in QueueMode::ALL.into_iter().enumerate() {
-        let count = store.count(mode);
+fn mode_bar(s: &App, p: &Pal) -> El {
+    let store = &s.store;
+    // Four titles and their counts fit the default width on one line. In a narrower sidebar the
+    // tabs tighten their spacing first, then "To review" shortens, then counts leave the tabs
+    // that aren't the open one, and at last every count leaves, so the four stay on one line.
+    let room = s.sidebar_shown() - 16.0;
+    let font = ui(13.0, MEDIUM).features("'tnum' 1");
+    let entries: Vec<(QueueMode, usize)> = QueueMode::ALL.into_iter().map(|mode| (mode, store.count(mode))).collect();
+    let label = |mode: QueueMode, count: usize, short: bool, count_shown: bool| -> String {
+        let name = if short && mode == QueueMode::ToReview { "Review" } else { mode.title() };
+        if count_shown && count > 0 && mode != QueueMode::Done { format!("{name} {count}") } else { name.to_string() }
+    };
+    let total = |labels: &[String], pad: f32, gap: f32| -> f32 {
+        labels.iter().map(|words| rune::text::measure(words, &[], font, None).0 + 2.0 * pad).sum::<f32>() + gap * (labels.len().saturating_sub(1)) as f32
+    };
+    let accessible: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, false, true)).collect();
+    let shortened: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, true)).collect();
+    let selected_only: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, mode == store.mode)).collect();
+    let bare: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, false)).collect();
+    let (pad, gap, drawn) = if total(&accessible, 7.0, 2.0) <= room {
+        (7.0, 2.0, accessible.clone())
+    } else if total(&accessible, 6.0, 2.0) <= room {
+        (6.0, 2.0, accessible)
+    } else if total(&shortened, 6.0, 2.0) <= room {
+        (6.0, 2.0, shortened)
+    } else if total(&selected_only, 6.0, 2.0) <= room {
+        (6.0, 2.0, selected_only)
+    } else {
+        (6.0, 2.0, bare)
+    };
+    let mut r = row().key("modes").w_full().gap(gap).center_y().flex_wrap();
+    for (index, (mode, count)) in entries.into_iter().enumerate() {
         let title = if count > 0 && mode != QueueMode::Done { format!("{} {count}", mode.title()) } else { mode.title().to_string() };
         let b = ChromeButton::new(format!("mode-{index}"), title)
+            .shown(drawn[index].clone())
             .style(Chrome::Text)
-            .pad(7.0)
+            .pad(pad)
             .on(store.mode == mode)
             .build(p)
             .tip_if_keys(mode.title(), &format!("mode-{index}"))
@@ -159,7 +225,7 @@ fn clear_filter(s: &mut App) {
 }
 
 fn filter_box(s: &App, p: &Pal, k: &Kit) -> El {
-    let noun = s.store.forge.plural_noun();
+    let noun = if s.store.combined() { "requests".to_string() } else { s.store.forge.plural_noun() };
     let mut input = TextInput::new(&s.filter)
         .width(None)
         .height(28.0)
@@ -210,7 +276,7 @@ fn filter_box(s: &App, p: &Pal, k: &Kit) -> El {
 
 fn selected_author(store: &Store) -> Option<String> {
     let username = store.author_filter.as_ref()?;
-    let name = store.open().iter().chain(store.done()).find(|m| &m.author.username == username).map(|m| m.author.name.clone());
+    let name = store.open_view().into_iter().chain(store.done_view()).find(|m| &m.author.username == username).map(|m| m.author.name.clone());
     Some(name.unwrap_or_else(|| username.clone()))
 }
 
@@ -283,6 +349,7 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
     if sections.is_empty() && folds.is_empty() {
         return empty();
     }
+    let mark = store.combined();
     let mut lines = Vec::new();
     for section in sections {
         lines.push(Line::Header(section.title));
@@ -309,6 +376,7 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
             Line::Item(m, ..) => m.id.as_str(),
             Line::Fold(f) => f.key(),
         })
+        .chain(mark.then_some("forge-marks"))
         .collect();
     let rows = col()
         .key("rows")
@@ -326,8 +394,8 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
             },
             move |s: &App, i| match &lines[i] {
                 Line::Header(t) => section_header(&pal, t),
-                Line::Item(m, selected, unread, came) => sidebar_row(&pal, m, *selected, *unread, *came, s.sidebar_shown()),
-                Line::Fold(f) => fold_row(&pal, f),
+                Line::Item(m, selected, unread, came) => sidebar_row(s, &pal, m, *selected, *unread, *came, mark),
+                Line::Fold(f) => fold_row(&s.store, &pal, f),
             },
         )
         .virtual_row_set_pos(places);
@@ -644,8 +712,10 @@ pub fn display_title(item: &MergeRequest) -> &str {
 
 /// What a screen reader calls a request in the list: its title, its reference, who wrote it,
 /// why it's here, and where it stands, which the row otherwise shows as marks.
-fn spoken(item: &MergeRequest, reason: Option<&str>, unread: bool) -> String {
-    let mut said = vec![display_title(item).to_string(), item.short_reference(), item.author.name.clone()];
+fn spoken(item: &MergeRequest, reason: Option<&str>, unread: bool, mark: bool) -> String {
+    let mut said = vec![display_title(item).to_string(), item.short_reference()];
+    said.extend(mark.then(|| item.kind().name().to_string()));
+    said.push(item.author.name.clone());
     said.extend(reason.map(str::to_string));
     if unread {
         said.push("unread".into());
@@ -666,7 +736,11 @@ fn spoken(item: &MergeRequest, reason: Option<&str>, unread: bool) -> String {
     said.join(", ")
 }
 
-fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came: Option<(Date, bool)>, sidebar_width: f32) -> El {
+fn stack_place(store: &Store, item: &MergeRequest) -> Option<(usize, usize)> {
+    if matches!(store.mode, QueueMode::ToReview | QueueMode::Reviewed) { store.review_stack(item).place(&item.iid) } else { None }
+}
+
+fn sidebar_row(s: &App, p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came: Option<(Date, bool)>, mark: bool) -> El {
     let stale = item.is_open() && item.my_state.needs_review() && !item.draft && (chrono::Utc::now() - item.requested_at).num_seconds() > 2 * 86_400;
     let when = match came {
         Some((at, _)) => at,
@@ -719,15 +793,22 @@ fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came:
     let reference = item.short_reference();
     let reference_font = mono(12.0, 400.0);
     let whole = rune::text::measure(&reference, &[], reference_font, None).0;
-    let room = (sidebar_width - 52.0) * 0.6;
-    let meta = row()
-        .gap(6.0)
-        .center_y()
+    let room = (s.sidebar_shown() - 52.0) * 0.6;
+    let place = stack_place(&s.store, item);
+    // With both accounts in one list, each row opens its meta line with its forge's mark.
+    let mut meta = row().gap(6.0).center_y();
+    if mark {
+        meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
+    }
+    let mut meta = meta
         .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(whole.min(room).ceil()))
         .child(text("·").font(ui(12.0, 400.0)).color(quiet))
         .child(text(item.author.name.clone()).font(ui(12.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
-        .child(el().grow(1.0).min_w(4.0))
-        .child(badges(p, item));
+        .child(el().grow(1.0).min_w(4.0));
+    if let Some((at, of)) = place {
+        meta = meta.child(crate::ui::stack::place_chip(p, at, of));
+    }
+    meta = meta.child(badges(p, item));
     let mut body = col().gap(3.0).grow(1.0).shrink().min_w(0.0).child(title_row);
     // Why it's here, under the title, only when that's news: asked again, new commits, moved
     // back. The ordinary case is the author on the meta line. A reader hears the whole reason.
@@ -753,7 +834,11 @@ fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came:
     let id = item.id.clone();
     let id2 = item.id.clone();
     let id3 = item.id.clone();
-    option(el().key(item.id.clone()), &spoken(item, reason.as_deref(), unread), selected)
+    let mut name = spoken(item, reason.as_deref(), unread, mark);
+    if let Some((at, of)) = place {
+        name.push_str(&format!(", part {at} of {of} in its stack"));
+    }
+    option(el().key(item.id.clone()), &name, selected)
         .w_full()
         .px(8.0)
         .pb(1.0)
@@ -790,6 +875,7 @@ pub enum Fold {
         back: String,
         muted: bool,
         selected: bool,
+        mark: bool,
     },
     /// Requests I asked changes on, waiting on their authors.
     WaitingHead {
@@ -799,6 +885,7 @@ pub enum Fold {
     Waiting {
         item: MergeRequest,
         selected: bool,
+        mark: bool,
     },
 }
 
@@ -865,7 +952,7 @@ pub fn fold_lines(store: &Store, alone: bool) -> Vec<Fold> {
     if !waiting.is_empty() {
         lines.push(Fold::WaitingHead { count: waiting.len(), open: store.waiting_open });
         if store.waiting_open {
-            lines.extend(waiting.into_iter().map(|item| Fold::Waiting { selected: selected(&item), item }));
+            lines.extend(waiting.into_iter().map(|item| Fold::Waiting { selected: selected(&item), mark: store.combined(), item }));
         }
     }
     if !held.is_empty() {
@@ -877,6 +964,7 @@ pub fn fold_lines(store: &Store, alone: bool) -> Vec<Fold> {
                 selected: selected(&item),
                 back: snooze::back_label(h.hold, &now),
                 muted: h.hold.muted(),
+                mark: store.combined(),
                 item,
             }));
         }
@@ -884,20 +972,22 @@ pub fn fold_lines(store: &Store, alone: bool) -> Vec<Fold> {
     lines
 }
 
-pub fn fold_row(p: &Pal, line: &Fold) -> El {
+pub fn fold_row(store: &Store, p: &Pal, line: &Fold) -> El {
     match line {
         Fold::Note(note) => el().key("snoozed-note").w_full().px(18.0).pt(14.0).child(text(*note).font(ui(13.0, 400.0)).color(p.secondary).wrap()),
         Fold::Head { snoozed, muted, open } => fold_head(p, "snoozed", &snooze::fold_label(*snoozed, *muted), *open, |s| s.snoozed_open = !s.snoozed_open),
-        Fold::Held { item, back, muted, selected } => {
+        Fold::Held { item, back, muted, selected, mark } => {
             let verb = if *muted { "Unmute" } else { "Unsnooze" };
-            quiet_row(p, item, back, *selected, QuietAction { key: "unsnooze", verb, icon: &I::UNDO, run: Store::unsnooze })
+            quiet_row(store, p, item, back, *selected, *mark, QuietAction { key: "unsnooze", verb, icon: &I::UNDO, run: Store::unsnooze })
         }
         Fold::WaitingHead { count, open } => fold_head(p, "waiting", &format!("Waiting on authors {count}"), *open, |s| s.waiting_open = !s.waiting_open),
-        Fold::Waiting { item, selected } => quiet_row(
+        Fold::Waiting { item, selected, mark } => quiet_row(
+            store,
             p,
             item,
             &crate::data::mine::waiting_line(item),
             *selected,
+            *mark,
             QuietAction { key: "review-again", verb: "Review again", icon: &I::REFRESH, run: Store::review_again },
         ),
     }
@@ -942,7 +1032,7 @@ struct QuietAction {
 /// A request in an open fold: quieter than the list's rows, with a line saying what happened
 /// since or when it comes back. The action shows on hover and while it's selected; the row's
 /// menu and the Review menu carry it too, so it's never only a hover away.
-fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: QuietAction) -> El {
+fn quiet_row(store: &Store, p: &Pal, item: &MergeRequest, line: &str, selected: bool, mark: bool, action: QuietAction) -> El {
     let back = line;
     let verb = action.verb;
     let run = action.run;
@@ -978,12 +1068,19 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
     let reference = item.short_reference();
     let reference_font = mono(12.0, 400.0);
     let whole = rune::text::measure(&reference, &[], reference_font, None).0;
-    let meta = row()
-        .gap(6.0)
-        .center_y()
+    let mut meta = row().gap(6.0).center_y();
+    if mark {
+        meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
+    }
+    let mut meta = meta
         .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(whole.min(150.0).ceil()))
         .child(text("·").font(ui(12.0, 400.0)).color(quiet))
         .child(text(back.to_string()).font(ui(12.0, 400.0)).color(quiet).single_line().truncate().shrink().min_w(0.0));
+    let mut name = format!("{}, {}, {back}", item.title, item.short_reference());
+    if let Some((at, of)) = stack_place(store, item) {
+        meta = meta.child(el().grow(1.0)).child(crate::ui::stack::place_chip(p, at, of));
+        name.push_str(&format!(", part {at} of {of} in its stack"));
+    }
     let body = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(title_row).child(meta);
     // Its text lines up with the list's titles, past the unread dot's column.
     let card = row()
@@ -1003,7 +1100,8 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
     let card = if selected { card.fill(p.selected) } else { card.hover(p.hover) };
     let act = id;
     let (id, id2) = (item.id.clone(), item.id.clone());
-    option(el().key(item.id.clone()), &format!("{}, {}, {back}", item.title, item.short_reference()), selected)
+    let name = if mark { format!("{name}, {}", item.kind().name()) } else { name };
+    option(el().key(item.id.clone()), &name, selected)
         .a11y_action(action.key, verb, move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             run(&mut s.store, &act);
@@ -1055,7 +1153,7 @@ fn empty_state(s: &App, p: &Pal) -> El {
             ChromeButton::new("try-again", "Try Again").icon(&I::REFRESH, 13.0).style(Chrome::Field).build(p).on_press(|s: &mut App| s.store.refresh()),
         );
     }
-    if store.mode == QueueMode::Mine && store.filter.is_empty() && store.mine_filter.is_some_and(|_| !store.mine().is_empty()) {
+    if store.mode == QueueMode::Mine && store.filter.is_empty() && store.mine_filter.is_some_and(|_| !store.mine_view().is_empty()) {
         return message(p, None, &["None of yours stand like that."]);
     }
     if !store.filter.is_empty() || store.author_filter.is_some() {
@@ -1068,7 +1166,7 @@ fn empty_state(s: &App, p: &Pal) -> El {
         QueueMode::Reviewed => (&I::TRAY, "Nothing you've reviewed is still open.".to_string()),
         QueueMode::Mine => match store.mine_error() {
             Some(error) => (&I::WARNING, format!("Couldn't load yours: {error}")),
-            None => (&I::TRAY, format!("None of your {} are open.", forge.plural_noun())),
+            None => (&I::TRAY, format!("None of your {} are open.", if store.combined() { "requests".to_string() } else { forge.plural_noun() })),
         },
         QueueMode::Done => (&I::TRAY, format!("Nothing merged or closed in the last {done_days} days.")),
     };
@@ -1086,10 +1184,14 @@ fn footer(s: &App, p: &Pal, dark: bool) -> El {
     if let Some(ready) = s.updater.ready() {
         r = r.child(update_button(p, &ready.version));
     } else if let Some(last) = store.last_refreshed() {
-        let offline = store.error();
+        // With both accounts in the list, one down leaves the list up: the footer names it.
+        let down: Vec<Forge> = if store.combined() { store.forges().into_iter().filter(|f| store.is_offline(*f)).collect() } else { vec![] };
+        let offline = store.error().filter(|e| !crate::data::limits::is_slow_down(e));
+        let offline_now = offline.is_some();
         let at = last.with_timezone(&chrono::Local).format("%H:%M").to_string();
         let label = match (&offline, store.from_cache(), short_time(last)) {
             (Some(_), _, _) => "Offline".to_string(),
+            _ if !down.is_empty() => format!("{} offline", down.iter().map(|f| f.name()).collect::<Vec<_>>().join(" and ")),
             // Lists from the last run, until the refresh lands: say how old they are.
             // A duration ("3d"), not a date ("Nov 3"), which reads fine without "ago".
             (None, true, ago) if ago != "now" && !ago.ends_with(|c: char| c.is_ascii_digit()) => format!("Updated {ago} ago"),
@@ -1097,15 +1199,39 @@ fn footer(s: &App, p: &Pal, dark: bool) -> El {
         };
         let tip = match offline {
             Some(error) => error,
+            None if !down.is_empty() => format!("Its rows are as the last fetch left them, at {at}."),
             None if store.from_cache() => format!("Saved at {at}, from the last time Mrow ran. Refreshing…"),
             None => at,
         };
-        r = r.child(text(label).font(ui(12.0, 400.0)).color(if store.error().is_some() { p.red } else { p.tertiary }).single_line().help(tip));
+        r = r.child(text(label).font(ui(12.0, 400.0)).color(if offline_now || !down.is_empty() { p.red } else { p.tertiary }).single_line().help(tip));
     }
-    r.child(ChromeButton::new("appearance", "Switch Appearance").icon(&I::APPEARANCE, 14.0).build(p).on_press(move |_: &mut App| {
+    let bar = r.child(ChromeButton::new("appearance", "Switch Appearance").icon(&I::APPEARANCE, 14.0).build(p).on_press(move |_: &mut App| {
         prefs::update(|p| p.appearance = if dark { Appearance::Light } else { Appearance::Dark });
         crate::platform::apply_appearance();
-    }))
+    }));
+    match slowed_note(store, p) {
+        Some(note) => col().w_full().child(note).child(bar),
+        None => bar,
+    }
+}
+
+/// What a forge that asked Mrow to slow down says, on a line of its own over the footer: it's
+/// too long to share the footer's row, and its time is the part that matters.
+fn slowed_note(store: &Store, p: &Pal) -> Option<El> {
+    let (forge, until) = store.slowed_down(chrono::Utc::now())?;
+    let at = crate::data::limits::time_of_day(until);
+    let line = format!("{} asked Mrow to slow down · trying again at {at}", forge.name());
+    let tip = format!("{} asked Mrow to slow down, so its refreshes wait until {at}. Refresh asks now.", forge.name());
+    Some(
+        col()
+            .key("slowed-down")
+            .role("status")
+            .w_full()
+            .label(line.clone())
+            .px(16.0)
+            .pt(8.0)
+            .child(text(line).font(ui(12.0, 400.0)).color(p.tertiary).wrap().w_full().help(tip)),
+    )
 }
 
 /// A downloaded update, waiting on a restart; it takes the place of the refresh time.
@@ -1496,6 +1622,17 @@ mod tests {
     }
 
     #[test]
+    fn a_forge_that_asked_for_slower_says_so_in_the_footer_and_isnt_offline() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_slowed_down);
+        let said = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("slowed-down")).and_then(|e| e.label).expect("a line over the footer");
+        assert!(said.starts_with("GitHub asked Mrow to slow down · trying again at "), "{said}");
+        let (hh, mm) = said.rsplit_once(' ').unwrap().1.split_once(':').expect("a time of day");
+        assert!(hh.len() == 2 && mm.len() == 2, "{said}");
+        assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Offline")), "the lists are what it had, not offline");
+    }
+
+    #[test]
     fn a_first_load_outlines_the_queue_where_its_rows_land() {
         let _serial = crate::test_support::serial();
         for mode in [QueueMode::ToReview, QueueMode::Mine] {
@@ -1566,5 +1703,32 @@ mod tests {
         assert!(!filtering(&rt));
         assert_eq!(rt.state.store.filter, "e");
         assert_ne!(rt.state.store.selected_id, before, "the selection moved a row");
+    }
+
+    #[test]
+    fn the_mode_tabs_stay_on_one_line_and_keep_their_labels_when_compact() {
+        let _serial = crate::test_support::serial();
+        for (window, width) in [(760.0, 240.0), (760.0, 250.0), (1240.0, 300.0), (1240.0, 520.0)] {
+            crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+            prefs::set_ephemeral(Some(prefs::Prefs { sidebar_width: width as f64, ..prefs::Prefs::default() }));
+            let mut rt = crate::window_app().headless_runtime((window, 820.0), rune::Env::new(true, 1.0));
+            rt.update(|s, _| crate::scene_to_review(s));
+            frames(&mut rt);
+            let modes: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("mode-"))).collect();
+            assert_eq!(modes.len(), 4);
+            assert!(
+                modes.windows(2).all(|w| w[0].rect[1] == w[1].rect[1]),
+                "width {width}: the four tabs stay on one line: {:?}",
+                modes.iter().map(|e| e.rect).collect::<Vec<_>>()
+            );
+            assert!(
+                modes.iter().all(|e| e.rect[0] >= 8.0 && e.rect[0] + e.rect[2] <= width - 8.0 + 0.01),
+                "width {width}: the tabs fit inside the sidebar: {:?}",
+                modes.iter().map(|e| e.rect).collect::<Vec<_>>()
+            );
+            for (e, name) in modes.iter().zip(["To review 3", "Reviewed 1", "Mine 4", "Done"]) {
+                assert_eq!(e.accessible_name.as_deref(), Some(name), "width {width}: its label keeps the full words and count");
+            }
+        }
     }
 }

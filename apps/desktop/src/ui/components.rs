@@ -27,6 +27,7 @@ pub struct ChromeButton {
     icon: Option<&'static Icon>,
     icon_size: f32,
     title: String,
+    shown: Option<String>,
     style: Chrome,
     keys: Option<rune::Shortcut>,
     on: bool,
@@ -47,6 +48,7 @@ impl ChromeButton {
             icon: None,
             icon_size: 14.0,
             title: title.into(),
+            shown: None,
             style: Chrome::Icon,
             keys: None,
             on: false,
@@ -118,6 +120,11 @@ impl ChromeButton {
         self.pad = pad;
         self
     }
+    /// The words drawn on the button when they differ from its title, which stays its label.
+    pub fn shown(mut self, words: impl Into<String>) -> Self {
+        self.shown = Some(words.into());
+        self
+    }
 
     pub fn build(self, p: &Pal) -> El {
         let k = p.kit();
@@ -175,13 +182,11 @@ impl ChromeButton {
                     .pr(6.0)
             }
             (Chrome::Text | Chrome::Field, _) => {
-                let mut face = row().gap(7.0).center_y().child(
-                    text(self.title.clone())
-                        .font(ui(13.0, if field { 400.0 } else { weight }).features("'tnum' 1"))
-                        .color(rest)
-                        .group_color(hovered)
-                        .single_line(),
-                );
+                let shown = self.shown.clone().unwrap_or_else(|| self.title.clone());
+                let mut face = row()
+                    .gap(7.0)
+                    .center_y()
+                    .child(text(shown).font(ui(13.0, if field { 400.0 } else { weight }).features("'tnum' 1")).color(rest).group_color(hovered).single_line());
                 if let Some(n) = self.count {
                     face = face.child(text(n.to_string()).font(ui(13.0, MEDIUM).features("'tnum' 1")).color(p.tertiary).single_line());
                 }

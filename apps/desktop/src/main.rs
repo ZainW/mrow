@@ -158,7 +158,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if s.store.walking() && !s.store.offline {
         if clock >= s.walk_refresh {
             if s.walk_refresh > 0.0 {
-                s.store.refresh();
+                s.store.refresh_auto();
                 changed = true;
             }
             s.walk_refresh = clock + 20.0;
@@ -183,9 +183,14 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         if s.next_refresh == 0.0 {
             s.next_refresh = clock + every;
         } else if clock >= s.next_refresh {
-            s.store.refresh();
+            s.store.refresh_auto();
             s.next_refresh = clock + every;
             changed = true;
+        }
+        // A forge that asked Mrow to slow down is asked again when it's done, not a whole
+        // interval after.
+        if let Some(wait) = s.store.slowdown_ends_in(chrono::Utc::now()) {
+            s.next_refresh = s.next_refresh.min(clock + wait + 1.0);
         }
         tx.wake_at(s.next_refresh);
     }
@@ -324,6 +329,11 @@ fn scene_to_review(s: &mut App) {
     fixture(s);
 }
 
+fn scene_review_stack(s: &mut App) {
+    scene_to_review(s);
+    fixtures::review_stack(&mut s.store);
+}
+
 fn scene_changes(s: &mut App) {
     fixture(s);
     s.pending_jump = Some(Jump::Tab(Tab::Changes));
@@ -336,7 +346,6 @@ fn scene_changes_exports(s: &mut App) {
     s.expanded_exports.insert(s.fold_key(&id, &files[0].id()));
     s.store.diffs.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(files)));
     let mut p = prefs::get();
-    p.experimental_quick_filter = true;
     p.quick_filter_hidden = vec![data::file_category::EXPORTED_CHANGES.into()];
     prefs::set_ephemeral(Some(p));
 }
@@ -736,7 +745,6 @@ fn scene_big_diff(s: &mut App) {
 fn scene_quick_filter(s: &mut App, paths: &[&str], hide: &[data::file_category::Category]) {
     scene_changes(s);
     let mut p = prefs::get();
-    p.experimental_quick_filter = true;
     p.quick_filter_hidden = hide.iter().map(|c| c.key().to_string()).collect();
     prefs::set_ephemeral(Some(p));
     let Some(id) = s.store.selected_id.clone() else { return };
@@ -1289,6 +1297,44 @@ fn scene_palette_query(s: &mut App) {
     s.palette = ui::palette::Palette { query: rune::TextEdit::new("ex"), pick: 1, open: true };
 }
 
+/// Both accounts in one list (the switcher's All accounts): GitLab's and GitHub's reviews
+/// sorted together, each row opening its meta line with its forge's mark.
+fn scene_all_accounts(s: &mut App) {
+    fixture(s);
+    fixtures::github_extras(&mut s.store.accounts);
+    s.store.set_all_accounts(true);
+    let first = s.store.visible_items().first().map(|m| m.id.clone());
+    s.store.select(first);
+}
+
+/// Mine with both accounts in it: GitLab's stacks and GitHub's.
+fn scene_all_accounts_mine(s: &mut App) {
+    scene_all_accounts(s);
+    s.store.set_mode(QueueMode::Mine);
+    for forge in [Forge::Gitlab, Forge::Github] {
+        let bottom = s.store.accounts[&forge].mine.iter().find(|m| matches!(m.iid.as_str(), "240" | "44")).map(|m| m.id.clone());
+        if let Some(key) = bottom {
+            s.store.toggle_stack(&key);
+        }
+    }
+    let github = s.store.accounts[&Forge::Github].mine.iter().find(|m| m.iid == "45").map(|m| m.id.clone());
+    s.store.select(github);
+}
+
+/// The palette over both accounts, finding what's in any of the lists by one word.
+fn scene_all_accounts_palette(s: &mut App) {
+    scene_all_accounts(s);
+    s.palette = ui::palette::Palette { query: rune::TextEdit::new("export"), pick: 1, open: true };
+}
+
+/// One account down while both are in the list: its rows stay from the last good fetch.
+fn scene_all_accounts_offline(s: &mut App) {
+    scene_all_accounts(s);
+    if let Some(a) = s.store.accounts.get_mut(&Forge::Github) {
+        a.error = Some("gh couldn’t reach github.com.".into());
+    }
+}
+
 fn scene_github(s: &mut App) {
     fixture(s);
     s.store.switch_forge(Forge::Github);
@@ -1302,6 +1348,42 @@ fn scene_empty(s: &mut App) {
 fn scene_queue_loading(s: &mut App) {
     s.store.offline = true;
     s.store.is_loading = true;
+}
+
+/// A forge that asked Mrow to slow down: the footer says so, and the lists are what it had.
+fn scene_slowed_down(s: &mut App) {
+    fixture(s);
+    s.store.switch_forge(Forge::Github);
+    let said = data::limits::message(Forge::Github.name(), Some(chrono::Local::now() + chrono::Duration::minutes(7)));
+    let fetch = s.store.start_refresh();
+    s.store.land_queue(fetch, vec![(Forge::Github, Err(said))]);
+}
+
+/// What each forge's last fetch said, as a first run hears it: the tool isn't there, or it's
+/// there with no sign-in. `fixture` is never loaded, so nothing is working yet.
+fn first_run_answers(s: &mut App, answers: [(Forge, &str); 2]) {
+    s.store.offline = true;
+    for (forge, answer) in answers {
+        let cli = forge.cli();
+        let error = match answer {
+            "missing" => format!("Couldn't find {}. Install it ({}) or set its path in Settings.", cli.name, data::paths::install_hint(cli.name)),
+            _ => cli.tidy("no authentication source is provided. Login first", 4),
+        };
+        s.store.accounts.insert(forge, data::store::Account { error: Some(error), ..Default::default() });
+    }
+}
+
+/// Neither tool signed in, GitLab on a host of its own: the first run's view.
+fn scene_first_run(s: &mut App) {
+    let mut p = prefs::get();
+    p.hostname = "git.fieldnotes.example".into();
+    prefs::set_ephemeral(Some(p));
+    first_run_answers(s, [(Forge::Gitlab, "signed-out"), (Forge::Github, "signed-out")]);
+}
+
+/// One tool missing and the other signed out.
+fn scene_first_run_one(s: &mut App) {
+    first_run_answers(s, [(Forge::Gitlab, "signed-out"), (Forge::Github, "missing")]);
 }
 
 fn scene_no_sidebar(s: &mut App) {
@@ -1719,6 +1801,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("done", scene_done),
     ("mine", scene_mine),
     ("mine-stack", scene_mine_stack),
+    ("review-stack", scene_review_stack),
     ("snoozed", scene_snoozed),
     ("snoozed-folded", scene_snoozed_folded),
     ("snooze-date", scene_snooze_date),
@@ -1745,8 +1828,15 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("palette", scene_palette),
     ("palette-query", scene_palette_query),
     ("github", scene_github),
+    ("all-accounts", scene_all_accounts),
+    ("all-accounts-mine", scene_all_accounts_mine),
+    ("all-accounts-palette", scene_all_accounts_palette),
+    ("all-accounts-offline", scene_all_accounts_offline),
     ("empty", scene_empty),
     ("queue-loading", scene_queue_loading),
+    ("slowed-down", scene_slowed_down),
+    ("first-run", scene_first_run),
+    ("first-run-one", scene_first_run_one),
     ("no-sidebar", scene_no_sidebar),
     ("settings", scene_settings),
     ("settings-queue", scene_settings_queue),

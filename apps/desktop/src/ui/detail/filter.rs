@@ -1,11 +1,11 @@
-//! The Changes tab's quick filter (experimental; Settings → Experimental). A row of chips under
-//! the Files and Commits switch hides tests, stories and generated files, in the file list and
-//! in the diffs under it, until a chip is pressed again or Show all is.
+//! The Changes tab's quick filter. A row of chips under the Files and Commits switch hides tests,
+//! stories and generated files, in the file list and in the diffs under it, until a chip is
+//! pressed again or Show all is.
 //!
 //! It only leaves files out. Every row still speaks of a file by its place among all the
-//! request's files, so viewed marks, threads and the keys agree with the tab as it is without
-//! the filter, which is what's drawn with the experiment off. The viewed count and its bar stay
-//! the whole request's: hiding a file never makes the diff look read.
+//! request's files, so viewed marks, threads and the keys agree with the tab as it is with no
+//! chip pressed. The viewed count and its bar stay the whole request's: hiding a file never
+//! makes the diff look read.
 //!
 //! In Commits mode the filter has no say: a commit's files are shown whole, and the chips
 //! aren't drawn there.
@@ -22,7 +22,7 @@ use crate::data::exports;
 use crate::data::file_category::{self, Category, EXPORTED_CHANGES, Filtered, Hide};
 use crate::data::models::{Discussion, FileDiff, MergeRequest};
 use crate::data::prefs;
-use crate::ui::components::{action_button, rule};
+use crate::ui::components::{action_button, reach, rule};
 use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, ui};
 
@@ -50,13 +50,13 @@ struct Resolved {
     indices: Vec<usize>,
 }
 
-/// What the experiment hides on the tab as it's drawn now: none while it's off, and none in
-/// Commits mode, where a commit's files are shown whole.
+/// What the quick filter hides on the tab as it's drawn now: none in Commits mode, where a
+/// commit's files are shown whole.
 pub(super) fn hide() -> Option<Hide> {
     if commits::on() {
         return None;
     }
-    prefs::read(|p| p.experimental_quick_filter.then(|| p.quick_hide()))
+    Some(prefs::read(|p| p.quick_hide()))
 }
 
 /// What's cached of `files`, which is read afresh when the store hands out another diff.
@@ -79,9 +79,9 @@ pub(super) fn filtered(files: &Rc<Vec<FileDiff>>, hide: Hide, revealed: &[usize]
     Filtered::new(&categories(files), &exports::by_file(files), hide, revealed)
 }
 
-/// How many threads were left on the files `filter` hides, on a line the diff shows or not,
+/// How many open threads were left on the files `filter` hides, on a line the diff shows or not,
 /// outdated or not. Looked up through a path map made once per diff, and not at all when no file
-/// is hidden, so the experiment costs nothing off.
+/// is hidden, so nothing is counted while every file shows.
 pub(super) fn threads_on_hidden(files: &Rc<Vec<FileDiff>>, threads: &[Discussion], filter: &Filtered) -> usize {
     if filter.hidden_count() == 0 || threads.is_empty() {
         return 0;
@@ -102,6 +102,9 @@ pub(super) fn threads_on_hidden(files: &Rc<Vec<FileDiff>>, threads: &[Discussion
     threads
         .iter()
         .filter(|thread| {
+            if !super::is_open(thread) {
+                return false;
+            }
             let position = thread.notes.iter().find(|n| !n.system).and_then(|n| n.position.as_ref());
             let named = position.into_iter().flat_map(|p| [&p.new_path, &p.old_path]).flatten();
             named.filter_map(|path| paths.get(path)).next().is_some_and(|&f| filter.is_hidden(f))
@@ -136,7 +139,7 @@ pub(super) fn current(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -
 }
 
 /// The files the filter leaves, by index, when it hides any; None with nothing hidden, which is
-/// the tab as it is without the experiment and costs it no pass over the files.
+/// the tab with every file showing and costs it no pass over the files.
 pub(super) fn shown(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Option<Vec<usize>> {
     let hide = hide().filter(|&hide| hide != Hide::default())?;
     let filter = filtered(files, hide, &revealed(s, item, files));
@@ -170,8 +173,13 @@ fn change(s: &mut App, tx: &mut Tx, f: impl FnOnce(Hide) -> Hide) {
     tx.announce(if n == 0 { "Showing every file".to_string() } else { format!("{} hidden", files_word(n)) }, LiveRegion::Polite);
 }
 
-fn show_all(s: &mut App, tx: &mut Tx) {
+pub(super) fn show_all(s: &mut App, tx: &mut Tx) {
     change(s, tx, |_| Hide::default());
+}
+
+/// "1 open thread", "3 open threads".
+fn open_threads(n: usize) -> String {
+    if n == 1 { "1 open thread".into() } else { format!("{n} open threads") }
 }
 
 fn files_word(n: usize) -> String {
@@ -187,8 +195,8 @@ fn describes(c: Category) -> &'static str {
     }
 }
 
-/// The row under the file list's toolbar: the chips, and what they're hiding. None when the
-/// diff has nothing the filter could hide, or the experiment is off.
+/// The row under the file list's toolbar: the chips. None when the diff has nothing the filter
+/// could hide.
 pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
     let filter = &page.filter;
     if !filter.offers() {
@@ -220,47 +228,51 @@ pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
             hide.only_exports,
         )));
     }
-    // Narrow, each part wraps on its own: the chips among themselves, and the summary above Show all.
-    let mut r = row().w_full().flex_wrap().min_h(38.0).px(12.0).py(6.0).gaps(6.0, 12.0).center_y().child(chips);
-    let hidden = filter.hidden_count();
-    if hidden > 0 && hidden < filter.files() {
-        r = r.child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .flex_wrap()
-                .gaps(4.0, 8.0)
-                .center_y()
-                .justify_end()
-                .child(summary(p, page))
-                .child(show_all_button(p, "quick-filter-show-all")),
-        );
-    }
-    Some(col().w_full().child(el().w_full().px(12.0).pt(4.0).child(rule(p))).child(r))
+    let chips_row = row().w_full().flex_wrap().min_h(38.0).px(12.0).py(6.0).gaps(6.0, 12.0).center_y().child(chips);
+    Some(col().w_full().child(el().w_full().px(12.0).pt(4.0).child(rule(p))).child(chips_row))
 }
 
-/// "14 files hidden", and what the reader would miss: the threads on those files.
+/// The line under the review's tabs while the filter hides files: what's hidden, the open
+/// threads on those files, and Show all at its end. It stays above the page while the Changes
+/// tab scrolls under it, and None when every file shows.
+pub(super) fn status(p: &Pal, page: &Page) -> Option<El> {
+    if page.filter.hidden_count() == 0 {
+        return None;
+    }
+    let line = row()
+        .w_full()
+        .max_w(super::PAGE_WIDTH)
+        .flex_wrap()
+        .gaps(4.0, 8.0)
+        .center_y()
+        .child(summary(p, page))
+        .child(el().grow(1.0))
+        .child(show_all_button(p, "quick-filter-show-all"));
+    Some(
+        row()
+            .key("quick-filter-status")
+            .w_full()
+            .fill(p.paper)
+            .justify_center()
+            .px(super::CHANGES_INSET)
+            .py(6.0)
+            .border_sides([0.0, 0.0, 1.0, 0.0], p.line)
+            .child(line),
+    )
+}
+
+/// "14 hidden · 3 open threads": what the filter is hiding, and the open threads on those files.
 fn summary(p: &Pal, page: &Page) -> El {
     let hidden = page.filter.hidden_count();
-    let mut line = row()
-        .flex_wrap()
-        .gaps(2.0, 8.0)
-        .center_y()
-        .shrink()
-        .min_w(0.0)
-        .child(text(format!("{} hidden", files_word(hidden))).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line());
-    if let Some(threads) = threads_in(p, page) {
-        line = line.child(threads);
-    }
-    line
+    let said = format!("{hidden} hidden · {}", open_threads(page.placed.on_hidden()));
+    row().shrink().min_w(0.0).child(text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line().truncate())
 }
 
-/// "3 threads in them": the comments on the hidden files.
+/// "3 open threads in them": the open comments on the hidden files.
 fn threads_in(p: &Pal, page: &Page) -> Option<El> {
     let said = match page.placed.on_hidden() {
         0 => return None,
-        1 => "1 thread in them".to_string(),
-        n => format!("{n} threads in them"),
+        n => format!("{} in them", open_threads(n)),
     };
     Some(
         row()
@@ -274,13 +286,10 @@ fn threads_in(p: &Pal, page: &Page) -> Option<El> {
 }
 
 fn show_all_button(p: &Pal, key: &'static str) -> El {
-    row()
+    let button = row()
         .key(key)
         .role("button")
         .label("Show all files")
-        .focusable(true)
-        .press_on_return()
-        .tab_always(true)
         .h(24.0)
         .px(8.0)
         .center_y()
@@ -288,7 +297,8 @@ fn show_all_button(p: &Pal, key: &'static str) -> El {
         .hover(p.hover)
         .press(p.selected)
         .child(text("Show all").font(ui(12.0, MEDIUM)).color(p.text).single_line())
-        .on_press(show_all)
+        .on_press(show_all);
+    reach(p, button).tab_always(true)
 }
 
 enum Choice {
@@ -307,7 +317,7 @@ fn chip(p: &Pal, choice: Choice, n: usize, on: bool) -> El {
         ),
     };
     let mark = el().size(13.0, 13.0).radius(3.5).center().a11y_hidden();
-    let mark = if on { mark.fill(p.accent).child(icon(&I::CHECK, 9.0).color(p.paper)) } else { mark.border(1.0, p.strong_line).fill(p.paper) };
+    let mark = if on { mark.fill(p.accent).child(icon(&I::CHECK, 9.0).color(p.paper)) } else { mark.border(1.0, p.secondary).fill(p.paper) };
     let chip = row()
         .key(format!("quick-filter-{key}"))
         .role("button")
@@ -322,7 +332,6 @@ fn chip(p: &Pal, choice: Choice, n: usize, on: bool) -> El {
         .gap(6.0)
         .center_y()
         .radius(7.0)
-        .border(1.0, if on { p.strong_line } else { p.line })
         .hover(p.hover)
         .press(p.selected)
         .child(mark)
@@ -337,7 +346,7 @@ fn chip(p: &Pal, choice: Choice, n: usize, on: bool) -> El {
                 }
             });
         });
-    if on { chip.fill(p.paper) } else { chip }
+    if on { chip.fill(p.paper).border(1.0, p.strong_line) } else { chip }
 }
 
 /// In place of the file list when the filter leaves no file.
@@ -355,7 +364,6 @@ pub(super) fn all_hidden(p: &Pal, page: &Page) -> El {
     if let Some(threads) = threads_in(p, page) {
         body = body.child(threads);
     }
-    let button =
-        action_button(p, "quick-filter-show-all-empty", None, "Show all", false, true).focusable(true).tab_always(true).press_on_return().on_press(show_all);
+    let button = action_button(p, "quick-filter-show-all-empty", None, "Show all", false, true).tab_always(true).on_press(show_all);
     list_edge(p, false).child(body.child(el().pt(8.0).child(button)))
 }

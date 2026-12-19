@@ -26,7 +26,7 @@ use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
 use crate::data::file_category::{Filtered, Hide};
 use crate::data::file_tree::FileTree;
-use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, Note, Verdict};
+use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, Note, ReviewState, Verdict};
 use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed, relative};
 use crate::ui::components::{
@@ -61,6 +61,8 @@ mod walk;
 pub const LARGE_FILE: usize = 400;
 /// The Changes tab's column; the others keep the reading measure.
 const PAGE_WIDTH: f32 = 1100.0;
+const CHANGES_INSET: f32 = 18.0;
+const CHANGES_TOP: f32 = 16.0;
 /// Where a tab's page starts: the room above its first row.
 const PAGE_TOP: f32 = 34.0;
 /// How far under the top of the Changes tab a jump to a thread's line puts it, so the lines
@@ -402,20 +404,22 @@ struct Page {
     mine: bool,
     /// In commit mode, the commits whose files `files` is; the threads aren't placed on them.
     commits: Option<Rc<CommitSet>>,
-    copying: Copying,
+    code: CodeRows,
     /// Which of `files` the quick filter hides, and what it offers to hide.
     filter: Rc<Filtered>,
     /// Which of `files` the experimental filter's words keep in the list, while it narrows it.
     kept: Option<Rc<Vec<bool>>>,
 }
 
-/// What copying the diff reads that its rows and files don't hold.
+/// Shared measurements and text for drawing and copying the code rows.
 #[derive(Clone)]
-struct Copying {
+struct CodeRows {
     /// Changes whenever the lines the rows show do, which lets go of a selection over them.
     revision: u64,
     /// The texts of the files with lines shown from their gaps, by file.
     shown: Rc<HashMap<usize, Rc<Vec<String>>>>,
+    /// How many digits each file's line numbers take.
+    digits: Rc<Vec<usize>>,
 }
 
 impl Page {
@@ -437,7 +441,7 @@ impl Page {
             mine: self.mine,
             filter: Rc::new(Filtered::off(set.files.len())),
             commits: Some(set),
-            copying: self.copying.clone(),
+            code: self.code.clone(),
             kept: None,
         }
     }
@@ -503,7 +507,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         look,
         mine,
         commits: None,
-        copying: lists.copying.clone(),
+        code: lists.code.clone(),
         filter: lists.filter.clone(),
         kept: lists.kept.clone(),
     });
@@ -516,6 +520,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         _ => page.clone(),
     };
     let open = s.tab(&item.id);
+    let filter_status = (open == Tab::Changes).then(|| filter::status(&page.look.p, &changes_page)).flatten();
     let mut overview = if page.since.is_some() || guide::enabled(s, item) {
         vec![Row::Header, Row::Standing, Row::Description]
     } else {
@@ -538,12 +543,14 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
             None => tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open),
         })
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open));
-    let review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
-    let review = match moved::notice(s, &page.look.p, &page) {
-        Some(notice) => review.child(notice),
-        None => review,
+    let mut review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
+    if let Some(notice) = moved::notice(s, &page.look.p, &page) {
+        review = review.child(notice);
     }
-    .child(pages);
+    if let Some(status) = filter_status {
+        review = review.child(status);
+    }
+    let review = review.child(pages);
     // Over the page, out of its flow: opening it moves nothing.
     match find::bar(s, &page, open, room) {
         Some(bar) => review.child(bar),
@@ -558,7 +565,7 @@ fn code_of(page: &Page, rows: &[Row], split: bool, i: usize) -> diff::Code {
         Some(&Row::Merged(f, old, new)) => (f, Item::Merged { old, new }),
         Some(&Row::Split(f, old, new)) => (f, Item::Pair(old, new)),
         Some(&Row::Shown(f, new, _)) => {
-            let line = page.copying.shown.get(&f).and_then(|lines| lines.get((new - 1).max(0) as usize)).cloned().unwrap_or_default();
+            let line = page.code.shown.get(&f).and_then(|lines| lines.get((new - 1).max(0) as usize)).cloned().unwrap_or_default();
             return if split { diff::Code::Split(Some(line.clone()), Some(line)) } else { diff::Code::One(line) };
         }
         _ => return diff::Code::None,
@@ -575,23 +582,36 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     let id = page.item.id.clone();
     let count = rows.len();
     let built = (page.clone(), rows.clone());
+    let finding = find::open_on(s, &id);
+    // Leave the toolbar below the floating Find bar at the top of Changes.
+    let top = if tab == Tab::Changes && !finding { CHANGES_TOP } else { PAGE_TOP };
     let mut list = col().key(tab.list_key()).w_full().growth(GrowthSpec::default());
     if let Some(version) = version {
         list = list.virtual_rows_version(&(id.as_str(), version));
     }
-    list = list.virtual_rows(count, 22.0, move |_: &App, i| Cow::Owned(keys[i].clone()), move |s: &App, i| build_row(s, &built.0, tab, &built.1, i));
+    list = list.virtual_rows(
+        count,
+        22.0,
+        move |_: &App, i| Cow::Owned(keys[i].clone()),
+        move |s: &App, i| frame(tab, built.0.room, count, i, top, row_content(s, &built.0, tab, &built.1, i)),
+    );
     if tab == Tab::Changes {
-        let estimates = rows.clone();
-        list = list
-            .virtual_row_estimates(move |_: &App, i| match estimates[i] {
-                Row::Exports(_) => Some(exports::HEAD_HEIGHT),
-                Row::Export(..) => Some(exports::ITEM_HEIGHT),
-                _ => None,
-            })
-            .virtual_row_estimates_version(version);
         let (page, rows) = (page.clone(), rows.clone());
         let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
-        let revision = page.copying.revision;
+        let revision = page.code.revision;
+        if let Some(version) = version {
+            let (page, rows) = (page.clone(), rows.clone());
+            list = list
+                .virtual_row_estimates(move |_: &App, i| match rows[i] {
+                    Row::ListHead if i == 0 => Some(top + 40.0),
+                    Row::Line(f, l) if page.files[f].lines[l].kind == LineKind::Hunk => Some(diff::HUNK_HEIGHT),
+                    Row::Exports(_) => Some(exports::HEAD_HEIGHT),
+                    Row::Export(..) => Some(exports::ITEM_HEIGHT),
+                    _ if i == 0 => Some(top + 22.0),
+                    _ => None,
+                })
+                .virtual_row_estimates_version((version, finding));
+        }
         list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
     }
     let view = col().key(scroll_key(&id, tab)).w_full().min_h(0.0);
@@ -646,7 +666,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     }
     let mut view = view.grow(1.0).role("tabpanel").label(tab.title()).child(list).scroll(ScrollSpec { stick_bottom: false });
     view = walk::watch(view, &id, tab);
-    if find::open_on(s, &id) {
+    if finding {
         // A match stepped to never lands under the find bar.
         view = view.scroll_margin(find::ROOM);
     }
@@ -893,7 +913,7 @@ struct PageRows {
     fresh: bool,
     /// Counts the times the rows were worked out, so the list re-reads its keys only then.
     version: u64,
-    copying: Copying,
+    code: CodeRows,
     filter: Rc<Filtered>,
     kept: Option<Rc<Vec<bool>>>,
 }
@@ -924,7 +944,7 @@ struct Inputs {
     /// In commit mode, the commits, and which are folded and which large files are expanded.
     commits: Option<Loadable<Rc<CommitSet>>>,
     commit_view: Vec<u8>,
-    /// What the quick filter hides: none while it's off, and in commit mode.
+    /// What the quick filter hides: none in commit mode.
     quick: Option<Hide>,
     /// The files it hides that a jump asked for.
     revealed: Vec<usize>,
@@ -1165,7 +1185,7 @@ fn page_rows(
         }
         None => rows.iter().map(|r| r.key(files, threads)).collect(),
     };
-    let copying = copying(s, item, &inputs, &rows, &keys, files);
+    let code = code_rows(s, item, &inputs, &rows, &keys, files);
     let talk_rows = conversation_rows(talk, threads.len());
     let talk_keys = talk_rows.iter().map(|r| r.key(files, threads)).collect();
     let fresh = inputs.seen.is_some() && threads.iter().any(|t| s.store.has_fresh(item, t));
@@ -1192,7 +1212,7 @@ fn page_rows(
         tree: Rc::new(tree),
         fresh,
         version,
-        copying,
+        code,
         filter,
         kept,
     };
@@ -1202,7 +1222,7 @@ fn page_rows(
 
 /// What copying reads for these `rows`. Its revision comes from what their lines say rather than
 /// from `version`, so a comment arriving doesn't let go of a selection.
-fn copying(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[String], files: &[FileDiff]) -> Copying {
+fn code_rows(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[String], files: &[FileDiff]) -> CodeRows {
     let files = match inputs.commits.as_ref().and_then(Loadable::value) {
         Some(set) => set.files.as_slice(),
         None => files,
@@ -1213,15 +1233,17 @@ fn copying(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[
         file.digest.hash(&mut revision);
     }
     let mut shown = HashMap::new();
+    let mut digits: Vec<_> = files.iter().map(diff::file_digits).collect();
     for row in rows {
-        let Row::Shown(f, ..) = *row else { continue };
+        let Row::Shown(f, new, old) = *row else { continue };
+        digits[f] = digits[f].max(diff::number_digits(new.max(old)));
         if let Entry::Vacant(slot) = shown.entry(f) {
             if let Some(text) = s.store.file_text(item, &files[f]).and_then(Loadable::value) {
                 slot.insert(text.clone());
             }
         }
     }
-    Copying { revision: revision.finish(), shown: Rc::new(shown) }
+    CodeRows { revision: revision.finish(), shown: Rc::new(shown), digits: Rc::new(digits) }
 }
 
 /// A file's lines with the gaps around its hunks: the lines shown from each gap's ends, the
@@ -1684,6 +1706,11 @@ pub fn write_comment(s: &mut App, tx: &mut Tx) -> bool {
     open
 }
 
+/// Clears the Changes tab's quick filter, as Show all does.
+pub fn show_all_files(s: &mut App, tx: &mut Tx) {
+    filter::show_all(s, tx);
+}
+
 /// The first file of `item` I haven't viewed, or have and it changed since, among those the quick
 /// filter shows.
 pub fn first_unviewed(s: &App, item: &MergeRequest) -> Option<usize> {
@@ -1714,21 +1741,18 @@ fn threads_loading(p: &Pal, k: &Kit) -> El {
 
 /// Centres a row's content in its tab's column, the reading measure or the changes' wider one,
 /// with the page's margins.
-fn frame(tab: Tab, room: Room, count: usize, i: usize, content: El) -> El {
-    let width = if tab == Tab::Changes { PAGE_WIDTH } else { READING_WIDTH };
+fn frame(tab: Tab, room: Room, count: usize, i: usize, top: f32, content: El) -> El {
     // A card with no room for the bar written out has none to spare for wide margins either.
-    let mut outer = row().w_full().px(if room == Room::Wide { 44.0 } else { 22.0 }).justify_center();
+    let reading = if room == Room::Wide { 44.0 } else { 22.0 };
+    let (width, inset) = if tab == Tab::Changes { (PAGE_WIDTH, CHANGES_INSET) } else { (READING_WIDTH, reading) };
+    let mut outer = row().w_full().px(inset).justify_center();
     if i == 0 {
-        outer = outer.pt(PAGE_TOP);
+        outer = outer.pt(top);
     }
     if i + 1 == count {
         outer = outer.pb(60.0);
     }
     outer.child(col().w_full().max_w(width).child(content))
-}
-
-fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
-    frame(tab, page.room, rows.len(), i, row_content(s, page, tab, rows, i))
 }
 
 /// Row `i` of a tab's page, before the page's margins go round it.
@@ -1761,6 +1785,7 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
                         serif: true,
                         streaming: false,
                         in_thread: true,
+                        secondary: false,
                     },
                 )
             };
@@ -2020,7 +2045,8 @@ fn header(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
     if mine && item.is_open() {
         c = c.child(crate::ui::mine::next_step(s, p, item).mt(4.0));
     }
-    if let Some(stack) = crate::ui::mine::stack_section(s, p, item) {
+    let stack = if mine { crate::ui::mine::stack_section(s, p, item) } else { crate::ui::stack::section(s, p, item) };
+    if let Some(stack) = stack {
         c = c.child(stack.pt(2.0));
     }
     c.child(reviewers(s, p, item))
@@ -2110,24 +2136,29 @@ fn chips(p: &Pal, item: &MergeRequest, mine: bool) -> El {
         }
     }
     for label in &item.labels {
-        let (bg, fg) = p.label_colors(&label.color, &label.text_color);
-        r = r.child(chip(p, None, &label.title, fg, Some(bg.alpha(0.9)), false));
+        let (fill, tint) = match p.label_colors(&label.color) {
+            Some((bg, fg)) => (Some(bg), fg),
+            None => (None, p.secondary),
+        };
+        r = r.child(chip(p, None, &label.title, tint, fill, false));
     }
     r
 }
 
 fn reviewers(s: &App, p: &Pal, item: &MergeRequest) -> El {
-    let me = s.store.me().map(|m| m.username.clone());
+    let me = s.store.me_of(item.kind()).map(|m| m.username.clone());
     let mut r = row().gap(14.0).center_y().flex_wrap().child(text("Reviewers").font(ui(12.0, MEDIUM)).color(p.tertiary));
     for reviewer in &item.reviewers {
         let name = if Some(&reviewer.person.username) == me.as_ref() { "You".to_string() } else { reviewer.person.name.clone() };
+        let mark =
+            if reviewer.state == ReviewState::Unreviewed { icon(&I::DASHED_CIRCLE, 12.0).color(p.secondary) } else { state_icon(p, reviewer.state, 12.0) };
         let line = row()
             .gap(6.0)
             .center_y()
             .help(reviewer.state.label())
             .child(avatar(s, p, &reviewer.person, 18.0))
             .child(text(name).font(ui(12.0, MEDIUM)).color(p.text).single_line())
-            .child(state_icon(p, reviewer.state, 12.0));
+            .child(mark);
         // The whole line is what their card hangs from: it says the state the tooltip would.
         // And it is a Tab stop while the card is on: few of them, once, at the head of the page.
         let said = format!("{}, {}", reviewer.person.name, reviewer.state.label());
@@ -2140,7 +2171,7 @@ fn reviewers(s: &App, p: &Pal, item: &MergeRequest) -> El {
 }
 
 fn i_approved(s: &App, item: &MergeRequest) -> bool {
-    let Some(me) = s.store.me() else { return false };
+    let Some(me) = s.store.me_of(item.kind()) else { return false };
     item.approved_by.iter().any(|a| a.eq_ignore_ascii_case(&me.username))
 }
 
@@ -2152,43 +2183,47 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     let files = &page.files;
     let viewed = if s.store.scoped(&page.item.id) { s.store.scoped_marks.len() } else { s.store.viewed_count(files, &page.item) };
     let done = viewed == files.len() && viewed > 0;
-    let compact = page.room != Room::Wide && guide::enabled(s, &page.item);
+    let narrow = page.room != Room::Wide;
+    let compact = narrow && guide::enabled(s, &page.item);
     let status = if compact { format!("{viewed}/{} viewed", files.len()) } else { format!("{viewed} of {} viewed", files.len()) };
+    let progress = row()
+        .gap(8.0)
+        .center_y()
+        .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
+        .child(progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
     let toolbar = row()
         .min_h(34.0)
         .px(12.0)
-        .gap(if compact { 6.0 } else { 12.0 })
+        .gap(if narrow { 8.0 } else { 12.0 })
         .center_y()
         .flex_wrap()
         .child(commits::mode_switch(&page.look.k, false))
-        .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }))
-        .children(files::field(s, p, &page.look.k, page))
-        .child(el().grow(1.0));
-    let toolbar = if compact {
+        .child(progress)
+        .children(files::field(s, p, &page.look.k, page));
+    let mode = if compact {
         let now = prefs::read(|p| p.diff_mode);
-        toolbar.child(
-            ChromeButton::new("diff-view-menu", now.name())
-                .icon(&I::CHEVRON_DOWN, 10.0)
-                .style(Chrome::Text)
-                .build(p)
-                .help("Diff view")
-                .focusable(true)
-                .press_on_return()
-                .on_press(|_: &mut App, tx: &mut Tx| {
-                    let mut menu = PopupMenu::new();
-                    for mode in DiffMode::ALL {
-                        menu = menu.item(PopupItem::new(mode.name(), mode.name()));
+        ChromeButton::new("diff-view-menu", now.name())
+            .icon(&I::CHEVRON_DOWN, 10.0)
+            .style(Chrome::Text)
+            .build(p)
+            .help("Diff view")
+            .focusable(true)
+            .press_on_return()
+            .on_press(|_: &mut App, tx: &mut Tx| {
+                let mut menu = PopupMenu::new();
+                for mode in DiffMode::ALL {
+                    menu = menu.item(PopupItem::new(mode.name(), mode.name()));
+                }
+                crate::ui::popup::menu(tx, menu, "diff-view-menu", |_: &mut App, pick, _| {
+                    if let Some(mode) = DiffMode::ALL.iter().find(|m| Some(m.name()) == pick.as_deref()) {
+                        prefs::update(|p| p.diff_mode = *mode);
                     }
-                    crate::ui::popup::menu(tx, menu, "diff-view-menu", |_: &mut App, pick, _| {
-                        if let Some(mode) = DiffMode::ALL.iter().find(|m| Some(m.name()) == pick.as_deref()) {
-                            prefs::update(|p| p.diff_mode = *mode);
-                        }
-                    });
-                }),
-        )
+                });
+            })
     } else {
-        toolbar.child(progress_bar(p, if files.is_empty() { 0.0 } else { viewed as f32 / files.len() as f32 }, 90.0)).child(diff_switch(&page.look.k))
+        diff_switch(&page.look.k)
     };
+    let toolbar = toolbar.child(row().grow(1.0).justify_end().child(mode));
     let mut head = list_edge(p, true).child(toolbar);
     if guide::enabled(s, &page.item) {
         head = head.child(guide::toolbar(s, p, page));
@@ -2367,6 +2402,13 @@ fn path_tip(name: El, whole: &str, says: bool) -> El {
     if says { name.help_when_truncated(whole) } else { name.help(whole) }
 }
 
+/// A single run for a whole path, so a narrow header clips its directory before its name.
+fn file_path(p: &Pal, path: &str) -> El {
+    let basename = path.rfind('/').map_or(0, |slash| slash + 1);
+    let name = Span::new(basename, path.len()).color(p.text).weight(MEDIUM);
+    path_tip(rich(path.to_string(), vec![name]).font(mono(12.0, 400.0)).color(p.secondary).single_line().truncate_head().shrink().min_w(0.0), path, true)
+}
+
 /// Lines added and removed, each left out at none.
 fn counts(p: &Pal, added: usize, removed: usize) -> El {
     let mut r = row().gap(6.0);
@@ -2416,15 +2458,7 @@ fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&
             .child(text(file.old_path.clone()).font(mono(12.0, 400.0)).color(p.tertiary).single_line().truncate_head().shrink().min_w(0.0))
             .child(text("→").font(ui(12.0, 400.0)).color(p.tertiary));
     }
-    name = name.child(
-        text(file.new_path.clone())
-            .font(mono(12.0, MEDIUM))
-            .color(if state == Viewed::Yes { p.secondary } else { p.text })
-            .single_line()
-            .truncate_head()
-            .shrink()
-            .min_w(0.0),
-    );
+    name = name.child(file_path(p, file.path()));
     if file.new_file {
         name = name.child(chip(p, None, "New", p.green, None, false));
     }
@@ -2590,26 +2624,28 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     let item = &page.item;
     let file = &page.files[f];
     let line = &file.lines[l];
+    let digits = page.code.digits[f];
     let commentable =
         item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id) && matches!(line.kind, LineKind::Context | LineKind::Added | LineKind::Removed);
     let styled = diff::line_spans(p, k, file, l);
     if line.kind == LineKind::Hunk && page.commits.is_none() && guide::enabled(s, item) {
         return row()
             .w_full()
-            .fill(p.well)
+            .fill(p.paper)
+            .h(diff::HUNK_HEIGHT)
             .center_y()
-            .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
+            .border_sides([1.0, 1.0, 0.0, 1.0], p.strong_line)
             .child(el().grow(1.0).shrink().min_w(0.0).clip_rounded(0.0).child(find::marked(
                 s,
                 page,
                 f,
                 &[find::Site::Line(l)],
-                diff::line_view(p, line, styled, None),
+                diff::line_view(p, line, styled, digits, None),
             )))
             .child(guide::ask(s, p, page, f, l).mr(6.0));
     }
     let comment = commentable.then(|| DraftKey::Line(item.id.clone(), file.id(), l));
-    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view(p, line, styled, comment.clone()));
+    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view(p, line, styled, digits, comment.clone()));
     let view = ranges::dress(s, p, page, f, false, view, || ranges::RowLines::line(&item.id, file, line, comment));
     under_lines(s, p, k, page, f, &[l], col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view))
 }
@@ -2655,7 +2691,7 @@ fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new:
     let file = &page.files[f];
     let comment = (item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id)).then(|| DraftKey::Line(item.id.clone(), file.id(), new));
     let sites = [find::Site::Merged(old, new), find::Site::Line(old), find::Site::Line(new)];
-    let merged = find::marked(s, page, f, &sites, diff::merged_view(p, k, file, old, new, comment.clone()));
+    let merged = find::marked(s, page, f, &sites, diff::merged_view(p, k, file, old, new, page.code.digits[f], comment.clone()));
     let merged = ranges::dress(s, p, page, f, false, merged, || {
         let line = |l: usize| (&file.lines[l], comment.is_some().then(|| DraftKey::Line(item.id.clone(), file.id(), l)));
         ranges::RowLines::sides(&item.id, file, Some(line(old)), Some(line(new)))
@@ -2674,7 +2710,7 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
     let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
     lines.dedup();
     let sites: Vec<find::Site> = lines.iter().map(|&l| find::Site::Line(l)).collect();
-    let halves = find::marked(s, page, f, &sites, diff::split_view(p, k, file, side(old), side(new), Some(s.selecting_old_side)));
+    let halves = find::marked(s, page, f, &sites, diff::split_view(p, k, file, side(old), side(new), page.code.digits[f], Some(s.selecting_old_side)));
     let halves = ranges::dress(s, p, page, f, true, halves, || {
         let line = |l: Option<usize>| side(l).map(|(l, key)| (&file.lines[l], key));
         ranges::RowLines::sides(&item.id, file, line(old), line(new))
@@ -2776,10 +2812,11 @@ fn shown_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, new: i64, old: i6
     let key = DraftKey::Context(item.id.clone(), file.id(), new);
     let comment = (item.is_open() && item.kind().comments_outside_diff()).then(|| key.clone());
     let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
+    let digits = page.code.digits[f];
     let view = if split {
-        diff::split_context(p, &line, spans, comment.clone(), Some(s.selecting_old_side))
+        diff::split_context(p, &line, spans, digits, comment.clone(), Some(s.selecting_old_side))
     } else {
-        diff::line_view(p, &line, spans, comment.clone())
+        diff::line_view(p, &line, spans, digits, comment.clone())
     };
     let view = find::marked(s, page, f, &[find::Site::Shown(new)], view);
     let view = ranges::dress(s, p, page, f, split, view, || ranges::RowLines::line(&item.id, file, &line, comment));
@@ -2958,8 +2995,7 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
             c = c.child(foot);
         }
     }
-    // A resolved thread recedes, unless it's the one the keys are on.
-    if resolved && !here { c.opacity(0.7) } else { c }
+    c
 }
 
 /// The outline of the thread the keys are on: the colour of rune-kit's focus ring in Mrow's
@@ -3089,6 +3125,7 @@ fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion
                 serif: false,
                 streaming: false,
                 in_thread: true,
+                secondary: resolved(thread) == Some(true),
             },
         )
     };
@@ -3527,9 +3564,9 @@ mod tests {
         crate::fixtures::filter_files(&["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"])
     }
 
-    /// The settings with the quick filter on and `hidden` hidden.
-    fn quick_prefs(on: bool, hidden: &[&str]) -> prefs::Prefs {
-        prefs::Prefs { experimental_quick_filter: on, quick_filter_hidden: hidden.iter().map(|h| h.to_string()).collect(), ..Default::default() }
+    /// The settings with `hidden` hidden by the quick filter.
+    fn quick_prefs(hidden: &[&str]) -> prefs::Prefs {
+        prefs::Prefs { quick_filter_hidden: hidden.iter().map(|h| h.to_string()).collect(), ..Default::default() }
     }
 
     fn shows(rt: &rune::Runtime<App>, path: &str) -> bool {
@@ -3557,7 +3594,7 @@ mod tests {
         let files = quick_files();
         let marked = files.clone();
         let rt = changes(files, |app, item| {
-            prefs::set_ephemeral(Some(quick_prefs(true, &["tests", "generated"])));
+            prefs::set_ephemeral(Some(quick_prefs(&["tests", "generated"])));
             // One file I can see and one I can't, viewed.
             app.store.set_viewed(true, &marked[0], item);
             app.store.set_viewed(true, &marked[1], item);
@@ -3565,16 +3602,17 @@ mod tests {
         assert!(shows(&rt, "src/export.rs") && shows(&rt, "web/Button.stories.tsx"));
         assert!(!shows(&rt, "src/export.test.ts") && !shows(&rt, "pnpm-lock.yaml"), "neither in the list nor under it");
         assert!(says(&rt, "2 of 4 viewed"), "the count is of all four");
-        assert!(says(&rt, "2 files hidden"));
+        assert!(says(&rt, "2 hidden · 0 open threads"));
     }
 
     #[test]
     fn exported_changes_chip_filters_files_and_show_all_resets_it() {
         let _serial = crate::test_support::serial();
-        let mut rt = changes(crate::fixtures::exported_changes(), |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &[]))));
+        let mut rt = changes(crate::fixtures::exported_changes(), |_, _| {});
         assert!(says(&rt, "3 exported") && says(&rt, "1 exported"));
         press(&mut rt, "quick-filter-exported-changes");
-        assert!(says(&rt, "2 files hidden"));
+        assert!(rt.find("quick-filter-status").is_some());
+        assert!(says(&rt, "2 hidden · 0 open threads"));
         assert!(shows(&rt, "src/export/cursor.rs") && shows(&rt, "web/src/exports.ts"));
         assert!(!shows(&rt, "tests/export_paging.rs"));
         press(&mut rt, "quick-filter-show-all");
@@ -3625,21 +3663,22 @@ mod tests {
     }
 
     #[test]
-    fn with_the_experiment_off_the_tab_is_as_it_was() {
+    fn with_nothing_hidden_every_file_shows() {
         let _serial = crate::test_support::serial();
         let rt = changes(quick_files(), |_, _| {
-            prefs::set_ephemeral(Some(quick_prefs(false, &["tests", "stories", "generated"])));
+            prefs::set_ephemeral(Some(quick_prefs(&[])));
         });
         for path in ["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"] {
             assert!(shows(&rt, path), "{path}");
         }
-        assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("quick-filter"))), "no chips");
+        assert!(!says(&rt, "hidden ·"));
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("quick-filter-chips")), "the chips are there");
     }
 
     #[test]
     fn a_chip_hides_its_files_at_once_and_is_remembered_and_show_all_brings_them_back() {
         let _serial = crate::test_support::serial();
-        let mut rt = changes(quick_files(), |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &[]))));
+        let mut rt = changes(quick_files(), |_, _| prefs::set_ephemeral(Some(quick_prefs(&[]))));
         let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("quick-filter-tests")).expect("a chip for the one test");
         assert_eq!((chip.role, chip.label.as_deref()), ("button", Some("Hide tests, 1 file")));
         assert!(shows(&rt, "src/export.test.ts"));
@@ -3647,7 +3686,7 @@ mod tests {
         assert!(!shows(&rt, "src/export.test.ts"));
         assert!(shows(&rt, "src/export.rs") && shows(&rt, "pnpm-lock.yaml"));
         assert_eq!(prefs::read(|p| p.quick_filter_hidden.clone()), ["tests"], "kept for the next launch, for every request");
-        assert!(says(&rt, "1 file hidden"));
+        assert!(says(&rt, "1 hidden · 0 open threads"));
         press(&mut rt, "quick-filter-show-all");
         assert!(shows(&rt, "src/export.test.ts"));
         assert!(prefs::read(|p| p.quick_filter_hidden.is_empty()));
@@ -3657,7 +3696,7 @@ mod tests {
     fn nothing_filterable_no_chips() {
         let _serial = crate::test_support::serial();
         let files = crate::fixtures::filter_files(&["src/a.rs", "README.md"]);
-        let rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &["tests"]))));
+        let rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(&["tests"]))));
         assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("quick-filter"))));
     }
 
@@ -3665,8 +3704,9 @@ mod tests {
     fn every_file_hidden_says_so_and_offers_them_back() {
         let _serial = crate::test_support::serial();
         let files = crate::fixtures::filter_files(&["src/a.test.ts", "web/Button.stories.tsx"]);
-        let mut rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &["tests", "stories"]))));
+        let mut rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(&["tests", "stories"]))));
         assert!(says(&rt, "All 2 files are hidden"));
+        assert!(says(&rt, "2 hidden · 0 open threads"));
         assert!(!shows(&rt, "src/a.test.ts"));
         press(&mut rt, "quick-filter-show-all-empty");
         assert!(shows(&rt, "src/a.test.ts") && shows(&rt, "web/Button.stories.tsx"));
@@ -3679,13 +3719,13 @@ mod tests {
         let files = quick_files();
         let marked = Rc::new(files.clone());
         let rt = changes(files, |app, item| {
-            prefs::set_ephemeral(Some(quick_prefs(true, &["tests"])));
+            prefs::set_ephemeral(Some(quick_prefs(&["tests"])));
             filter::reveal(app, &item.id, &marked, 0);
             assert!(app.revealed.of(&item.id).is_none(), "a file that isn't hidden needn't be asked for");
             filter::reveal(app, &item.id, &marked, 1);
         });
         assert!(shows(&rt, "src/export.test.ts"), "asked for, so it shows though its chip is pressed");
-        assert!(!says(&rt, "1 file hidden"));
+        assert!(!says(&rt, "1 hidden ·"));
     }
 
     #[test]
@@ -3756,7 +3796,7 @@ mod tests {
             app.store.set_viewed(true, &old.prepared(), item);
             app.store.set_viewed(true, &marked[4], item);
             assert_eq!(first_unviewed(app, item), Some(0));
-            let mut prefs = quick_prefs(true, &["tests"]);
+            let mut prefs = quick_prefs(&["tests"]);
             prefs.experimental_guided_review = true;
             prefs::set_ephemeral(Some(prefs));
             assert_eq!(first_unviewed(app, item), Some(1));
@@ -3798,9 +3838,9 @@ mod tests {
             // Only the test file and the lock file are left to view.
             app.store.set_viewed(true, &marked[0], item);
             app.store.set_viewed(true, &marked[2], item);
-            prefs::set_ephemeral(Some(quick_prefs(true, &["tests", "generated"])));
+            prefs::set_ephemeral(Some(quick_prefs(&["tests", "generated"])));
             hiding = Some((first_unviewed(app, item), filter::current(app, item, &marked).shown()));
-            prefs::set_ephemeral(Some(quick_prefs(false, &["tests", "generated"])));
+            prefs::set_ephemeral(Some(quick_prefs(&[])));
             all = Some(first_unviewed(app, item));
         });
         assert_eq!(hiding, Some((None, vec![0, 2])), "what's left is hidden, so there's nowhere to start");
@@ -3889,11 +3929,11 @@ mod tests {
         let (mut files_mode, mut hidden_in_files, mut in_commits) = (None, None, None);
         let _rt = changes(quick_files(), |app, item| {
             thread_on(app, item, "src/export.test.ts", None);
-            prefs::set_ephemeral(Some(quick_prefs(true, &["tests"])));
+            prefs::set_ephemeral(Some(quick_prefs(&["tests"])));
             hidden_in_files = Some(thread_places(app, &item.id, Tab::Changes).1.len());
-            prefs::set_ephemeral(Some(quick_prefs(false, &["tests"])));
+            prefs::set_ephemeral(Some(quick_prefs(&[])));
             files_mode = Some(thread_places(app, &item.id, Tab::Changes).1.len());
-            prefs::set_ephemeral(Some(prefs::Prefs { commits_mode: true, ..quick_prefs(true, &["tests"]) }));
+            prefs::set_ephemeral(Some(prefs::Prefs { commits_mode: true, ..quick_prefs(&["tests"]) }));
             in_commits = Some(thread_places(app, &item.id, Tab::Changes).1.len());
             let files = app.store.diffs.get(&item.id).and_then(Loadable::value).cloned().unwrap();
             filter::reveal(app, &item.id, &files, 1);
@@ -3913,9 +3953,9 @@ mod tests {
             app.store
                 .diff_refs
                 .insert(item.id.clone(), crate::data::models::DiffRefs { base_sha: "b".into(), start_sha: "s".into(), head_sha: "n3wh3ad".into() });
-            prefs::set_ephemeral(Some(quick_prefs(true, &["tests"])));
+            prefs::set_ephemeral(Some(quick_prefs(&["tests"])));
         });
-        assert!(says(&rt, "1 thread in them"));
+        assert!(says(&rt, "1 hidden · 1 open thread"));
     }
 
     #[test]

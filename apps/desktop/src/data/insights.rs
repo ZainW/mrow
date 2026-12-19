@@ -405,6 +405,7 @@ mod tests {
             pushed_since_review: None,
             head_sha: None,
             source_project: None,
+            default_branch: None,
             host: None,
         }
     }

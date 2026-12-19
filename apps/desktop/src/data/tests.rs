@@ -7,6 +7,81 @@ use super::forge::Forge;
 use super::gitlab::{ActivityNote, request_notes};
 use super::models::*;
 
+mod review_stacks {
+    use super::super::stack::Direction;
+    use super::*;
+    use crate::data::{github, gitlab};
+
+    fn request() -> MergeRequest {
+        let (accounts, _, _) = crate::fixtures::load();
+        accounts[&Forge::Gitlab].open[0].clone()
+    }
+
+    #[test]
+    fn gitlab_filters_open_project_merge_requests_by_either_branch() {
+        let item = request();
+        assert_eq!(
+            gitlab::stack_path(&item, Direction::Below, "exports/v2+csv"),
+            "projects/fieldnotes%2Fledger/merge_requests?scope=all&state=opened&per_page=100&source_branch=exports%2Fv2%2Bcsv",
+        );
+        assert_eq!(
+            gitlab::stack_path(&item, Direction::Above, "exports/v2+csv"),
+            "projects/fieldnotes%2Fledger/merge_requests?scope=all&state=opened&per_page=100&target_branch=exports%2Fv2%2Bcsv",
+        );
+        let items = gitlab::stack_parts_from_json(
+            br#"[{"iid":7,"title":"Export rows","web_url":"https://gitlab.example/fieldnotes/ledger/-/merge_requests/7",
+            "state":"opened","draft":true,"work_in_progress":true,"source_branch":"exports/v2+csv","target_branch":"main",
+            "source_project_id":8,"target_project_id":3}]"#,
+        )
+        .unwrap();
+        assert_eq!(items[0].iid, "7");
+        assert_eq!(items[0].source, "exports/v2+csv");
+        assert_eq!(items[0].target, "main");
+        assert_eq!(items[0].source_in_project, Some(false));
+        assert_eq!(items[0].state_label(), "Draft");
+    }
+
+    #[test]
+    fn github_filters_open_pulls_by_owner_qualified_head_or_base() {
+        let item = request();
+        assert_eq!(
+            github::stack_path(&item, Direction::Below, "exports/v2+csv"),
+            "repos/fieldnotes/ledger/pulls?state=open&per_page=100&head=fieldnotes%3Aexports%2Fv2%2Bcsv",
+        );
+        assert_eq!(
+            github::stack_path(&item, Direction::Above, "exports/v2+csv"),
+            "repos/fieldnotes/ledger/pulls?state=open&per_page=100&base=exports%2Fv2%2Bcsv",
+        );
+        let items = github::stack_parts_from_json(
+            br#"[{"number":7,"title":"Export rows","html_url":"https://github.com/fieldnotes/ledger/pull/7",
+            "state":"open","draft":false,"head":{"ref":"exports/v2+csv","repo":{"id":3}},
+            "base":{"ref":"main","repo":{"id":3}}}]"#,
+        )
+        .unwrap();
+        assert_eq!(items[0].iid, "7");
+        assert_eq!(items[0].source, "exports/v2+csv");
+        assert_eq!(items[0].target, "main");
+        assert_eq!(items[0].source_in_project, Some(true));
+        assert_eq!(items[0].state_label(), "Open");
+    }
+
+    #[test]
+    fn opening_one_review_fills_places_for_other_loaded_parts_until_its_version_changes() {
+        let _serial = crate::test_support::serial();
+        let mut app = crate::app::App::default();
+        crate::scene_review_stack(&mut app);
+        let store = &mut app.store;
+        let current = store.selected().unwrap().clone();
+        let next = store.open().iter().find(|m| m.iid == "215").unwrap().clone();
+        assert_eq!(store.review_stack(&current).place(&current.iid), Some((2, 4)));
+        assert_eq!(store.review_stack(&next).place(&next.iid), Some((3, 4)));
+        assert_eq!(store.review_stack(&next).parts.iter().filter(|p| store.loaded_stack_part(&next, p).is_some()).count(), 2);
+
+        store.accounts.get_mut(&current.forge).unwrap().open.iter_mut().find(|m| m.id == current.id).unwrap().updated_at += chrono::Duration::seconds(1);
+        assert_eq!(store.review_stack(&next).place(&next.iid), Some((2, 2)));
+    }
+}
+
 #[test]
 fn crlf_diff_splits_into_lines() {
     let crlf = DiffLine::parse("@@ -1,2 +1,2 @@\r\n-a\r\n+b\r\n c\r\n");
@@ -351,6 +426,7 @@ mod mine {
             pushed_since_review: None,
             head_sha: None,
             source_project: None,
+            default_branch: None,
             host: None,
         }
     }
@@ -810,6 +886,7 @@ mod inbox {
             pushed_since_review: None,
             head_sha: None,
             source_project: None,
+            default_branch: None,
             host: None,
         }
     }
@@ -2427,6 +2504,7 @@ mod snooze {
             pushed_since_review: None,
             head_sha: None,
             source_project: None,
+            default_branch: None,
             host: None,
         }
     }
@@ -3923,5 +4001,398 @@ mod approving_what_was_read {
         settle(&mut store);
         assert_eq!(store.toast.as_deref(), Some(HEAD_MOVED));
         assert_ne!(store.item(&item.id).unwrap().my_state, ReviewState::Approved);
+    }
+}
+
+/// Both accounts in one list: how it sorts, counts and filters, and that what's done to a
+/// request goes to the forge the request came from.
+mod all_accounts {
+    use crate::data::cli::TAPE;
+    use crate::data::forge::Forge;
+    use crate::data::mine::Standing;
+    use crate::data::models::{MergeRequest, Person, Verdict};
+    use crate::data::prefs;
+    use crate::data::store::{Loadable, MineLine, QueueMode, Store};
+
+    /// The fictional queue with GitHub's side filled out, both accounts in one list, and the
+    /// account on show the one the test's requests are *not* from.
+    fn store() -> Store {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let (mut accounts, diffs, threads) = crate::fixtures::load();
+        crate::fixtures::github_extras(&mut accounts);
+        let mut store = Store::default();
+        store.load_fixture(accounts, diffs, threads);
+        store.forge = Forge::Gitlab;
+        store.set_all_accounts(true);
+        store
+    }
+
+    fn ids(items: &[MergeRequest]) -> Vec<String> {
+        items.iter().map(|m| m.id.clone()).collect()
+    }
+
+    fn only(store: &mut Store, forge: Forge) {
+        store.set_all_accounts(false);
+        store.forge = forge;
+    }
+
+    #[test]
+    fn the_choice_is_kept_beside_the_old_key_and_old_files_still_read() {
+        let _serial = crate::test_support::serial();
+        let old: prefs::Prefs = serde_json::from_str(r#"{"activeForge":"github"}"#).unwrap();
+        assert_eq!(old.active_forge, Forge::Github);
+        assert!(!old.all_accounts, "a settings file from before it has only the old key");
+        let mut store = store();
+        store.offline = false;
+        store.set_all_accounts(false);
+        store.set_all_accounts(true);
+        assert!(prefs::read(|p| p.all_accounts));
+        store.switch_forge(Forge::Github);
+        assert!(!store.combined(), "choosing one account leaves it");
+        assert!(prefs::read(|p| !p.all_accounts && p.active_forge == Forge::Github));
+    }
+
+    #[test]
+    fn it_is_offered_only_with_two_accounts() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        prefs::update(|p| p.github_enabled = false);
+        assert!(!store.combined(), "one account has nothing to combine");
+        store.set_all_accounts(false);
+        store.set_all_accounts(true);
+        assert!(!store.all_accounts, "and can't be chosen");
+    }
+
+    #[test]
+    fn every_list_is_both_accounts_sorted_as_one_and_the_counts_are_sums() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        for mode in QueueMode::ALL {
+            let both = store.items(mode);
+            let (mut gitlab, mut github) = (vec![], vec![]);
+            let count = store.count(mode);
+            only(&mut store, Forge::Gitlab);
+            gitlab.extend(store.items(mode));
+            let gitlab_count = store.count(mode);
+            only(&mut store, Forge::Github);
+            github.extend(store.items(mode));
+            let github_count = store.count(mode);
+            store.set_all_accounts(true);
+
+            let mut union = ids(&gitlab);
+            union.extend(ids(&github));
+            union.sort();
+            let mut found = ids(&both);
+            found.sort();
+            assert_eq!(found, union, "{mode:?} is each account's list, together");
+            assert!(!gitlab.is_empty() && !github.is_empty() || mode == QueueMode::Reviewed, "{mode:?} has both to mix");
+            assert_eq!(count, gitlab_count + github_count, "{mode:?}'s count is the sum");
+            // Newest ask first (Done: newest finish first), whichever account it's from.
+            let key = |m: &MergeRequest| if mode == QueueMode::Done { m.finished_at() } else { m.requested_at };
+            if mode != QueueMode::ToReview && mode != QueueMode::Mine {
+                assert!(both.windows(2).all(|w| key(&w[0]) >= key(&w[1])), "{mode:?} runs newest to oldest");
+            }
+        }
+        let forges: std::collections::HashSet<Forge> = store.items(QueueMode::ToReview).iter().map(|m| m.kind()).collect();
+        assert_eq!(forges.len(), 2, "To review mixes the two");
+    }
+
+    #[test]
+    fn to_review_groups_by_time_across_accounts() {
+        let _serial = crate::test_support::serial();
+        let store = store();
+        let sections = store.sections();
+        let titles: Vec<&str> = sections.iter().map(|s| s.title).collect();
+        let mut once = titles.clone();
+        once.dedup();
+        assert_eq!(titles, once, "one bucket per span of time, however many accounts are in it");
+        assert!(
+            sections.iter().any(|s| s.items.iter().any(|m| m.kind() == Forge::Gitlab) && s.items.iter().any(|m| m.kind() == Forge::Github)),
+            "a bucket holds both"
+        );
+        assert_eq!(sections.iter().map(|s| s.items.len()).sum::<usize>(), store.items(QueueMode::ToReview).len());
+        let oldest_first = |store: &mut Store| {
+            prefs::update(|p| p.oldest_first = true);
+            let first = store.items(QueueMode::ToReview);
+            prefs::update(|p| p.oldest_first = false);
+            first
+        };
+        let mut store = store;
+        let forward = ids(&oldest_first(&mut store));
+        let mut back = ids(&store.items(QueueMode::ToReview));
+        back.reverse();
+        assert_eq!(forward.len(), back.len());
+    }
+
+    #[test]
+    fn a_stack_never_spans_the_accounts() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        // GitHub's second part now targets a branch of GitLab's stack, in a project of the same name.
+        let gitlab_bottom = store.item_by_iid(Forge::Gitlab, "240").expect("GitLab's stack");
+        let github = store.accounts.get_mut(&Forge::Github).unwrap();
+        let part = github.mine.iter_mut().find(|m| m.iid == "45").unwrap();
+        part.target_branch = gitlab_bottom.source_branch.clone();
+        part.project_path = gitlab_bottom.project_path.clone();
+        let part = part.clone();
+        assert!(store.stack_of(&part).is_none(), "on another forge there's nothing for it to sit on");
+        for item in store.items(QueueMode::Mine) {
+            let Some((_, parts)) = store.stack_of(&item) else { continue };
+            assert!(parts.iter().all(|p| p.kind() == item.kind()), "{}'s stack stays on its forge", item.reference());
+        }
+        let lines = store.mine_lines();
+        assert!(lines.iter().any(|l| matches!(l, MineLine::StackHead { count: 4, .. })), "GitLab's of four is whole");
+        assert!(lines.iter().any(|l| matches!(l, MineLine::Item { item, .. } if item.id == part.id)));
+        assert!(store.mine_count(Standing::Ready) > 0);
+    }
+
+    #[test]
+    fn a_selection_from_either_account_leaves_the_list_and_its_filters_alone() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        store.author_filter = Some("jo-w".into());
+        let github = store.item_by_iid(Forge::Github, "42").unwrap();
+        store.select(Some(github.id.clone()));
+        assert_eq!(store.forge, Forge::Gitlab, "the account on show didn't move");
+        assert_eq!(store.author_filter.as_deref(), Some("jo-w"), "nor did the filter");
+        assert!(store.visible_items().iter().all(|m| m.author.username == "jo-w"));
+        assert!(store.visible_items().iter().any(|m| m.id == github.id));
+        store.author_filter = None;
+        store.filter = "retry".into();
+        let kinds: Vec<Forge> = store.visible_items().iter().map(|m| m.kind()).collect();
+        assert!(kinds.contains(&Forge::Gitlab) && kinds.contains(&Forge::Github), "a word finds requests of both: {kinds:?}");
+        // The people menu counts them across.
+        store.filter.clear();
+        let people = store.authors();
+        let jo = people.iter().find(|(p, _)| p.username == "jo-w").map(|(_, n)| *n);
+        assert!(jo.is_some_and(|n| n >= 2), "{people:?}");
+    }
+
+    #[test]
+    fn an_account_that_cannot_be_reached_keeps_its_rows_and_is_named() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let before = ids(&store.items(QueueMode::ToReview));
+        store.accounts.get_mut(&Forge::Github).unwrap().error = Some("gh couldn't reach github.com".into());
+        assert_eq!(ids(&store.items(QueueMode::ToReview)), before, "its rows are from the last good fetch");
+        assert_eq!(store.error(), None, "the list is still there");
+        assert!(store.is_offline(Forge::Github) && !store.is_offline(Forge::Gitlab));
+        store.accounts.get_mut(&Forge::Gitlab).unwrap().error = Some("glab couldn't reach gitlab".into());
+        assert!(store.error().is_some(), "with neither, there's nothing to show but why");
+    }
+
+    // MARK: Where an action goes
+
+    /// What CLIs `act` reached, by name, with a refresh held back and the forge's own answer
+    /// replaced by the tape.
+    fn reached(store: &mut Store, act: impl FnOnce(&mut Store)) -> Vec<(&'static str, String)> {
+        *TAPE.lock().unwrap() = Some(Vec::new());
+        store.hold_refreshes();
+        act(store);
+        for _ in 0..60 {
+            store.poll(0.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let tape = TAPE.lock().unwrap().take().unwrap_or_default();
+        tape
+    }
+
+    /// Whether a call names a request other than `item`.
+    fn about_another(args: &str, item: &MergeRequest) -> bool {
+        ["merge_requests/", "pulls/"].iter().any(|marker| {
+            let Some(at) = args.find(marker) else { return false };
+            let number: String = args[at + marker.len()..].chars().take_while(char::is_ascii_digit).collect();
+            number != item.iid
+        })
+    }
+
+    fn cli_of(forge: Forge) -> &'static str {
+        forge.cli().name
+    }
+
+    /// Runs `act` on the request each account has under `iid`, with the other account on show,
+    /// and says each reached its own CLI and no other.
+    fn goes_home(label: &str, gitlab_iid: &str, github_iid: &str, act: impl Fn(&mut Store, &MergeRequest)) {
+        for (forge, iid) in [(Forge::Gitlab, gitlab_iid), (Forge::Github, github_iid)] {
+            let mut store = store();
+            let item = store.item_by_iid(forge, iid).unwrap_or_else(|| panic!("{label}: {forge:?} {iid}"));
+            store.forge = if forge == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
+            // Not `select`, which also reads ahead the requests around it, on their own forges.
+            store.selected_id = Some(item.id.clone());
+            // Nothing is left to read ahead, which would go to the neighbours' forges and
+            // cloud what this says about the one request.
+            for id in store.every_id() {
+                store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
+                store.discussions.entry(id).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
+            }
+            let mut tape = reached(&mut store, |s| act(s, &item));
+            // What it reads ahead, of the requests around it, is theirs to send to theirs.
+            tape.retain(|(_, args)| !about_another(args, &item));
+            assert!(!tape.is_empty(), "{label} on {forge:?} reached nothing");
+            assert!(tape.iter().all(|(c, _)| *c == cli_of(forge)), "{label} on {forge:?} reached {tape:#?}");
+        }
+    }
+
+    #[test]
+    fn reviews_go_to_their_own_forge() {
+        let _serial = crate::test_support::serial();
+        goes_home("approve", "214", "42", |s, m| s.approve(m));
+        goes_home("revoke", "214", "42", |s, m| s.unapprove(m));
+        goes_home("submit", "214", "42", |s, m| {
+            s.submit_review(m, Verdict::Approve, "Fine.".into());
+        });
+        goes_home("request changes", "214", "42", |s, m| {
+            s.submit_review(m, Verdict::RequestChanges, "Not yet.".into());
+        });
+    }
+
+    #[test]
+    fn comments_and_threads_go_to_their_own_forge() {
+        let _serial = crate::test_support::serial();
+        goes_home("comment", "214", "42", |s, m| {
+            s.comment(m, "Hm.".into());
+        });
+        // GitHub resolves a thread by its own node, which it has to have said.
+        let mut thread = crate::fixtures::inbox_reply();
+        thread.node_id = Some("PRRT_thread".into());
+        goes_home("reply", "214", "42", |s, m| {
+            s.reply(m, &thread, "Yes.".into());
+        });
+        goes_home("resolve", "214", "42", |s, m| {
+            s.discussions.insert(m.id.clone(), Loadable::Loaded(std::rc::Rc::new(vec![thread.clone()])));
+            s.set_resolved(m, &thread, true);
+        });
+    }
+
+    #[test]
+    fn merging_and_the_state_of_a_request_go_to_its_own_forge() {
+        let _serial = crate::test_support::serial();
+        goes_home("merge", "231", "44", |s, m| s.merge(m));
+        goes_home("auto-merge", "231", "44", |s, m| s.set_auto_merge(m, true));
+        goes_home("close", "231", "44", |s, m| s.set_open(m, false));
+        goes_home("edit", "231", "44", |s, m| {
+            s.edit_request(m, "A new title", "A new description");
+        });
+        goes_home("update branch", "231", "44", |s, m| s.update_branch(m));
+    }
+
+    #[test]
+    fn asking_people_goes_to_the_requests_own_forge() {
+        let _serial = crate::test_support::serial();
+        let who = Person::new("zed", "Zed Zhao");
+        goes_home("add reviewer", "231", "44", |s, m| s.add_reviewer(m, &who));
+        goes_home("find people", "231", "44", |s, m| s.find_people(m, "ze"));
+    }
+
+    #[test]
+    fn what_a_request_shows_is_read_from_its_own_forge() {
+        let _serial = crate::test_support::serial();
+        // Opening one loads its changes and threads; the jobs come with the Overview.
+        goes_home("diffs and threads", "214", "42", |s, m| {
+            s.diffs.remove(&m.id);
+            s.discussions.remove(&m.id);
+            s.load_details_if_needed(m);
+        });
+        goes_home("jobs", "214", "42", |s, m| s.load_jobs(m));
+    }
+
+    #[test]
+    fn who_i_am_is_the_requests_own_account() {
+        let _serial = crate::test_support::serial();
+        let store = store();
+        assert_eq!(store.me_of(Forge::Github).map(|p| p.username.as_str()), Some("rokafor"));
+        assert_eq!(store.me_of(Forge::Gitlab).map(|p| p.username.as_str()), Some("robin"));
+        let github = store.item_by_iid(Forge::Github, "44").unwrap();
+        assert!(store.is_mine(&github), "mine is told by the request's own account");
+    }
+}
+
+/// A forge that asks Mrow to slow down is left alone by the timers until it's done, and only it.
+mod slowing_down {
+    use chrono::{Duration, Utc};
+
+    use crate::data::forge::Forge;
+    use crate::data::limits;
+    use crate::data::prefs;
+    use crate::data::store::Store;
+
+    fn store() -> Store {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut store = Store::default();
+        store.load_fixture(accounts, diffs, threads);
+        store
+    }
+
+    fn limited(store: &mut Store, forge: Forge) {
+        let fetch = store.start_refresh();
+        store.land_queue(fetch, vec![(forge, Err(limits::message::<Utc>(forge.cli().service, None)))]);
+    }
+
+    #[test]
+    fn a_refresh_that_hits_a_limit_pauses_that_forge_alone() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let now = Utc::now();
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab, Forge::Github]);
+        limited(&mut store, Forge::Github);
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab]);
+        let (forge, until) = store.slowed_down(now).expect("it says so");
+        assert_eq!(forge, Forge::Github);
+        assert!(until > now && until <= now + Duration::minutes(2), "a minute to begin with");
+        // Over, it's asked again.
+        assert_eq!(store.auto_forges(until + Duration::seconds(1)), [Forge::Gitlab, Forge::Github]);
+        assert!(store.slowed_down(until + Duration::seconds(1)).is_none());
+    }
+
+    #[test]
+    fn a_manual_refresh_isnt_held_back_and_a_success_ends_the_pause() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let now = Utc::now();
+        limited(&mut store, Forge::Gitlab);
+        assert!(store.slowed_down(now).is_some());
+        // `refresh` asks every enabled forge: what's held back is only the timers' (`auto_forges`).
+        assert_eq!(store.forges(), [Forge::Gitlab, Forge::Github]);
+        let fetch = store.start_refresh();
+        let ok = store.accounts.clone();
+        let results = ok
+            .iter()
+            .filter(|(f, _)| **f == Forge::Gitlab)
+            .map(|(f, a)| {
+                (
+                    *f,
+                    Ok(crate::data::forge::QueueResult {
+                        setting: a.setting.clone(),
+                        me: a.me.clone().unwrap(),
+                        open: a.open.clone(),
+                        done: a.done.clone(),
+                        mine: a.mine.clone(),
+                        mine_error: None,
+                    }),
+                )
+            })
+            .collect();
+        store.land_queue(fetch, results);
+        assert!(store.slowed_down(now).is_none());
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab, Forge::Github]);
+    }
+
+    #[test]
+    fn other_errors_pause_nothing() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let now = Utc::now();
+        let fetch = store.start_refresh();
+        store.land_queue(
+            fetch,
+            vec![
+                (Forge::Github, Err("gh: Not Found (HTTP 404)".into())),
+                (Forge::Gitlab, Err("glab didn't answer within a minute, so Mrow stopped it.".into())),
+            ],
+        );
+        assert!(store.slowed_down(now).is_none());
+        assert_eq!(store.auto_forges(now), [Forge::Gitlab, Forge::Github]);
+        assert_eq!(store.accounts[&Forge::Github].error.as_deref(), Some("gh: Not Found (HTTP 404)"), "kept as it came");
     }
 }
