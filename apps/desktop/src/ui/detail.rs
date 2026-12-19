@@ -26,7 +26,7 @@ use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
 use crate::data::file_category::{Filtered, Hide};
 use crate::data::file_tree::FileTree;
-use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, Note, Verdict};
+use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, Note, ReviewState, Verdict};
 use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed, relative};
 use crate::ui::components::{
@@ -2022,8 +2022,11 @@ fn chips(p: &Pal, item: &MergeRequest, mine: bool) -> El {
         }
     }
     for label in &item.labels {
-        let (bg, fg) = p.label_colors(&label.color, &label.text_color);
-        r = r.child(chip(p, None, &label.title, fg, Some(bg.alpha(0.9)), false));
+        let (fill, tint) = match p.label_colors(&label.color) {
+            Some((bg, fg)) => (Some(bg), fg),
+            None => (None, p.secondary),
+        };
+        r = r.child(chip(p, None, &label.title, tint, fill, false));
     }
     r
 }
@@ -2033,13 +2036,15 @@ fn reviewers(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let mut r = row().gap(14.0).center_y().flex_wrap().child(text("Reviewers").font(ui(12.0, MEDIUM)).color(p.tertiary));
     for reviewer in &item.reviewers {
         let name = if Some(&reviewer.person.username) == me.as_ref() { "You".to_string() } else { reviewer.person.name.clone() };
+        let mark =
+            if reviewer.state == ReviewState::Unreviewed { icon(&I::DASHED_CIRCLE, 12.0).color(p.secondary) } else { state_icon(p, reviewer.state, 12.0) };
         let line = row()
             .gap(6.0)
             .center_y()
             .help(reviewer.state.label())
             .child(avatar(s, p, &reviewer.person, 18.0))
             .child(text(name).font(ui(12.0, MEDIUM)).color(p.text).single_line())
-            .child(state_icon(p, reviewer.state, 12.0));
+            .child(mark);
         // The whole line is what their card hangs from: it says the state the tooltip would.
         // And it is a Tab stop while the card is on: few of them, once, at the head of the page.
         let said = format!("{}, {}", reviewer.person.name, reviewer.state.label());

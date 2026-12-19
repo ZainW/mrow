@@ -188,9 +188,26 @@ impl Pal {
         k
     }
 
-    /// Text colour for a label background ("#RRGGBB").
-    pub fn label_colors(&self, bg: &str, fg: &str) -> (Color, Color) {
-        (hex(bg).unwrap_or(self.hover), hex(fg).unwrap_or(self.secondary))
+    /// A label chip's fill and text for a forge colour ("#RRGGBB"): the colour as a quiet wash
+    /// over the paper, and its words in the label's colour moved toward the theme's ink until
+    /// they read at 4.5:1 on that wash. None when the forge gave no colour.
+    pub fn label_colors(&self, color: &str) -> Option<(Color, Color)> {
+        let label = hex(color)?;
+        let fill = self.paper.mix(label, 0.12);
+        let contrast = |a: Color, b: Color| {
+            let (a, b) = (a.luminance(), b.luminance());
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        if contrast(label, fill) >= 4.5 {
+            return Some((fill, label));
+        }
+        let toward = |t: f32| label.mix(self.text, t);
+        let (mut low, mut high) = (0.0_f32, 1.0_f32);
+        for _ in 0..24 {
+            let mid = (low + high) * 0.5;
+            if contrast(toward(mid), fill) >= 4.5 { high = mid } else { low = mid }
+        }
+        Some((fill, toward(high)))
     }
 }
 
@@ -376,6 +393,23 @@ mod tests {
             }
         }
         assert!(!Rc::ptr_eq(&Pal::new(true).kit(), &Pal::new(false).kit()));
+    }
+
+    #[test]
+    fn label_chips_read_on_their_wash_in_every_theme() {
+        let contrast = |a: Color, b: Color| {
+            let (a, b) = (a.luminance(), b.luminance());
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for t in rex_themes::THEMES.iter().map(Pal::from_rex).chain([Pal::new(false), Pal::new(true)]) {
+            for color in ["#3C6A9E", "#E9D8A6"] {
+                let (fill, ink) = t.label_colors(color).expect("a forge colour");
+                assert_eq!(fill.a, 1.0, "the wash lies opaque on the paper");
+                let got = contrast(ink, fill);
+                assert!(got >= 4.5, "{color} in dark={}: {got}", t.dark);
+            }
+            assert!(t.label_colors("not-a-colour").is_none(), "a label with no colour stays neutral");
+        }
     }
 
     #[test]
