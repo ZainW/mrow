@@ -49,6 +49,7 @@ pub(crate) mod find;
 pub(crate) mod guide;
 pub(crate) mod image_diff;
 pub(crate) mod kit_diff;
+mod moved;
 pub(crate) mod ranges;
 mod walk;
 
@@ -528,7 +529,12 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         })
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open))
         .child(crate::ui::shape::page(s, &item.id, diffs, open, &page.look.p, &page.look.k));
-    let review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room)).child(pages);
+    let review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
+    let review = match moved::notice(s, &page.look.p, &page) {
+        Some(notice) => review.child(notice),
+        None => review,
+    }
+    .child(pages);
     // Over the page, out of its flow: opening it moves nothing.
     match find::bar(s, &page, open, room) {
         Some(bar) => review.child(bar),
