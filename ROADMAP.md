@@ -65,6 +65,12 @@ roughly by value.
 
 - Mine's section titles sit a step above its date headings, and its rows are tighter.
 
+### Ask
+
+- Every hunk has **Ask** and **Explain**: Ask attaches the hunk to the chat, Explain also sends a fixed question about it.
+- **Check my review** in the Finish Review panel attaches your held comments to Ask with a question about them, and sends nothing until you do.
+- A comment the agent drafts can join your pending review instead of posting at once.
+
 ### Reading diffs and pictures
 
 - Pictures and diagrams in comments open in a zoomable viewer with ← and → between them, and a button or ⌘C copies the picture.
