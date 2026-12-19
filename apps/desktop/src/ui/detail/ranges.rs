@@ -414,14 +414,15 @@ fn thread_span(s: &App, page: &Page, f: usize) -> Option<Span> {
     (path.0.as_ref() == Some(path.1)).then(|| Span { file: file_of(&page.item.id, file), old, from, to })
 }
 
-/// The tint of a picked line: quiet, and amber, where a text selection is the accent's and the
+/// The tint of a picked line: its amber stripe, and a wash faint enough that an added or removed
+/// line under it keeps its own colour. Amber, where a text selection is the accent's and the
 /// thread the keys are on is outlined in it.
 fn tint(p: &Pal, lit: bool) -> El {
     let cell = el().grow(1.0).min_w(0.0).h_full();
     if !lit {
         return cell;
     }
-    cell.fill(p.amber.alpha(if p.dark { 0.16 } else { 0.14 })).child(el().pin(Some(0.0), Some(0.0), None, Some(0.0)).w(3.0).fill(p.amber))
+    cell.fill(p.amber.alpha(if p.dark { 0.055 } else { 0.05 })).child(el().pin(Some(0.0), Some(0.0), None, Some(0.0)).w(3.0).fill(p.amber))
 }
 
 /// Dresses a diff row's `view` for the experiment: what it tells the gesture, and the tint of
