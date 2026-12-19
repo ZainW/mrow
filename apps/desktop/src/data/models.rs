@@ -607,6 +607,38 @@ impl Verdict {
     }
 }
 
+/// The steps of sending a review. GitHub takes them in one call; GitLab takes one call each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewStep {
+    Verdict,
+    Comments,
+    Summary,
+}
+
+/// What a review made public at the forge before it stopped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sent {
+    pub verdict: bool,
+    /// The pending comments were posted (false when there were none to post).
+    pub comments: bool,
+    pub summary: bool,
+}
+
+/// A review that didn't go through whole: the step that failed, why, and what was already out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    pub at: ReviewStep,
+    pub sent: Sent,
+    pub error: String,
+}
+
+impl Stopped {
+    /// A review refused whole, as a forge that takes it in one call refuses it.
+    pub fn whole(error: impl Into<String>) -> Stopped {
+        Stopped { at: ReviewStep::Verdict, sent: Sent::default(), error: error.into() }
+    }
+}
+
 /// One job of a merge request's latest pipeline, or one check run on a pull request's head
 /// commit. Its status reads like a pipeline's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

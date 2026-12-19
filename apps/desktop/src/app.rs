@@ -781,6 +781,11 @@ impl App {
         for ticket in &done {
             let ok = self.store.finished.remove(ticket).unwrap_or(false);
             let Some(key) = self.posting.remove(ticket) else { continue };
+            // A review that stopped partway may have posted its summary all the same: it comes
+            // out of its box, or sending the review again would post it a second time.
+            if !ok && matches!(key, DraftKey::Summary(_)) && self.store.summaries_sent.remove(ticket) {
+                self.drafts.remove(&key);
+            }
             if !ok {
                 // An edit closed its box at once; it opens again with the text, to try again.
                 if matches!(key, DraftKey::Revise(..)) && self.editing.is_none() {

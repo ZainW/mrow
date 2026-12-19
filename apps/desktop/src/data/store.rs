@@ -146,6 +146,9 @@ struct Outcome {
     /// A failed write may have created the review before it failed to add the reply.
     reload_on_failure: bool,
     review_submitted: bool,
+    /// Set by a review that failed partway to what it had already made public, which then shows
+    /// as it would have had the whole review gone through.
+    sent: Option<Arc<OnceLock<Sent>>>,
     /// Set while a draft is being marked ready.
     readies: Option<Readying>,
 }
@@ -363,6 +366,11 @@ pub struct Store {
     pub discussions: HashMap<String, Loadable<Rc<Vec<Discussion>>>>,
     /// A pending review can exist before its first comment is added.
     pending_reviews: HashSet<String>,
+    /// Requests whose review posted its comments or summary and then failed at the verdict.
+    verdicts_owed: HashSet<String>,
+    /// Tickets of reviews that stopped partway with their summary already posted: it comes out
+    /// of its box, or the next try would post it again.
+    pub summaries_sent: HashSet<u64>,
     /// The commits the loaded diffs were taken between; a comment on a line needs them.
     pub diff_refs: HashMap<String, DiffRefs>,
     pub comparison: Option<(analysis::Range, Loadable<Rc<analysis::Comparison>>)>,
@@ -467,6 +475,8 @@ impl Default for Store {
             diffs: HashMap::new(),
             discussions: HashMap::new(),
             pending_reviews: HashSet::new(),
+            verdicts_owed: HashSet::new(),
+            summaries_sent: HashSet::new(),
             diff_refs: HashMap::new(),
             comparison: None,
             scope: None,
@@ -2014,6 +2024,12 @@ impl Store {
         threads.map_or(0, |t| t.iter().flat_map(|t| &t.notes).filter(|n| n.pending).count())
     }
 
+    /// Whether a review of `item` got its words out and not its verdict (see `Sent`), which is
+    /// then there to send with nothing more said.
+    pub fn verdict_owed(&self, item: &MergeRequest) -> bool {
+        self.verdicts_owed.contains(&item.id)
+    }
+
     pub fn has_pending_review(&self, item: &MergeRequest) -> bool {
         self.pending_reviews.contains(&item.id) || self.pending_count(item) > 0
     }
@@ -2122,9 +2138,14 @@ impl Store {
             threads.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
         });
         shown.review_submitted = true;
+        let sent = Arc::new(OnceLock::new());
+        shown.sent = Some(sent.clone());
         let it = item.clone();
         self.perform("Submitting your review…", done, true, Some(item.clone()), self.review_after(item, shown), move || {
-            it.kind().submit_review(&it, verdict, &body, sha.as_deref()).map_err(|e| head_moved_or(it.kind(), e))
+            it.kind().submit_review(&it, verdict, &body, sha.as_deref()).map_err(|stop| {
+                let _ = sent.set(stop.sent);
+                stopped_message(it.kind(), verdict, &stop, !body.trim().is_empty())
+            })
         })
     }
 
@@ -2287,6 +2308,7 @@ impl Store {
         if let Some((key, change)) = outcome.item {
             if outcome.review_submitted {
                 self.pending_reviews.remove(&key.id);
+                self.verdicts_owed.remove(&key.id);
             }
             self.reshape(&key, &*change);
             self.overlays.push(Overlay { key, from: self.refresh_gen + 1, change });
@@ -2298,6 +2320,28 @@ impl Store {
             change(&mut threads);
             self.discussions.insert(id, Loadable::Loaded(Rc::new(threads)));
         }
+    }
+
+    /// Shows what a review made public before it failed (see `Sent`): an approval that went
+    /// through shows as given, comments that were posted as posted. What didn't go out stays as
+    /// it was, to send again: the comments pending, the summary in its box unless it was posted.
+    fn show_sent(&mut self, mut outcome: Outcome, sent: Sent, ticket: Option<u64>) {
+        let id = outcome.item.as_ref().map(|(key, _)| key.id.clone());
+        let revision = outcome.reviewed_revision.take();
+        outcome.review_submitted = false;
+        if sent.verdict {
+            revision.into_iter().for_each(|(url, revision)| record_reviewed(url, revision));
+        } else {
+            outcome.item = None;
+            self.verdicts_owed.extend(id);
+        }
+        if !sent.comments {
+            outcome.threads = None;
+        }
+        if sent.summary {
+            self.summaries_sent.extend(ticket);
+        }
+        self.show_outcome(outcome);
     }
 
     /// Me on an account, for showing my own actions before the forge does.
@@ -2428,18 +2472,8 @@ impl Store {
                             let mut readied = None;
                             // Before `refresh`, so a fetch already on its way counts as stale.
                             if let Some(mut outcome) = outcome {
-                                // What was read is the diff that was on screen when the verdict
-                                // was sent, whichever commit the forge put the verdict on. One
-                                // sent with no diff loaded leaves what an earlier one recorded.
                                 if let Some((url, revision)) = outcome.reviewed_revision.take() {
-                                    prefs::update(|p| {
-                                        if let Some(sha) = &revision.head {
-                                            p.review_checkpoints.insert(url.clone(), sha.clone());
-                                        }
-                                        if revision.head.is_some() || !p.reviewed_revisions.contains_key(&url) {
-                                            p.reviewed_revisions.insert(url, revision);
-                                        }
-                                    });
+                                    record_reviewed(url, revision);
                                 }
                                 readied = outcome.readies.take();
                                 self.show_outcome(outcome);
@@ -2456,6 +2490,17 @@ impl Store {
                             }
                         }
                         Err(e) => {
+                            // A review that stopped partway: what did go out shows as gone out.
+                            let mut outcome = outcome;
+                            let sent =
+                                outcome.as_ref().and_then(|o| o.sent.as_ref()).and_then(|sent| sent.get().copied()).filter(|sent| *sent != Sent::default());
+                            let partial = sent.is_some();
+                            if let Some(sent) = sent
+                                && let Some(outcome) = outcome.take()
+                            {
+                                self.show_sent(outcome, sent, ticket);
+                                effects.badge = Some(self.badge());
+                            }
                             // The forge refused an approval of a head that's moved on: read it.
                             if e == HEAD_MOVED
                                 && let Some(item) = &reload
@@ -2473,7 +2518,7 @@ impl Store {
                             if refresh {
                                 self.refresh();
                             }
-                            if outcome.is_some_and(|o| o.reload_on_failure)
+                            if (partial || outcome.is_some_and(|o| o.reload_on_failure))
                                 && let Some(item) = reload
                             {
                                 self.load_discussions(&item);
@@ -2978,6 +3023,48 @@ pub const HEAD_MOVED: &str = "New changes arrived, so your approval wasn’t sen
 /// A forge's refusal of an approval as `HEAD_MOVED` when it's because the head moved.
 fn head_moved_or(forge: Forge, error: String) -> String {
     if forge.head_moved(&error) { HEAD_MOVED.into() } else { error }
+}
+
+/// Keeps what a verdict was given on: the diff that was on screen when it was sent, whichever
+/// commit the forge put the verdict on. One sent with no diff loaded leaves what an earlier one
+/// recorded.
+fn record_reviewed(url: String, revision: super::since::ReviewedRevision) {
+    prefs::update(|p| {
+        if let Some(sha) = &revision.head {
+            p.review_checkpoints.insert(url.clone(), sha.clone());
+        }
+        if revision.head.is_some() || !p.reviewed_revisions.contains_key(&url) {
+            p.reviewed_revisions.insert(url, revision);
+        }
+    });
+}
+
+/// What a review that failed says. One that stopped before anything went out says the forge's
+/// own words; one that stopped partway says what did go out, what didn't, and where that still
+/// is. `summary` is whether one was written.
+fn stopped_message(forge: Forge, verdict: Verdict, stop: &Stopped, summary: bool) -> String {
+    let why = if stop.error.ends_with(['.', '!', '?']) { stop.error.clone() } else { format!("{}.", stop.error) };
+    let Sent { verdict: approved, comments, summary: posted } = stop.sent;
+    match (verdict, stop.at) {
+        (Verdict::Approve, ReviewStep::Comments) if approved => {
+            let also = if summary { ", and your summary is still in the box" } else { "" };
+            format!("Approved, but your comments couldn’t be posted: {why} They’re still pending{also}.")
+        }
+        (Verdict::Approve, ReviewStep::Summary) if approved => format!("Approved, but your summary couldn’t be posted: {why} It’s still in the box."),
+        (Verdict::RequestChanges, ReviewStep::Summary) if comments => {
+            format!("Your comments were posted, but your summary couldn’t be, so changes weren’t requested: {why} The summary is still in the box.")
+        }
+        (_, ReviewStep::Summary) if comments => format!("Your comments were posted, but your summary couldn’t be: {why} It’s still in the box."),
+        (Verdict::RequestChanges, ReviewStep::Verdict) if comments || posted => {
+            let out = match (comments, posted) {
+                (true, true) => "Your comments and summary were posted",
+                (true, false) => "Your comments were posted",
+                _ => "Your summary was posted",
+            };
+            format!("{out}, but changes couldn’t be requested: {why}")
+        }
+        _ => head_moved_or(forge, stop.error.clone()),
+    }
 }
 
 /// A review of mine as it stands now: my state, my place among the reviewers and approvers.

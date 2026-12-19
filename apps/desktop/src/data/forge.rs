@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::cli::{Cli, parallel_map};
 use super::models::{
-    CommentRange, Commit, Cut, DiffRefs, Discussion, FileDiff, FilesRead, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, ReviewRequests, Reviewer, Verdict,
+    CommentRange, Commit, Cut, DiffRefs, Discussion, FileDiff, FilesRead, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, ReviewRequests, Reviewer,
+    Stopped, Verdict,
 };
 use super::{github, gitlab};
 use crate::data::diff::DiffLine;
@@ -295,14 +296,15 @@ impl Forge {
     }
 
     /// Posts the held comments and the summary (when there is one) with the verdict. An approval
-    /// is for the commit `sha`, and isn't sent without one; the other verdicts name none.
-    pub fn submit_review(self, item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), String> {
+    /// is for the commit `sha`, and isn't sent without one; the other verdicts name none. One
+    /// that stops partway says what was already out (`Stopped`): GitHub takes a review whole.
+    pub fn submit_review(self, item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), Stopped> {
         if verdict == Verdict::Approve && sha.is_none() {
-            return Err(super::store::NOT_LOADED.into());
+            return Err(Stopped::whole(super::store::NOT_LOADED));
         }
         match self {
             Forge::Gitlab => gitlab::submit_review(item, verdict, body, sha),
-            Forge::Github => github::submit_review(item, verdict, body, sha),
+            Forge::Github => github::submit_review(item, verdict, body, sha).map_err(Stopped::whole),
         }
     }
 

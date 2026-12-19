@@ -4410,12 +4410,13 @@ mod slowing_down {
 mod finishing_a_review {
     use std::rc::Rc;
 
+    use crate::app::{App, DraftKey};
     use crate::data::cli::{REPLIES, TAPE};
     use crate::data::forge::Forge;
     use crate::data::models::{DiffRefs, FileDiff, MergeRequest, ReviewState, Verdict};
     use crate::data::prefs;
     use crate::data::since::{self, Patch, Since};
-    use crate::data::store::{Loadable, NO_COMMIT, NOT_LOADED, Store};
+    use crate::data::store::{HEAD_MOVED, Loadable, NO_COMMIT, NOT_LOADED, Store};
 
     fn sha(letter: &str) -> String {
         letter.repeat(40)
@@ -4443,10 +4444,16 @@ mod finishing_a_review {
     /// Runs `act` with each call answered by the first of `replies` whose marker its words
     /// contain (refused otherwise), waits for what it started, and says what was called.
     fn scripted(store: &mut Store, replies: &[(&'static str, Result<&str, &str>)], act: impl FnOnce(&mut Store)) -> Vec<String> {
+        scripted_on(store, |store| store, replies, act)
+    }
+
+    /// `scripted` on whatever holds the store: the app, for what the panel does.
+    fn scripted_on<T>(on: &mut T, store: fn(&mut T) -> &mut Store, replies: &[(&'static str, Result<&str, &str>)], act: impl FnOnce(&mut T)) -> Vec<String> {
         *REPLIES.lock().unwrap() = replies.iter().map(|(marker, reply)| (*marker, reply.map(str::to_owned).map_err(str::to_owned))).collect();
         *TAPE.lock().unwrap() = Some(Vec::new());
-        store.hold_refreshes();
-        act(store);
+        store(on).hold_refreshes();
+        act(on);
+        let store = store(on);
         for _ in 0..400 {
             store.poll(0.0);
             if store.busy.is_none() {
@@ -4531,6 +4538,117 @@ mod finishing_a_review {
             let calls = TAPE.lock().unwrap().take().unwrap_or_default();
             assert!(answer.is_err() && calls.is_empty(), "{forge:?} was reached: {calls:#?}");
         }
+    }
+
+    /// The fixture's first request (GitLab's 214, comments pending in my review) in an app, its
+    /// changes on screen at a commit, the review panel open with `summary` written.
+    fn reviewing(summary: &str) -> (App, MergeRequest) {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut app = App::default();
+        crate::fixture(&mut app);
+        let item = app.store.selected().unwrap().clone();
+        assert!(item.kind() == Forge::Gitlab && app.store.pending_count(&item) > 0);
+        app.store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: sha("0"), start_sha: sha("0"), head_sha: sha("a") });
+        app.drafts.insert(DraftKey::Summary(item.id.clone()), rune::TextEdit::new(summary));
+        app.review_panel = Some(item.id.clone());
+        (app, item)
+    }
+
+    /// Sends the review as the panel does, with the forge answering as scripted, and lands it.
+    fn send(app: &mut App, item: &MergeRequest, verdict: Verdict, replies: &[(&'static str, Result<&str, &str>)]) -> Vec<String> {
+        let calls = scripted_on(app, |app| &mut app.store, replies, |app| app.submit_review(&item.id, verdict));
+        app.settle_posts();
+        calls
+    }
+
+    fn posts(calls: &[String], end: &str) -> bool {
+        calls.iter().any(|c| c.contains("-X POST") && c.ends_with(end))
+    }
+
+    const A_DRAFT: (&str, Result<&str, &str>) = ("/draft_notes?", Ok(r#"[{"id":7,"note":"Hm","discussion_id":null,"position":null}]"#));
+    const NO_DRAFTS: (&str, Result<&str, &str>) = ("/draft_notes?", Ok("[]"));
+    const SUMMARY: &str = "merge_requests/214/notes";
+
+    /// The approval names a commit, so it's the one step GitLab can refuse for a push: it goes
+    /// first, and a refusal leaves nothing posted.
+    #[test]
+    fn gitlab_approves_before_it_posts_the_comments_and_the_summary() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = reviewing("Fine.");
+        let pending = app.store.pending_count(&item);
+        let moved = ("/approve", Err("glab: SHA does not match HEAD of source branch (HTTP 409)"));
+        let calls = send(&mut app, &item, Verdict::Approve, &[A_DRAFT, ("bulk_publish", Ok("{}")), (SUMMARY, Ok("{}")), moved]);
+        assert!(posts(&calls, "/approve"), "{calls:#?}");
+        assert!(!posts(&calls, "bulk_publish") && !posts(&calls, SUMMARY), "nothing was made public: {calls:#?}");
+        assert_eq!(app.store.toast.as_deref(), Some(HEAD_MOVED));
+        assert_eq!(app.store.pending_count(&item), pending);
+        assert_eq!(app.draft_text(&DraftKey::Summary(item.id.clone())), "Fine.");
+        assert!(app.review_panel.is_some(), "the panel stays, to send it again");
+    }
+
+    /// Approved, and then the comments wouldn't post: it says what did happen, and shows it.
+    #[test]
+    fn an_approval_whose_comments_then_fail_says_so_and_keeps_them_pending() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = reviewing("Fine.");
+        let pending = app.store.pending_count(&item);
+        let down = ("bulk_publish", Err("glab: 500 Internal Server Error (HTTP 500)"));
+        let calls = send(&mut app, &item, Verdict::Approve, &[A_DRAFT, down, (SUMMARY, Ok("{}")), ("/approve", Ok("{}"))]);
+        assert!(!posts(&calls, SUMMARY), "the summary waits with the comments: {calls:#?}");
+        assert_eq!(
+            app.store.toast.as_deref(),
+            Some(
+                "Approved, but your comments couldn’t be posted: glab: 500 Internal Server Error (HTTP 500). They’re still pending, and your summary is still in the box."
+            )
+        );
+        assert_eq!(app.store.item(&item.id).unwrap().my_state, ReviewState::Approved, "the approval did go through");
+        assert_eq!(app.store.pending_count(&item), pending, "the comments are still mine alone");
+        assert_eq!(app.draft_text(&DraftKey::Summary(item.id.clone())), "Fine.");
+        assert!(app.review_panel.is_some());
+        let read = prefs::read(|p| p.reviewed_revisions.get(&item.web_url).and_then(|r| r.head.clone()));
+        assert_eq!(read, Some(sha("a")), "what was approved is what was read");
+    }
+
+    /// The comments and the summary went out and the verdict didn't: the summary leaves its box,
+    /// so sending the verdict again posts no second copy of it.
+    #[test]
+    fn a_verdict_sent_again_never_posts_the_summary_twice() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = reviewing("Not yet.");
+        let old = ("mergeRequestRequestChanges", Err("Field 'mergeRequestRequestChanges' doesn't exist on type 'Mutation'"));
+        let calls = send(&mut app, &item, Verdict::RequestChanges, &[A_DRAFT, ("bulk_publish", Ok("{}")), (SUMMARY, Ok("{}")), old]);
+        assert!(posts(&calls, "bulk_publish") && posts(&calls, SUMMARY), "{calls:#?}");
+        assert_eq!(
+            app.store.toast.as_deref(),
+            Some(
+                "Your comments and summary were posted, but changes couldn’t be requested: Field 'mergeRequestRequestChanges' doesn't exist on type 'Mutation'."
+            )
+        );
+        assert_eq!(app.store.pending_count(&item), 0, "the comments show as posted");
+        assert_eq!(app.draft_text(&DraftKey::Summary(item.id.clone())), "", "the summary is out of its box");
+        assert_ne!(app.store.item(&item.id).unwrap().my_state, ReviewState::RequestedChanges);
+        assert!(app.review_panel.is_some() && app.store.verdict_owed(&item), "the verdict is still there to send");
+        let done = ("mergeRequestRequestChanges", Ok(r#"{"data":{"mergeRequestRequestChanges":{"errors":[]}}}"#));
+        let calls = send(&mut app, &item, Verdict::RequestChanges, &[NO_DRAFTS, (SUMMARY, Ok("{}")), done]);
+        assert!(!posts(&calls, SUMMARY) && !posts(&calls, "bulk_publish"), "nothing is posted a second time: {calls:#?}");
+        assert_eq!(app.store.item(&item.id).unwrap().my_state, ReviewState::RequestedChanges);
+        assert!(app.review_panel.is_none() && !app.store.verdict_owed(&item));
+    }
+
+    /// With the comments out and the summary refused, the summary is still in its box to send.
+    #[test]
+    fn a_summary_that_fails_after_the_comments_stays_in_its_box() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = reviewing("A thought.");
+        let calls = send(&mut app, &item, Verdict::Comment, &[A_DRAFT, ("bulk_publish", Ok("{}")), (SUMMARY, Err("glab: 502 Bad Gateway (HTTP 502)"))]);
+        assert!(posts(&calls, "bulk_publish"), "{calls:#?}");
+        assert_eq!(
+            app.store.toast.as_deref(),
+            Some("Your comments were posted, but your summary couldn’t be: glab: 502 Bad Gateway (HTTP 502). It’s still in the box.")
+        );
+        assert_eq!(app.store.pending_count(&item), 0);
+        assert_eq!(app.draft_text(&DraftKey::Summary(item.id.clone())), "A thought.");
+        assert!(app.review_panel.is_some());
     }
 
     /// A verdict given while reading A, after the author pushed B, records A as what was read:

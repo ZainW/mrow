@@ -1056,7 +1056,8 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let summary = s.draft(&key).unwrap_or(&empty.0);
     let idle = s.store.busy.is_none();
     // A review needs something in it: a held comment, a summary, or a verdict that says enough.
-    let said = pending > 0 || !summary.text.trim().is_empty();
+    // One whose words went out without their verdict has said it already.
+    let said = pending > 0 || !summary.text.trim().is_empty() || s.store.verdict_owed(item);
     let edit_key = key.clone();
     // The window's height under the review button, which is all the panel has to grow into.
     let room = rune::memo::layout_size("root").zip(rune::memo::window_layout(REVIEW_BUTTON)).map(|(window, [_, y, _, h])| window[1] - (y + h));

@@ -115,6 +115,9 @@ roughly by value.
   run against either forge; GitLab's Request Changes needs 17.x, and GitHub can't hold a
   comment on the whole pull request in a review, so there the summary stands in.
 - Approvals that send the commit that was read haven't been run against either forge.
+- On GitLab an approving review now approves first and publishes the comments and the summary
+  after; that order, and what Mrow says and shows when a later step fails, haven't been run
+  against a GitLab host.
 - Replies held in a pending review haven't been run against either forge (GitHub can't hold a
   reply to a conversation comment in a review, so those post at once).
 - The lookups that find the other parts of a stack haven't been run against either forge.

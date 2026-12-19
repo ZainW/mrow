@@ -309,7 +309,7 @@ pub fn allowed(verdict: Verdict, idle: bool, said: bool, mine: bool) -> bool {
 /// Whether the review of `id` has anything in it to send as a comment or a request for changes.
 fn said(s: &App, id: &str) -> bool {
     let Some(item) = s.store.item(id) else { return false };
-    s.store.pending_count(item) > 0 || !s.draft_text(&crate::app::DraftKey::Summary(id.to_string())).trim().is_empty()
+    s.store.pending_count(item) > 0 || s.store.verdict_owed(item) || !s.draft_text(&crate::app::DraftKey::Summary(id.to_string())).trim().is_empty()
 }
 
 /// The verdict keys, from the summary box or from anywhere in the panel.

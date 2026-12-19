@@ -922,27 +922,37 @@ pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
     item.cli().send(&format!("{}/draft_notes/{}", base(item), note.id), "DELETE", &json!({})).map(drop)
 }
 
-/// Publishes my drafts, then the summary as a comment, then the verdict: Approve approves, and
-/// Request Changes sets my reviewer state with `mergeRequestRequestChanges` (GitLab 17.x; an
-/// older GitLab answers that it has no such mutation, after the comments are already out).
-/// Comment sets no state of its own: GitLab's API has no call to mark me Reviewed, so it stands
-/// wherever posting the comments left it.
-pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), String> {
-    let drafts: Vec<RestDraft> = paged_rest(&item.cli(), &format!("{}/draft_notes", base(item)), 5)?;
+/// A review is three calls here: publish my drafts, post the summary as a comment, give the
+/// verdict. An approval goes first: it names the commit, so it's the one step GitLab refuses
+/// when the author has pushed, and refused first it leaves nothing posted. The other verdicts
+/// go last. Request Changes sets my reviewer state with `mergeRequestRequestChanges` (GitLab
+/// 17.x; an older GitLab answers that it has no such mutation, after the comments are already
+/// out). Comment sets no state of its own: GitLab's API has no call to mark me Reviewed, so it
+/// stands wherever posting the comments left it. A step that fails says what the ones before
+/// it made public.
+pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), Stopped> {
+    let mut sent = Sent::default();
+    let stopped = |at: ReviewStep, sent: Sent| move |error: String| Stopped { at, sent, error };
+    // Read before anything is sent: whether there are comments to publish.
+    let drafts: Vec<RestDraft> = paged_rest(&item.cli(), &format!("{}/draft_notes", base(item)), 5).map_err(Stopped::whole)?;
+    if verdict == Verdict::Approve {
+        let sha = sha.ok_or_else(|| Stopped::whole(super::store::NOT_LOADED))?;
+        approve(item, sha).map_err(stopped(ReviewStep::Verdict, sent))?;
+        sent.verdict = true;
+    }
     if !drafts.is_empty() {
-        item.cli().send(&format!("{}/draft_notes/bulk_publish", base(item)), "POST", &json!({}))?;
+        item.cli().send(&format!("{}/draft_notes/bulk_publish", base(item)), "POST", &json!({})).map_err(stopped(ReviewStep::Comments, sent))?;
+        sent.comments = true;
     }
     if !body.trim().is_empty() {
-        comment(item, body)?;
+        comment(item, body).map_err(stopped(ReviewStep::Summary, sent))?;
+        sent.summary = true;
     }
-    match verdict {
-        Verdict::Comment => Ok(()),
-        Verdict::Approve => approve(item, sha.ok_or(super::store::NOT_LOADED)?),
-        Verdict::RequestChanges => {
-            let query = "mutation($path: ID!, $iid: String!) { mergeRequestRequestChanges(input: { projectPath: $path, iid: $iid }) { errors } }";
-            mutate(item, query, "mergeRequestRequestChanges")
-        }
+    if verdict == Verdict::RequestChanges {
+        let query = "mutation($path: ID!, $iid: String!) { mergeRequestRequestChanges(input: { projectPath: $path, iid: $iid }) { errors } }";
+        mutate(item, query, "mergeRequestRequestChanges").map_err(stopped(ReviewStep::Verdict, sent))?;
     }
+    Ok(())
 }
 
 // MARK: Files
