@@ -81,8 +81,8 @@ impl Tour {
     fn jump(&mut self, chapter: usize, clock: f64) {
         let Some(demo) = self.demo() else { return };
         self.chapter = chapter;
-        self.beat = demo::ENTRY;
-        self.start = clock - demo::beats(demo, chapter)[demo::ENTRY];
+        self.beat = demo::entry(demo);
+        self.start = clock - demo::beats(demo, chapter)[self.beat];
         if self.held.is_some() {
             self.held = Some(clock);
         }
@@ -135,11 +135,25 @@ impl Tour {
         (changed, Some(self.start + next))
     }
 
+    /// Whether the pose the demo just came to arrives with motion, or lands at once.
+    fn moves(&self) -> bool {
+        self.demo().is_some_and(|demo| demo::moves(demo, self.beat))
+    }
+
     /// How far through its chapter the demo is, 0 to 1.
     fn progress(&self, now: f64) -> f32 {
         let Some(demo) = self.demo() else { return 0.0 };
         (self.elapsed(now) / demo::length(demo, self.chapter)).clamp(0.0, 1.0) as f32
     }
+}
+
+/// One loop of `release`'s demo as a recording of the sheet runs, for the script that records
+/// it: `{"version", "seconds", "poster"}`. None for an entry with no demo.
+pub fn timing(release: &Release) -> Option<String> {
+    let timing = demo::timing(release.hero.as_ref()?.demo);
+    // To the hundredth: beats are written in tenths, and their sums pick up rounding.
+    let hundredths = |seconds: f64| (seconds * 100.0).round() / 100.0;
+    Some(serde_json::json!({ "version": release.version, "seconds": hundredths(timing.seconds), "poster": hundredths(timing.poster) }).to_string())
 }
 
 // MARK: Opening and closing
@@ -183,7 +197,7 @@ pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if let Some(at) = wake {
         tx.wake_at(at);
     }
-    if changed {
+    if changed && tour.moves() {
         // A beat is the demo moving on its own: animate it as an input would.
         tx.animated();
     }
@@ -297,7 +311,7 @@ fn stage_block(s: &App, p: &Pal, k: &Kit, tour: &Tour, demo: Demo, title: &str, 
     let chapters = demo.chapters();
     let pose = demo::pose(demo, tour.chapter, if reduced { demo::still(demo, tour.chapter) } else { tour.beat });
     let caption = chapters.get(tour.chapter).map_or("", |c| c.caption);
-    let stage = demo::stage(p, k, demo, &pose).key("whats-new-stage").role("img").label(format!("{title}: {caption}"));
+    let stage = demo::stage(p, k, &pose).key("whats-new-stage").role("img").label(format!("{title}: {caption}"));
     let mut pills = row().key("whats-new-chapters").role("tablist").label(title.to_string()).focus_group().gap(4.0);
     for (i, chapter) in chapters.iter().enumerate() {
         pills = pills.child(pill(s, p, tour, i, chapter, reduced));
@@ -378,10 +392,10 @@ fn visual(p: &Pal, v: Visual) -> El {
         Visual::Reviewers => reviewer_picks(p),
         Visual::Shape => shape_rows(p),
         Visual::Panes => panes(p),
-        Visual::SinceReview => since_rows(p),
-        Visual::FinishReview => held_comments(p),
-        Visual::Threads => hung_thread(p),
-        Visual::AllAccounts => both_accounts(p),
+        Visual::HunkKeys => hunk_keys(p),
+        Visual::HunkAsk => hunk_ask(p),
+        Visual::Inbox => inbox_rows(p),
+        Visual::KeptComment => kept_comment(p),
     }
 }
 
@@ -523,124 +537,159 @@ fn panes(p: &Pal) -> El {
     row().w_full().h_full().padding(10.0).gap(6.0).fill(p.chrome).child(sidebar).child(card).child(slot)
 }
 
-/// The Changes file list on a return visit: each file's row says why it wants another look, in
-/// the words the list uses.
-fn since_rows(p: &Pal) -> El {
-    let files: [(&str, &str, bool); 3] =
-        [("src/export/job.rs", "Changed again", true), ("web/src/exports.ts", "Unseen reply", true), ("tests/export_retry.rs", "New in the diff", false)];
-    let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
-    for (path, why, mine) in files {
-        list = list.child(
-            row()
-                .w_full()
-                .h(15.0)
-                .gap(8.0)
-                .center_y()
-                .child(text(path).font(mono(11.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0))
-                .child(el().grow(1.0))
-                .child(text(why).font(ui(11.0, MEDIUM)).color(if mine { p.accent } else { p.secondary }).single_line()),
-        );
-    }
-    list
+/// A mark as small as a card's words: a key, or a button of the comment box.
+fn tab(p: &Pal, says: &str, filled: bool) -> El {
+    let (fill, ink, edge) = if filled { (p.accent, p.paper, p.accent) } else { (p.paper, p.secondary, p.line) };
+    row()
+        .min_w(15.0)
+        .h(15.0)
+        .px(5.0)
+        .radius(4.0)
+        .center()
+        .fill(fill)
+        .border(1.0, edge)
+        .child(text(says.to_string()).font(ui(10.0, MEDIUM)).color(ink).single_line())
 }
 
-/// The Finish Review panel in small: the comments held in the review, each under its line, then
-/// how many there are beside the verdicts.
-fn held_comments(p: &Pal) -> El {
-    let held: [(&str, &str); 2] = [("job.rs:28", "A one-line comment here would settle it."), ("job.rs:31", "The docs call this a byte count.")];
-    let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
-    for (place, words) in held {
-        list = list.child(
-            row()
-                .w_full()
-                .h(15.0)
-                .gap(8.0)
-                .center_y()
-                .child(text(place).font(mono(11.0, 400.0)).color(p.tertiary).single_line())
-                .child(text(words).font(ui(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0)),
-        );
-    }
-    let verdict = |name: &'static str, filled: bool| {
-        let (fill, ink) = if filled { (p.accent, p.paper) } else { (p.paper, p.text) };
-        row()
-            .h(15.0)
-            .px(6.0)
-            .radius(4.0)
-            .center_y()
-            .fill(fill)
-            .border(1.0, if filled { p.accent } else { p.line })
-            .child(text(name).font(ui(10.0, MEDIUM)).color(ink).single_line())
-    };
-    list.child(
+/// A line of code as a card has room for it: its number, its sign, and what it says.
+fn code_line(p: &Pal, number: &str, code: &str) -> El {
+    row()
+        .w_full()
+        .h(15.0)
+        .px(4.0)
+        .gap(5.0)
+        .center_y()
+        .radius(3.0)
+        .fill(p.added_line)
+        .child(text(number.to_string()).font(mono(10.0, 400.0)).color(p.secondary).single_line())
+        .child(text("+").font(mono(10.0, 400.0)).color(p.green).single_line())
+        .child(text(code.to_string()).font(mono(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+}
+
+/// Two hunks of a diff with the keys that move between them, the reader on the second, and the
+/// key that goes back to where a jump left from.
+fn hunk_keys(p: &Pal) -> El {
+    let hunk = |range: &'static str, inside: &'static str, on: bool, key: &'static str| {
         row()
             .w_full()
             .h(15.0)
-            .gap(5.0)
+            .gap(6.0)
             .center_y()
-            .child(text("2 pending comments").font(ui(11.0, 400.0)).color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
-            .child(verdict("Comment", true))
-            .child(verdict("Approve", false)),
-    )
-}
-
-/// A changed line with a thread hanging from the mark in its gutter, and under it a resolved
-/// thread folded to its row.
-fn hung_thread(p: &Pal) -> El {
-    const GUTTER: f32 = 30.0;
-    let line = row()
-        .w_full()
-        .h(15.0)
-        .center_y()
-        .child(
-            row()
-                .w(GUTTER)
-                .gap(4.0)
-                .center_y()
-                .child(text("28").font(mono(10.0, 400.0)).color(p.tertiary).single_line())
-                .child(icon(&I::BUBBLE_LINE_12, 9.0).color(p.accent)),
-        )
-        .child(text("while let Some(rows) = self.next_batch()").font(mono(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
-    let card = |child: El| row().grow(1.0).min_w(0.0).h(17.0).px(6.0).gap(6.0).radius(4.0).center_y().fill(p.paper).border(1.0, p.line).child(child);
-    let open = card(text("Should the flush be optional?").font(ui(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
-    let folded = card(icon(&I::CHEVRON_RIGHT, 8.0).color(p.tertiary))
-        .child(text("Every two seconds feels eager").font(ui(11.0, 400.0)).color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
-        .child(icon(&I::SMALL_CHECK, 9.0).color(p.green))
-        .child(text("Resolved").font(ui(10.0, MEDIUM)).color(p.green).single_line());
-    // The rule down from the mark, in the gutter beside both cards.
-    let rule = el().w(GUTTER).self_stretch().child(el().w(1.0).h_full().ml(21.0).fill(p.accent.alpha(0.5)));
+            .child(el().w(3.0).h(11.0).radius(1.5).fill(if on { p.accent } else { p.accent.alpha(0.0) }))
+            .child(text(range).font(mono(11.0, 400.0)).color(if on { p.text } else { p.tertiary }).single_line())
+            .child(text(inside).font(mono(11.0, 400.0)).color(if on { p.secondary } else { p.tertiary }).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+            .child(tab(p, key, false))
+    };
+    let back =
+        row().w_full().h(15.0).pl(9.0).gap(6.0).center_y().child(text("Go Back").font(ui(11.0, 400.0)).color(p.secondary).single_line().grow(1.0)).child(tab(
+            p,
+            &keys("⌘["),
+            false,
+        ));
     col()
         .w_full()
         .h_full()
-        .px(12.0)
-        .py(7.0)
+        .pl(8.0)
+        .pr(14.0)
+        .py(9.0)
         .justify_center()
-        .gap(3.0)
-        .child(line)
-        .child(row().w_full().child(rule).child(col().grow(1.0).min_w(0.0).gap(3.0).child(open).child(folded)))
+        .gap(5.0)
+        .child(hunk("@@ −12,8 +12,9 @@", "struct ExportJob", false, "H"))
+        .child(hunk("@@ −27,6 +28,9 @@", "async fn run", true, "L"))
+        .child(back)
 }
 
-/// One queue holding both accounts: each row opens with its forge's mark, as the list draws it.
-fn both_accounts(p: &Pal) -> El {
-    use crate::data::forge::Forge;
-    let rows: [(Forge, &str, &str); 3] = [
-        (Forge::Github, "cli#47", "Retry flaky registry pulls"),
-        (Forge::Gitlab, "ledger!214", "Stream ledger exports in batches"),
-        (Forge::Github, "cli#42", "Add a --dry-run flag"),
+/// A hunk's header with Ask and Explain at its end, a line of the hunk, and Check My Review as
+/// the Finish Review panel offers it.
+fn hunk_ask(p: &Pal) -> El {
+    let act = |glyph: &'static rune::Icon, name: &'static str, ink| {
+        row().gap(4.0).center_y().child(icon(glyph, 11.0).color(ink)).child(text(name).font(ui(11.0, MEDIUM)).color(ink).single_line())
+    };
+    let head = row()
+        .w_full()
+        .h(15.0)
+        .gap(10.0)
+        .center_y()
+        .child(text("@@ −27,6 +28,9 @@").font(mono(11.0, 400.0)).color(p.tertiary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+        .child(act(&I::SPARK, "Ask", p.secondary))
+        .child(act(&I::LIGHTBULB, "Explain", p.secondary));
+    let check = row()
+        .w_full()
+        .h(15.0)
+        .gap(8.0)
+        .center_y()
+        .child(act(&I::SPARK, "Check My Review", p.text))
+        .child(el().grow(1.0))
+        .child(text("2 pending").font(ui(11.0, 400.0)).color(p.tertiary).single_line());
+    col()
+        .w_full()
+        .h_full()
+        .px(14.0)
+        .py(9.0)
+        .justify_center()
+        .gap(5.0)
+        .child(head)
+        .child(code_line(p, "28", "while let Some(rows) = self.next_batch()"))
+        .child(check)
+}
+
+/// Three rows of the inbox, a request each: what happened to it, with the glyph of its kind,
+/// and which request it is.
+fn inbox_rows(p: &Pal) -> El {
+    let rows: [(El, &str, &str); 3] = [
+        (filled_mark(&I::DISC, &I::SMALL_CHECK, p.green, p.well, 11.0), "Ready to merge", "ledger!231"),
+        (filled_mark(&I::DISC, &I::CLOSE, p.red, p.well, 11.0), "Pipeline failed · test:integration", "hooks!92"),
+        (icon(&I::UNDO, 11.0).color(p.accent), "Ines replied to you", "cli#42"),
     ];
     let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
-    for (forge, reference, title) in rows {
+    for (glyph, what, reference) in rows {
         list = list.child(
             row()
                 .w_full()
                 .h(15.0)
                 .gap(7.0)
                 .center_y()
-                .child(crate::ui::components::forge_mark_quiet(p, forge, 13.0))
-                .child(text(reference).font(mono(11.0, 400.0)).color(p.tertiary).single_line())
-                .child(text(title).font(ui(12.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0)),
+                .child(el().size(5.0, 5.0).radius(2.5).fill(p.accent))
+                .child(glyph)
+                .child(text(what).font(ui(12.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(reference).font(mono(11.0, 400.0)).color(p.tertiary).single_line()),
         );
     }
     list
+}
+
+/// A line of a diff with the comment that was being written on it in its box, the caret after
+/// its last word, over the box's two ways to keep it.
+fn kept_comment(p: &Pal) -> El {
+    let words = row()
+        .w_full()
+        .h(19.0)
+        .px(6.0)
+        .gap(1.0)
+        .center_y()
+        .radius(4.0)
+        .fill(p.paper)
+        .border(1.0, p.accent.alpha(0.55))
+        .child(text("Should the flush be optional, or").font(ui(11.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0))
+        .child(el().w(1.0).h(12.0).fill(p.accent));
+    let buttons = row()
+        .w_full()
+        .h(15.0)
+        .gap(5.0)
+        .center_y()
+        .child(text("job.rs:28").font(mono(11.0, 400.0)).color(p.tertiary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+        .child(tab(p, "Start a Review", false))
+        .child(tab(p, "Comment", true));
+    col()
+        .w_full()
+        .h_full()
+        .px(14.0)
+        .py(7.0)
+        .justify_center()
+        .gap(4.0)
+        .child(code_line(p, "28", "while let Some(rows) = self.next_batch()"))
+        .child(words)
+        .child(buttons)
 }
 
 // MARK: Footer
@@ -664,51 +713,102 @@ fn footer(p: &Pal, k: &Kit, release: &Release) -> El {
 mod tests {
     use super::*;
 
-    fn tour() -> Tour {
-        Tour::new(RELEASES.iter().find(|r| r.hero.is_some()).unwrap(), 10.0)
+    /// A sheet for each entry that has a demo.
+    fn tours() -> Vec<Tour> {
+        RELEASES.iter().filter(|r| r.hero.is_some()).map(|r| Tour::new(r, 10.0)).collect()
     }
 
     #[test]
     fn the_demo_plays_through_its_chapters_and_loops() {
-        let mut t = tour();
-        let demo = t.demo().unwrap();
-        assert_eq!(t.chapter, 0);
-        let mut clock = 10.0;
-        let mut seen = vec![0];
-        for _ in 0..200 {
-            let (_, wake) = t.tick(clock);
-            clock = wake.unwrap();
-            if seen.last() != Some(&t.chapter) {
-                seen.push(t.chapter);
+        for mut t in tours() {
+            let demo = t.demo().unwrap();
+            assert_eq!(t.chapter, 0);
+            let mut clock = 10.0;
+            let mut seen = vec![0];
+            for _ in 0..200 {
+                let (_, wake) = t.tick(clock);
+                clock = wake.unwrap();
+                if seen.last() != Some(&t.chapter) {
+                    seen.push(t.chapter);
+                }
             }
+            let n = demo.chapters().len();
+            assert_eq!(&seen[..n + 1], &(0..n).chain([0]).collect::<Vec<_>>()[..], "{demo:?}");
         }
-        let n = demo.chapters().len();
-        assert_eq!(&seen[..n + 1], &(0..n).chain([0]).collect::<Vec<_>>()[..]);
     }
 
     #[test]
     fn a_pause_holds_the_chapter_and_its_progress() {
-        let mut t = tour();
-        t.tick(11.0);
-        let before = t.progress(11.0);
-        t.hovered = true;
-        t.repause(11.0);
-        assert_eq!(t.tick(30.0), (false, None));
-        assert_eq!(t.chapter, 0);
-        assert_eq!(t.progress(30.0), before);
-        t.hovered = false;
-        t.repause(30.0);
-        t.tick(30.0);
-        assert_eq!(t.progress(30.0), before);
+        for mut t in tours() {
+            t.tick(11.0);
+            let before = t.progress(11.0);
+            t.hovered = true;
+            t.repause(11.0);
+            assert_eq!(t.tick(30.0), (false, None));
+            assert_eq!(t.chapter, 0);
+            assert_eq!(t.progress(30.0), before);
+            t.hovered = false;
+            t.repause(30.0);
+            t.tick(30.0);
+            assert_eq!(t.progress(30.0), before);
+        }
     }
 
     #[test]
     fn arrows_wrap_around_the_chapters() {
-        let mut t = tour();
-        let n = t.chapters().len();
-        t.step(-1, 12.0);
-        assert_eq!(t.chapter, n - 1);
-        t.step(1, 12.0);
-        assert_eq!(t.chapter, 0);
+        for mut t in tours() {
+            let n = t.chapters().len();
+            t.step(-1, 12.0);
+            assert_eq!(t.chapter, n - 1);
+            t.step(1, 12.0);
+            assert_eq!(t.chapter, 0);
+        }
+    }
+
+    #[test]
+    fn the_recorder_is_told_how_long_a_demo_is() {
+        let timed = |version: &str| timing(releases::entry(version).unwrap());
+        assert_eq!(timed("0.4.0").as_deref(), Some(r#"{"poster":6.4,"seconds":15.0,"version":"0.4.0"}"#));
+        assert_eq!(timed("0.6.0"), None, "an entry with no demo has nothing to record");
+    }
+
+    /// Each demo drawn in the window at every beat of its loop: the stage says the chapter it's
+    /// on, and a pose never puts two rows under one key (a headless frame fails on that).
+    #[test]
+    fn each_demo_is_drawn_at_every_beat() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        for release in RELEASES.iter().filter(|r| r.hero.is_some()) {
+            let hero = release.hero.as_ref().unwrap();
+            let demo = hero.demo;
+            let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+            rt.update(|s, _| {
+                crate::fixture(s);
+                s.whats_new = Some(Tour::new(release, 0.0));
+            });
+            rt.frame(1.0 / 60.0);
+            let mut clock = 1.0 / 60.0;
+            // The sheet opens on its first chapter's entry beat, that far into the chapter.
+            let mut start = -demo::beats(demo, 0)[demo::entry(demo)];
+            for (chapter, said) in demo.chapters().iter().enumerate() {
+                for (beat, at) in demo::beats(demo, chapter).iter().enumerate() {
+                    let to = start + at + 0.05;
+                    // The beat before the sheet's first isn't played.
+                    if to < clock {
+                        continue;
+                    }
+                    rt.frame(to - clock);
+                    clock = to;
+                    let tour = rt.state.whats_new.as_ref().unwrap();
+                    assert_eq!((tour.chapter, tour.beat), (chapter, beat), "{demo:?} at {to:.2} s");
+                    let all = rt.elements();
+                    let stage =
+                        all.iter().find(|e| e.key.as_deref() == Some("whats-new-stage")).unwrap_or_else(|| panic!("{demo:?} has no stage at {to:.2} s"));
+                    assert_eq!(stage.accessible_name, Some(format!("{}: {}", hero.title, said.caption)), "{demo:?} at {to:.2} s");
+                }
+                start += demo::length(demo, chapter);
+            }
+        }
     }
 }

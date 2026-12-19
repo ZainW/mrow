@@ -1832,10 +1832,19 @@ fn scene_pipeline_mine(s: &mut App) {
     with_jobs(s, "92", false);
 }
 
+/// The entry whose demo the recorder and the `whats-new` scene show: `MROW_WHATS_NEW=<version>`'s,
+/// or the newest that has one.
+fn demo_release() -> Option<&'static data::releases::Release> {
+    match std::env::var("MROW_WHATS_NEW") {
+        Ok(version) => data::releases::entry(&version).filter(|r| r.hero.is_some()),
+        Err(_) => data::releases::RELEASES.iter().find(|r| r.hero.is_some()),
+    }
+}
+
 /// The "What's new" sheet over the review, its demo playing from the first chapter.
 fn scene_whats_new(s: &mut App) {
     fixture(s);
-    if let Some(release) = data::releases::RELEASES.iter().find(|r| r.hero.is_some()) {
+    if let Some(release) = demo_release() {
         s.whats_new = Some(ui::whats_new::Tour::new(release, 0.0));
     }
 }
@@ -1848,24 +1857,43 @@ fn scene_whats_new_latest(s: &mut App) {
     }
 }
 
-/// The sheet with its demo held on one chapter, as a pick of its pill leaves it.
-fn scene_whats_new_at(s: &mut App, chapter: usize) {
-    scene_whats_new(s);
-    if let Some(tour) = &mut s.whats_new {
+/// The sheet of the newest entry that plays `demo`, held on one chapter of it, as a pick of its
+/// pill leaves it.
+fn scene_whats_new_at(s: &mut App, demo: data::releases::Demo, chapter: usize) {
+    fixture(s);
+    if let Some(release) = data::releases::RELEASES.iter().find(|r| r.hero.as_ref().is_some_and(|hero| hero.demo == demo)) {
+        let mut tour = ui::whats_new::Tour::new(release, 0.0);
         tour.hold_at(chapter);
+        s.whats_new = Some(tour);
     }
 }
 
 fn scene_whats_new_inline(s: &mut App) {
-    scene_whats_new_at(s, 1);
+    scene_whats_new_at(s, data::releases::Demo::CommitByCommit, 1);
 }
 
 fn scene_whats_new_split(s: &mut App) {
-    scene_whats_new_at(s, 2);
+    scene_whats_new_at(s, data::releases::Demo::CommitByCommit, 2);
 }
 
 fn scene_whats_new_commits(s: &mut App) {
-    scene_whats_new_at(s, 3);
+    scene_whats_new_at(s, data::releases::Demo::CommitByCommit, 3);
+}
+
+fn scene_whats_new_revisit(s: &mut App) {
+    scene_whats_new_at(s, data::releases::Demo::ReturnVisit, 0);
+}
+
+fn scene_whats_new_threads(s: &mut App) {
+    scene_whats_new_at(s, data::releases::Demo::ReturnVisit, 1);
+}
+
+fn scene_whats_new_finish(s: &mut App) {
+    scene_whats_new_at(s, data::releases::Demo::ReturnVisit, 2);
+}
+
+fn scene_whats_new_accounts(s: &mut App) {
+    scene_whats_new_at(s, data::releases::Demo::ReturnVisit, 3);
 }
 
 /// The selected review with a thread of made-up screenshots and a diagram, its pictures put in
@@ -2229,6 +2257,10 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("whats-new-inline", scene_whats_new_inline),
     ("whats-new-split", scene_whats_new_split),
     ("whats-new-commits", scene_whats_new_commits),
+    ("whats-new-revisit", scene_whats_new_revisit),
+    ("whats-new-threads", scene_whats_new_threads),
+    ("whats-new-finish", scene_whats_new_finish),
+    ("whats-new-accounts", scene_whats_new_accounts),
     ("lightbox", scene_lightbox),
     ("lightbox-thread", scene_lightbox_thread),
     ("lightbox-diagram", scene_lightbox_diagram),
@@ -2548,6 +2580,19 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--release-notes") {
         if let Some(r) = args.get(i + 1).and_then(|v| data::releases::entry(v)) {
             print!("{}", data::releases::markdown(r, args.get(i + 2).map(String::as_str)));
+        }
+        return;
+    }
+    // For the script that records a demo: `--demo-timing [version]` prints how long one loop of
+    // that version's demo is and when its poster's moment comes, or nothing when it has none.
+    // With no version it's the demo the `whats-new` scene plays.
+    if let Some(i) = args.iter().position(|a| a == "--demo-timing") {
+        let release = match args.get(i + 1) {
+            Some(version) => data::releases::entry(version),
+            None => demo_release(),
+        };
+        if let Some(timing) = release.and_then(ui::whats_new::timing) {
+            println!("{timing}");
         }
         return;
     }

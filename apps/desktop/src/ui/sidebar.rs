@@ -161,7 +161,7 @@ fn account_head(store: &Store, p: &Pal) -> El {
 }
 
 /// Both accounts' marks overlapped in one square: the head of All accounts.
-fn both_marks(p: &Pal, forges: &[Forge], size: f32) -> El {
+pub(crate) fn both_marks(p: &Pal, forges: &[Forge], size: f32) -> El {
     let small = (size * 0.55).round();
     let mut stack = el().size(size, size);
     for (i, f) in forges.iter().enumerate() {

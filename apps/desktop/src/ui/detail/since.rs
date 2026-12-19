@@ -32,7 +32,7 @@ pub(super) fn marks_files(since: Option<&Since>) -> bool {
     matches!(since, Some(Since::Updated(update)) if !update.files.is_empty())
 }
 
-pub(super) fn sentence(since: &Since) -> String {
+pub(crate) fn sentence(since: &Since) -> String {
     match since {
         Since::NoVerdict => "New changes since your review. It wasn’t sent from this device, so Mrow can’t say which files they touch.".into(),
         Since::UnknownHead => "Mrow couldn’t work out what changed since your review.".into(),
@@ -154,7 +154,7 @@ pub(super) fn head(p: &Pal, page: &Page, since: &Since) -> El {
 }
 
 /// What a reason reads as on its file's row.
-fn says(reason: Reason) -> &'static str {
+pub(crate) fn says(reason: Reason) -> &'static str {
     match reason {
         Reason::Reply => "Unseen reply",
         Reason::Changed => "Changed again",

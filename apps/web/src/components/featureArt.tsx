@@ -232,94 +232,95 @@ const SHAPE = [
   { glyph: '›', name: 'Imports', added: '+6', removed: '−2' },
 ]
 
-// The Changes file list on a return visit: each row says why its file wants another look.
-const SINCE = [
-  { path: 'job.rs', why: 'Changed again', mine: true },
-  { path: 'exports.ts', why: 'Unseen reply', mine: true },
-  { path: 'retry.rs', why: 'New in the diff', mine: false },
+// Two hunks of a diff with the keys that move between them; the reader is on the second.
+const HUNKS = [
+  { old: '@@ −12,8', now: ' +12,9', key: 'H', on: false },
+  { old: '@@ −27,6', now: ' +28,9', key: 'L', on: true },
 ]
 
-// The Finish Review panel: the comments held in the review, each under its line.
-const HELD = [
-  { place: 'job.rs:28', words: 'Say why here.' },
-  { place: 'job.rs:31', words: 'A byte count?' },
-]
-
-// One queue holding both accounts, each row opening with its forge's mark.
-const BOTH = [
-  { forge: 'GH', reference: 'cli#47', title: 'Retry flaky pulls' },
-  { forge: 'GL', reference: 'ledger!214', title: 'Batch exports' },
-  { forge: 'GH', reference: 'cli#42', title: 'Add --dry-run' },
+// Rows of the inbox, a request each: what happened to it, and which it is.
+const INBOX = [
+  { kind: 'ready', glyph: '✓', what: 'Ready to merge', reference: 'cli#40' },
+  { kind: 'failed', glyph: '✕', what: 'Pipeline failed', reference: 'hooks!92' },
+  { kind: 'reply', glyph: '↩', what: 'Ines replied to you', reference: 'cli#42' },
 ]
 
 export function ReleaseArt({ visual }: { visual: Visual }) {
-  if (visual === 'since-review') {
+  if (visual === 'hunk-keys') {
     return (
-      <Art label="Three files in the Changes list after a push, each with why it wants another look: job.rs changed again, exports.ts has an unseen reply, and retry.rs is new in the diff.">
+      <Art label="Two hunks of a diff, the reader on the second. H is beside the first and L beside the second, the keys that move between them, and Go Back has its own key.">
         <ul className="rel-rows">
-          {SINCE.map((f) => (
-            <li key={f.path}>
-              <span className="rel-row-mono rel-row-main">{f.path}</span>
-              <span className={f.mine ? 'rel-row-why on' : 'rel-row-why'}>{f.why}</span>
+          {HUNKS.map((h) => (
+            <li key={h.key} className={h.on ? 'rel-hunk on' : 'rel-hunk'}>
+              <span className="rel-row-mono rel-row-main">
+                {h.old}
+                <span className="rel-wide">{h.now}</span>
+              </span>
+              <Keys keys={[h.key]} />
             </li>
           ))}
-        </ul>
-      </Art>
-    )
-  }
-  if (visual === 'finish-review') {
-    return (
-      <Art label="The Finish Review panel: two held comments, on lines 28 and 31 of job.rs, over a count of them and the Comment and Approve buttons.">
-        <ul className="rel-rows">
-          {HELD.map((c) => (
-            <li key={c.place}>
-              <span className="rel-row-mono quiet">{c.place}</span>
-              <span className="rel-row-main">{c.words}</span>
-            </li>
-          ))}
-          <li>
-            <span className="rel-row-main rel-row-note">2 held</span>
-            <span className="rel-verdict on">Comment</span>
-            <span className="rel-verdict">Approve</span>
+          <li className="rel-hunk">
+            <span className="rel-row-main rel-row-note">Go Back</span>
+            <Keys keys={['⌘[']} />
           </li>
         </ul>
       </Art>
     )
   }
-  if (visual === 'threads') {
+  if (visual === 'hunk-ask') {
     return (
-      <Art label="Line 28 of a diff with a mark in its gutter. A thread hangs from the mark, asking whether it should be optional, and under it a resolved thread is folded to one row.">
-        <div className="rel-thread">
-          <p className="rel-thread-line">
+      <Art label="A hunk's header with Ask and Explain at its end, over line 28 of the hunk. Under it, Check My Review, with 2 comments pending.">
+        <ul className="rel-rows">
+          <li>
+            <span className="rel-row-mono quiet rel-row-main">@@ −27,6</span>
+            <span className="rel-act">Ask</span>
+            <span className="rel-act rel-wide">Explain</span>
+          </li>
+          <li className="rel-code">
             <span className="rel-row-mono quiet">28</span>
-            <span className="rel-thread-mark" />
             <span className="rel-row-mono rel-row-main">while let Some(rows)</span>
-          </p>
-          <div className="rel-thread-hung">
-            <p className="rel-thread-card">
-              <span className="rel-row-main">Should this be optional?</span>
-            </p>
-            <p className="rel-thread-card folded">
-              <span aria-hidden="true">›</span>
-              <span className="rel-row-main">Too eager</span>
-              <span className="rel-thread-done">✓ Resolved</span>
-            </p>
-          </div>
-        </div>
+          </li>
+          <li>
+            <span className="rel-row-main">Check My Review</span>
+            <span className="rel-row-note rel-wide">2 pending</span>
+          </li>
+        </ul>
       </Art>
     )
   }
-  if (visual === 'all-accounts') {
+  if (visual === 'inbox') {
     return (
-      <Art label="One queue with requests from both accounts: cli#47 and cli#42 from GitHub and ledger!214 from GitLab, each row opening with its forge's mark.">
+      <Art label="Three rows of the inbox, one for each request: cli#40 is ready to merge, the pipeline of hooks!92 failed, and Ines replied to you on cli#42.">
         <ul className="rel-rows">
-          {BOTH.map((r) => (
-            <li key={r.reference}>
-              <span className="rel-forge">{r.forge}</span>
-              <span className="rel-row-mono quiet">{r.reference}</span>
-              <span className="rel-row-main">{r.title}</span>
+          {INBOX.map((e) => (
+            <li key={e.reference}>
+              <span className={`rel-event ${e.kind}`} aria-hidden="true">
+                {e.glyph}
+              </span>
+              <span className="rel-row-main">{e.what}</span>
+              <span className="rel-row-mono quiet rel-wide">{e.reference}</span>
             </li>
           ))}
+        </ul>
+      </Art>
+    )
+  }
+  if (visual === 'kept-comment') {
+    return (
+      <Art label="Line 28 of a diff with a comment half written in the box under it: “Should the flush be optional, or”. Under the box are Start a Review and Comment.">
+        <ul className="rel-rows">
+          <li className="rel-code">
+            <span className="rel-row-mono quiet">28</span>
+            <span className="rel-row-mono rel-row-main">while let Some(rows)</span>
+          </li>
+          <li className="rel-draft">
+            <span>Should the flush be optional, or</span>
+          </li>
+          <li>
+            <span className="rel-row-main" />
+            <span className="rel-verdict rel-wide">Start a Review</span>
+            <span className="rel-verdict on">Comment</span>
+          </li>
         </ul>
       </Art>
     )
