@@ -122,7 +122,7 @@ function Reviewing() {
       >
         <p>
           Every thread that can be resolved has <strong>Resolve</strong> under it, and <strong>Unresolve</strong> once
-          it is. Resolved threads are dimmed and marked, so the open ones stand out.
+          it is. Resolved threads are marked and set in a quieter ink, so the open ones stand out.
         </p>
         <p>
           A comment can post at once, or wait. <strong>Start a Review</strong> holds it in a pending review on the forge,
