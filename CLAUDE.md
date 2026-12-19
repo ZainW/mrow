@@ -250,7 +250,9 @@ Start site, pnpm).
   that line: it's kept with the line's own text and the head (`Mark`), and whenever the diff under
   it is another one (a launch, a push, a reload) `find_line` puts it where the line is now, or on
   no line. `Saver::follow` does that for the drafts in memory each poll, so a `DraftKey::Line`'s
-  index never outlives its diff; a draft on a line the diff leaves out (`Context`) stands only
+  index never outlives its diff. It works out where every draft goes before moving any, so two
+  are in each other's way only when they'd end on the same line (then it's neither's), never
+  because of the order they're looked at in; a draft on a line the diff leaves out (`Context`) stands only
   while the head does. One that can't be placed is *unplaced*: kept in the file, and shown by
   `src/ui/detail/unplaced.rs` as a row of the pinned strip with Copy and Discard (scene
   `unplaced-draft`). Nothing there posts, and only Discard or the thirty days lets one go.

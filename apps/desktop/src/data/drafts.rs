@@ -275,6 +275,38 @@ fn find_line(files: &[FileDiff], file: &str, side: Side, number: i64, text: Opti
     }
 }
 
+/// Where a saved line draft goes in the diff that's loaded for its request: on its line when
+/// that can be told (`find_line`), on none when it can't. `Err` while there's no telling yet:
+/// the diff hasn't loaded, or the head a line outside the diff needs isn't known.
+fn place(draft: &SavedDraft, store: &Store) -> Result<Option<DraftKey>, ()> {
+    let files = store.diffs.get(draft.item()).and_then(Loadable::value).ok_or(())?;
+    let head = head_of(store, draft.item());
+    let same_head = draft.head.is_some() && draft.head == head;
+    match &draft.key {
+        SavedKey::Line { item, file, side, line } => {
+            Ok(find_line(files, file, *side, *line, draft.line_text.as_deref(), same_head).map(|index| DraftKey::Line(item.clone(), file.clone(), index)))
+        }
+        // A line the diff leaves out is told by its number alone, so only at the same head;
+        // with the head not known yet, it waits.
+        SavedKey::Context { .. } if head.is_none() => Err(()),
+        SavedKey::Context { item, file, line } => Ok(same_head.then(|| DraftKey::Context(item.clone(), file.clone(), *line))),
+        _ => Err(()),
+    }
+}
+
+/// The lines more than one of `ends` is: where two drafts would arrive together, and there's no
+/// telling whose the line is.
+fn shared(ends: impl Iterator<Item = DraftKey>) -> HashSet<DraftKey> {
+    let mut seen = HashSet::new();
+    let mut twice = HashSet::new();
+    for end in ends {
+        if !seen.insert(end.clone()) {
+            twice.insert(end);
+        }
+    }
+    twice
+}
+
 /// Keeps the drafts within the limits: no whitespace-only, old or duplicate ones, at most
 /// `MAX_DRAFT_BYTES` each, newest `MAX_DRAFTS` kept, oldest dropped first. Two unplaced drafts
 /// that were on one line are both kept: neither stands in for the other's words.
@@ -443,42 +475,33 @@ impl Saver {
         self.dirty = true;
     }
 
-    /// Puts a saved line draft back once its request's diff has loaded: on its line when that
-    /// can be told (`find_line`), on none when it can't. Hands the draft back while there's no
-    /// telling yet. True when it's somewhere a person will see.
-    fn restore(&mut self, draft: SavedDraft, drafts: &mut HashMap<DraftKey, TextEdit>, store: &Store) -> Result<bool, SavedDraft> {
-        let Some(files) = store.diffs.get(draft.item()).and_then(Loadable::value) else { return Err(draft) };
-        let head = head_of(store, draft.item());
-        let same_head = draft.head.is_some() && draft.head == head;
-        let key = match &draft.key {
-            SavedKey::Line { item, file, side, line } => {
-                find_line(files, file, *side, *line, draft.line_text.as_deref(), same_head).map(|index| DraftKey::Line(item.clone(), file.clone(), index))
-            }
-            // A line the diff leaves out is told by its number alone, so only at the same head;
-            // with the head not known yet, it waits.
-            SavedKey::Context { .. } if head.is_none() => return Err(draft),
-            SavedKey::Context { item, file, line } => same_head.then(|| DraftKey::Context(item.clone(), file.clone(), *line)),
-            _ => return Err(draft),
-        };
+    /// Puts a saved line draft back once its request's diff has loaded: on the line `to`, which
+    /// `place` found for it, or on none. `shared` is whether another saved draft would end on
+    /// that line too, in which case it's neither's.
+    fn restore(&mut self, draft: SavedDraft, to: Option<DraftKey>, shared: bool, drafts: &mut HashMap<DraftKey, TextEdit>, store: &Store) {
         // Another draft already on that line isn't written over, nor this one let go.
-        let Some(key) = key.filter(|key| !self.tracked.contains_key(key) && !drafts.contains_key(key)) else {
-            self.unplace(draft);
-            return Ok(true);
+        let Some(key) = to.filter(|key| !shared && !self.tracked.contains_key(key) && !drafts.contains_key(key)) else {
+            return self.unplace(draft);
         };
         let mark = mark_line(&key, store).or_else(|| mark_context(&key, store));
         self.marks.extend(mark.map(|mark| (key.clone(), mark)));
         drafts.insert(key.clone(), TextEdit::new(draft.text.clone()));
         self.tracked.insert(key, Tracked { text: draft.text, updated_at: draft.updated_at });
-        Ok(true)
     }
 
     /// Keeps each draft on a line with its line while the diff under it changes (a push, a
     /// reload): marked when it's first seen, and found again by its mark whenever its file's
     /// diff is another one. A draft whose line can't be found leaves `drafts` for the unplaced
     /// ones, with its words. `busy` are drafts on their way to the forge, which stay put.
+    ///
+    /// Where every draft goes is worked out first, from the diff alone, and then they all go at
+    /// once: a line one draft arrives at is often the line its neighbour is leaving (a line
+    /// added above both moves both down one), and that's nobody in anybody's way. Two are in
+    /// each other's way only when they'd end on the same line, and then it's neither's. So
+    /// nothing here hangs on the order the drafts are looked at in.
     /// Returns the drafts that left their keys, and where to.
     fn follow(&mut self, drafts: &mut HashMap<DraftKey, TextEdit>, store: &Store, busy: &HashSet<DraftKey>, wall: f64) -> Vec<(DraftKey, Option<DraftKey>)> {
-        let mut moved = Vec::new();
+        let mut leaving: Vec<(DraftKey, Option<DraftKey>)> = Vec::new();
         let on_lines: Vec<DraftKey> =
             drafts.keys().filter(|key| matches!(key, DraftKey::Line(..) | DraftKey::Context(..)) && !busy.contains(*key)).cloned().collect();
         for key in on_lines {
@@ -508,27 +531,41 @@ impl Saver {
                 (DraftKey::Context(..), _) if head.is_none() || mark.head == head => continue,
                 _ => None,
             };
-            let mark = self.marks.remove(&key);
-            let Some(edit) = drafts.remove(&key) else { continue };
-            let tracked = self.tracked.remove(&key);
-            // A line another draft is on already isn't written over.
-            match to.filter(|to| !drafts.contains_key(to)) {
+            leaving.push((key, to));
+        }
+        // A line is taken by a draft that's staying on it, or by two that would both arrive.
+        let going: HashSet<DraftKey> = leaving.iter().map(|(from, _)| from.clone()).collect();
+        let twice = shared(leaving.iter().filter_map(|(_, to)| to.clone()));
+        let free = |to: &DraftKey| !twice.contains(to) && (going.contains(to) || !drafts.contains_key(to));
+        // Every one that's leaving comes off its line before any arrives.
+        let mut lifted = Vec::new();
+        for (from, to) in leaving {
+            let to = to.filter(|to| free(to));
+            lifted.push((to, self.marks.remove(&from), self.tracked.remove(&from), from));
+        }
+        let lifted: Vec<_> = lifted.into_iter().filter_map(|(to, mark, tracked, from)| Some((to, mark, tracked, drafts.remove(&from)?, from))).collect();
+        let mut moved = Vec::new();
+        let mut unplaced = Vec::new();
+        for (to, mark, tracked, edit, from) in lifted {
+            match &to {
                 Some(to) => {
-                    self.marks.extend(mark_line(&to, store).map(|mark| (to.clone(), mark)));
+                    self.marks.extend(mark_line(to, store).map(|mark| (to.clone(), mark)));
                     self.tracked.extend(tracked.map(|tracked| (to.clone(), tracked)));
                     drafts.insert(to.clone(), edit);
-                    moved.push((key, Some(to)));
                 }
                 None => {
                     if let Some(mark) = mark.filter(|_| !edit.text.trim().is_empty()) {
                         let updated_at = tracked.map_or(wall, |tracked| tracked.updated_at);
-                        self.unplace(SavedDraft { key: mark.key, text: edit.text.clone(), updated_at, line_text: mark.text, head: mark.head, unplaced: true });
+                        unplaced.push(SavedDraft { key: mark.key, text: edit.text.clone(), updated_at, line_text: mark.text, head: mark.head, unplaced: true });
                     }
-                    moved.push((key, None));
                 }
             }
+            moved.push((from, to));
             self.dirty = true;
         }
+        // Listed as the file will list them at the next launch: the oldest first.
+        unplaced.sort_by(|a, b| a.updated_at.total_cmp(&b.updated_at).then_with(|| a.key.cmp(&b.key)).then_with(|| a.text.cmp(&b.text)));
+        unplaced.into_iter().for_each(|draft| self.unplace(draft));
         moved
     }
 
@@ -552,10 +589,19 @@ impl Saver {
         // The ones in memory first, so a saved draft is never put back on a line that one of
         // them is about to leave or arrive at.
         let moved = self.follow(drafts, store, busy, wall);
-        for draft in std::mem::take(&mut self.pending) {
-            match self.restore(draft, drafts, store) {
-                Ok(shown) => changed |= shown,
-                Err(waiting) => self.pending.push(waiting),
+        // Then the saved ones, each to the line found for it before any is put back: two that
+        // would end on one line go on none, whichever the file lists first.
+        let pending: Vec<(Result<Option<DraftKey>, ()>, SavedDraft)> =
+            std::mem::take(&mut self.pending).into_iter().map(|draft| (place(&draft, store), draft)).collect();
+        let twice = shared(pending.iter().filter_map(|(to, _)| to.clone().ok().flatten()));
+        for (to, draft) in pending {
+            match to {
+                Ok(to) => {
+                    let together = to.as_ref().is_some_and(|to| twice.contains(to));
+                    self.restore(draft, to, together, drafts, store);
+                    changed = true;
+                }
+                Err(()) => self.pending.push(draft),
             }
         }
         changed |= !moved.is_empty();
@@ -684,13 +730,14 @@ pub fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if let Some(due) = step.due {
         tx.wake_at_key(SETTLED, due);
     }
-    // The open box goes where its draft went, or closes with it; lines picked for a comment on
-    // several were picked in the diff that's gone.
-    for (from, to) in step.moved {
-        app.line_range.forget(&from);
-        if app.line_comment.as_ref() == Some(&from) {
-            app.line_comment = to;
-        }
+    // The open box goes where its own draft went, or closes with it. It's looked up once, by
+    // where it was: the line it arrives at may be one another draft has just left.
+    if let Some((_, to)) = step.moved.iter().find(|(from, _)| app.line_comment.as_ref() == Some(from)) {
+        app.line_comment = to.clone();
+    }
+    // Lines picked for a comment on several were picked in the diff that's gone.
+    for (from, _) in &step.moved {
+        app.line_range.forget(from);
     }
     step.changed
 }
@@ -1164,6 +1211,111 @@ mod tests {
         store.diffs.insert("mr".into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+zzz\n")])));
         let step = saver.step(&mut sending, &store, HashSet::new(), &HashSet::from([there.clone()]), 0.1, now + 0.1);
         assert!(step.moved.is_empty() && sending.contains_key(&there));
+    }
+
+    /// Puts the changes of "mr" in `store`: one file, with `diff`.
+    fn reload(store: &mut Store, diff: &str) {
+        store.diffs.insert("mr".into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", diff)])));
+    }
+
+    fn line(index: usize) -> DraftKey {
+        DraftKey::Line("mr".into(), "src/a.rs→src/a.rs".into(), index)
+    }
+
+    /// How many times a case is run over: drafts are kept in a map, whose order is another one
+    /// each time, and what happens to them must not hang on it.
+    const ROUNDS: usize = 200;
+
+    /// Drafts on lines next to each other, and a push that adds a line above them: each goes
+    /// down one with its own line. The line the first arrives at is the one the second is
+    /// leaving, which is nobody being in anybody's way.
+    #[test]
+    fn drafts_on_neighbouring_lines_each_follow_their_own_line() {
+        let now = 1_800_000_000.0;
+        for round in 0..ROUNDS {
+            let temp = Temp::new("neighbours");
+            // Index 2 is `one()`, 3 `two()`, 4 `three()`.
+            let mut store = store_with("mr", "@@ -1,1 +1,4 @@\n a\n+one()\n+two()\n+three()\n");
+            let mut drafts: HashMap<DraftKey, TextEdit> =
+                HashMap::from([(line(2), TextEdit::new("About one")), (line(3), TextEdit::new("About two")), (line(4), TextEdit::new("About three"))]);
+            let mut saver = Saver::load(Some(temp.disk()), &mut drafts, now);
+            saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.0, now);
+            reload(&mut store, "@@ -1,1 +1,5 @@\n a\n+added()\n+one()\n+two()\n+three()\n");
+            let step = saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.1, now + 0.1);
+            let placed = [(3, "About one".to_string()), (4, "About two".to_string()), (5, "About three".to_string())];
+            assert_eq!(on_lines(&drafts), placed, "round {round}: each is one line down");
+            assert!(saver.unplaced("mr").is_empty(), "round {round}: none lost its line: {:?}", saver.unplaced("mr"));
+            let mut moved = step.moved.clone();
+            moved.sort_by_key(|(from, _)| if let DraftKey::Line(_, _, index) = from { *index } else { 0 });
+            assert_eq!(moved, [(line(2), Some(line(3))), (line(3), Some(line(4))), (line(4), Some(line(5)))], "round {round}");
+            // And back up again when the line goes: the other way round, the same.
+            reload(&mut store, "@@ -1,1 +1,4 @@\n a\n+one()\n+two()\n+three()\n");
+            saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.2, now + 0.2);
+            assert_eq!(on_lines(&drafts).iter().map(|(index, _)| *index).collect::<Vec<_>>(), [2, 3, 4], "round {round}");
+            assert!(saver.unplaced("mr").is_empty(), "round {round}");
+        }
+    }
+
+    /// Two drafts whose lines read the same, and a push that leaves one such line: there's no
+    /// telling whose it is, so it's neither's, whichever is looked at first. In memory and
+    /// from the file alike.
+    #[test]
+    fn two_drafts_that_would_end_on_one_line_both_go_on_none() {
+        let temp = Temp::new("one-line-for-two");
+        let now = 1_800_000_000.0;
+        let before = "@@ -1,1 +1,4 @@\n a\n+same()\n+between()\n+same()\n";
+        let after = "@@ -1,1 +1,5 @@\n a\n+x()\n+y()\n+z()\n+same()\n";
+        for round in 0..ROUNDS {
+            let temp = Temp::new("one-line-for-two");
+            let mut store = store_with("mr", before);
+            let mut drafts: HashMap<DraftKey, TextEdit> =
+                HashMap::from([(line(2), TextEdit::new("The first same")), (line(4), TextEdit::new("The second same"))]);
+            let mut saver = Saver::load(Some(temp.disk()), &mut drafts, now);
+            saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.0, now);
+            reload(&mut store, after);
+            saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.1, now + 0.1);
+            assert!(drafts.is_empty(), "round {round}: {:?}", on_lines(&drafts));
+            let kept: Vec<String> = saver.unplaced("mr").into_iter().map(|draft| draft.text).collect();
+            assert_eq!(kept, ["The first same", "The second same"], "round {round}: both kept, in the order they'll be listed");
+        }
+        // The same two, saved, and a launch that finds the one line.
+        let disk = temp.disk();
+        let store = store_with("mr", before);
+        let mut drafts: HashMap<DraftKey, TextEdit> = HashMap::from([(line(2), TextEdit::new("The first same")), (line(4), TextEdit::new("The second same"))]);
+        let mut saver = Saver::load(Some(disk.clone()), &mut drafts, now);
+        saver.save_now(&mut drafts, &store, now);
+        let mut loaded = HashMap::new();
+        let mut next = Saver::load(Some(disk), &mut loaded, now + 1.0);
+        next.step(&mut loaded, &store_with("mr", after), HashSet::new(), &HashSet::new(), 0.0, now + 1.0);
+        assert!(loaded.is_empty(), "neither is put on the line: {:?}", on_lines(&loaded));
+        assert_eq!(next.unplaced("mr").len(), 2);
+    }
+
+    /// The open comment box goes where its own draft went, once: it isn't carried on by the
+    /// move of the draft whose old line it arrives at.
+    #[test]
+    fn the_open_box_follows_its_own_draft_among_neighbours() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((900.0, 600.0), rune::Env::new(true, 1.0));
+        for round in 0..ROUNDS {
+            let temp = Temp::new("box");
+            rt.update(|s, tx| {
+                reload(&mut s.store, "@@ -1,1 +1,3 @@\n a\n+one()\n+two()\n");
+                s.drafts = HashMap::from([(line(2), TextEdit::new("About one")), (line(3), TextEdit::new("About two"))]);
+                s.drafts_save = Saver::load(Some(temp.disk()), &mut s.drafts, 1_800_000_000.0);
+                s.line_comment = Some(line(2));
+                poll(s, 0.0, tx);
+                reload(&mut s.store, "@@ -1,1 +1,4 @@\n a\n+added()\n+one()\n+two()\n");
+                poll(s, 0.1, tx);
+                assert_eq!(s.line_comment, Some(line(3)), "round {round}: the box is on the line that reads one()");
+                assert_eq!(s.drafts.get(&line(3)).map(|edit| edit.text.as_str()), Some("About one"), "round {round}");
+                s.drafts_save = Saver::default();
+                s.drafts.clear();
+                s.line_comment = None;
+            });
+        }
     }
 
     #[test]
