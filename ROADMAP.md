@@ -140,9 +140,3 @@ roughly by value.
   review.
 - A text-size setting.
 - Stacks across forks or projects.
-
-## Unsure
-
-- "Explain this hunk", from a button on the hunk: I searched `apps/desktop/src/ui/ask.rs` and
-  `apps/desktop/src/ui/detail` and found no such action, but each hunk has an **Ask** button
-  that attaches its excerpt to the chat, which may be what this item meant.
