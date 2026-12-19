@@ -1249,7 +1249,15 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
         .shadow(2.0, 8.0, crate::ui::theme::shade(0.05))
         .child(attachment)
         .child(
-            el().key("ask-field").w_full().px(14.0).pt(12.0).pb(8.0).cursor(Cursor::Text).on_press(|_: &mut App, tx: &mut Tx| focus_composer(tx)).child(field),
+            el().key("ask-field")
+                .w_full()
+                .px(14.0)
+                .pt(12.0)
+                .pb(8.0)
+                .cursor(Cursor::Text)
+                .on_press(|_: &mut App, tx: &mut Tx| focus_composer(tx))
+                .a11y_actions(&[])
+                .child(field),
         )
         .child(
             row()

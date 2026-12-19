@@ -428,8 +428,12 @@ fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
     for line in rail_lines(p, rail, NODE) {
         outer = outer.child(line);
     }
-    // The row's margins take the press too, as they did before the button took the keyboard.
-    outer.child(crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show every part")).focus_ring_radius(7.0)).on_press(toggle(key))
+    // The row's margins take the press too, as they did before the button took the keyboard. That
+    // is for the pointer: a screen reader is told of the one button, not a nameless second around it.
+    outer
+        .child(crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show every part")).focus_ring_radius(7.0))
+        .on_press(toggle(key))
+        .a11y_actions(&[])
 }
 
 /// A stack with nothing on me, folded whole under the head every stack has, with where its
@@ -452,7 +456,7 @@ fn whole(p: &Pal, key: &str, name: &str, summary: &str) -> El {
         .child(head_line(p, name, false, count, p.tertiary))
         .child(text(standing.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).group_color(p.secondary).single_line().truncate().pl(16.0));
     let button = crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show its parts"));
-    el().key(format!("whole-{key}")).w_full().px(8.0).pt(4.0).pb(1.0).child(button).on_press(toggle(key))
+    el().key(format!("whole-{key}")).w_full().px(8.0).pt(4.0).pb(1.0).child(button).on_press(toggle(key)).a11y_actions(&[])
 }
 
 // MARK: The request
@@ -661,6 +665,7 @@ pub fn stack_section(s: &App, p: &Pal, item: &MergeRequest) -> Option<El> {
                 tx.instant();
                 s.store.select(Some(id.clone()));
             });
+            line = crate::ui::components::reach(p, line);
         }
         list = list.child(line);
     }
@@ -772,6 +777,7 @@ pub fn checklist(s: &App, p: &Pal, item: &MergeRequest) -> El {
                         }
                     }
                 });
+            line = crate::ui::components::reach(p, line).focus_ring_radius(6.0);
         }
         list = list.child(line);
         if i + 1 < count {

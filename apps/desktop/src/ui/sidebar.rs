@@ -416,7 +416,7 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
     if first_load(store) {
         return loading(store, p, k);
     }
-    let empty = || el().key(LIST).grow(1.0).min_h(0.0).w_full().center().focusable(true).child(empty_state(s, p));
+    let empty = || el().key(LIST).role("group").label(store.mode.title()).grow(1.0).min_h(0.0).w_full().center().focusable(true).child(empty_state(s, p));
     if store.mode == QueueMode::Mine {
         return match crate::ui::mine::rows(s, p) {
             Some(rows) => queue(store, rows),
@@ -762,7 +762,7 @@ fn loading(store: &Store, p: &Pal, k: &Kit) -> El {
         rows = rows.child(el().key(format!("outline-{i}")).w_full().h(row_height).px(8.0).pb(1.0).child(card));
     }
     let status = col().key("queue-loading").role("status").label(format!("Asking {}…", store.forge.name())).w_full().child(rows);
-    col().key(LIST).grow(1.0).min_h(0.0).w_full().focusable(true).no_focus_ring().clip_y().child(status)
+    col().key(LIST).role("group").label(store.mode.title()).grow(1.0).min_h(0.0).w_full().focusable(true).no_focus_ring().clip_y().child(status)
 }
 
 /// A request's row as an option of the list box: named in one breath, and saying whether it's
@@ -1818,6 +1818,22 @@ mod tests {
         let mine = |key: &str| key == LIST || key == HEAD || key.starts_with("h-") || all.iter().any(|id| id == key);
         let issues: Vec<_> = rt.a11y_audit().into_iter().filter(|issue| issue.key.as_deref().is_some_and(mine)).collect();
         assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    /// A line of Mine's checklist that goes somewhere (the failed job, the open thread, the part
+    /// below) is a button, so the keyboard reaches it; and nothing that takes a press or the
+    /// keyboard in this window is left without a name.
+    #[test]
+    fn the_checklist_lines_that_go_somewhere_are_tab_stops_and_every_control_has_a_name() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_mine_stack);
+        let lines: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| e.role == "button" && e.path.contains("/checks/")).collect();
+        assert!(!lines.is_empty(), "the stack's part has a line that goes to the part below");
+        for line in &lines {
+            assert!(line.focusable, "{:?} takes the keyboard", line.label);
+        }
+        let nameless: Vec<String> = rt.elements().into_iter().filter(|e| e.focusable && e.label.as_deref().unwrap_or("").is_empty()).map(|e| e.path).collect();
+        assert!(nameless.is_empty(), "{nameless:?}");
     }
 
     #[test]
