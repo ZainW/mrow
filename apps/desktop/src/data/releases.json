@@ -11,7 +11,7 @@
       },
       {
         "title": "Reread a review before you send it",
-        "body": "Finish Review (⇧⌘R) lists the comments held in your review in the order of Changes, each with Edit and Delete, and how many files you viewed. Replies to threads wait there too. Approve sends the commit you read, and says so when newer changes have arrived instead of approving them.",
+        "body": "Finish Review (⇧⌘R) lists the comments pending in your review in the order of Changes, each with Edit and Delete, and how many files you viewed. Replies to threads wait there too. Approve sends the commit you read, and says so when newer changes have arrived instead of approving them.",
         "visual": "finish-review"
       },
       {
