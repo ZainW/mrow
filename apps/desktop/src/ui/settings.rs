@@ -249,7 +249,9 @@ fn check_then(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: im
     if let Some(help) = help {
         c = c.description(help.to_string()).hide_description();
     }
-    let mut out = col().w_full().gap(2.0).child(c.build(k));
+    let mut box_kit = k.clone();
+    box_kit.c.border_weak = p.secondary;
+    let mut out = col().w_full().gap(2.0).child(c.build(&box_kit));
     if let Some(help) = help {
         out = out.child(text(help.to_string()).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap().pl(26.0).a11y_hidden());
     }
@@ -697,15 +699,6 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
         p,
         None,
         vec![
-            check(
-                p,
-                k,
-                "Hide tests, stories and generated files",
-                Some("Adds chips to a review\u{2019}s Changes tab that hide those files from its list and its diffs."),
-                prefs.experimental_quick_filter,
-                |p| p.experimental_quick_filter = !p.experimental_quick_filter,
-                false,
-            ),
             check(
                 p,
                 k,

@@ -518,6 +518,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     if open == Tab::Shape && !prefs::read(|p| p.experimental_shape) {
         open = Tab::Overview;
     }
+    let filter_status = (open == Tab::Changes).then(|| filter::status(&page.look.p, &changes_page)).flatten();
     let mut overview = if page.since.is_some() || guide::enabled(s, item) {
         vec![Row::Header, Row::Standing, Row::Description]
     } else {
@@ -541,12 +542,14 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         })
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open))
         .child(crate::ui::shape::page(s, &item.id, diffs, open, &page.look.p, &page.look.k));
-    let review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
-    let review = match moved::notice(s, &page.look.p, &page) {
-        Some(notice) => review.child(notice),
-        None => review,
+    let mut review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
+    if let Some(notice) = moved::notice(s, &page.look.p, &page) {
+        review = review.child(notice);
     }
-    .child(pages);
+    if let Some(status) = filter_status {
+        review = review.child(status);
+    }
+    let review = review.child(pages);
     // Over the page, out of its flow: opening it moves nothing.
     match find::bar(s, &page, open, room) {
         Some(bar) => review.child(bar),
@@ -927,7 +930,7 @@ struct Inputs {
     /// In commit mode, the commits, and which are folded and which large files are expanded.
     commits: Option<Loadable<Rc<CommitSet>>>,
     commit_view: Vec<u8>,
-    /// What the quick filter hides: none while it's off, and in commit mode.
+    /// What the quick filter hides: none in commit mode.
     quick: Option<Hide>,
     /// The files it hides that a jump asked for.
     revealed: Vec<usize>,
@@ -1671,6 +1674,11 @@ pub fn write_comment(s: &mut App, tx: &mut Tx) -> bool {
         go(s, tx, Jump::Composer);
     }
     open
+}
+
+/// Clears the Changes tab's quick filter, as Show all does.
+pub fn show_all_files(s: &mut App, tx: &mut Tx) {
+    filter::show_all(s, tx);
 }
 
 /// The first file of `item` I haven't viewed, or have and it changed since, among those the quick
@@ -3514,9 +3522,9 @@ mod tests {
         crate::fixtures::filter_files(&["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"])
     }
 
-    /// The settings with the quick filter on and `hidden` hidden.
-    fn quick_prefs(on: bool, hidden: &[&str]) -> prefs::Prefs {
-        prefs::Prefs { experimental_quick_filter: on, quick_filter_hidden: hidden.iter().map(|h| h.to_string()).collect(), ..Default::default() }
+    /// The settings with `hidden` hidden by the quick filter.
+    fn quick_prefs(hidden: &[&str]) -> prefs::Prefs {
+        prefs::Prefs { quick_filter_hidden: hidden.iter().map(|h| h.to_string()).collect(), ..Default::default() }
     }
 
     fn shows(rt: &rune::Runtime<App>, path: &str) -> bool {
@@ -3544,7 +3552,7 @@ mod tests {
         let files = quick_files();
         let marked = files.clone();
         let rt = changes(files, |app, item| {
-            prefs::set_ephemeral(Some(quick_prefs(true, &["tests", "generated"])));
+            prefs::set_ephemeral(Some(quick_prefs(&["tests", "generated"])));
             // One file I can see and one I can't, viewed.
             app.store.set_viewed(true, &marked[0], item);
             app.store.set_viewed(true, &marked[1], item);
@@ -3552,25 +3560,26 @@ mod tests {
         assert!(shows(&rt, "src/export.rs") && shows(&rt, "web/Button.stories.tsx"));
         assert!(!shows(&rt, "src/export.test.ts") && !shows(&rt, "pnpm-lock.yaml"), "neither in the list nor under it");
         assert!(says(&rt, "2 of 4 viewed"), "the count is of all four");
-        assert!(says(&rt, "2 files hidden"));
+        assert!(says(&rt, "2 hidden · 0 open threads"));
     }
 
     #[test]
-    fn with_the_experiment_off_the_tab_is_as_it_was() {
+    fn with_nothing_hidden_every_file_shows() {
         let _serial = crate::test_support::serial();
         let rt = changes(quick_files(), |_, _| {
-            prefs::set_ephemeral(Some(quick_prefs(false, &["tests", "stories", "generated"])));
+            prefs::set_ephemeral(Some(quick_prefs(&[])));
         });
         for path in ["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"] {
             assert!(shows(&rt, path), "{path}");
         }
-        assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("quick-filter"))), "no chips");
+        assert!(!says(&rt, "hidden ·"));
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("quick-filter-chips")), "the chips are there");
     }
 
     #[test]
     fn a_chip_hides_its_files_at_once_and_is_remembered_and_show_all_brings_them_back() {
         let _serial = crate::test_support::serial();
-        let mut rt = changes(quick_files(), |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &[]))));
+        let mut rt = changes(quick_files(), |_, _| prefs::set_ephemeral(Some(quick_prefs(&[]))));
         let chip = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("quick-filter-tests")).expect("a chip for the one test");
         assert_eq!((chip.role, chip.label.as_deref()), ("button", Some("Hide tests, 1 file")));
         assert!(shows(&rt, "src/export.test.ts"));
@@ -3578,7 +3587,7 @@ mod tests {
         assert!(!shows(&rt, "src/export.test.ts"));
         assert!(shows(&rt, "src/export.rs") && shows(&rt, "pnpm-lock.yaml"));
         assert_eq!(prefs::read(|p| p.quick_filter_hidden.clone()), ["tests"], "kept for the next launch, for every request");
-        assert!(says(&rt, "1 file hidden"));
+        assert!(says(&rt, "1 hidden · 0 open threads"));
         press(&mut rt, "quick-filter-show-all");
         assert!(shows(&rt, "src/export.test.ts"));
         assert!(prefs::read(|p| p.quick_filter_hidden.is_empty()));
@@ -3588,7 +3597,7 @@ mod tests {
     fn nothing_filterable_no_chips() {
         let _serial = crate::test_support::serial();
         let files = crate::fixtures::filter_files(&["src/a.rs", "README.md"]);
-        let rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &["tests"]))));
+        let rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(&["tests"]))));
         assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("quick-filter"))));
     }
 
@@ -3596,8 +3605,9 @@ mod tests {
     fn every_file_hidden_says_so_and_offers_them_back() {
         let _serial = crate::test_support::serial();
         let files = crate::fixtures::filter_files(&["src/a.test.ts", "web/Button.stories.tsx"]);
-        let mut rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &["tests", "stories"]))));
+        let mut rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(&["tests", "stories"]))));
         assert!(says(&rt, "All 2 files are hidden"));
+        assert!(says(&rt, "2 hidden · 0 open threads"));
         assert!(!shows(&rt, "src/a.test.ts"));
         press(&mut rt, "quick-filter-show-all-empty");
         assert!(shows(&rt, "src/a.test.ts") && shows(&rt, "web/Button.stories.tsx"));
@@ -3610,13 +3620,13 @@ mod tests {
         let files = quick_files();
         let marked = Rc::new(files.clone());
         let rt = changes(files, |app, item| {
-            prefs::set_ephemeral(Some(quick_prefs(true, &["tests"])));
+            prefs::set_ephemeral(Some(quick_prefs(&["tests"])));
             filter::reveal(app, &item.id, &marked, 0);
             assert!(app.revealed.of(&item.id).is_none(), "a file that isn't hidden needn't be asked for");
             filter::reveal(app, &item.id, &marked, 1);
         });
         assert!(shows(&rt, "src/export.test.ts"), "asked for, so it shows though its chip is pressed");
-        assert!(!says(&rt, "1 file hidden"));
+        assert!(!says(&rt, "1 hidden ·"));
     }
 
     #[test]
@@ -3688,7 +3698,7 @@ mod tests {
             app.store.set_viewed(true, &old.prepared(), item);
             app.store.set_viewed(true, &marked[4], item);
             assert_eq!(first_unviewed(app, item), Some(0));
-            let mut prefs = quick_prefs(true, &["tests"]);
+            let mut prefs = quick_prefs(&["tests"]);
             prefs.experimental_guided_review = true;
             prefs::set_ephemeral(Some(prefs));
             assert_eq!(first_unviewed(app, item), Some(1));
@@ -3730,9 +3740,9 @@ mod tests {
             // Only the test file and the lock file are left to view.
             app.store.set_viewed(true, &marked[0], item);
             app.store.set_viewed(true, &marked[2], item);
-            prefs::set_ephemeral(Some(quick_prefs(true, &["tests", "generated"])));
+            prefs::set_ephemeral(Some(quick_prefs(&["tests", "generated"])));
             hiding = Some((first_unviewed(app, item), filter::current(app, item, &marked).shown()));
-            prefs::set_ephemeral(Some(quick_prefs(false, &["tests", "generated"])));
+            prefs::set_ephemeral(Some(quick_prefs(&[])));
             all = Some(first_unviewed(app, item));
         });
         assert_eq!(hiding, Some((None, vec![0, 2])), "what's left is hidden, so there's nowhere to start");
@@ -3821,11 +3831,11 @@ mod tests {
         let (mut files_mode, mut hidden_in_files, mut in_commits) = (None, None, None);
         let _rt = changes(quick_files(), |app, item| {
             thread_on(app, item, "src/export.test.ts", None);
-            prefs::set_ephemeral(Some(quick_prefs(true, &["tests"])));
+            prefs::set_ephemeral(Some(quick_prefs(&["tests"])));
             hidden_in_files = Some(thread_places(app, &item.id, Tab::Changes).1.len());
-            prefs::set_ephemeral(Some(quick_prefs(false, &["tests"])));
+            prefs::set_ephemeral(Some(quick_prefs(&[])));
             files_mode = Some(thread_places(app, &item.id, Tab::Changes).1.len());
-            prefs::set_ephemeral(Some(prefs::Prefs { commits_mode: true, ..quick_prefs(true, &["tests"]) }));
+            prefs::set_ephemeral(Some(prefs::Prefs { commits_mode: true, ..quick_prefs(&["tests"]) }));
             in_commits = Some(thread_places(app, &item.id, Tab::Changes).1.len());
             let files = app.store.diffs.get(&item.id).and_then(Loadable::value).cloned().unwrap();
             filter::reveal(app, &item.id, &files, 1);
@@ -3845,9 +3855,9 @@ mod tests {
             app.store
                 .diff_refs
                 .insert(item.id.clone(), crate::data::models::DiffRefs { base_sha: "b".into(), start_sha: "s".into(), head_sha: "n3wh3ad".into() });
-            prefs::set_ephemeral(Some(quick_prefs(true, &["tests"])));
+            prefs::set_ephemeral(Some(quick_prefs(&["tests"])));
         });
-        assert!(says(&rt, "1 thread in them"));
+        assert!(says(&rt, "1 hidden · 1 open thread"));
     }
 
     #[test]

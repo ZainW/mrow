@@ -262,6 +262,10 @@ fn toggle_viewed(s: &mut App, tx: &mut Tx) {
     crate::ui::detail::toggle_viewed(s, tx);
 }
 
+fn show_all_files(s: &mut App, tx: &mut Tx) {
+    crate::ui::detail::show_all_files(s, tx);
+}
+
 fn reply(s: &mut App, tx: &mut Tx) {
     crate::ui::detail::reply_to_picked(s, tx);
 }
@@ -441,6 +445,7 @@ const COMMANDS: &[Command] = &[
     cmd(V, "next-thread", "Next Thread", None, next_thread),
     cmd(V, "previous-thread", "Previous Thread", None, previous_thread),
     cmd(V, "toggle-viewed", "Toggle File Viewed", None, toggle_viewed),
+    cmd(V, "show-all-files", "Show All Files", None, show_all_files),
     cmd(V, "reply", "Reply to Thread", None, reply),
     cmd(V, "resolve-thread", "Resolve Thread", None, resolve_thread),
     cmd(V, "comment", "Write a Comment", None, comment),

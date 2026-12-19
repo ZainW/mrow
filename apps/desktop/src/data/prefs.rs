@@ -129,9 +129,6 @@ pub struct Prefs {
     pub viewed_files: BTreeMap<String, BTreeMap<String, i64>>,
     /// The Changes tab lists the request's commits instead of its files.
     pub commits_mode: bool,
-    /// Experimental: the Changes tab can hide tests, stories and generated files (Settings →
-    /// Experimental). Off, the tab is as it always was, whatever `quick_filter_hidden` holds.
-    pub experimental_quick_filter: bool,
     /// The categories that filter hides, for every request (`file_category::Category::key`).
     pub quick_filter_hidden: Vec<String>,
     /// Experimental: the snooze menus offer a calendar, to snooze until the morning of a picked
@@ -265,7 +262,6 @@ impl Default for Prefs {
             tabs: Vec::new(),
             viewed_files: BTreeMap::new(),
             commits_mode: false,
-            experimental_quick_filter: false,
             experimental_shortcuts: false,
             shortcuts: BTreeMap::new(),
             experimental_file_filter: false,
@@ -305,9 +301,9 @@ impl Prefs {
         Forge::ALL.into_iter().filter(|f| self.is_enabled(*f)).collect()
     }
 
-    /// What the Changes tab's quick filter hides: nothing while the experiment is off.
+    /// What the Changes tab's quick filter hides.
     pub fn quick_hide(&self) -> Hide {
-        if self.experimental_quick_filter { Hide::from_keys(&self.quick_filter_hidden) } else { Hide::default() }
+        Hide::from_keys(&self.quick_filter_hidden)
     }
 
     /// Favourites were once kept under the host exactly as typed, so a request on the CLI's own
@@ -557,9 +553,8 @@ mod tests {
     use crate::data::file_category::Category;
 
     #[test]
-    fn the_quick_filter_is_off_in_settings_that_never_heard_of_it() {
+    fn the_quick_filter_hides_nothing_in_settings_that_never_heard_of_it() {
         let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com"}"#).unwrap();
-        assert!(!p.experimental_quick_filter);
         assert_eq!(p.quick_hide(), Hide::default());
     }
 
@@ -590,12 +585,12 @@ mod tests {
     }
 
     #[test]
-    fn what_it_hides_is_saved_but_only_counts_while_the_experiment_is_on() {
-        let mut p = Prefs { quick_filter_hidden: vec!["tests".into(), "from-the-future".into()], ..Prefs::default() };
-        assert_eq!(p.quick_hide(), Hide::default(), "off, nothing is hidden");
-        p.experimental_quick_filter = true;
+    fn what_it_hides_is_saved_and_an_old_experiment_switch_still_loads() {
+        let p = Prefs { quick_filter_hidden: vec!["tests".into(), "from-the-future".into()], ..Prefs::default() };
         let back: Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
-        assert_eq!(back.quick_hide(), Hide::default().toggled(Category::Tests));
+        assert_eq!(back.quick_hide(), Hide::default().toggled(Category::Tests), "an unknown key is skipped");
+        let old: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com","experimentalQuickFilter":true,"quickFilterHidden":["tests"]}"#).unwrap();
+        assert_eq!(old.quick_hide(), Hide::default().toggled(Category::Tests), "the old switch is ignored, what it hid is kept");
     }
 
     #[test]
