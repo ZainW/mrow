@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use rune::{El, Key, KeyEvent, Tx};
 
-use super::{LINE_ROOM, PAGE_ROWS, Placed, Row, Tab, commits, land, resolved, takes_replies, threads};
+use super::{LINE_ROOM, PAGE_ROWS, Placed, Row, Tab, commits, land, resolved, since, takes_replies, threads};
 use crate::app::{App, DraftKey};
 use crate::data::models::{Discussion, FileDiff};
 use crate::data::store::Loadable;
@@ -55,6 +55,8 @@ struct Drawn {
     writing: Option<(String, usize)>,
     /// The threads (by id) folded to their row on the changes, which has one stop of its own.
     folded: HashSet<String>,
+    /// What changed since my review, which puts a thread to go to on some rows of the file list.
+    since: Option<Rc<crate::data::since::Since>>,
 }
 
 impl Drawn {
@@ -74,12 +76,12 @@ impl Drawn {
         PAGE_ROWS.with(|cache| {
             let cache = cache.borrow();
             let (_, page) = cache.as_ref().filter(|(inputs, _)| inputs.item == id)?;
-            let (rows, keys, placed) = match tab {
-                Tab::Changes => (page.rows.clone(), page.keys.clone(), threaded.then(|| page.placed.clone())),
-                Tab::Conversation => (page.talk_rows.clone(), page.talk_keys.clone(), None),
+            let (rows, keys, placed, since) = match tab {
+                Tab::Changes => (page.rows.clone(), page.keys.clone(), threaded.then(|| page.placed.clone()), page.since.clone()),
+                Tab::Conversation => (page.talk_rows.clone(), page.talk_keys.clone(), None, None),
                 Tab::Overview => return None,
             };
-            Some(Drawn { rows, keys, placed, files, threads, writing, folded })
+            Some(Drawn { rows, keys, placed, files, threads, writing, folded, since })
         })
     }
 
@@ -115,7 +117,6 @@ impl Drawn {
     fn stops(&self, i: usize) -> bool {
         match &self.rows[i] {
             Row::SinceHead
-            | Row::SinceMore(_)
             | Row::ListHead
             | Row::ModeBar
             | Row::CommitSection(_)
@@ -124,7 +125,8 @@ impl Drawn {
             | Row::Exports(_)
             | Row::Export(..)
             | Row::Composer => true,
-            Row::SinceFile(_, stops) => *stops,
+            // A file's row in the list whose reason since my review is a thread to go to.
+            Row::Entry(f) => self.files.get(*f).and_then(|file| since::of(self.since.as_deref(), file.path())).is_some_and(since::stops),
             Row::Notice(_, _, expands) => *expands,
             Row::Thread(t) => self.threads.get(*t).is_some_and(takes_replies),
             Row::Line(..) | Row::Merged(..) | Row::Split(..) => {
@@ -154,7 +156,6 @@ impl Drawn {
         };
         match &self.rows[i] {
             Row::SinceHead => Some(("since-review".into(), "since-all")),
-            Row::SinceFile(_, true) => Some((self.keys[i].clone(), "revisit")),
             Row::FileHeader(f) => Some((format!("file-{f}"), "viewed")),
             Row::Thread(t) => foot(self.threads.get(*t)?),
             Row::Line(..) | Row::Merged(..) | Row::Split(..) if !self.written(i) => foot(self.under(i).last()?),
@@ -343,32 +344,84 @@ mod tests {
     }
 
     #[test]
-    fn since_review_rows_are_named_and_return_can_jump_to_an_older_thread() {
+    fn a_return_visits_reasons_are_on_the_files_rows_and_a_threads_goes_to_the_thread() {
         let _serial = crate::test_support::serial();
         let mut rt = app(crate::scene_since_review);
+        // The card is its one line: the files are named once, in the list under it.
+        let said = |rt: &Runtime<App>, text: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(text));
+        assert!(said(&rt, "3 files to revisit, 1 no longer in the diff; 1 viewed patch is unchanged."));
+        assert!(rt.elements().iter().all(|e| !e.path.contains("since:") && !e.path.contains("since-more")));
+        // A row says every reason its file has, the most pressing first, after its path.
+        let rows: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "treeitem").filter_map(|e| e.accessible_name).collect();
+        assert_eq!(
+            rows,
+            [
+                "src/export/job.rs, 4 exported, unseen reply, changed again, thread on older lines",
+                "docs/exports.md, not marked viewed",
+                "tests/export_retry.rs, new in the diff",
+                "web/src/exports.ts",
+            ]
+        );
+        // It writes two and counts the rest; that a file was never marked is the mark's to say.
+        for written in ["Unseen reply", "Changed again", "+1", "New in the diff"] {
+            assert!(said(&rt, written), "{written} is on a row");
+        }
+        assert!(!said(&rt, "Thread on older lines") && !said(&rt, "Not marked viewed") && !said(&rt, "Changed"));
+        // Tab stops once in the list, then at the one reason that goes somewhere: the reply.
         focus(&mut rt, "since-review", "since-all");
-        // The most pressing comes first: the file with a reply I haven't seen.
-        tab(&mut rt);
-        let first = at(&rt);
-        assert_eq!(first.role, "button");
-        assert_eq!(first.accessible_name.as_deref(), Some("Show thread: src/export/job.rs, Changed again, Unseen reply, Thread on older lines"));
-        tab(&mut rt);
-        assert_eq!(at(&rt).accessible_name.as_deref(), Some("Show file: tests/export_retry.rs, New in the diff"));
-        // The file that left the diff has nowhere to go, so Tab passes it; past three files the
-        // rest wait behind one row, which lists them in place and hands the keyboard to the first.
-        tab(&mut rt);
-        let more = at(&rt);
-        assert_eq!((more.role, more.expanded, more.accessible_name.as_deref()), ("button", Some(false), Some("Show 1 more file")));
-        enter(&mut rt);
-        assert_eq!(at(&rt).accessible_name.as_deref(), Some("Show file: docs/exports.md, Not marked viewed"));
-        assert!(rt.elements().iter().all(|e| !e.path.contains("since-more")), "nothing is left to show");
+        let mut stops = Vec::new();
+        for _ in 0..12 {
+            tab(&mut rt);
+            let stop = at(&rt);
+            if stop.key.as_deref() == Some("fold") {
+                break;
+            }
+            stops.push((stop.key.unwrap_or_default(), stop.role, stop.accessible_name.unwrap_or_default()));
+        }
+        let (key, role, name) = stops.last().unwrap();
+        assert_eq!((key.as_str(), *role, name.as_str()), ("since-reply", "button", "Show thread: Unseen reply, src/export/job.rs"), "{stops:?}");
+        assert_eq!(stops.iter().filter(|(key, ..)| key.starts_with("file-entry-")).count(), 1, "{stops:?}");
+        // Return on it is its own, not the row's: the thread, where the row goes to the file.
         back_tab(&mut rt);
-        back_tab(&mut rt);
-        assert_eq!(at(&rt).accessible_name.as_deref(), Some("Show thread: src/export/job.rs, Changed again, Unseen reply, Thread on older lines"));
+        assert_eq!(at(&rt).key.as_deref(), Some("since-reply"));
         enter(&mut rt);
-        let id = rt.state.store.selected_id.as_deref().unwrap();
-        assert_eq!(rt.state.tab(id), Tab::Conversation);
-        assert!(find(&rt, "thread-t1", "reply").rect[1] < 820.0, "the older thread is in view");
+        let id = rt.state.store.selected_id.clone().unwrap();
+        assert_eq!(rt.state.tab(&id), Tab::Conversation);
+        assert!(find(&rt, "thread-t1", "reply").rect[1] < 820.0, "the thread on older lines is in view");
+    }
+
+    #[test]
+    fn the_hidden_files_line_counts_those_that_want_another_look() {
+        let _serial = crate::test_support::serial();
+        // Both tests are hidden, and both are new since my review.
+        let rt = app(crate::scene_changes_stacked);
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("2 hidden · 2 new")));
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("4 files to revisit, 1 no longer in the diff; 1 viewed patch is unchanged.")));
+    }
+
+    #[test]
+    fn a_press_on_a_rows_reason_goes_to_its_thread_and_on_its_name_to_the_file() {
+        let _serial = crate::test_support::serial();
+        let mut rt = app(crate::scene_since_review);
+        let id = rt.state.store.selected_id.clone().unwrap();
+        let press = |rt: &mut Runtime<App>, [x, y, w, h]: [f32; 4]| {
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            frames(rt, 6);
+        };
+        let row = find(&rt, "changes-rows", "file-entry-0").rect;
+        press(&mut rt, [row[0] + 30.0, row[1], 60.0, row[3]]);
+        assert_eq!(rt.state.tab(&id), Tab::Changes, "the name goes to the file's diff");
+        let spy = &rt.state.spies[&id];
+        assert_eq!(spy.file.as_ref().map(|picked| picked.what).or(spy.aimed), Some(0));
+        rt.update(|s, tx| go(s, tx, Jump::File(None)));
+        frames(&mut rt, 6);
+        let reason = find(&rt, "file-entry-0", "since-reply").rect;
+        press(&mut rt, reason);
+        assert_eq!(rt.state.tab(&id), Tab::Conversation, "the reason goes to the thread");
+        assert!(find(&rt, "thread-t1", "reply").rect[1] < 820.0);
     }
 
     #[test]

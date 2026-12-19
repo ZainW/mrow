@@ -248,14 +248,13 @@ pub(super) fn status(p: &Pal, page: &Page) -> Option<El> {
     Some(super::moved::strip(p, "quick-filter-status", super::moved::strip_words(p, summary(page)), show_all_button(p, "quick-filter-show-all")))
 }
 
-/// "14 hidden · 3 open threads": what the filter is hiding, and the open threads on those files,
-/// which go unsaid when there are none.
+/// "14 hidden · 1 changed again · 3 open threads": what the filter is hiding, which of those
+/// files want another look since my review, and the open threads on them. Each goes unsaid when
+/// there are none.
 fn summary(page: &Page) -> String {
-    let hidden = page.filter.hidden_count();
-    match page.placed.on_hidden() {
-        0 => format!("{hidden} hidden"),
-        n => format!("{hidden} hidden · {}", open_threads(n)),
-    }
+    let hidden = Some(format!("{} hidden", page.filter.hidden_count()));
+    let threads = Some(page.placed.on_hidden()).filter(|n| *n > 0).map(open_threads);
+    [hidden, super::since::hidden(page), threads].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 /// "3 open threads in them": the open comments on the hidden files.

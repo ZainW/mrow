@@ -37,6 +37,45 @@ pub struct File {
     pub older_thread: Option<String>,
 }
 
+/// Why a file wants another look, the most pressing first: a reply I haven't seen, a patch that
+/// changed, a thread left behind on older lines, then what came and went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reason {
+    Reply,
+    Changed,
+    OlderThread,
+    New,
+    Gone,
+    Unviewed,
+    Unavailable,
+}
+
+impl File {
+    /// Every reason this file has, the most pressing first.
+    pub fn reasons(&self) -> Vec<Reason> {
+        let patch = self.patch.map(|patch| match patch {
+            Patch::Changed => Reason::Changed,
+            Patch::New => Reason::New,
+            Patch::Gone => Reason::Gone,
+            Patch::Unviewed => Reason::Unviewed,
+            Patch::Unavailable => Reason::Unavailable,
+        });
+        let mut reasons: Vec<Reason> =
+            [self.reply.as_ref().map(|_| Reason::Reply), patch, self.older_thread.as_ref().map(|_| Reason::OlderThread)].into_iter().flatten().collect();
+        reasons.sort();
+        reasons
+    }
+
+    /// The thread a `reason` is about, if it's about one.
+    pub fn thread(&self, reason: Reason) -> Option<&str> {
+        match reason {
+            Reason::Reply => self.reply.as_deref(),
+            Reason::OlderThread => self.older_thread.as_deref(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Since {
     NoVerdict,
@@ -225,6 +264,21 @@ mod tests {
         assert_eq!(file.older_thread.as_deref(), Some("t1"));
         let seen = updated(compare(Some(&review), changes("now", &files), None, Some(&threads), Some("robin"), |_| false));
         assert!(seen.files["src/export/job.rs"].reply.is_none());
+    }
+
+    #[test]
+    fn a_files_reasons_come_most_pressing_first() {
+        let thread = || Some("t1".to_string());
+        let file = File { patch: Some(Patch::Changed), current: Some(0), reply: thread(), older_thread: thread() };
+        assert_eq!(file.reasons(), [Reason::Reply, Reason::Changed, Reason::OlderThread]);
+        assert_eq!(file.thread(Reason::Reply), Some("t1"));
+        assert_eq!(file.thread(Reason::Changed), None);
+        // A thread on older lines outranks a file that's merely new, or one I never marked.
+        let file = File { patch: Some(Patch::New), current: Some(0), reply: None, older_thread: thread() };
+        assert_eq!(file.reasons(), [Reason::OlderThread, Reason::New]);
+        let file = File { patch: Some(Patch::Unviewed), current: Some(0), reply: thread(), older_thread: None };
+        assert_eq!(file.reasons(), [Reason::Reply, Reason::Unviewed]);
+        assert!(File::default().reasons().is_empty());
     }
 
     #[test]

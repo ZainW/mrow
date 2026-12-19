@@ -385,13 +385,13 @@ pub(super) const TOOLBAR_HEIGHT: f32 = 36.0;
 
 /// Whether the file list's head has the reading order's line (`order_line`).
 pub(super) fn shows_order_line(s: &App, page: &Page) -> bool {
-    orders(s, page) && !since::lists_files(page.since.as_deref())
+    orders(s, page) && !since::marks_files(page.since.as_deref())
 }
 
 /// The line under the file list's toolbar when the request has a reading order: why the list is
 /// in the order it is, and the way to the forge's own. None when there's no order to choose, and
-/// on a return visit, where "Since your review" has already named the files: the list's toolbar
-/// takes the menu then (`order_menu`).
+/// on a return visit, where the rows say why their files come first: the list's toolbar takes
+/// the menu then (`order_menu`).
 pub(super) fn order_line(s: &App, p: &Pal, page: &Page) -> Option<El> {
     if !shows_order_line(s, page) {
         return None;

@@ -281,10 +281,8 @@ enum Row {
     Loading,
     Failed(String),
     Empty(&'static str),
+    /// "Since your review", on a return visit after a push: how much there is to revisit.
     SinceHead,
-    SinceFile(String, bool),
-    /// The card's last row while it lists only its first files: how many more there are.
-    SinceMore(usize),
     /// In place of the card when nothing can be compared: one quiet line.
     SinceNote,
     /// The file list's first row: how many files I've viewed.
@@ -360,8 +358,6 @@ impl Row {
             Row::Failed(_) => "failed".into(),
             Row::Empty(_) => "empty".into(),
             Row::SinceHead => "since-review".into(),
-            Row::SinceFile(path, _) => format!("since:{path}"),
-            Row::SinceMore(_) => "since-more".into(),
             Row::SinceNote => "since-note".into(),
             Row::ListHead => "files".into(),
             Row::ModeBar => "mode".into(),
@@ -609,7 +605,7 @@ const LIST_CHIPS: f32 = 43.0;
 /// height isn't known without building it: the list's default stands in.
 fn row_estimate(s: &App, page: &Page, rows: &[Row], i: usize) -> Option<f32> {
     match &rows[i] {
-        row @ (Row::SinceHead | Row::SinceFile(..) | Row::SinceMore(_) | Row::SinceNote) => since::estimate(page, row, since_ends(rows, i)),
+        row @ (Row::SinceHead | Row::SinceNote) => since::estimate(page, row),
         Row::ListHead => Some(list_head_height(s, page)),
         Row::ModeBar => Some(6.0 + LIST_TOOLBAR + CARD_GAP),
         Row::CommitHead => Some(commits::head_height(page)),
@@ -1123,8 +1119,6 @@ struct Inputs {
     pictures: bool,
     /// Experimental: Rune's diff view draws the files' lines, so the page lists none of them.
     kit: bool,
-    /// "Since your review" lists every file: its "N more" was pressed.
-    since_open: bool,
 }
 
 impl Inputs {
@@ -1164,7 +1158,6 @@ impl Inputs {
             && self.scoped == other.scoped
             && self.pictures == other.pictures
             && self.kit == other.kit
-            && self.since_open == other.since_open
     }
 }
 
@@ -1250,7 +1243,6 @@ fn page_rows(
         find: files::narrowing(s, &item.id),
         pictures: image_diff::enabled(),
         kit: commits.is_none() && kit_diff::shows(s, item),
-        since_open: since::open(&item.id),
     };
     let cached = PAGE_ROWS.with(|c| c.borrow().as_ref().and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
     if let Some(rows) = cached {
@@ -1286,7 +1278,7 @@ fn page_rows(
     }
     let tree = if hidden == 0 { FileTree::new(files) } else { FileTree::of_kept(files, &filter.shown()) };
     let kept = inputs.find.as_ref().map(|find| Rc::new(files::matching(files, find)));
-    let mut rows: Vec<Row> = since::rows(since.as_deref(), item, inputs.since_open);
+    let mut rows: Vec<Row> = since::rows(since.as_deref(), item);
     match diffs {
         _ if commits.is_some() => {}
         Some(Loadable::Loaded(_)) if files.is_empty() && inputs.scoped => {
@@ -1970,11 +1962,6 @@ fn frame(tab: Tab, room: Room, count: usize, i: usize, top: f32, content: El) ->
     outer.child(col().w_full().max_w(width).child(content))
 }
 
-/// Whether row `i` is the last of the "Since your review" card.
-fn since_ends(rows: &[Row], i: usize) -> bool {
-    !matches!(rows.get(i + 1), Some(Row::SinceFile(..) | Row::SinceMore(_)))
-}
-
 /// Row `i` of a tab's page, before the page's margins go round it.
 fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
     let p = &page.look.p;
@@ -2022,12 +2009,7 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
             .child(text(format!("Loading the {what}…")).font(ui(13.0, 400.0)).color(p.secondary)),
         Row::Failed(message) => load_failed(p, k, item, tab, what, message),
         Row::Empty(message) => el().child(text(*message).font(ui(13.0, 400.0)).color(p.tertiary)),
-        Row::SinceHead => since::head(p, page, page.since.as_deref().unwrap(), since_ends(rows, i)),
-        Row::SinceFile(path, _) => {
-            let Some(crate::data::since::Since::Updated(update)) = page.since.as_deref() else { unreachable!() };
-            since::file(p, page, path, &update.files[path], since_ends(rows, i))
-        }
-        Row::SinceMore(n) => since::more(p, page, *n),
+        Row::SinceHead => since::head(p, page, page.since.as_deref().unwrap()),
         Row::SinceNote => since::note(p, page.since.as_deref().unwrap()),
         Row::ListHead => list_head(s, p, page),
         Row::ModeBar => commits::mode_bar(page),
@@ -2419,9 +2401,9 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     // shortens too where the reading order or the checkpoint's tools want the room.
     let compact = narrow && (guide::offers(s, &page.item, files) || guide::local_tools(s, &page.item));
     let status = if compact { format!("{viewed}/{} viewed", files.len()) } else { format!("{viewed} of {} viewed", files.len()) };
-    // On a return visit "Since your review" has named the files, so the reading order keeps
+    // On a return visit the rows say why their files come first, so the reading order keeps
     // only its menu, in this toolbar, and no line of its own.
-    let order = since::lists_files(page.since.as_deref()).then(|| guide::order_menu(s, p, page, narrow)).flatten();
+    let order = since::marks_files(page.since.as_deref()).then(|| guide::order_menu(s, p, page, narrow)).flatten();
     // Below the Wide room the count's bar gives its place to that menu: the two don't both fit.
     let bar = (!narrow || order.is_none()).then(|| progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
     let progress = row()
@@ -2604,7 +2586,11 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
     let whole = if file.renamed_file && file.old_path != file.new_path { format!("{} → {path}", file.old_path) } else { path.to_string() };
     let label = path_tip(label, &whole, label_at == 0 && whole == path);
     let (id, at) = (page.item.id.clone(), path.to_string());
-    let hint = if guided && state == Viewed::Changed {
+    // On a return visit the row says why the file wants another look, a changed patch included.
+    let since = since::of(page.since.as_deref(), path);
+    let hint = if since.is_some_and(since::says_changed) {
+        None
+    } else if guided && state == Viewed::Changed {
         Some("Changed".to_string())
     } else if guided && state == Viewed::No {
         page.steps.get(path).map(|(number, _)| format!("Step {number}"))
@@ -2614,6 +2600,11 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
     let exported = crate::data::exports::by_file(&page.files);
     let exported = &exported[f];
     let spoken = if exported.is_empty() { whole } else { format!("{whole}, {} exported", exported.len()) };
+    let spoken = match since.map(since::spoken).filter(|said| !said.is_empty()) {
+        Some(said) => format!("{spoken}, {said}"),
+        None => spoken,
+    };
+    let revisit = since.and_then(|file| since::marks(p, page, path, file));
     let row = row()
         .key(format!("file-entry-{f}"))
         .label(spoken)
@@ -2626,13 +2617,16 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
         .child(el().w(14.0).center().child(icon(glyph, 12.0).color(tint)))
         .child(label);
     // What's said of a file stands in one column, ending where the counts begin: what it exports,
-    // then where it is in the reading order.
-    let mut notes = rune::row().gap(6.0).center_y().opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }).children(exports::mark(p, file, exported));
-    if let Some(hint) = hint {
-        if !exported.is_empty() {
+    // why it wants another look since my review, then where it is in the reading order. A viewed
+    // file's notes go quiet with its name, unless they're why it's to be looked at again.
+    let quiet = state == Viewed::Yes && revisit.is_none();
+    let mut notes = rune::row().gap(6.0).center_y().opacity(if quiet { 0.6 } else { 1.0 });
+    let said = [exports::mark(p, file, exported), revisit, hint.map(|hint| entry_note(p, hint))];
+    for (at, note) in said.into_iter().flatten().enumerate() {
+        if at > 0 {
             notes = notes.child(text("·").font(ui(11.5, 400.0)).color(p.tertiary).single_line().a11y_hidden());
         }
-        notes = notes.child(entry_note(p, hint));
+        notes = notes.child(note);
     }
     let row = row
         .child(notes)
@@ -3764,11 +3758,11 @@ mod tests {
                 assert!(kinds.contains(*kind), "no {kind} row was checked: {kinds:?}");
             }
         };
-        // Everything at once, in both rooms: the Since card and its "N more", the list's head with
-        // the chips, the list, a file's header with the author's note under it.
+        // Everything at once, in both rooms: the Since card, the list's head with the chips, the
+        // list with its rows' reasons, a file's header with the author's note under it.
         for size in [(1240.0, 820.0), (760.0, 820.0)] {
             let kinds = rows_are_as_tall_as_estimated(crate::scene_changes_stacked, size);
-            has(&kinds, &["since-review", "since", "since-more", "files", "entry", "files-end", "file"]);
+            has(&kinds, &["since-review", "files", "entry", "files-end", "file"]);
             // The head with the reading order's line, and the plain one.
             has(&rows_are_as_tall_as_estimated(crate::scene_changes_reading, size), &["files", "file", "exports", "top"]);
             has(&rows_are_as_tall_as_estimated(crate::scene_changes, size), &["files", "entry", "file"]);

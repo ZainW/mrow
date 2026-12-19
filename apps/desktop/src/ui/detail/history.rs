@@ -176,7 +176,7 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_since_review, false);
         let since = place(&rt);
-        click(&mut rt, "revisit");
+        click(&mut rt, "since-reply");
         assert_ne!(place(&rt), since);
         back_to(&mut rt, since);
         let mut rt = window(crate::scene_review_outbox, false);

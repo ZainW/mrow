@@ -333,6 +333,14 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => {}
     }
+    // Return and Space on a control inside a row (a reason that goes to its thread) are that
+    // control's own.
+    if matches!(&ev.key, Key::Enter) || matches!(&ev.key, Key::Text(t) if t == " ") {
+        let on_row = tx.focused().is_some_and(|key| key.starts_with("file-entry-") || key.starts_with("folder-"));
+        if !on_row {
+            return false;
+        }
+    }
     let at = list.at(s, id);
     match decode_tree_key(ev, list.nodes.len(), Some(at), 1, false, false, |r| list.state(s, &item, r)) {
         TreeNavAction::Ignored | TreeNavAction::TypeAhead(_) | TreeNavAction::SelectAll => false,
