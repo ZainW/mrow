@@ -753,6 +753,20 @@ fn scene_review_outbox_mine(s: &mut App) {
     s.review_panel = Some(item.id);
 }
 
+/// The review panel on a request of my own once its pending comments have been posted and its
+/// summary hasn't: nothing is pending any more, and the panel is still there for the summary.
+fn scene_review_outbox_mine_summary(s: &mut App) {
+    scene_review_outbox_mine(s);
+    let Some(id) = s.store.selected_id.clone() else { return };
+    if let Some(data::store::Loadable::Loaded(threads)) = s.store.discussions.get(&id) {
+        let mut threads = threads.as_ref().clone();
+        threads.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
+        s.store.discussions.insert(id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
+    }
+    s.drafts.insert(app::DraftKey::Summary(id), rune::TextEdit::new("Both notes are for me: I’ll fix them before this merges."));
+    s.store.show("Your comments were posted, but your summary couldn’t be: glab: 502 Bad Gateway (HTTP 502). It’s still in the box.");
+}
+
 /// A pending comment open for editing, in the conversation.
 fn scene_edit_draft(s: &mut App) {
     scene_discussion(s);
@@ -2099,6 +2113,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("review-outbox-many", scene_review_outbox_many),
     ("review-outbox-one", scene_review_outbox_one),
     ("review-outbox-mine", scene_review_outbox_mine),
+    ("review-outbox-mine-summary", scene_review_outbox_mine_summary),
     ("edit-draft", scene_edit_draft),
     ("edit-comment", scene_edit_comment),
     ("delete-comment", scene_delete_comment),

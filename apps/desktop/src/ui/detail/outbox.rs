@@ -693,6 +693,37 @@ mod tests {
             assert!(!found(&rt, "approve").disabled && !found(&rt, "verdict-APPROVE").disabled);
         }
 
+        /// On my own request the panel is there for pending comments. Once they've gone out and
+        /// the summary hasn't, it's still there for the summary: the button to open it, the
+        /// summary in its box, no list, and Comment to send it.
+        #[test]
+        fn my_own_request_keeps_its_panel_while_a_summary_waits() {
+            let _serial = crate::test_support::serial();
+            let mut rt = window(crate::scene_review_outbox_mine_summary, (1240.0, 820.0));
+            let found = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting);
+            assert!(rt.state.review_panel.is_some() && found(&rt, "review-panel").is_some(), "the panel stays open");
+            assert!(found(&rt, "review-button").is_some(), "and its button is on the bar");
+            assert!(found(&rt, "review-outbox").is_none(), "nothing is pending to list");
+            let comment = found(&rt, "verdict-COMMENT").expect("Comment");
+            assert!(!comment.disabled, "the summary is there to send");
+            assert!(found(&rt, "verdict-APPROVE").is_none() && found(&rt, "verdict-REQUEST_CHANGES").is_none());
+            assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("I’ll fix them before this merges"))));
+            // Closed and opened again from the bar, it's the same; emptied, there's nothing left
+            // to finish, and the button goes as it always has.
+            rt.update(|s, tx| crate::ui::actions::review(s, tx));
+            frames(&mut rt);
+            assert!(rt.state.review_panel.is_none());
+            rt.update(|s, tx| crate::ui::actions::review(s, tx));
+            frames(&mut rt);
+            assert!(found(&rt, "review-panel").is_some());
+            rt.update(|s, _| {
+                let id = s.store.selected_id.clone().unwrap();
+                s.drafts.remove(&crate::app::DraftKey::Summary(id));
+            });
+            frames(&mut rt);
+            assert!(found(&rt, "review-button").is_none() && rt.state.review_panel.is_none());
+        }
+
         /// On my own request there's nothing to approve or ask for: Comment is the only verdict.
         #[test]
         fn my_own_request_offers_only_comment() {

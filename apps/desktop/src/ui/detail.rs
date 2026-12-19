@@ -964,7 +964,7 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         r = r.child(crate::ui::manage::more_button(s, p, item));
     }
     let pending = s.store.pending_count(item);
-    if reviews(item, page.mine, pending) {
+    if reviews(item, page.mine, pending, summary_waits(s, item)) {
         r = r.child(review_button(s, p, item, room, pending));
     }
     if approves(item, page.mine) {
@@ -979,15 +979,22 @@ pub fn approves(item: &MergeRequest, mine: bool) -> bool {
     item.is_open() && !mine
 }
 
-/// Whether the bar offers to finish a review: where it offers Approve, and on my own once I've
-/// held comments there.
-fn reviews(item: &MergeRequest, mine: bool, pending: usize) -> bool {
-    item.is_open() && (!mine || pending > 0)
+/// Whether the bar offers to finish a review: where it offers Approve, and on my own while
+/// there's something of mine to send there: comments held, or a summary written (`summary`).
+/// The summary counts so that its box is never out of reach: the comments can go out and the
+/// summary be refused, and then it's all that's left.
+fn reviews(item: &MergeRequest, mine: bool, pending: usize, summary: bool) -> bool {
+    item.is_open() && (!mine || pending > 0 || summary)
+}
+
+/// Whether a summary is written in the review panel of `item`, sent or not.
+fn summary_waits(s: &App, item: &MergeRequest) -> bool {
+    !s.draft_text(&DraftKey::Summary(item.id.clone())).is_empty()
 }
 
 /// Whether the selected merge request's bar has the review button, which its panel hangs from.
 pub fn offers_review(s: &App, item: &MergeRequest) -> bool {
-    reviews(item, s.store.is_mine(item), s.store.pending_count(item))
+    reviews(item, s.store.is_mine(item), s.store.pending_count(item), summary_waits(s, item))
 }
 
 /// The scroller the tabs are in on a card too narrow for them, and how far it fades at an edge
@@ -1085,6 +1092,8 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
         .padding(10.0);
     let field = crate::ui::spelling::checked(field, &summary.text);
     let held = match pending {
+        // Mine has no verdict to give: what's written here goes as a comment.
+        0 if mine => "Nothing pending. Your summary posts as a comment.".to_string(),
         0 => "Nothing pending yet. Your summary and verdict post on their own.".to_string(),
         1 => "1 pending comment posts with it.".to_string(),
         n => format!("{n} pending comments post with it."),
@@ -4977,14 +4986,15 @@ mod tests {
     }
 
     #[test]
-    fn review_shows_where_approve_does_and_on_my_own_with_comments_held() {
+    fn review_shows_where_approve_does_and_on_my_own_with_comments_held_or_a_summary_written() {
         let (accounts, ..) = crate::fixtures::load();
         let open = accounts.values().next().unwrap().open[0].clone();
-        assert!(reviews(&open, false, 0));
-        assert!(!reviews(&open, true, 0), "nothing to finish on my own");
-        assert!(reviews(&open, true, 2));
+        assert!(reviews(&open, false, 0, false));
+        assert!(!reviews(&open, true, 0, false), "nothing to finish on my own");
+        assert!(reviews(&open, true, 2, false));
+        assert!(reviews(&open, true, 0, true), "a summary of mine is something to finish");
         let merged = MergeRequest { state: "merged".into(), ..open };
-        assert!(!reviews(&merged, false, 2));
+        assert!(!reviews(&merged, false, 2, true));
     }
 
     #[test]

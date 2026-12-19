@@ -4635,6 +4635,36 @@ mod finishing_a_review {
         assert!(app.review_panel.is_none() && !app.store.verdict_owed(&item));
     }
 
+    /// On a request of my own the review's button and panel are there for pending comments.
+    /// They go out, the summary is refused, and nothing is pending: the panel has to stay, or
+    /// the summary the message says is "still in the box" is in a box there's no way to.
+    #[test]
+    fn my_own_requests_panel_stays_for_a_summary_that_failed_after_the_comments() {
+        let _serial = crate::test_support::serial();
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut app = App::default();
+        crate::scene_review_outbox_mine(&mut app);
+        let item = app.store.selected().unwrap().clone();
+        assert!(app.store.is_mine(&item) && item.kind() == Forge::Gitlab && app.store.pending_count(&item) > 0);
+        let key = DraftKey::Summary(item.id.clone());
+        app.drafts.insert(key.clone(), rune::TextEdit::new("Both notes are for me."));
+        let refused = ("merge_requests/90/notes", Err("glab: 502 Bad Gateway (HTTP 502)"));
+        let calls = send(&mut app, &item, Verdict::Comment, &[A_DRAFT, ("bulk_publish", Ok("{}")), refused]);
+        assert!(posts(&calls, "bulk_publish"), "{calls:#?}");
+        assert_eq!(
+            app.store.toast.as_deref(),
+            Some("Your comments were posted, but your summary couldn’t be: glab: 502 Bad Gateway (HTTP 502). It’s still in the box.")
+        );
+        assert_eq!(app.store.pending_count(&item), 0, "the comments are out");
+        assert_eq!(app.draft_text(&key), "Both notes are for me.");
+        assert!(crate::ui::detail::offers_review(&app, &item), "the bar still has the review's button");
+        assert!(!crate::ui::overlay::follow(&mut app) && app.review_panel.is_some(), "and its panel is still open on the summary");
+        // Sent again, it's the summary alone, and then there's nothing left to finish.
+        let calls = send(&mut app, &item, Verdict::Comment, &[NO_DRAFTS, ("merge_requests/90/notes", Ok("{}"))]);
+        assert!(posts(&calls, "merge_requests/90/notes") && !posts(&calls, "bulk_publish"), "{calls:#?}");
+        assert!(app.review_panel.is_none() && !crate::ui::detail::offers_review(&app, &item));
+    }
+
     /// A box can be typed in while what it held is on its way. Sends `key`'s box as `send`
     /// does, types `more` into it before the forge (here, the test) answers, and lands it.
     fn typed_while_sending(app: &mut App, key: &DraftKey, more: &str, send: impl FnOnce(&mut App)) {
