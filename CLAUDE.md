@@ -20,7 +20,7 @@ Start site, pnpm).
     show. Headless runs fail on duplicate sibling keys; `RUNE_STRICT_KEYS=1` does the same live.
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
     include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `start-file` and `thread-line`
-    (jumps into the Changes tab), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four held comments, one on a line that has changed, and how much was viewed), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
+    (jumps into the Changes tab), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-review` (my held comments attached to Ask, "Check my review" typed and unsent), `hunk-ask` (a hunk's Ask and Explain, with Ask open beside it; they shrink to icons there, and `changes` at 1500 wide shows them written out), `ask-comment` (drafted comments with Add to Review, since the fixture's review holds comments), `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four held comments, one on a line that has changed, and how much was viewed), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the quick filter in Changes), `changes-exports`
     (export counts, the Exported changes chip and an open disclosure),
@@ -187,6 +187,16 @@ Start site, pnpm).
 - The Ask chat (`src/ui/ask.rs`) is one virtual list: `rows_of` says which rows the entries make,
   by entry id, and `chat_row` builds a row only while it's in or near the view, so a chunk of an
   answer or a key typed under a long chat costs what's on screen.
+- Ask is reached from the review itself (`src/data/ask/review.rs` holds the fixed questions and the
+  held-comments attachment). Every hunk header of an open request has Ask (attaches the hunk, asks
+  nothing) and Explain (attaches it and sends `EXPLAIN_HUNK`; mid-answer it only fills the box).
+  They're for the pointer, not Tab stops (a hunk repeats down the page); the commands "Ask About
+  This Hunk" and "Explain This Hunk" (no default keys) act on the first hunk of the file the reader
+  is on, the first file when none is tracked yet.
+  The Finish Review panel's "Check my review" attaches my held comments (40 at most, 2,000
+  characters each) and types `CHECK_REVIEW` into the box without sending: they're private drafts,
+  so they leave only when I press Return, with the attachment shown and removable. A drafted
+  comment's card offers Add to Review / Start a Review by `ask::card_action`, the comment box's rule.
 - A changed picture (`src/ui/detail/image_diff.rs`) shows its old and new versions where a binary
   file says "No changes to show", and over an SVG's lines: side by side at one scale, under a
   divider that's a slider, or one over the other. Experimental: behind Settings → Experimental →

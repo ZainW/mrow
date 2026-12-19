@@ -170,7 +170,8 @@ pub struct App {
     pub proposal_editing: HashSet<String>,
     pub proposal_states: HashMap<String, ProposalState>,
     /// Drafted comments being posted, by the store's ticket.
-    proposal_tickets: HashMap<u64, String>,
+    /// A drafted comment on its way to the forge: its key, and whether it joins my review.
+    proposal_tickets: HashMap<u64, (String, bool)>,
     pub updater: crate::data::update::Updater,
     /// A merge waiting on a second press, by merge request: merging can't be taken back.
     pub confirm: Option<(String, Confirm)>,
@@ -240,6 +241,9 @@ impl RequestEdit {
 pub enum ProposalState {
     Posting,
     Posted,
+    /// Being added to my pending review, and once it is there.
+    Holding,
+    Held,
     Failed,
 }
 
@@ -632,8 +636,18 @@ impl App {
 
     /// Posts a drafted comment, on the user's click: the one way an agent's comment reaches the forge.
     pub fn post_proposal(&mut self, key: &str, id: &str, proposal: &Proposal) {
+        self.send_proposal(key, id, proposal, false);
+    }
+
+    /// Adds a drafted comment to my pending review, on the user's click. It goes out with the
+    /// review, like any held comment.
+    pub fn hold_proposal(&mut self, key: &str, id: &str, proposal: &Proposal) {
+        self.send_proposal(key, id, proposal, true);
+    }
+
+    fn send_proposal(&mut self, key: &str, id: &str, proposal: &Proposal, hold: bool) {
         let body = self.proposal_text(key, id, proposal).trim().to_string();
-        let busy = matches!(self.proposal_states.get(key), Some(ProposalState::Posting | ProposalState::Posted));
+        let busy = !matches!(self.proposal_states.get(key), None | Some(ProposalState::Failed));
         if body.is_empty() || busy || proposal.open || self.store.busy.is_some() {
             return;
         }
@@ -641,14 +655,20 @@ impl App {
         let ticket = match self.proposal_target(id, proposal) {
             ProposalTarget::Line(file, line) => {
                 let refs = self.store.diff_refs.get(id).cloned();
-                self.store.comment_on_line(&item, &file, &line, None, refs, body)
+                if hold {
+                    self.store.hold_on_line(&item, &file, &line, None, refs, body)
+                } else {
+                    self.store.comment_on_line(&item, &file, &line, None, refs, body)
+                }
             }
+            ProposalTarget::Whole { .. } if hold && !item.kind().drafts_general_comments() => return,
+            ProposalTarget::Whole { .. } if hold => self.store.hold(&item, body),
             ProposalTarget::Whole { .. } => self.store.comment(&item, body),
             ProposalTarget::Waiting => return,
         };
         self.proposal_editing.remove(key);
-        self.proposal_tickets.insert(ticket, key.to_string());
-        self.proposal_states.insert(key.to_string(), ProposalState::Posting);
+        self.proposal_tickets.insert(ticket, (key.to_string(), hold));
+        self.proposal_states.insert(key.to_string(), if hold { ProposalState::Holding } else { ProposalState::Posting });
     }
 
     /// Clears the drafts whose comments landed, and closes their boxes.
@@ -657,14 +677,16 @@ impl App {
         let landed: Vec<u64> = self.proposal_tickets.keys().copied().filter(|t| self.store.finished.contains_key(t)).collect();
         for ticket in &landed {
             let ok = self.store.finished.remove(ticket).unwrap_or(false);
-            if let Some(key) = self.proposal_tickets.remove(ticket) {
-                if ok {
+            if let Some((key, held)) = self.proposal_tickets.remove(ticket) {
+                // A held comment isn't posted until the review is: only this launch remembers it.
+                if ok && !held {
                     let saved = key.clone();
                     prefs::update(|p| {
                         p.ask_posted.insert(saved);
                     });
                 }
-                self.proposal_states.insert(key, if ok { ProposalState::Posted } else { ProposalState::Failed });
+                let done = if held { ProposalState::Held } else { ProposalState::Posted };
+                self.proposal_states.insert(key, if ok { done } else { ProposalState::Failed });
             }
         }
         let done: Vec<u64> = self.posting.keys().copied().filter(|t| self.store.finished.contains_key(t)).collect();

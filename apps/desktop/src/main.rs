@@ -1029,6 +1029,24 @@ fn scene_ask_comment(s: &mut App) {
     );
 }
 
+/// Ask with my held comments attached and "Check my review" typed in its box, unsent.
+fn scene_ask_review(s: &mut App) {
+    fixture(s);
+    s.ask_visible = true;
+    s.pending_jump = Some(Jump::Tab(Tab::Changes));
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    s.ask.insert_fixture(&id, Some("/Users/robin/code/ledger".into()), vec![], ask::Phase::Idle);
+    ui::detail::outbox::attach_review(s, &id);
+}
+
+/// A hunk's header with Ask and Explain, over Changes with Ask open beside it.
+fn scene_hunk_ask(s: &mut App) {
+    scene_changes(s);
+    s.ask_visible = true;
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    s.ask.insert_fixture(&id, Some("/Users/robin/code/ledger".into()), vec![], ask::Phase::Idle);
+}
+
 fn scene_reviewed(s: &mut App) {
     fixture(s);
     s.store.set_mode(QueueMode::Reviewed);
@@ -1879,6 +1897,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("diff-context", scene_diff_context),
     ("ask", scene_ask),
     ("ask-chat", scene_ask_chat),
+    ("ask-review", scene_ask_review),
+    ("hunk-ask", scene_hunk_ask),
     ("ask-edit", scene_ask_edit),
     ("ask-edit-new", scene_ask_edit_new),
     ("ask-steer", scene_ask_steer),

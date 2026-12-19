@@ -18,6 +18,7 @@ use crate::data::ask::proposals::{self, Proposal, Segment};
 use crate::data::ask::{Chat, Entry, EntryKind, Phase, Roster, wall};
 use crate::data::models::MergeRequest;
 use crate::ui::components::{ChromeButton, action_button, copy_button, rule};
+use crate::ui::detail::ReviewAction;
 use crate::ui::icons as I;
 use crate::ui::markdown::{self, Doc};
 use crate::ui::theme::LineHeight as _;
@@ -229,7 +230,7 @@ fn chips(p: &Pal, item: &MergeRequest, edits: bool) -> El {
 }
 
 /// Asks, or while the agent works, steers it: its turn stops and this goes next.
-fn send(s: &mut App, tx: &mut Tx, id: &str, question: &str) {
+pub(crate) fn send(s: &mut App, tx: &mut Tx, id: &str, question: &str) {
     if s.ask.chat(id).is_some_and(|c| c.phase != Phase::Idle) {
         s.ask.steer(id, question);
     } else {
@@ -568,7 +569,8 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
 /// (editable here), and Post. Posting is the user's click, never the agent's.
 fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, proposal: Proposal) -> El {
     let state = s.proposal_states.get(key).copied();
-    let editing = s.proposal_editing.contains(key) && state != Some(ProposalState::Posted);
+    let done = matches!(state, Some(ProposalState::Posted | ProposalState::Held));
+    let editing = s.proposal_editing.contains(key) && !done;
     let short = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
     let target = s.proposal_target(&item.id, &proposal);
     let waiting = matches!(target, ProposalTarget::Waiting);
@@ -593,11 +595,13 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         None if waiting => "Loading the diff…".into(),
         Some(ProposalState::Posting) => "Posting…".into(),
         Some(ProposalState::Posted) => format!("Posted to {}", item.kind().name()),
+        Some(ProposalState::Holding) => "Adding to your review…".into(),
+        Some(ProposalState::Held) => "In your review".into(),
         Some(ProposalState::Failed) => "Couldn't post".into(),
         None => "Not posted".into(),
     };
     let tint = match state {
-        Some(ProposalState::Posted) => p.green,
+        Some(ProposalState::Posted | ProposalState::Held) => p.green,
         Some(ProposalState::Failed) => p.red,
         _ => p.tertiary,
     };
@@ -610,7 +614,7 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         .child(icon(&I::BUBBLE_TEXT, 11.0).color(p.accent))
         .child(text(format!("Draft comment · {place}")).font(ui(12.0, MEDIUM)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
         .child(el().grow(1.0));
-    if state == Some(ProposalState::Posted) {
+    if done {
         head = head.child(icon(&I::CHECK, 11.0).color(tint));
     }
     head = head.child(text(status).font(ui(12.0, 400.0)).color(tint).single_line());
@@ -659,15 +663,15 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         .w_full()
         .radius(10.0)
         .fill(p.well.alpha(0.55))
-        .border(1.0, if state == Some(ProposalState::Posted) { p.green.alpha(0.35) } else { p.strong_line })
+        .border(1.0, if done { p.green.alpha(0.35) } else { p.strong_line })
         .clip_rounded(10.0)
         .child(head)
         .child(rule(p))
         .child(body);
-    if let Some(warning) = warning.filter(|_| state != Some(ProposalState::Posted)) {
+    if let Some(warning) = warning.filter(|_| !done) {
         card = card.child(el().w_full().px(12.0).pb(10.0).child(Callout::warning().description(warning).description_font(ui(12.0, 400.0).lines(1.4)).build(k)));
     }
-    if proposal.open || matches!(state, Some(ProposalState::Posting | ProposalState::Posted)) {
+    if proposal.open || matches!(state, Some(ProposalState::Posting | ProposalState::Holding | ProposalState::Posted | ProposalState::Held)) {
         return card;
     }
     let can_post = !body_text.trim().is_empty() && s.store.busy.is_none() && !waiting;
@@ -680,11 +684,51 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
             }
         });
     let (post_key, id, posted) = (key.to_string(), item.id.clone(), proposal.clone());
-    let post_label = if state == Some(ProposalState::Failed) { "Try Again" } else { "Post" };
-    let post_button = action_button(p, format!("post-{key}"), Some(&I::BUBBLE_TEXT), post_label, true, can_post)
-        .help(format!("Post this comment to {} as you", item.kind().name()))
-        .on_press(move |s: &mut App| s.post_proposal(&post_key, &id, &posted));
-    card.child(row().w_full().px(12.0).pb(10.0).gap(8.0).center_y().child(el().grow(1.0)).child(edit_button).child(post_button))
+    let retry = state == Some(ProposalState::Failed);
+    let action = card_action(s, item, &s.proposal_target(&item.id, &proposal));
+    // With a review under way, adding to it leads and posting is the quieter "Post Now", as in a
+    // comment box; with none, posting leads and "Start a Review" sits beside it.
+    let post_label = match (retry, &action) {
+        (true, _) => "Try Again",
+        (_, ReviewAction::AddToReview) => "Post Now",
+        _ => "Post",
+    };
+    let leads = !matches!(action, ReviewAction::AddToReview);
+    let post_help = format!("Post this comment to {} as you", item.kind().name());
+    let post_button = {
+        let (key, id, posted) = (post_key.clone(), id.clone(), posted.clone());
+        let glyph = leads.then_some(&I::BUBBLE_TEXT);
+        action_button(p, format!("post-{key}"), glyph, post_label, leads, can_post)
+            .help(post_help)
+            .on_press(move |s: &mut App| s.post_proposal(&key, &id, &posted))
+    };
+    let mut buttons = row().w_full().px(12.0).pb(10.0).gap(8.0).center_y().child(el().grow(1.0)).child(edit_button);
+    match action {
+        ReviewAction::AddToReview | ReviewAction::StartReview => {
+            let adding = matches!(action, ReviewAction::AddToReview);
+            let label = if adding { "Add to Review" } else { "Start a Review" };
+            let hold = action_button(p, format!("hold-{key}"), adding.then_some(&I::BUBBLE_TEXT), label, adding, can_post)
+                .help(format!("Add this comment to your pending review on {}. It posts when you finish the review.", item.kind().name()))
+                .on_press(move |s: &mut App| s.hold_proposal(&post_key, &id, &posted));
+            buttons = if adding { buttons.child(post_button).child(hold) } else { buttons.child(hold).child(post_button) };
+        }
+        ReviewAction::PostOnly(_) => buttons = buttons.child(post_button),
+    }
+    card.child(buttons)
+}
+
+/// What a drafted comment's card offers beside Post: its place decides whether my review can hold
+/// it (a comment on a line, or on the whole request where the forge holds those), and a review
+/// already under way makes adding to it the card's main action, as in a comment box.
+pub(crate) fn card_action(s: &App, item: &MergeRequest, target: &ProposalTarget) -> ReviewAction {
+    let holdable = match target {
+        ProposalTarget::Line(..) | ProposalTarget::Waiting => true,
+        ProposalTarget::Whole { .. } => item.kind().drafts_general_comments(),
+    };
+    if !holdable || !crate::ui::detail::offers_review(s, item) {
+        return ReviewAction::PostOnly(None);
+    }
+    if s.store.has_pending_review(item) { ReviewAction::AddToReview } else { ReviewAction::StartReview }
 }
 
 /// Adds an answer to the merge request's comment draft and shows that box, at the end of the
@@ -1405,6 +1449,40 @@ mod tests {
         settle(rt);
         rt.key(KeyEvent::from(with));
         settle(rt);
+    }
+
+    #[test]
+    fn a_drafted_comment_can_join_the_review_and_leads_when_one_is_under_way() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_comment);
+        let labels = |rt: &Runtime<App>, key: &str| -> Vec<String> {
+            rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(key))).filter_map(|e| e.label.clone()).collect()
+        };
+        // The fixture's review already holds comments: Add to Review leads, Post becomes Post Now.
+        assert!(!labels(&rt, "hold-").is_empty() && labels(&rt, "hold-").iter().all(|l| l == "Add to Review"));
+        assert!(labels(&rt, "post-").iter().all(|l| l == "Post Now"));
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let out = seen.clone();
+        rt.update(move |s, _| {
+            let item = s.store.selected().unwrap().clone();
+            let (whole, waiting) = (ProposalTarget::Whole { missed: None }, ProposalTarget::Waiting);
+            out.borrow_mut().push((card_action(s, &item, &whole), card_action(s, &item, &waiting)));
+            // With nothing held, the same comments start a review and Post leads.
+            let mut threads = s.store.discussions[&item.id].value().unwrap().as_ref().clone();
+            threads.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
+            s.store.discussions.insert(item.id.clone(), crate::data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
+            out.borrow_mut().push((card_action(s, &item, &whole), card_action(s, &item, &waiting)));
+            let mut closed = item.clone();
+            closed.state = "merged".into();
+            out.borrow_mut().push((card_action(s, &closed, &whole), card_action(s, &closed, &waiting)));
+        });
+        settle(&mut rt);
+        let seen = seen.borrow();
+        assert_eq!(seen[0], (ReviewAction::AddToReview, ReviewAction::AddToReview));
+        assert_eq!(seen[1], (ReviewAction::StartReview, ReviewAction::StartReview));
+        assert_eq!(seen[2], (ReviewAction::PostOnly(None), ReviewAction::PostOnly(None)), "no review on a closed request");
+        assert!(!labels(&rt, "hold-").is_empty() && labels(&rt, "hold-").iter().all(|l| l == "Start a Review"));
+        assert!(labels(&rt, "post-").iter().all(|l| l == "Post"));
     }
 
     #[test]

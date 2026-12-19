@@ -52,7 +52,7 @@ pub(crate) mod guide;
 pub(crate) mod image_diff;
 pub(crate) mod kit_diff;
 mod moved;
-mod outbox;
+pub(crate) mod outbox;
 pub(crate) mod ranges;
 mod since;
 mod walk;
@@ -2628,7 +2628,7 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     let commentable =
         item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id) && matches!(line.kind, LineKind::Context | LineKind::Added | LineKind::Removed);
     let styled = diff::line_spans(p, k, file, l);
-    if line.kind == LineKind::Hunk && page.commits.is_none() && guide::enabled(s, item) {
+    if line.kind == LineKind::Hunk && page.commits.is_none() && guide::asks(item) {
         return row()
             .w_full()
             .fill(p.paper)
@@ -3726,6 +3726,74 @@ mod tests {
         });
         assert!(shows(&rt, "src/export.test.ts"), "asked for, so it shows though its chip is pressed");
         assert!(!says(&rt, "1 hidden ·"));
+    }
+
+    #[test]
+    fn every_hunk_offers_ask_and_explain_and_only_explain_sends() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(quick_files(), |_, _| {});
+        let id = rt.state.store.selected_id.clone().unwrap();
+        press(&mut rt, "ask-hunk-0-0");
+        let chat = rt.state.ask.chat(&id).unwrap();
+        assert!(chat.attachment.as_ref().unwrap().excerpt.contains("src/export.rs"), "the hunk is attached");
+        assert!(chat.entries.is_empty() && chat.draft.text.is_empty(), "attaching asks nothing");
+        press(&mut rt, "explain-hunk-0-0");
+        let chat = rt.state.ask.chat(&id).unwrap();
+        let asked: Vec<&str> = chat.entries.iter().filter(|e| e.kind == crate::data::ask::EntryKind::Question).map(|e| e.text.as_str()).collect();
+        assert_eq!(asked, [crate::data::ask::review::EXPLAIN_HUNK]);
+        assert!(chat.attachment.is_none(), "the hunk went with the question");
+    }
+
+    #[test]
+    fn the_hunk_commands_act_on_the_file_the_reader_is_on_and_say_when_they_cant() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(quick_files(), |_, _| {});
+        let id = rt.state.store.selected_id.clone().unwrap();
+        assert_eq!(guide::cannot_ask_hunk(&rt.state), None);
+        // The hunk's buttons are for the pointer: no Tab stop, so Tab down a diff skips them.
+        let stop = |rt: &rune::Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.focusable);
+        assert_eq!((stop(&rt, "ask-hunk-0-0"), stop(&rt, "explain-hunk-0-0")), (Some(false), Some(false)));
+        rt.update(|s, tx| guide::ask_hunk(s, tx, false));
+        let chat = rt.state.ask.chat(&id).unwrap();
+        assert!(chat.attachment.is_some() && chat.entries.is_empty());
+        rt.update(|s, tx| guide::ask_hunk(s, tx, true));
+        let asked = rt.state.ask.chat(&id).unwrap().entries.iter().any(|e| e.text == crate::data::ask::review::EXPLAIN_HUNK);
+        assert!(asked);
+        rt.update(|s, _| {
+            s.detail_tabs.insert(id.clone(), Tab::Overview);
+        });
+        assert_eq!(guide::cannot_ask_hunk(&rt.state), Some("Open the Changes tab first."));
+        rt.update(|s, _| {
+            s.detail_tabs.insert(id.clone(), Tab::Changes);
+            s.spies.remove(&id);
+        });
+        assert_eq!(guide::cannot_ask_hunk(&rt.state), None, "untracked means the top of the page: the first file");
+    }
+
+    #[test]
+    fn check_my_review_attaches_my_held_comments_and_sends_nothing() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(quick_files(), |app, _| app.review_panel = None);
+        let id = rt.state.store.selected_id.clone().unwrap();
+        rt.update(|s, _| s.review_panel = Some(id.clone()));
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        press(&mut rt, "check-review");
+        let chat = rt.state.ask.chat(&id).unwrap();
+        let held = chat.attachment.as_ref().expect("the held comments are attached");
+        assert!(held.label.starts_with("Your review · ") && held.excerpt.contains("private and not yet sent"));
+        assert!(chat.entries.is_empty(), "nothing is sent until I press Return");
+        assert_eq!(chat.draft.text, crate::data::ask::review::CHECK_REVIEW);
+        assert!(rt.state.review_panel.is_none() && rt.state.ask_visible);
+        // What I've typed is kept: the question isn't written over it.
+        rt.update(|s, _| {
+            s.ask.chat_mut(&id).draft = rune::TextEdit::new("my own words".to_owned());
+            assert!(outbox::attach_review(s, &id));
+            assert_eq!(s.ask.chat(&id).unwrap().draft.text, "my own words");
+        });
+        press(&mut rt, "ask-attachment");
+        assert!(rt.state.ask.chat(&id).unwrap().attachment.is_none(), "the attachment can be removed");
     }
 
     #[test]

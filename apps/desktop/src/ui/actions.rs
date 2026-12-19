@@ -454,6 +454,8 @@ const COMMANDS: &[Command] = &[
     cmd(V, "reply", "Reply to Thread", None, reply),
     cmd(V, "resolve-thread", "Resolve Thread", None, resolve_thread),
     cmd(V, "comment", "Write a Comment", None, comment),
+    cmd(V, "ask-hunk", "Ask About This Hunk", None, |s, tx| crate::ui::detail::guide::ask_hunk(s, tx, false)),
+    cmd(V, "explain-hunk", "Explain This Hunk", None, |s, tx| crate::ui::detail::guide::ask_hunk(s, tx, true)),
     sep("View"),
     cmd(V, "sidebar", "Toggle Sidebar", Some("cmd+ctrl+s"), toggle_sidebar),
     cmd(V, "ask", "Ask an Agent", Some("cmd+l"), toggle_ask),
@@ -718,6 +720,8 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         | "toggle-viewed"
         | "reply"
         | "resolve-thread"
+        | "ask-hunk"
+        | "explain-hunk"
         | "comment"
         | "snooze-morning"
         | "snooze-change"
@@ -752,6 +756,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         "next-commit" | "previous-commit" if !crate::ui::detail::lists_commits() => Some("Switch the Changes tab to Commits first.".into()),
         "next-commit" | "previous-commit" if s.tab(&item.id) != Tab::Changes => Some("Open the Changes tab first.".into()),
         "resolve-thread" => crate::ui::detail::cannot_resolve(s).map(Into::into),
+        "ask-hunk" | "explain-hunk" => crate::ui::detail::guide::cannot_ask_hunk(s).map(Into::into),
         "review-again" if !store.waits(item) => Some("It isn’t waiting on its author.".into()),
         "unsnooze" if !held.is_some_and(|h| !h.muted()) => Some("It isn’t snoozed.".into()),
         "unmute" if !held.is_some_and(|h| h.muted()) => Some("It isn’t muted.".into()),

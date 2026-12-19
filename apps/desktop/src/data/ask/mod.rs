@@ -17,6 +17,7 @@ pub mod context;
 pub mod model;
 pub mod pi;
 pub mod proposals;
+pub mod review;
 #[cfg(test)]
 mod tests;
 pub mod workspace;
