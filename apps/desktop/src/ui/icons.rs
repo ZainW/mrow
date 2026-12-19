@@ -143,6 +143,12 @@ icon!(
     "bubble-text",
     r#"<path d="M2.6 4c0-.9.7-1.6 1.6-1.6h7.6c.9 0 1.6.7 1.6 1.6v5.2c0 .9-.7 1.6-1.6 1.6H7l-3 2.6v-2.6h0c-.8 0-1.4-.7-1.4-1.6z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M5.2 5.4h5.6M5.2 7.6h3.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
 );
+// Ask's mark: asking the agent, wherever that's offered. The bubble is for comments and reviews.
+icon!(
+    SPARK,
+    "spark",
+    r#"<path d="M8 2.2v3.5M8 10.3v3.5M2.2 8h3.5M10.3 8h3.5M3.9 3.9l2.4 2.4M9.7 9.7l2.4 2.4M12.1 3.9L9.7 6.3M6.3 9.7l-2.4 2.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#
+);
 icon!(
     EXCLAIM_CIRCLE,
     "exclaim-circle",

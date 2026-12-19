@@ -253,7 +253,7 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
         )
         .child(
             ChromeButton::new("ask-toggle", format!("Ask {}", selected.map_or(s.ask.agent, |item| s.ask.agent_for(&item.id)).name()))
-                .icon(&I::BUBBLE_TEXT, 14.0)
+                .icon(&I::SPARK, 14.0)
                 .keys(actions::keys_for("ask"))
                 .on(s.ask_visible)
                 .enabled(selected.is_some())
