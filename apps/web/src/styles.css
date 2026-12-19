@@ -4424,6 +4424,35 @@ button.thread-where {
   color: var(--text);
 }
 
+/* On a selected row's tint the faintest ink falls under 4.5:1, so its small print takes the next one up. */
+.row.active :is(.row-age:not(.stale), .row-sub, .row-ref),
+.mini-row.fresh :is(.mini-age:not(.old), .mini-ref),
+.list-bar-item[aria-selected='true'] .count,
+.review-tab[aria-selected='true'] .tab-count,
+.stack-line.here .quiet,
+.art-stack-line .quiet,
+.art-diff b,
+.diff-line:is(.add, .del) .ln {
+  color: var(--text-2);
+}
+/* Small green and clay text on a tint or the well does too, so it leans a fifth toward the ink. */
+.plus,
+.tk-string,
+.resolved-chip,
+.act.ok,
+.rel-shape-add,
+.row-line:is(.step-ready, .step-merged) {
+  color: color-mix(in srgb, var(--green) 80%, var(--text));
+}
+.chip-soft,
+.pending-mark,
+.mark-gitlab,
+.site-header .btn[aria-current='page'],
+.row.active :is(.step-again, .step-quiet),
+.mini-row.fresh .mini-reason.again {
+  color: color-mix(in srgb, var(--accent) 80%, var(--text));
+}
+
 /* Hover only where there is a pointer that hovers, so a tap leaves nothing lit. */
 @media (hover: hover) {
   .btn:hover {
