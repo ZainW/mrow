@@ -84,7 +84,7 @@ fn caption(p: &Pal, title: &str) -> El {
 /// The popover under the bell, as layers over the window.
 pub fn panel(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     let store = &s.store;
-    let width = (s.sidebar_width - 16.0).max(360.0);
+    let width = (s.sidebar_shown() - 16.0).max(360.0);
     let new: Vec<&Event> = store.inbox.iter().filter(|e| !e.done).collect();
     let earlier: Vec<&Event> = store.inbox.iter().filter(|e| e.done).collect();
     let mut head = row()

@@ -49,6 +49,12 @@ use crate::ui::icons as I;
 use crate::ui::motion::DISCLOSURE;
 use crate::ui::theme::{CARD_RADIUS, GUTTER, HEADER_HEIGHT, Pal, SEMIBOLD, TRAFFIC_LIGHTS_WIDTH, serif, ui};
 
+/// Below this window width the layout is compact: the sidebar shows no wider than
+/// `COMPACT_SIDEBAR` (the width chosen is kept for wide windows), and the header's Filter field
+/// folds to its icon.
+pub const COMPACT_BELOW: f32 = 900.0;
+pub const COMPACT_SIDEBAR: f32 = 250.0;
+
 /// The palette and rune-kit theme for one appearance, built once.
 pub struct Look {
     pub p: Pal,
@@ -109,10 +115,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let look = look(dark);
     let (p, k) = (&look.p, &*look.k);
     let reduced = cx.is_reduced_motion();
+    s.compact.set(cx.window_size().0 < COMPACT_BELOW);
     // Every tip in the window, here and in what floats over it. One a scene holds open is a
     // still, there in its first frame.
     cx.help_look(if s.tip_held.is_some() { look.tips.fade(0.0, 0.0, 1.0) } else { look.tips });
-    let sidebar = motion::dock("sidebar-slot", s.sidebar_width, false, s.sidebar_visible.then(|| sidebar::sidebar(s, p, k, dark)));
+    let sidebar = motion::dock("sidebar-slot", s.sidebar_shown(), false, s.sidebar_visible.then(|| sidebar::sidebar(s, p, k, dark)));
     let card = card(s, p, k, cx);
     let mut card_wrap = row()
         .key("card-wrap")
@@ -196,7 +203,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 
 fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
     let store = &s.store;
-    let card_start = if s.sidebar_visible { s.sidebar_width } else { GUTTER };
+    let card_start = if s.sidebar_visible { s.sidebar_shown() } else { GUTTER };
     let buttons_end = TRAFFIC_LIGHTS_WIDTH + 2.0 * 28.0 + 2.0 * 2.0;
     let selected = store.selected();
     let open_title = format!("Open in {}", selected.map(|m| m.kind().name()).unwrap_or("Browser"));
@@ -230,16 +237,7 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
                 .on_press(actions::refresh),
         )
         .child(tabs::strip(s, p, tab_kit, cx).ml((card_start - buttons_end).max(10.0)).motion(DISCLOSURE).grow(1.0).shrink().min_w(0.0))
-        .child(
-            ChromeButton::new("find", "Filter")
-                .icon(&I::SEARCH, 12.0)
-                .style(Chrome::Field)
-                .keys(actions::keys_for("filter"))
-                .width(200.0)
-                .build(p)
-                .mr(6.0)
-                .on_press(actions::focus_filter),
-        )
+        .child(filter_button(s, p))
         .child(
             ChromeButton::new("open", open_title)
                 .icon(&I::OPEN_EXTERNAL, 15.0)
@@ -260,6 +258,16 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
                 .on_press(actions::toggle_ask),
         )
         .child(ChromeButton::new("more", "More").icon(&I::ELLIPSIS, 15.0).build(p).help_open(held("more")).on_press(menus::more))
+}
+
+/// The header's Filter field; in a compact window its icon alone, with the shortcut in its tip,
+/// so the review's title keeps the room.
+fn filter_button(s: &App, p: &Pal) -> El {
+    let button = ChromeButton::new("find", "Filter").icon(&I::SEARCH, 12.0).keys(actions::keys_for("filter"));
+    if s.compact.get() {
+        return button.build(p).mr(6.0).on_press(actions::focus_filter);
+    }
+    button.style(Chrome::Field).width(200.0).build(p).mr(6.0).on_press(actions::focus_filter)
 }
 
 fn card(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {

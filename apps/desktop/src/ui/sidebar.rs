@@ -39,7 +39,7 @@ enum Line {
 
 pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
     let store = &s.store;
-    let mut c = col().key("sidebar").w(s.sidebar_width).h_full().min_h(0.0).fill(p.chrome);
+    let mut c = col().key("sidebar").w(s.sidebar_shown()).h_full().min_h(0.0).fill(p.chrome);
     let top = row().key("account-bar").w_full().gap(2.0).center_y().child(account_switcher(store, p)).child(crate::ui::inbox::bell(s, p));
     c = c.child(el().px(8.0).pt(2.0).pb(6.0).child(top));
     c = c.child(mode_bar(store, p).px(8.0));
@@ -325,7 +325,7 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
             },
             move |s: &App, i| match &lines[i] {
                 Line::Header(t) => section_header(&pal, t),
-                Line::Item(m, selected, unread, came) => sidebar_row(&pal, m, *selected, *unread, *came, s.sidebar_width),
+                Line::Item(m, selected, unread, came) => sidebar_row(&pal, m, *selected, *unread, *came, s.sidebar_shown()),
                 Line::Fold(f) => fold_row(&pal, f),
             },
         )
@@ -1058,7 +1058,7 @@ fn empty_state(s: &App, p: &Pal) -> El {
 fn footer(s: &App, p: &Pal, dark: bool) -> El {
     let store = &s.store;
     // Dragged narrow, the keys give way to when the queue last updated, and move into a tip.
-    let wide = s.sidebar_width >= 280.0;
+    let wide = s.sidebar_shown() >= 280.0;
     let settings =
         ChromeButton::new("settings", "Settings").icon(&I::GEAR, 13.0).style(Chrome::Text).keys(actions::keys_for("settings").filter(|_| wide)).build(p);
     let settings = if wide { settings } else { settings.tip_if_keys("Settings", "settings") };
