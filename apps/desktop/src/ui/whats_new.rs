@@ -241,9 +241,19 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, tour: &Tour, reduced: bool) -> Vec<El> {
         content = content.child(stage_block(s, p, k, tour, hero.demo, &hero.title, reduced));
     }
     if !release.features.is_empty() {
-        let mut cards = row().w_full().gap(12.0).items_stretch();
-        for f in &release.features {
-            cards = cards.child(card(p, f));
+        // Three cards to a row at most, so a fuller entry makes rows instead of slivers: four
+        // go two and two, and a short last row's cards share its width.
+        let across = match release.features.len() {
+            4 => 2,
+            n => n.min(3),
+        };
+        let mut cards = col().w_full().gap(12.0);
+        for features in release.features.chunks(across) {
+            let mut line = row().w_full().gap(12.0).items_stretch();
+            for f in features {
+                line = line.child(card(p, f));
+            }
+            cards = cards.child(line);
         }
         content = content.child(cards);
     }

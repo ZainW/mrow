@@ -1993,3 +1993,33 @@ fn icon(side: u32) -> Vec<u8> {
         over(over([0.0; 4], [0.85, 0.3, 0.26], disc(x, y, half, half, half - 1.0)), [1.0, 1.0, 1.0], disc(x, y, half, half, half * 0.35))
     })
 }
+
+/// A made-up What's New entry that asks the most of the sheet: a long headline, a demo, five
+/// features and a long list of the rest. Never shipped: `releases.json` has the real ones.
+pub fn long_release() -> &'static crate::data::releases::Release {
+    static LONG: std::sync::LazyLock<crate::data::releases::Release> = std::sync::LazyLock::new(|| {
+        serde_json::from_value(serde_json::json!({
+            "version": "9.9.0",
+            "headline": "Start a review where the author would, and pick it up where you left it",
+            "hero": {
+                "title": "Read a change one commit at a time",
+                "body": "Changes steps through a request\u{2019}s commits with [ and ], in any of its three diff views, and remembers which you\u{2019}ve read.",
+                "demo": "commit-by-commit"
+            },
+            "features": [
+                { "title": "A reading order", "body": "Changes lists what changed again first, then the author\u{2019}s walkthrough.", "visual": "shape" },
+                { "title": "Favourites, and a default reviewer among them", "body": "Star people in the picker to keep them at its top.", "visual": "reviewers" },
+                { "title": "Panes that move", "body": "The sidebar and Ask slide open and closed, and the review beside them follows their edge.", "visual": "panes" },
+                { "title": "Readable in every theme", "body": "Small and muted text meets contrast in all forty-one themes.", "visual": "themes" },
+                { "title": "An agent on your own branch", "body": "Ask can edit and run commands in a checkout of a request of yours, and leaves pushing to you.", "visual": "agent-edits" }
+            ],
+            "also": [
+                "Every control in a review is a Tab stop, on through the rows a long diff hasn\u{2019}t drawn yet.",
+                "E resolves the thread the keys are on, or reopens it.",
+                "A failed load of the changes or the conversation can be tried again from its card."
+            ]
+        }))
+        .expect("the made-up release parses")
+    });
+    &LONG
+}
