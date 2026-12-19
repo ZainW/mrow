@@ -35,6 +35,12 @@ static RESOLVED: LazyLock<Mutex<HashMap<&'static str, String>>> = LazyLock::new(
 #[cfg(test)]
 pub(crate) static TAPE: Mutex<Option<Vec<(&'static str, String)>>> = Mutex::new(None);
 
+/// What the tape answers in place of its refusal: a call whose words contain a marker gets the
+/// answer beside the first marker that matches, so a self-test can follow an action past its
+/// first call. Empty it when the test is done.
+#[cfg(test)]
+pub(crate) static REPLIES: Mutex<Vec<(&'static str, Result<String, String>)>> = Mutex::new(Vec::new());
+
 /// Longer than any sane request; a stuck CLI (network, keychain prompt) is stopped after this.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -216,8 +222,13 @@ impl Cli {
     fn run_up_to(&self, args: &[String], input: Option<&[u8]>, cap: usize) -> Result<Option<Vec<u8>>, String> {
         #[cfg(test)]
         if let Some(tape) = TAPE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            tape.push((self.name, args.join(" ")));
-            return Err(format!("{} was not run: a self-test is listening.", self.name));
+            let said = args.join(" ");
+            let reply = REPLIES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(marker, _)| said.contains(marker)).map(|(_, reply)| reply.clone());
+            tape.push((self.name, said));
+            return match reply {
+                Some(reply) => reply.map(|body| Some(body.into_bytes())),
+                None => Err(format!("{} was not run: a self-test is listening.", self.name)),
+            };
         }
         let path = self.executable()?;
         let mut cmd = Command::new(&path);

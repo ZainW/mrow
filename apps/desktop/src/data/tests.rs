@@ -4400,3 +4400,92 @@ mod slowing_down {
         assert_eq!(store.accounts[&Forge::Github].error.as_deref(), Some("gh: Not Found (HTTP 404)"), "kept as it came");
     }
 }
+
+/// A verdict as the forges are sent it, step by step: the tape answers each call as scripted.
+mod finishing_a_review {
+    use std::rc::Rc;
+
+    use crate::data::cli::{REPLIES, TAPE};
+    use crate::data::forge::Forge;
+    use crate::data::models::{DiffRefs, FileDiff, MergeRequest, Verdict};
+    use crate::data::prefs;
+    use crate::data::since::{self, Patch, Since};
+    use crate::data::store::{Loadable, Store};
+
+    fn sha(letter: &str) -> String {
+        letter.repeat(40)
+    }
+
+    /// A store with the request `iid` of `forge`, nothing of it loaded.
+    fn store(forge: Forge, iid: &str) -> (Store, MergeRequest) {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let (accounts, _, _) = crate::fixtures::load();
+        let mut store = Store::default();
+        store.load_fixture(accounts, Default::default(), Default::default());
+        let item = store.item_by_iid(forge, iid).expect("the fixture's request");
+        (store, item)
+    }
+
+    /// Shows `item`'s changes as loaded at the commit `head`, with the files at `paths`.
+    fn load(store: &mut Store, item: &MergeRequest, head: &str, paths: &[&str]) -> Rc<Vec<FileDiff>> {
+        let files = Rc::new(crate::fixtures::filter_files(paths));
+        store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: sha("0"), start_sha: sha("0"), head_sha: head.into() });
+        store.diffs.insert(item.id.clone(), Loadable::Loaded(files.clone()));
+        store.discussions.entry(item.id.clone()).or_insert_with(|| Loadable::Loaded(Rc::new(vec![])));
+        files
+    }
+
+    /// Runs `act` with each call answered by the first of `replies` whose marker its words
+    /// contain (refused otherwise), waits for what it started, and says what was called.
+    fn scripted(store: &mut Store, replies: &[(&'static str, Result<&str, &str>)], act: impl FnOnce(&mut Store)) -> Vec<String> {
+        *REPLIES.lock().unwrap() = replies.iter().map(|(marker, reply)| (*marker, reply.map(str::to_owned).map_err(str::to_owned))).collect();
+        *TAPE.lock().unwrap() = Some(Vec::new());
+        store.hold_refreshes();
+        act(store);
+        for _ in 0..400 {
+            store.poll(0.0);
+            if store.busy.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // What the landing started (the threads read again) has its turn too.
+        for _ in 0..20 {
+            store.poll(0.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        REPLIES.lock().unwrap().clear();
+        TAPE.lock().unwrap().take().unwrap_or_default().into_iter().map(|(_, said)| said).collect()
+    }
+
+    /// GitHub's answers to a review with nothing pending: no pending review, then the review as
+    /// posted, which names the commit GitHub put it on.
+    const NO_PENDING: (&str, Result<&str, &str>) = ("reviews(states: PENDING", Ok(r#"{"data":{"node":{"reviews":{"nodes":[]}}}}"#));
+
+    /// A verdict given while reading A, after the author pushed B, records A as what was read:
+    /// once B is loaded, Since your review has what changed between the two.
+    #[test]
+    fn the_baseline_is_the_commit_on_screen_not_the_one_the_forge_put_the_verdict_on() {
+        let _serial = crate::test_support::serial();
+        let (mut store, mut item) = store(Forge::Github, "42");
+        item.file_count = 2;
+        load(&mut store, &item, &sha("a"), &["src/a.rs", "src/b.rs"]);
+        // The author pushes B; the queue hears of it, the diff on screen is still A's.
+        store.set_head(&item.id, sha("b"));
+        let posted = format!(r#"{{"id":1,"commit_id":"{}"}}"#, sha("b"));
+        let calls = scripted(&mut store, &[NO_PENDING, ("/reviews", Ok(&posted))], |s| {
+            s.submit_review(&item, Verdict::RequestChanges, "Not yet.".into());
+        });
+        assert!(calls.iter().any(|c| c.contains("pulls/42/reviews")), "the review went out: {calls:#?}");
+        let recorded = prefs::read(|p| p.reviewed_revisions.get(&item.web_url).cloned()).expect("a verdict was recorded");
+        assert_eq!(recorded.head, Some(sha("a")), "what was read is what was on screen");
+        assert_eq!(recorded.paths.as_ref().map(|p| p.len()), Some(2), "with its files");
+        // Now B is loaded: a file was added.
+        let files = load(&mut store, &item, &sha("b"), &["src/a.rs", "src/b.rs", "src/c.rs"]);
+        let changes = since::Changes { head: Some(&sha("b")), files: Some(&files), complete: true };
+        let Since::Updated(update) = since::compare(Some(&recorded), changes, None, None, None, |_| false) else {
+            panic!("B was never read, so there is something since the review");
+        };
+        assert_eq!(update.files.get("src/c.rs").and_then(|f| f.patch), Some(Patch::New));
+    }
+}

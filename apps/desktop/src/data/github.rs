@@ -938,7 +938,7 @@ pub(super) fn database_id(value: &Value) -> Option<i64> {
 // MARK: Actions
 
 /// Approves the commit `sha`, which GitHub records the review against.
-pub fn approve(item: &MergeRequest, sha: Option<&str>) -> Result<Option<String>, String> {
+pub fn approve(item: &MergeRequest, sha: Option<&str>) -> Result<(), String> {
     post_review(item, &review_of(Verdict::Approve, "", sha))
 }
 
@@ -962,10 +962,8 @@ pub(super) fn head_moved(error: &str) -> bool {
     error.contains("commit_id") || error.contains("commit sha") && error.contains("not part of")
 }
 
-fn post_review(item: &MergeRequest, review: &Value) -> Result<Option<String>, String> {
-    let answer = item.cli().send(&format!("{}/reviews", base(item)), "POST", review)?;
-    // The review was posted even if an older server omits its commit.
-    Ok(serde_json::from_slice::<Value>(&answer).ok().and_then(|answer| answer["commit_id"].as_str().map(str::to_owned)))
+fn post_review(item: &MergeRequest, review: &Value) -> Result<(), String> {
+    item.cli().send(&format!("{}/reviews", base(item)), "POST", review).map(drop)
 }
 
 /// GitHub has no "revoke approval"; the closest is dismissing my approving review, which the
@@ -1173,16 +1171,15 @@ pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
 /// only the verdict and the summary. A pending review was made against a commit, and submitting
 /// one takes none (neither the REST call nor the mutation), so only the review made here is
 /// given the one the reviewer read; the store has already refused an approval over a newer head.
-pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<Option<String>, String> {
+pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), String> {
     let body = body.trim();
     match pending_review(item)? {
         Some(review) => {
             let query = "mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
-                submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) { pullRequestReview { commit { oid } } }
+                submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) { clientMutationId }
             }";
             let body = (!body.is_empty()).then(|| body.to_string());
-            let data = item.cli().graphql::<Value>(query, &[("review", Some(review)), ("event", Some(verdict.event().into())), ("body", body)], &[])?;
-            Ok(data.pointer("/submitPullRequestReview/pullRequestReview/commit/oid").and_then(Value::as_str).map(str::to_owned))
+            item.cli().graphql::<Value>(query, &[("review", Some(review)), ("event", Some(verdict.event().into())), ("body", body)], &[]).map(drop)
         }
         None => post_review(item, &review_of(verdict, body, sha)),
     }

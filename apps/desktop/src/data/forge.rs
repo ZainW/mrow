@@ -154,9 +154,9 @@ impl Forge {
     }
 
     /// Approves the commit `sha`, the head the reviewer read, when it's known.
-    pub fn approve(self, item: &MergeRequest, sha: Option<&str>) -> Result<Option<String>, String> {
+    pub fn approve(self, item: &MergeRequest, sha: Option<&str>) -> Result<(), String> {
         match self {
-            Forge::Gitlab => gitlab::review_head(item, || gitlab::approve(item, sha)),
+            Forge::Gitlab => gitlab::approve(item, sha),
             Forge::Github => github::approve(item, sha),
         }
     }
@@ -295,9 +295,9 @@ impl Forge {
 
     /// Posts the held comments and the summary (when there is one) with the verdict. An approval
     /// is for the commit `sha`, when it's known.
-    pub fn submit_review(self, item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<Option<String>, String> {
+    pub fn submit_review(self, item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), String> {
         match self {
-            Forge::Gitlab => gitlab::review_head(item, || gitlab::submit_review(item, verdict, body, sha)),
+            Forge::Gitlab => gitlab::submit_review(item, verdict, body, sha),
             Forge::Github => github::submit_review(item, verdict, body, sha),
         }
     }

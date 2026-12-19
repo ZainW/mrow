@@ -235,7 +235,7 @@ pub enum Msg {
     },
     /// An approve, comment or reply finished. `reload` names a merge request whose threads to reload.
     Done {
-        result: Result<Option<String>, String>,
+        result: Result<(), String>,
         message: String,
         refresh: bool,
         reload: Option<MergeRequest>,
@@ -1704,14 +1704,9 @@ impl Store {
         let it = item.clone();
         let sha = self.read_head(item);
         let shown = Outcome::item(item, reviewed(self.me_on(item.forge), ReviewState::Approved));
-        self.perform_with_head(
-            "Approving…",
-            format!("Approved {}", item.short_reference()),
-            true,
-            Some(item.clone()),
-            self.review_after(item, shown),
-            move || it.kind().approve(&it, sha.as_deref()).map_err(|e| head_moved_or(it.kind(), e)),
-        );
+        self.perform("Approving…", format!("Approved {}", item.short_reference()), true, Some(item.clone()), self.review_after(item, shown), move || {
+            it.kind().approve(&it, sha.as_deref()).map_err(|e| head_moved_or(it.kind(), e))
+        });
     }
 
     /// Merges one of my merge requests, if nothing blocks it.
@@ -2094,7 +2089,7 @@ impl Store {
         });
         shown.review_submitted = true;
         let it = item.clone();
-        self.perform_with_head("Submitting your review…", done, true, Some(item.clone()), self.review_after(item, shown), move || {
+        self.perform("Submitting your review…", done, true, Some(item.clone()), self.review_after(item, shown), move || {
             it.kind().submit_review(&it, verdict, &body, sha.as_deref()).map_err(|e| head_moved_or(it.kind(), e))
         })
     }
@@ -2224,23 +2219,11 @@ impl Store {
         outcome: Outcome,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> u64 {
-        self.perform_with_head(label, message, refresh, reload, outcome, move || work().map(|()| None))
-    }
-
-    fn perform_with_head(
-        &mut self,
-        label: &str,
-        message: String,
-        refresh: bool,
-        reload: Option<MergeRequest>,
-        outcome: Outcome,
-        work: impl FnOnce() -> Result<Option<String>, String> + Send + 'static,
-    ) -> u64 {
         let ticket = self.ticket();
         #[cfg(test)]
-        let answer = self.answer.take().map(|answer| answer.map(|()| outcome.reviewed_revision.as_ref().and_then(|(_, revision)| revision.head.clone())));
+        let answer = self.answer.take();
         #[cfg(not(test))]
-        let answer: Option<Result<Option<String>, String>> = None;
+        let answer: Option<Result<(), String>> = None;
         if self.offline && answer.is_none() {
             self.finished.insert(ticket, false);
             return ticket;
@@ -2407,20 +2390,21 @@ impl Store {
                     let ok = result.is_ok();
                     let outcome = ticket.and_then(|t| self.outcomes.remove(&t));
                     match result {
-                        Ok(reviewed_head) => {
+                        Ok(()) => {
                             let mut readied = None;
                             // Before `refresh`, so a fetch already on its way counts as stale.
                             if let Some(mut outcome) = outcome {
-                                if let Some((url, mut revision)) = outcome.reviewed_revision.take() {
-                                    if revision.head != reviewed_head {
-                                        revision.paths = None;
-                                        revision.head = reviewed_head;
-                                    }
+                                // What was read is the diff that was on screen when the verdict
+                                // was sent, whichever commit the forge put the verdict on. One
+                                // sent with no diff loaded leaves what an earlier one recorded.
+                                if let Some((url, revision)) = outcome.reviewed_revision.take() {
                                     prefs::update(|p| {
                                         if let Some(sha) = &revision.head {
                                             p.review_checkpoints.insert(url.clone(), sha.clone());
                                         }
-                                        p.reviewed_revisions.insert(url, revision);
+                                        if revision.head.is_some() || !p.reviewed_revisions.contains_key(&url) {
+                                            p.reviewed_revisions.insert(url, revision);
+                                        }
                                     });
                                 }
                                 readied = outcome.readies.take();
