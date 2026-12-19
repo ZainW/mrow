@@ -14,7 +14,7 @@ use crate::data::models::{Date, MergeRequest, PipelineStatus, ReviewState};
 use crate::data::prefs::{self, Appearance};
 use crate::data::snooze;
 use crate::data::store::{QueueMode, Store};
-use crate::ui::components::{Chrome, ChromeButton, avatar, forge_mark, long_date, message, pipeline_dot, short_time, state_color, state_icon};
+use crate::ui::components::{Chrome, ChromeButton, avatar, forge_mark, long_date, message, pipeline_dot, reach, short_time, state_color, state_icon};
 use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, ui};
@@ -41,9 +41,20 @@ enum Line {
 pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
     let store = &s.store;
     let mut c = col().key("sidebar").w(s.sidebar_shown()).h_full().min_h(0.0).fill(p.chrome);
+    // Before any account works the card says what's missing and has the one button that looks
+    // again. The sidebar has no list to filter, sort or count, so it shows none of those: only
+    // whose account this would be, and the footer.
+    if crate::data::first_run::rows(store).is_some() {
+        let top = row().key("account-bar").w_full().center_y().child(account_head(store, p));
+        return c
+            .child(el().px(8.0).pt(2.0).pb(6.0).child(top))
+            .child(el().key(LIST).grow(1.0).min_h(0.0).w_full())
+            .child(crate::ui::components::rule(p))
+            .child(footer(s, p, dark));
+    }
     let top = row().key("account-bar").w_full().gap(2.0).center_y().child(account_switcher(store, p)).child(crate::ui::inbox::bell(s, p));
     c = c.child(el().px(8.0).pt(2.0).pb(6.0).child(top));
-    c = c.child(mode_bar(s, p).px(8.0));
+    c = c.child(mode_bar(s, p));
     let oldest = prefs::read(|p| p.oldest_first);
     let mut filter_row = row().key("filter-row").gap(2.0).pl(10.0).pr(6.0).pt(10.0).center_y().child(filter_box(s, p, k));
     // Mine is all one author, sorted by whose move it is: it filters by standing instead.
@@ -67,18 +78,73 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
     c.child(crate::ui::components::rule(p)).child(footer(s, p, dark))
 }
 
-/// What the switcher's head says under "All accounts": each account's name on it, and a word
+/// How the switcher's head names an account under "All accounts": its name on it, and a word
 /// for one that couldn't be reached, whose rows are as the last fetch left them.
+fn account_words(store: &Store, forge: Forge) -> String {
+    let who = store.me_of(forge).map_or_else(|| forge.name().to_string(), |me| format!("@{}", me.username));
+    if is_down(store, forge) { format!("{who} offline") } else { who }
+}
+
+/// The accounts under "All accounts": those that couldn't be reached, then the rest. The one
+/// that's down comes first, where a narrow sidebar never cuts it.
+fn accounts_down_and_up(store: &Store) -> (Vec<Forge>, Vec<Forge>) {
+    store.forges().into_iter().partition(|f| is_down(store, *f))
+}
+
+/// Whether an account couldn't be reached. One whose forge asked Mrow to slow down isn't down:
+/// the footer says what it asked, on a line of its own.
+fn is_down(store: &Store, forge: Forge) -> bool {
+    store.is_offline(forge) && store.accounts.get(&forge).and_then(|a| a.error.as_deref()).is_some_and(|error| !crate::data::limits::is_slow_down(error))
+}
+
+/// What the switcher's head says under "All accounts", in one breath.
 pub fn combined_subtitle(store: &Store) -> String {
-    store
-        .forges()
-        .into_iter()
-        .map(|f| {
-            let who = store.me_of(f).map_or_else(|| f.name().to_string(), |me| format!("@{}", me.username));
-            if store.is_offline(f) { format!("{who} offline") } else { who }
-        })
-        .collect::<Vec<_>>()
-        .join(" · ")
+    let (down, up) = accounts_down_and_up(store);
+    down.into_iter().chain(up).map(|f| account_words(store, f)).collect::<Vec<_>>().join(" · ")
+}
+
+/// The line under the account's name. Always there, so the name doesn't move when a first load
+/// lands and brings the username.
+fn account_subtitle(store: &Store, p: &Pal) -> El {
+    let font = ui(12.0, 400.0);
+    let line = |words: String, color: rune::Color| text(words).font(font).color(color).single_line();
+    if store.combined() {
+        // Only the account that's down is red; the one that answered is as quiet as ever.
+        let (down, up) = accounts_down_and_up(store);
+        let words = |forges: &[Forge]| forges.iter().map(|f| account_words(store, *f)).collect::<Vec<_>>().join(" · ");
+        let mut parts = row().gap(4.0).center_y();
+        if !down.is_empty() {
+            parts = parts.child(line(words(&down), p.red));
+        }
+        if !down.is_empty() && !up.is_empty() {
+            parts = parts.child(line("·".into(), p.tertiary));
+        }
+        if !up.is_empty() {
+            parts = parts.child(line(words(&up), p.tertiary).truncate_fade().shrink().min_w(0.0));
+        }
+        return parts;
+    }
+    // A forge that asked Mrow to slow down isn't offline: the footer says what it asked.
+    if store.error().filter(|e| !crate::data::limits::is_slow_down(e)).is_some() {
+        return line("Offline".into(), p.red);
+    }
+    let host = store.forge.cli().host();
+    let words = match store.me() {
+        Some(me) if host.is_empty() => format!("@{}", me.username),
+        Some(me) => format!("@{} · {host}", me.username),
+        None if host.is_empty() => "\u{a0}".to_string(),
+        None => host,
+    };
+    line(words, p.tertiary).truncate()
+}
+
+/// The account's head before any account works: its forge, and that nobody is signed in. It
+/// switches nothing, so it's no button.
+fn account_head(store: &Store, p: &Pal) -> El {
+    let names = col()
+        .child(text(store.forge.name()).font(ui(13.0, SEMIBOLD)).color(p.text).single_line())
+        .child(text("Not signed in").font(ui(12.0, 400.0)).color(p.secondary).single_line());
+    row().key("account").h(38.0).px(8.0).gap(8.0).center_y().child(forge_mark(p, store.forge, 20.0)).child(names)
 }
 
 /// Both accounts' marks overlapped in one square: the head of All accounts.
@@ -98,24 +164,8 @@ fn both_marks(p: &Pal, forges: &[Forge], size: f32) -> El {
 fn account_switcher(store: &Store, p: &Pal) -> El {
     let forge = store.forge;
     let combined = store.combined();
-    // A forge that asked Mrow to slow down isn't offline: the footer says what it asked.
-    let offline = store.error().filter(|e| !crate::data::limits::is_slow_down(e)).is_some();
-    let subtitle = if combined {
-        Some(combined_subtitle(store))
-    } else if offline {
-        Some("Offline".to_string())
-    } else {
-        store.me().map(|me| {
-            let host = forge.cli().host();
-            if host.is_empty() { format!("@{}", me.username) } else { format!("@{} · {host}", me.username) }
-        })
-    };
     let title = if combined { "All accounts" } else { forge.name() };
-    let mut names = col().child(text(title).font(ui(13.0, SEMIBOLD)).color(p.text).single_line());
-    if let Some(sub) = subtitle {
-        let color = if offline || (combined && store.forges().iter().any(|f| store.is_offline(*f))) { p.red } else { p.tertiary };
-        names = names.child(text(sub).font(ui(12.0, 400.0)).color(color).single_line().truncate());
-    }
+    let names = col().child(text(title).font(ui(13.0, SEMIBOLD)).color(p.text).single_line()).child(account_subtitle(store, p));
     // What waits in the other accounts, each beside its forge's mark, so the count says where.
     // With both in the list, the room goes to naming them and the rows carry the accounts.
     let others: Vec<_> = store.forges().into_iter().filter(|f| !combined && *f != forge).map(|f| (f, store.waiting_count(f))).filter(|(_, n)| *n > 0).collect();
@@ -123,8 +173,7 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
     for (other, n) in &others {
         label.push_str(&format!(", {n} waiting in {}", other.name()));
     }
-    let mut r = row()
-        .key("account")
+    let mut r = reach(p, row().key("account"))
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -168,12 +217,19 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
     tip.on(r).on_press(|s: &mut App, tx: &mut Tx| menus::accounts(s, tx))
 }
 
+/// The spacing the mode tabs give up, a rung at a time, before a word or a count goes: each
+/// tab's padding, then the gap between them.
+const MODE_RUNGS: [(f32, f32); 5] = [(7.0, 2.0), (6.0, 2.0), (5.0, 2.0), (4.0, 2.0), (4.0, 1.0)];
+/// The row's inset from the sidebar's edges, and what it tightens to before a count would go.
+const MODE_INSET: f32 = 8.0;
+const MODE_INSET_TIGHT: f32 = 5.0;
+
 fn mode_bar(s: &App, p: &Pal) -> El {
     let store = &s.store;
     // Four titles and their counts fit the default width on one line. In a narrower sidebar the
-    // tabs tighten their spacing first, then "To review" shortens, then counts leave the tabs
-    // that aren't the open one, and at last every count leaves, so the four stay on one line.
-    let room = s.sidebar_shown() - 16.0;
+    // tabs tighten their spacing first, then "To review" shortens, then the spacing tightens to
+    // its last rung, and only then does a count go: Reviewed's first, since To review's and
+    // Mine's are what's waiting. The row's inset gives a few points before those two would go.
     let font = ui(13.0, MEDIUM).features("'tnum' 1");
     let entries: Vec<(QueueMode, usize)> = QueueMode::ALL.into_iter().map(|mode| (mode, store.count(mode))).collect();
     let label = |mode: QueueMode, count: usize, short: bool, count_shown: bool| -> String {
@@ -183,22 +239,30 @@ fn mode_bar(s: &App, p: &Pal) -> El {
     let total = |labels: &[String], pad: f32, gap: f32| -> f32 {
         labels.iter().map(|words| rune::text::measure(words, &[], font, None).0 + 2.0 * pad).sum::<f32>() + gap * (labels.len().saturating_sub(1)) as f32
     };
-    let accessible: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, false, true)).collect();
-    let shortened: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, true)).collect();
-    let selected_only: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, mode == store.mode)).collect();
-    let bare: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, false)).collect();
-    let (pad, gap, drawn) = if total(&accessible, 7.0, 2.0) <= room {
-        (7.0, 2.0, accessible.clone())
-    } else if total(&accessible, 6.0, 2.0) <= room {
-        (6.0, 2.0, accessible)
-    } else if total(&shortened, 6.0, 2.0) <= room {
-        (6.0, 2.0, shortened)
-    } else if total(&selected_only, 6.0, 2.0) <= room {
-        (6.0, 2.0, selected_only)
-    } else {
-        (6.0, 2.0, bare)
+    let labels = |short: bool, counted: &dyn Fn(QueueMode) -> bool| -> Vec<String> {
+        entries.iter().map(|&(mode, count)| label(mode, count, short, counted(mode))).collect()
     };
-    let mut r = row().key("modes").w_full().gap(gap).center_y().flex_wrap();
+    let (tightest_pad, tightest_gap) = MODE_RUNGS[MODE_RUNGS.len() - 1];
+    let room = |inset: f32| s.sidebar_shown() - 2.0 * inset;
+    let whole = labels(false, &|_| true);
+    let shortened = labels(true, &|_| true);
+    let waiting = labels(true, &|mode| mode != QueueMode::Reviewed);
+    let fits = |labels: &[String], rungs: &[(f32, f32)], inset: f32| rungs.iter().copied().find(|&(pad, gap)| total(labels, pad, gap) <= room(inset));
+    let (inset, (pad, gap), drawn) = if let Some(rung) = fits(&whole, &MODE_RUNGS[..2], MODE_INSET) {
+        (MODE_INSET, rung, whole)
+    } else if let Some(rung) = fits(&shortened, &MODE_RUNGS[1..], MODE_INSET) {
+        (MODE_INSET, rung, shortened)
+    } else if let Some(rung) = fits(&waiting, &MODE_RUNGS[1..], MODE_INSET) {
+        (MODE_INSET, rung, waiting)
+    } else if total(&waiting, tightest_pad, tightest_gap) <= room(MODE_INSET_TIGHT) {
+        (MODE_INSET_TIGHT, (tightest_pad, tightest_gap), waiting)
+    } else {
+        // Counts in the hundreds in the narrowest sidebar: the open tab keeps its own, then none.
+        let open = labels(true, &|mode| mode == store.mode);
+        let drawn = if total(&open, tightest_pad, tightest_gap) <= room(MODE_INSET_TIGHT) { open } else { labels(true, &|_| false) };
+        (MODE_INSET_TIGHT, (tightest_pad, tightest_gap), drawn)
+    };
+    let mut r = row().key("modes").w_full().px(inset).gap(gap).center_y().flex_wrap();
     for (index, (mode, count)) in entries.into_iter().enumerate() {
         let title = if count > 0 && mode != QueueMode::Done { format!("{} {count}", mode.title()) } else { mode.title().to_string() };
         let b = ChromeButton::new(format!("mode-{index}"), title)
@@ -321,12 +385,14 @@ fn author_chip(s: &App, p: &Pal, name: &str) -> El {
         .child(avatar(s, p, &person, 16.0))
         .child(text(format!("By {name}")).font(ui(12.0, MEDIUM)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
         .child(
-            el().key("everyone")
+            reach(p, el().key("everyone"))
                 .role("button")
-                .label("Show everyone's")
+                .label("Show everyone’s")
                 .size(22.0, 22.0)
+                .radius(6.0)
+                .hover(p.hover)
                 .center()
-                .help("Show everyone's")
+                .help("Show everyone’s")
                 .child(icon(&I::SMALL_X, 12.0).color(p.secondary))
                 .on_press(|s: &mut App| s.store.author_filter = None),
         )
@@ -395,7 +461,7 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
             move |s: &App, i| match &lines[i] {
                 Line::Header(t) => section_header(&pal, t),
                 Line::Item(m, selected, unread, came) => sidebar_row(s, &pal, m, *selected, *unread, *came, mark),
-                Line::Fold(f) => fold_row(&s.store, &pal, f),
+                Line::Fold(f) => fold_row(&s.store, &pal, meta_line(s), f),
             },
         )
         .virtual_row_set_pos(places);
@@ -792,23 +858,35 @@ fn sidebar_row(s: &App, p: &Pal, item: &MergeRequest, selected: bool, unread: bo
     // number whole.
     let reference = item.short_reference();
     let reference_font = mono(12.0, 400.0);
-    let whole = rune::text::measure(&reference, &[], reference_font, None).0;
-    let room = (s.sidebar_shown() - 52.0) * 0.6;
+    let author_font = ui(12.0, 400.0);
     let place = stack_place(&s.store, item);
+    let fit = fit_meta(
+        meta_line(s),
+        mark,
+        rune::text::measure(&reference, &[], reference_font, None).0,
+        rune::text::measure(&item.author.name, &[], author_font, None).0,
+        place,
+        &|asked_again| badges(p, item, asked_again).1,
+    );
     // With both accounts in one list, each row opens its meta line with its forge's mark.
-    let mut meta = row().gap(6.0).center_y();
+    let mut meta = row().h(META_HEIGHT).gap(META_GAP).center_y();
     if mark {
         meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
     }
-    let mut meta = meta
-        .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(whole.min(room).ceil()))
-        .child(text("·").font(ui(12.0, 400.0)).color(quiet))
-        .child(text(item.author.name.clone()).font(ui(12.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
-        .child(el().grow(1.0).min_w(4.0));
-    if let Some((at, of)) = place {
-        meta = meta.child(crate::ui::stack::place_chip(p, at, of));
+    meta = meta.child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(fit.reference));
+    if fit.author {
+        meta = meta
+            .child(text("·").font(author_font).color(quiet))
+            .child(text(item.author.name.clone()).font(author_font).color(p.secondary).single_line().truncate().shrink().min_w(0.0));
     }
-    meta = meta.child(badges(p, item));
+    meta = meta.child(el().grow(1.0).min_w(META_SPRING));
+    if let Some((at, of)) = place {
+        meta = meta.child(crate::ui::stack::place_chip(p, at, of, fit.short_place));
+    }
+    let (marks, marks_width) = badges(p, item, fit.asked_again);
+    if marks_width > 0.0 {
+        meta = meta.child(marks);
+    }
     let mut body = col().gap(3.0).grow(1.0).shrink().min_w(0.0).child(title_row);
     // Why it's here, under the title, only when that's news: asked again, new commits, moved
     // back. The ordinary case is the author on the meta line. A reader hears the whole reason.
@@ -972,18 +1050,20 @@ pub fn fold_lines(store: &Store, alone: bool) -> Vec<Fold> {
     lines
 }
 
-pub fn fold_row(store: &Store, p: &Pal, line: &Fold) -> El {
+/// `line_width` is how wide a row's meta line is (`meta_line`).
+pub fn fold_row(store: &Store, p: &Pal, line_width: f32, line: &Fold) -> El {
     match line {
         Fold::Note(note) => el().key("snoozed-note").w_full().px(18.0).pt(14.0).child(text(*note).font(ui(13.0, 400.0)).color(p.secondary).wrap()),
         Fold::Head { snoozed, muted, open } => fold_head(p, "snoozed", &snooze::fold_label(*snoozed, *muted), *open, |s| s.snoozed_open = !s.snoozed_open),
         Fold::Held { item, back, muted, selected, mark } => {
             let verb = if *muted { "Unmute" } else { "Unsnooze" };
-            quiet_row(store, p, item, back, *selected, *mark, QuietAction { key: "unsnooze", verb, icon: &I::UNDO, run: Store::unsnooze })
+            quiet_row(store, p, line_width, item, back, *selected, *mark, QuietAction { key: "unsnooze", verb, icon: &I::UNDO, run: Store::unsnooze })
         }
         Fold::WaitingHead { count, open } => fold_head(p, "waiting", &format!("Waiting on authors {count}"), *open, |s| s.waiting_open = !s.waiting_open),
         Fold::Waiting { item, selected, mark } => quiet_row(
             store,
             p,
+            line_width,
             item,
             &crate::data::mine::waiting_line(item),
             *selected,
@@ -1032,7 +1112,7 @@ struct QuietAction {
 /// A request in an open fold: quieter than the list's rows, with a line saying what happened
 /// since or when it comes back. The action shows on hover and while it's selected; the row's
 /// menu and the Review menu carry it too, so it's never only a hover away.
-fn quiet_row(store: &Store, p: &Pal, item: &MergeRequest, line: &str, selected: bool, mark: bool, action: QuietAction) -> El {
+fn quiet_row(store: &Store, p: &Pal, line_width: f32, item: &MergeRequest, line: &str, selected: bool, mark: bool, action: QuietAction) -> El {
     let back = line;
     let verb = action.verb;
     let run = action.run;
@@ -1064,21 +1144,31 @@ fn quiet_row(store: &Store, p: &Pal, item: &MergeRequest, line: &str, selected: 
         .child(text(item.title.clone()).font(ui(13.0, MEDIUM).lines(1.3)).color(p.secondary).wrap().max_lines(2).grow(1.0).shrink().min_w(0.0))
         .child(el().size(16.0, 16.0).child(undo));
     let quiet = if selected { p.secondary } else { p.tertiary };
-    // The reference keeps its number whole, as in the list's rows; the note after it gives way.
+    // The note is what the row is here to say (when it's back, what happened since), so it stays
+    // whole and the reference's project gives way to it, down to the number and a few letters.
     let reference = item.short_reference();
     let reference_font = mono(12.0, 400.0);
+    let note_font = ui(12.0, 400.0);
     let whole = rune::text::measure(&reference, &[], reference_font, None).0;
-    let mut meta = row().gap(6.0).center_y();
+    let place = stack_place(store, item);
+    let taken = if mark { 12.0 + META_GAP } else { 0.0 }
+        + 2.0 * META_GAP
+        + rune::text::measure("·", &[], note_font, None).0
+        + rune::text::measure(back, &[], note_font, None).0.ceil()
+        + place.map_or(0.0, |(at, of)| 2.0 * META_GAP + crate::ui::stack::place_chip_width(at, of, true));
+    let room = (line_width - taken).max(REFERENCE_LEAST);
+    let mut meta = row().h(META_HEIGHT).gap(META_GAP).center_y();
     if mark {
         meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
     }
     let mut meta = meta
-        .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(whole.min(150.0).ceil()))
-        .child(text("·").font(ui(12.0, 400.0)).color(quiet))
-        .child(text(back.to_string()).font(ui(12.0, 400.0)).color(quiet).single_line().truncate().shrink().min_w(0.0));
+        .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(if whole <= room { whole.ceil() } else { room.floor() }))
+        .child(text("·").font(note_font).color(quiet))
+        .child(text(back.to_string()).font(note_font).color(quiet).single_line().truncate().shrink().min_w(0.0));
     let mut name = format!("{}, {}, {back}", item.title, item.short_reference());
-    if let Some((at, of)) = stack_place(store, item) {
-        meta = meta.child(el().grow(1.0)).child(crate::ui::stack::place_chip(p, at, of));
+    if let Some((at, of)) = place {
+        // Beside a note there's never room for the words.
+        meta = meta.child(el().grow(1.0)).child(crate::ui::stack::place_chip(p, at, of, true));
         name.push_str(&format!(", part {at} of {of} in its stack"));
     }
     let body = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(title_row).child(meta);
@@ -1118,38 +1208,109 @@ fn quiet_row(store: &Store, p: &Pal, item: &MergeRequest, line: &str, selected: 
         .on_secondary_press(move |s: &mut App, at: PointerPress, tx: &mut Tx| menus::row(s, &id2, at, tx))
 }
 
-fn badges(p: &Pal, item: &MergeRequest) -> El {
-    let mut r = row().gap(5.0).center_y();
-    if item.draft {
-        r = r.child(el().h(16.0).px(5.0).radius(4.0).fill(p.hover).center().child(text("Draft").font(ui(11.0, MEDIUM)).color(p.secondary).single_line()));
+/// The gap between the parts of a row's meta line, and the line's height: a chip or a badge on
+/// it is taller than its text, and a row with one is no taller than a row without.
+const META_GAP: f32 = 6.0;
+const META_HEIGHT: f32 = 16.0;
+/// The least the spring between a meta line's two ends keeps.
+const META_SPRING: f32 = 4.0;
+/// Narrower than this, an author's name is a letter and an ellipsis: it goes instead.
+const AUTHOR_LEAST: f32 = 44.0;
+/// The least a reference keeps when even its project's name has to be cut: the number and a few
+/// letters before it.
+pub const REFERENCE_LEAST: f32 = 64.0;
+
+/// How wide a row's meta line is: the sidebar, less the row's margins, its card's padding and
+/// the unread dot's column.
+pub fn meta_line(s: &App) -> f32 {
+    s.sidebar_shown() - 52.0
+}
+
+/// What a row's meta line has room for.
+#[derive(Debug, PartialEq)]
+struct MetaFit {
+    /// The least the reference is drawn at: all of it, unless the line can't hold that.
+    reference: f32,
+    author: bool,
+    /// The mark that a review was asked for again, which the reason line over it says in words.
+    asked_again: bool,
+    /// "2/4" for "2 of 4".
+    short_place: bool,
+}
+
+/// What fits on a meta line `line` wide, given how wide its reference and its author's name are
+/// whole, its place in a stack and how wide its badges are with and without the asked-again
+/// mark. What gives way, in order: the author (once there's no room for more than a letter of
+/// the name), the asked-again mark, the words of the place, and at last the reference's project.
+fn fit_meta(line: f32, mark: bool, reference: f32, author: f32, place: Option<(usize, usize)>, badges: &dyn Fn(bool) -> f32) -> MetaFit {
+    let lead = if mark { 12.0 + META_GAP } else { 0.0 };
+    // Everything after the reference with the author gone: the spring, the place, the badges.
+    let tail = |asked_again: bool, short_place: bool| {
+        let place = place.map_or(0.0, |(at, of)| META_GAP + crate::ui::stack::place_chip_width(at, of, short_place));
+        let badges = Some(badges(asked_again)).filter(|width| *width > 0.0).map_or(0.0, |width| META_GAP + width);
+        META_GAP + META_SPRING + place + badges
+    };
+    // Beside an author, a long project's name takes no more than most of the line.
+    let shared = reference.min(line * 0.6).ceil();
+    let dot = rune::text::measure("·", &[], ui(12.0, 400.0), None).0;
+    let for_author = line - lead - shared - 2.0 * META_GAP - dot - tail(true, false);
+    if for_author >= author.min(AUTHOR_LEAST) {
+        return MetaFit { reference: shared, author: true, asked_again: true, short_place: false };
     }
-    if item.was_re_requested() && item.my_state.needs_review() {
+    let rungs = [(true, false), (false, false), (false, true)];
+    let (asked_again, short_place) = rungs.into_iter().find(|&(asked, short)| lead + reference + tail(asked, short) <= line).unwrap_or((false, true));
+    let room = (line - lead - tail(asked_again, short_place)).max(REFERENCE_LEAST);
+    MetaFit { reference: if reference <= room { reference.ceil() } else { room.floor() }, author: false, asked_again, short_place }
+}
+
+/// A row's badges, and how wide they draw (nothing, with none). `asked_again` says whether the
+/// mark of a review asked for again has room.
+fn badges(p: &Pal, item: &MergeRequest, asked_again: bool) -> (El, f32) {
+    const GAP: f32 = 5.0;
+    let mut r = row().gap(GAP).center_y();
+    let mut widths: Vec<f32> = Vec::new();
+    if item.draft {
+        let font = ui(11.0, MEDIUM);
+        widths.push(rune::text::measure("Draft", &[], font, None).0.ceil() + 10.0);
+        r = r.child(el().h(16.0).px(5.0).radius(4.0).fill(p.hover).center().child(text("Draft").font(font).color(p.secondary).single_line()));
+    }
+    if asked_again && item.was_re_requested() && item.my_state.needs_review() {
+        widths.push(11.0);
         r = r.child(icon(&I::REFRESH, 11.0).color(p.tertiary).help("Review re-requested"));
     }
     if item.state == "merged" {
+        widths.push(11.0);
         r = r.child(icon(&I::MERGE, 11.0).color(p.blue).help("Merged"));
     } else if item.state == "closed" {
+        widths.push(11.0);
         r = r.child(icon(&I::CLOSED_CIRCLE, 11.0).color(p.tertiary).help("Closed"));
     } else if item.my_state != crate::data::models::ReviewState::Unreviewed {
         let _ = state_color;
+        widths.push(11.0);
         r = r.child(state_icon(p, item.my_state, 11.0).help(item.my_state.label()));
     }
     if let (Some(pipe), true) = (item.pipeline, item.is_open()) {
         r = r.child(match pipe {
             crate::data::models::PipelineStatus::Failed => {
+                widths.push(12.0);
                 crate::ui::components::filled_mark(&I::DISC, &I::CLOSE, p.red, p.chrome, 12.0).help(format!("Pipeline: {}", pipe.label()))
             }
-            _ => pipeline_dot(p, pipe),
+            _ => {
+                widths.push(7.0);
+                pipeline_dot(p, pipe)
+            }
         });
     }
-    r
+    let width = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
+    (r, width)
 }
 
 fn empty_state(s: &App, p: &Pal) -> El {
     let store = &s.store;
     let forge = store.forge;
     if let (Some(error), None) = (store.error(), store.last_refreshed()) {
-        return message(p, Some(&I::WARNING), &[&error]).child(
+        // The forge's tool writes the command to run in backticks, which nothing here sets as code.
+        return message(p, Some(&I::WARNING), &[&error.replace('`', "")]).child(
             ChromeButton::new("try-again", "Try Again").icon(&I::REFRESH, 13.0).style(Chrome::Field).build(p).on_press(|s: &mut App| s.store.refresh()),
         );
     }
@@ -1173,37 +1334,76 @@ fn empty_state(s: &App, p: &Pal) -> El {
     message(p, Some(glyph), &[&line])
 }
 
+/// What the footer says of the last refresh: its words, whether they're a warning, and its tip.
+fn refresh_status(store: &Store) -> Option<(String, bool, String)> {
+    let last = store.last_refreshed()?;
+    // With both accounts in the list, one down leaves the list up: the footer names it.
+    let down: Vec<Forge> = if store.combined() { store.forges().into_iter().filter(|f| is_down(store, *f)).collect() } else { vec![] };
+    let offline = store.error().filter(|e| !crate::data::limits::is_slow_down(e));
+    let warning = offline.is_some() || !down.is_empty();
+    let at = last.with_timezone(&chrono::Local).format("%H:%M").to_string();
+    let label = match (&offline, store.from_cache(), short_time(last)) {
+        (Some(_), _, _) => "Offline".to_string(),
+        _ if !down.is_empty() => format!("{} offline", down.iter().map(|f| f.name()).collect::<Vec<_>>().join(" and ")),
+        // Lists from the last run, until the refresh lands: say how old they are.
+        // A duration ("3d"), not a date ("Nov 3"), which reads fine without "ago".
+        (None, true, ago) if ago != "now" && !ago.ends_with(|c: char| c.is_ascii_digit()) => format!("Updated {ago} ago"),
+        (None, _, ago) => format!("Updated {ago}"),
+    };
+    let tip = match offline {
+        Some(error) => error,
+        None if !down.is_empty() => format!("Its rows are as the last fetch left them, at {at}."),
+        None if store.from_cache() => format!("Saved at {at}, from the last time Mrow ran. Refreshing…"),
+        None => at,
+    };
+    Some((label, warning, tip))
+}
+
+const RESTART: &str = "Restart to Update";
+
 fn footer(s: &App, p: &Pal, dark: bool) -> El {
     let store = &s.store;
-    // Dragged narrow, the keys give way to when the queue last updated, and move into a tip.
-    let wide = s.sidebar_shown() >= 280.0;
-    let settings =
-        ChromeButton::new("settings", "Settings").icon(&I::GEAR, 13.0).style(Chrome::Text).keys(actions::keys_for("settings").filter(|_| wide)).build(p);
-    let settings = if wide { settings } else { settings.tip_if_keys("Settings", "settings") };
+    let ready = s.updater.ready();
+    // An update waiting takes the place of when the queue last updated, and never of a warning:
+    // an account that's down is said beside it, with its error a tip away.
+    let status = refresh_status(store).filter(|(_, warning, _)| ready.is_none() || *warning);
+    let status_font = ui(12.0, 400.0);
+    // What the row holds between its padding: Settings, the status, the update, the appearance
+    // button, a gap between each and the spring. With an update waiting, its pill shortens to
+    // "Update" before Settings gives up its word, and the status is never what gives way first.
+    let room = s.sidebar_shown() - 16.0;
+    let settings_width = |word: bool| if word { 20.0 + 13.0 + 7.0 + rune::text::measure("Settings", &[], ui(13.0, MEDIUM), None).0.ceil() } else { 28.0 };
+    let status_width = status.as_ref().map_or(0.0, |(label, ..)| 4.0 + rune::text::measure(label, &[], status_font, None).0.ceil());
+    let needs = |word: bool, pill: &str| settings_width(word) + 4.0 + status_width + 4.0 + update_width(pill) + 4.0 + 28.0;
+    let (word, pill) = match ready {
+        None => (true, None),
+        Some(_) => {
+            let (word, pill) =
+                [(true, RESTART), (true, "Update"), (false, "Update")].into_iter().find(|&(word, pill)| needs(word, pill) <= room).unwrap_or((false, "Update"));
+            (word, Some(pill))
+        }
+    };
+    // Dragged narrow, or beside an update, the keys move into a tip.
+    let wide = word && pill.is_none() && s.sidebar_shown() >= 280.0;
+    let settings = ChromeButton::new("settings", "Settings").icon(&I::GEAR, 13.0);
+    let settings = if word { settings.style(Chrome::Text).keys(actions::keys_for("settings").filter(|_| wide)).build(p) } else { settings.build(p) };
+    let settings = if wide || !word { settings } else { settings.tip_if_keys("Settings", "settings") };
     let mut r = row().key("footer").padding(8.0).gap(4.0).center_y().child(settings.on_press(actions::show_settings)).child(el().grow(1.0));
-    if let Some(ready) = s.updater.ready() {
-        r = r.child(update_button(p, &ready.version));
-    } else if let Some(last) = store.last_refreshed() {
-        // With both accounts in the list, one down leaves the list up: the footer names it.
-        let down: Vec<Forge> = if store.combined() { store.forges().into_iter().filter(|f| store.is_offline(*f)).collect() } else { vec![] };
-        let offline = store.error().filter(|e| !crate::data::limits::is_slow_down(e));
-        let offline_now = offline.is_some();
-        let at = last.with_timezone(&chrono::Local).format("%H:%M").to_string();
-        let label = match (&offline, store.from_cache(), short_time(last)) {
-            (Some(_), _, _) => "Offline".to_string(),
-            _ if !down.is_empty() => format!("{} offline", down.iter().map(|f| f.name()).collect::<Vec<_>>().join(" and ")),
-            // Lists from the last run, until the refresh lands: say how old they are.
-            // A duration ("3d"), not a date ("Nov 3"), which reads fine without "ago".
-            (None, true, ago) if ago != "now" && !ago.ends_with(|c: char| c.is_ascii_digit()) => format!("Updated {ago} ago"),
-            (None, _, ago) => format!("Updated {ago}"),
-        };
-        let tip = match offline {
-            Some(error) => error,
-            None if !down.is_empty() => format!("Its rows are as the last fetch left them, at {at}."),
-            None if store.from_cache() => format!("Saved at {at}, from the last time Mrow ran. Refreshing…"),
-            None => at,
-        };
-        r = r.child(text(label).font(ui(12.0, 400.0)).color(if offline_now || !down.is_empty() { p.red } else { p.tertiary }).single_line().help(tip));
+    if let Some((label, warning, tip)) = status {
+        r = r.child(
+            text(label)
+                .key("refresh-status")
+                .font(status_font)
+                .color(if warning { p.red } else { p.tertiary })
+                .single_line()
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+                .help(tip),
+        );
+    }
+    if let (Some(ready), Some(pill)) = (ready, pill) {
+        r = r.child(update_button(p, &ready.version, pill));
     }
     let bar = r.child(ChromeButton::new("appearance", "Switch Appearance").icon(&I::APPEARANCE, 14.0).build(p).on_press(move |_: &mut App| {
         prefs::update(|p| p.appearance = if dark { Appearance::Light } else { Appearance::Dark });
@@ -1234,12 +1434,21 @@ fn slowed_note(store: &Store, p: &Pal) -> Option<El> {
     )
 }
 
-/// A downloaded update, waiting on a restart; it takes the place of the refresh time.
-fn update_button(p: &Pal, version: &str) -> El {
-    row()
-        .key("restart-update")
+fn update_font() -> rune::TextStyle {
+    ui(12.0, SEMIBOLD)
+}
+
+/// How wide [`update_button`] draws with `words` on it.
+fn update_width(words: &str) -> f32 {
+    18.0 + rune::text::measure(words, &[], update_font(), None).0.ceil()
+}
+
+/// A downloaded update, waiting on a restart: a Tab stop like every button, the last thing the
+/// footer says. `words` is what's on it ("Update" where there's no room for all of it).
+fn update_button(p: &Pal, version: &str, words: &str) -> El {
+    reach(p, row().key("restart-update"))
         .role("button")
-        .label("Restart to Update")
+        .label(RESTART)
         .h(22.0)
         .px(9.0)
         .center_y()
@@ -1247,7 +1456,7 @@ fn update_button(p: &Pal, version: &str) -> El {
         .fill(p.accent_soft)
         .hover(p.accent.alpha(0.22))
         .press(p.accent.alpha(0.28))
-        .child(text("Restart to Update").font(ui(12.0, SEMIBOLD)).color(p.accent).single_line())
+        .child(text(words.to_string()).font(update_font()).color(p.accent).single_line())
         .help(format!("Mrow {version} is downloaded. Restarting puts it in place."))
         .on_press(actions::restart_to_update)
 }
@@ -1706,28 +1915,291 @@ mod tests {
     }
 
     #[test]
+    fn mines_filters_are_one_tab_stop_the_arrows_move_through_and_say_which_is_on() {
+        use crate::data::mine::Standing;
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_mine);
+        // Tab comes to the row once, on the chip that's on.
+        let mut stops: Vec<String> = Vec::new();
+        for _ in 0..60 {
+            press(&mut rt, Key::Tab);
+            match focus(&rt) {
+                Some(key) if stops.contains(&key) => break,
+                Some(key) => stops.push(key),
+                None => {}
+            }
+        }
+        let chips: Vec<&String> = stops.iter().filter(|key| key.starts_with("standing-")).collect();
+        assert_eq!(chips, ["standing-all"], "one stop for the row: {stops:?}");
+
+        rt.update(|_, tx| tx.focus("standing-all", true));
+        frames(&mut rt);
+        press(&mut rt, Key::Right);
+        assert_eq!(focus(&rt).as_deref(), Some("standing-ready"));
+        assert_eq!(rt.state.store.mine_filter, None, "the arrows move the keyboard, and filter nothing");
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.store.mine_filter, Some(Standing::Ready));
+        assert_eq!(focus(&rt).as_deref(), Some("standing-ready"), "the keyboard stays on the chip it pressed");
+        let pressed = |rt: &Runtime<App>, key: &str| states(&told(rt, key)).iter().any(|state| state == "checked");
+        assert!(pressed(&rt, "standing-ready"), "{}", told(&rt, "standing-ready"));
+        assert!(!pressed(&rt, "standing-all"));
+        assert_eq!(told(&rt, "standing-ready")["role"], "button");
+        press(&mut rt, Key::End);
+        assert_eq!(focus(&rt).as_deref(), Some("standing-draft"));
+        press(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.store.mine_filter, Some(Standing::Draft));
+        press(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.store.mine_filter, None, "pressing the one that's on shows everything again");
+        assert!(pressed(&rt, "standing-all"));
+    }
+
+    #[test]
+    fn the_palette_has_a_command_for_each_of_mines_filters_on_the_mine_list_alone() {
+        use crate::data::mine::Standing;
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_mine);
+        let ids = ["mine-all", "mine-ready", "mine-needs-you", "mine-waiting", "mine-draft"];
+        let offered = |rt: &Runtime<App>| -> Vec<&'static str> { actions::listed(&rt.state).into_iter().map(|c| c.id).filter(|id| ids.contains(id)).collect() };
+        assert_eq!(offered(&rt), ids);
+        for (id, standing) in ids.into_iter().zip([None, Some(Standing::Ready), Some(Standing::NeedsYou), Some(Standing::Waiting), Some(Standing::Draft)]) {
+            assert_eq!(crate::ui::mine::filter_command(standing), id);
+            let run = actions::listed(&rt.state).into_iter().find(|c| c.id == id).expect("listed").run;
+            rt.update(|s, _| s.store.mine_filter = Some(Standing::Held));
+            rt.update(|s, tx| run(s, tx));
+            assert_eq!(rt.state.store.mine_filter, standing, "{id}");
+        }
+        rt.update(|s, _| s.store.set_mode(QueueMode::ToReview));
+        assert!(offered(&rt).is_empty(), "none of them off the Mine list");
+    }
+
+    /// The window at a sidebar width, on a scene.
+    fn window_at(window: f32, width: f32, scene: fn(&mut App)) -> Runtime<App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs { sidebar_width: width as f64, ..prefs::Prefs::default() }));
+        let mut rt = crate::window_app().headless_runtime((window, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| scene(s));
+        frames(&mut rt);
+        rt
+    }
+
+    #[test]
+    fn a_meta_line_gives_up_the_author_then_the_asked_again_mark_then_the_places_words() {
+        let badges = |asked_again: bool| if asked_again { 80.0 } else { 64.0 };
+        let none = |_: bool| 0.0;
+        // Room for everything.
+        assert_eq!(fit_meta(248.0, false, 80.0, 70.0, None, &none), MetaFit { reference: 80.0, author: true, asked_again: true, short_place: false });
+        // Room for most of a name: it's cut, not dropped.
+        assert!(fit_meta(160.0, false, 80.0, 70.0, None, &none).author);
+        // A name shorter than the least stays whole or goes.
+        assert!(fit_meta(132.0, false, 80.0, 24.0, None, &none).author);
+        // No room for more than a letter: the author goes, and the reference is whole.
+        let fit = fit_meta(196.0, true, 80.0, 70.0, None, &badges);
+        assert_eq!(fit, MetaFit { reference: 80.0, author: false, asked_again: true, short_place: false });
+        // Nor for the mark of a review asked again, which the line over it says in words.
+        let fit = fit_meta(188.0, true, 80.0, 70.0, None, &badges);
+        assert_eq!(fit, MetaFit { reference: 80.0, author: false, asked_again: false, short_place: false });
+        // The worst a row carries in the narrowest sidebar: the mark and the words go, and the
+        // reference gives up its project's first letters, never its number.
+        let fit = fit_meta(188.0, true, 86.0, 70.0, Some((2, 4)), &badges);
+        assert!(!fit.author && !fit.asked_again && fit.short_place, "{fit:?}");
+        assert!(fit.reference >= REFERENCE_LEAST && fit.reference <= 86.0, "{fit:?}");
+        // A project name longer than the line shares it with the author.
+        let fit = fit_meta(248.0, false, 300.0, 70.0, None, &none);
+        assert!(fit.author && fit.reference <= 248.0 * 0.6 + 1.0, "{fit:?}");
+    }
+
+    #[test]
+    fn nothing_on_a_row_runs_past_its_edge_in_a_narrow_sidebar() {
+        let _serial = crate::test_support::serial();
+        let scenes: [(&str, fn(&mut App)); 5] = [
+            ("crowded", crate::scene_queue_crowded),
+            ("review", crate::scene_review_stack),
+            ("mine", crate::scene_mine),
+            ("mine open", crate::scene_mine_open),
+            ("snoozed", crate::scene_snoozed),
+        ];
+        for (name, scene) in scenes {
+            for (window, width) in [(760.0, 240.0), (760.0, 250.0), (1240.0, 240.0), (1240.0, 300.0)] {
+                let rt = window_at(window, width, scene);
+                let rows = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rows")).expect("the rows");
+                // Inside a row's margin and its card's padding.
+                let edge = width - 8.0 - 12.0 + 0.5;
+                let mut drawn = 0;
+                for e in rt.elements().into_iter().filter(|e| e.path.starts_with(&rows.path) && e.path != rows.path) {
+                    // A row's own box, its card and a head's button run to the row's margin; what's in them stops at the padding.
+                    let within = if e.text.is_some() { edge } else { width + 0.5 };
+                    assert!(e.rect[0] + e.rect[2] <= within, "{name} at {width}: {:?} {:?} ends at {}", e.key, e.text, e.rect[0] + e.rect[2]);
+                    drawn += 1;
+                }
+                assert!(drawn > 10, "{name} at {width}: the rows are drawn");
+            }
+        }
+        // The crowded row at its narrowest names no author, and keeps its number.
+        let rt = window_at(1240.0, 240.0, crate::scene_queue_crowded);
+        let id = "gitlab:fieldnotes/ledger!214";
+        let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(id)).expect("its row");
+        let texts: Vec<String> = rt.elements().into_iter().filter(|e| e.path.starts_with(&row.path)).filter_map(|e| e.text).collect();
+        assert!(texts.iter().any(|t| t == "2/4") && texts.iter().any(|t| t == "Draft"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("Maya Lindqvist")), "{texts:?}");
+        // The row still says it all aloud.
+        let said = told(&rt, id)["name"].as_str().unwrap_or_default().to_string();
+        assert!(said.contains("Maya Lindqvist") && said.contains("part 2 of 4"), "{said}");
+    }
+
+    /// The element keyed `key`, when it's drawn.
+    fn keyed(rt: &Runtime<App>, key: &str) -> Option<rune::ElementInfo> {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key))
+    }
+
+    /// The texts drawn inside the element keyed `key`, in order.
+    fn texts_in(rt: &Runtime<App>, key: &str) -> Vec<String> {
+        let within = keyed(rt, key).unwrap_or_else(|| panic!("no element {key}"));
+        rt.elements().into_iter().filter(|e| e.path.starts_with(&within.path)).filter_map(|e| e.text).collect()
+    }
+
+    #[test]
+    fn before_an_account_works_the_sidebar_shows_whose_it_would_be_and_nothing_to_press_but_settings() {
+        let _serial = crate::test_support::serial();
+        for (window, width) in [(1240.0, 300.0), (760.0, 300.0), (1240.0, 240.0)] {
+            let rt = window_at(window, width, crate::scene_first_run);
+            // The forge's monogram, its name, and where it stands.
+            assert_eq!(texts_in(&rt, "account"), ["GL", "GitLab", "Not signed in"]);
+            assert!(!keyed(&rt, "account").expect("the head").focusable, "there's no account to switch to");
+            for gone in ["mode-0", "filter", "author", "sort", "inbox-bell", "try-again"] {
+                assert!(keyed(&rt, gone).is_none(), "{gone} has nothing to act on");
+            }
+            // The card says what's wrong, once, and has the one button that looks again.
+            assert!(keyed(&rt, "check-again").is_some());
+            let said: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).filter(|t| t.contains("rejected") || t == "Offline").collect();
+            assert!(said.is_empty(), "{said:?}");
+            assert!(keyed(&rt, "settings").is_some() && keyed(&rt, "appearance").is_some());
+        }
+        // One account answering brings the whole sidebar back.
+        let mut rt = window_at(1240.0, 300.0, crate::scene_first_run);
+        rt.update(|s, _| {
+            let gitlab = s.store.accounts.entry(Forge::Gitlab).or_default();
+            gitlab.error = None;
+            gitlab.me = Some(crate::data::models::Person::new("robin", "Robin"));
+        });
+        frames(&mut rt);
+        assert!(keyed(&rt, "mode-0").is_some() && keyed(&rt, "inbox-bell").is_some() && keyed(&rt, "account").is_some_and(|e| e.focusable));
+    }
+
+    #[test]
+    fn a_failed_load_wraps_inside_the_sidebar_without_its_backticks() {
+        let _serial = crate::test_support::serial();
+        // Signed in, as far as the store knows, and the first fetch failed: no first-run card.
+        fn scene(s: &mut App) {
+            s.store.offline = true;
+            let cli = Forge::Gitlab.cli();
+            let error = cli.tidy("no authentication source is provided. Login first", 4);
+            s.store.accounts.insert(Forge::Gitlab, crate::data::store::Account { error: Some(error), ..Default::default() });
+            prefs::update(|p| p.github_enabled = false);
+        }
+        for (window, width) in [(760.0, 240.0), (760.0, 250.0), (1240.0, 300.0)] {
+            let mut rt = window_at(window, width, |_| {});
+            rt.update(|s, _| scene(s));
+            frames(&mut rt);
+            if crate::data::first_run::rows(&rt.state.store).is_some() {
+                // The store reads this failure as a sign-in missing: the card has it.
+                assert!(keyed(&rt, "try-again").is_none());
+                continue;
+            }
+            let message = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("rejected"))).expect("the message");
+            assert!(!message.text.as_deref().unwrap_or_default().contains('`'), "{:?}", message.text);
+            assert!(message.rect[0] >= 8.0 && message.rect[0] + message.rect[2] <= width - 8.0, "width {width}: {:?}", message.rect);
+        }
+    }
+
+    #[test]
+    fn all_accounts_names_the_one_thats_down_first_and_only_it_as_a_warning() {
+        let _serial = crate::test_support::serial();
+        for (window, width) in [(1240.0, 240.0), (1240.0, 300.0)] {
+            let rt = window_at(window, width, crate::scene_all_accounts_offline);
+            let said = texts_in(&rt, "account");
+            assert_eq!(said[2..], ["All accounts", "@rokafor offline", "·", "@robin"], "width {width}: after the two monograms");
+            // The one that's down is drawn whole, however narrow the sidebar.
+            let head = keyed(&rt, "account").expect("the head");
+            let down = rt.elements().into_iter().find(|e| e.path.starts_with(&head.path) && e.text.as_deref() == Some("@rokafor offline")).expect("its words");
+            let whole = rune::text::measure("@rokafor offline", &[], ui(12.0, 400.0), None).0;
+            assert!(down.rect[2] >= whole - 0.5, "width {width}: {} of {whole}", down.rect[2]);
+            assert_eq!(combined_subtitle(&rt.state.store), "@rokafor offline · @robin");
+        }
+    }
+
+    #[test]
+    fn the_footer_holds_an_update_a_warning_and_a_slow_down_at_every_width() {
+        let _serial = crate::test_support::serial();
+        for (window, width, words) in [(1240.0, 240.0, "Update"), (760.0, 250.0, "Update"), (1240.0, 300.0, "Update"), (1240.0, 520.0, RESTART)] {
+            let rt = window_at(window, width, crate::scene_footer_full);
+            let status = keyed(&rt, "refresh-status").expect("the warning");
+            assert_eq!(status.text.as_deref(), Some("GitHub offline"), "width {width}: an update doesn't hide an account that's down");
+            let whole = rune::text::measure("GitHub offline", &[], ui(12.0, 400.0), None).0;
+            assert!(status.rect[2] >= whole - 0.5, "width {width}: the warning is whole: {} of {whole}", status.rect[2]);
+            assert!(status.help.as_deref().is_some_and(|tip| !tip.is_empty()), "and its tip says more");
+            let pill = keyed(&rt, "restart-update").expect("the update");
+            assert_eq!(texts_in(&rt, "restart-update"), [words], "width {width}");
+            assert_eq!(pill.accessible_name.as_deref(), Some(RESTART), "whatever it has room to draw, it's named in full");
+            assert!(pill.focusable, "and Tab comes to it");
+            assert!(status.rect[0] + status.rect[2] <= pill.rect[0] + 0.5, "the update comes last");
+            let appearance = keyed(&rt, "appearance").expect("the appearance button");
+            assert!(pill.rect[0] + pill.rect[2] <= appearance.rect[0] + 0.5 && appearance.rect[0] + appearance.rect[2] <= width - 8.0 + 0.5, "width {width}");
+            // Beside an update the footer writes no keys out.
+            assert!(!texts_in(&rt, "footer").iter().any(|t| t.contains('+') || t.contains('⌘')), "{:?}", texts_in(&rt, "footer"));
+            assert!(keyed(&rt, "slowed-down").is_some(), "the slow-down keeps its own line");
+        }
+    }
+
+    #[test]
+    fn the_account_switcher_and_the_author_chips_clear_button_are_tab_stops() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_to_review);
+        rt.update(|s, _| s.store.author_filter = s.store.selected().map(|m| m.author.username.clone()));
+        frames(&mut rt);
+        for key in ["account", "everyone"] {
+            assert!(keyed(&rt, key).is_some_and(|e| e.focusable), "{key}");
+        }
+        rt.update(|_, tx| tx.focus("everyone", true));
+        frames(&mut rt);
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.store.author_filter, None, "Return clears the author, as a click does");
+        let rt = window(crate::scene_mine);
+        assert!(keyed(&rt, "ask-again").is_some_and(|e| e.focusable));
+    }
+
+    #[test]
     fn the_mode_tabs_stay_on_one_line_and_keep_their_labels_when_compact() {
         let _serial = crate::test_support::serial();
-        for (window, width) in [(760.0, 240.0), (760.0, 250.0), (1240.0, 300.0), (1240.0, 520.0)] {
-            crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-            prefs::set_ephemeral(Some(prefs::Prefs { sidebar_width: width as f64, ..prefs::Prefs::default() }));
-            let mut rt = crate::window_app().headless_runtime((window, 820.0), rune::Env::new(true, 1.0));
-            rt.update(|s, _| crate::scene_to_review(s));
-            frames(&mut rt);
-            let modes: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("mode-"))).collect();
-            assert_eq!(modes.len(), 4);
-            assert!(
-                modes.windows(2).all(|w| w[0].rect[1] == w[1].rect[1]),
-                "width {width}: the four tabs stay on one line: {:?}",
-                modes.iter().map(|e| e.rect).collect::<Vec<_>>()
-            );
-            assert!(
-                modes.iter().all(|e| e.rect[0] >= 8.0 && e.rect[0] + e.rect[2] <= width - 8.0 + 0.01),
-                "width {width}: the tabs fit inside the sidebar: {:?}",
-                modes.iter().map(|e| e.rect).collect::<Vec<_>>()
-            );
-            for (e, name) in modes.iter().zip(["To review 3", "Reviewed 1", "Mine 4", "Done"]) {
-                assert_eq!(e.accessible_name.as_deref(), Some(name), "width {width}: its label keeps the full words and count");
+        // Narrow, "To review" shortens and Reviewed's count goes; what's waiting on me keeps its
+        // counts at every width, whichever tab is open.
+        let narrow = ["Review 3", "Reviewed", "Mine 4", "Done"];
+        let whole = ["To review 3", "Reviewed 1", "Mine 4", "Done"];
+        for scene in [crate::scene_to_review as fn(&mut App), crate::scene_mine] {
+            for (window, width, drawn) in
+                [(760.0, 240.0, narrow), (760.0, 250.0, narrow), (1240.0, 240.0, narrow), (1240.0, 300.0, whole), (1240.0, 520.0, whole)]
+            {
+                let rt = window_at(window, width, scene);
+                let modes: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("mode-"))).collect();
+                assert_eq!(modes.len(), 4);
+                assert!(
+                    modes.windows(2).all(|w| w[0].rect[1] == w[1].rect[1]),
+                    "width {width}: the four tabs stay on one line: {:?}",
+                    modes.iter().map(|e| e.rect).collect::<Vec<_>>()
+                );
+                // The row's inset gives a few points before a count would go.
+                assert!(
+                    modes.iter().all(|e| e.rect[0] >= MODE_INSET_TIGHT && e.rect[0] + e.rect[2] <= width - MODE_INSET_TIGHT + 0.01),
+                    "width {width}: the tabs fit inside the sidebar: {:?}",
+                    modes.iter().map(|e| e.rect).collect::<Vec<_>>()
+                );
+                for (e, name) in modes.iter().zip(whole) {
+                    assert_eq!(e.accessible_name.as_deref(), Some(name), "width {width}: its label keeps the full words and count");
+                }
+                let shown: Vec<String> = modes
+                    .iter()
+                    .map(|mode| rt.elements().into_iter().filter(|e| e.path.starts_with(&mode.path)).find_map(|e| e.text).unwrap_or_default())
+                    .collect();
+                assert_eq!(shown, drawn, "width {width}");
             }
         }
     }

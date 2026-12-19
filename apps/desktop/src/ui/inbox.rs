@@ -11,7 +11,7 @@ use rune_kit::{Kit, Placement};
 use crate::app::App;
 use crate::data::inbox::{Event, Group, Kind, Target, groups};
 use crate::data::models::Date;
-use crate::ui::components::{Chrome, ChromeButton, forge_mark, long_date, message, rule, short_time};
+use crate::ui::components::{Chrome, ChromeButton, filled_mark, forge_mark, long_date, message, rule, short_time};
 use crate::ui::detail::{self, Jump};
 use crate::ui::icons as I;
 use crate::ui::overlay::{Arrival, Panel};
@@ -23,6 +23,9 @@ const BELL: &str = "inbox-bell";
 /// The list's scroll view, and the list in it.
 const SCROLL: &str = "inbox-scroll";
 const LIST: &str = "inbox-rows";
+/// How far the list fades at an edge it runs on past: two lines of a row, so the row the panel's
+/// end cuts through goes out over its last lines instead of stopping mid-letter.
+const INBOX_FADE: f32 = 28.0;
 /// How tall the list takes a request's row to be before it's measured: its three lines.
 const ROW_HEIGHT: f32 = 70.0;
 
@@ -32,14 +35,39 @@ enum Line {
     Request { lead: Event, summary: Option<String>, newest: Date },
 }
 
-/// The colour of an event's title, as Mine colours a next step.
-pub fn kind_color(p: &Pal, kind: Kind) -> rune::Color {
+/// The colour of an event's glyph, as Mine colours a standing mark.
+fn kind_color(p: &Pal, kind: Kind) -> rune::Color {
     match kind {
         Kind::Ready | Kind::Approved => p.green,
         Kind::ChangesRequested | Kind::PipelineFailed | Kind::Threads => p.red,
         Kind::ReviewAsked | Kind::AskedAgain | Kind::Pushed | Kind::Mention | Kind::Reply => p.accent,
         Kind::Closed => p.secondary,
     }
+}
+
+/// The glyph that opens an event's headline, so its kind is told by a shape as well as a colour:
+/// in some themes the accent and the warning red are one ink. The shapes are the ones the lists
+/// already use (Mine's standing marks, the queue's badges).
+fn kind_mark(p: &Pal, e: &Event) -> El {
+    const SIZE: f32 = 12.0;
+    let color = kind_color(p, e.kind);
+    let glyph = |i: &'static rune::Icon| icon(i, SIZE).color(color);
+    let mark = match e.kind {
+        Kind::Ready => filled_mark(&I::DISC, &I::SMALL_CHECK, color, p.elevated, SIZE),
+        Kind::Approved => glyph(&I::CHECK),
+        Kind::ChangesRequested => glyph(&I::EXCLAIM_CIRCLE),
+        Kind::PipelineFailed => filled_mark(&I::DISC, &I::CLOSE, color, p.elevated, SIZE),
+        Kind::Threads => glyph(&I::BUBBLE_LINE_12),
+        Kind::ReviewAsked => glyph(&I::PULL),
+        Kind::AskedAgain => glyph(&I::REFRESH),
+        Kind::Pushed => glyph(&I::ARROW_UP),
+        Kind::Mention => glyph(&I::BUBBLE_TEXT),
+        Kind::Reply => glyph(&I::UNDO),
+        Kind::Closed if e.title.starts_with("Merged") => glyph(&I::MERGE),
+        Kind::Closed => glyph(&I::CLOSED_CIRCLE),
+    };
+    // The headline's first line is 16 points tall; the glyph sits on its middle.
+    el().key("kind").size(SIZE, 16.0).center().child(mark).a11y_hidden()
 }
 
 pub fn toggle(s: &mut App, tx: &mut Tx) {
@@ -148,7 +176,15 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
             )
             .virtual_row_set_pos(places)
             .on_key(on_key);
-        col().key(SCROLL).w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(16.0).scroll_margin(16.0).child(list)
+        col()
+            .key(SCROLL)
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .scroll_edge_fade(INBOX_FADE)
+            .scroll_margin(INBOX_FADE)
+            .child(list)
     };
     let content = col().w(width).max_h(560.0).min_h(0.0).child(head).child(rule(p)).child(body);
     // Opened and closed often: it lands at once both ways.
@@ -293,7 +329,10 @@ fn request_row(p: &Pal, e: &Event, summary: Option<&str>, newest: Date, show_for
     let title_row = row()
         .gap(8.0)
         .items_start()
-        .child(text(e.title.clone()).font(ui(13.0, MEDIUM)).color(kind_color(p, e.kind)).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+        .gap(6.0)
+        .child(kind_mark(p, e))
+        // In the page's own ink: the glyph before it carries the kind, in colour and in shape.
+        .child(text(e.title.clone()).font(ui(13.0, MEDIUM)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
         .child(corner);
     let mut reference = row().gap(5.0).center_y().w_full();
     if show_forge {

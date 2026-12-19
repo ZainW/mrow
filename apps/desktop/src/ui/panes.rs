@@ -50,9 +50,16 @@ impl Pane {
     /// stays with its button and its shortcut.
     fn state(self, s: &App, width: f32) -> PaneState {
         let (default, min, max) = match self {
-            Pane::Sidebar if s.compact.get() => (prefs::SIDEBAR_WIDTH, 240.0, crate::ui::COMPACT_SIDEBAR),
+            Pane::Sidebar if s.sidebar_capped() => (prefs::SIDEBAR_WIDTH, 240.0, crate::ui::COMPACT_SIDEBAR),
+            // Beside Ask, no wider than leaves the review's card its floor with Ask at its
+            // narrowest: a drag never takes the window to where the sidebar would be held.
+            Pane::Sidebar if s.asking() && s.window_width.get() > 0.0 => {
+                let room = s.window_width.get() - 2.0 * GUTTER - crate::app::CARD_FLOOR - crate::app::ASK_NARROWEST;
+                (prefs::SIDEBAR_WIDTH, 240.0, room.floor().clamp(crate::ui::COMPACT_SIDEBAR, 520.0))
+            }
             Pane::Sidebar => (prefs::SIDEBAR_WIDTH, 240.0, 520.0),
-            Pane::Ask => (prefs::ASK_WIDTH, 320.0, 680.0),
+            // No wider than leaves the review's card its floor.
+            Pane::Ask => (prefs::ASK_WIDTH, crate::app::ASK_NARROWEST, s.fit().ask.map_or(680.0, |room| room.min(680.0))),
         };
         PaneState::new(default as f32).range(min, max).with_width(width)
     }
@@ -62,23 +69,37 @@ impl Pane {
         self.state(s, width).width()
     }
 
+    /// The width the pane is drawn at, which is where a drag or a step starts from.
     fn width(self, s: &App) -> f32 {
         match self {
             Pane::Sidebar => s.sidebar_shown(),
-            Pane::Ask => s.ask_width,
+            Pane::Ask => s.ask_shown(),
+        }
+    }
+
+    /// Whether the pane is drawn narrower than the width chosen for it, in a window with no room
+    /// for that: its divider then moves the drawn width, and the chosen one is neither changed
+    /// nor saved.
+    fn held(self, s: &App) -> bool {
+        match self {
+            Pane::Sidebar => s.sidebar_capped(),
+            Pane::Ask => s.ask_squeezed(),
         }
     }
 
     /// True when the width changed.
     fn set(self, s: &mut App, width: f32) -> bool {
-        match self {
-            Pane::Sidebar if s.compact.get() => {
-                if s.sidebar_shown() == width {
-                    return false;
-                }
-                s.compact_sidebar_width.set(Some(width));
-                true
+        if self.held(s) {
+            if self.width(s) == width {
+                return false;
             }
+            match self {
+                Pane::Sidebar => s.compact_sidebar_width.set(Some(width)),
+                Pane::Ask => s.squeezed_ask_width.set(Some(width)),
+            }
+            return true;
+        }
+        match self {
             Pane::Sidebar => {
                 let changed = s.sidebar_width != width;
                 s.sidebar_width = width;
@@ -94,8 +115,8 @@ impl Pane {
 
     /// Keeps the width for the next launch, where it has always been kept.
     fn save(self, s: &App) {
-        // A compact window's drag is its own; the wide width stays what the person chose.
-        if self == Pane::Sidebar && s.compact.get() {
+        // A drag on a pane held narrower than chosen is its own; the chosen width stays.
+        if self.held(s) {
             return;
         }
         let width = f64::from(self.width(s));
@@ -329,6 +350,11 @@ mod tests {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no element {key}"))
     }
 
+    /// How wide the review's card is drawn.
+    fn card(rt: &Runtime<App>) -> f32 {
+        rt.elements().into_iter().find(|e| e.path.ends_with("card-wrap/card")).expect("the card").rect[2]
+    }
+
     fn on_screen(rt: &Runtime<App>, key: &str) -> bool {
         rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting)
     }
@@ -405,7 +431,8 @@ mod tests {
         key(&mut rt, Key::Home, false);
         assert_eq!(widths(&rt).1, 320.0);
         key(&mut rt, Key::End, false);
-        assert_eq!(widths(&rt).1, 680.0);
+        assert_eq!(widths(&rt).1, 564.0, "End is as wide as leaves the review's card its floor");
+        assert_eq!(card(&rt), crate::app::CARD_FLOOR);
         key(&mut rt, Key::Text(" ".into()), false);
         assert_eq!((widths(&rt).1, saved().1), (400.0, 400.0), "Space does too");
         assert_eq!(widths(&rt).0, 300.0, "and the sidebar was never touched");
@@ -483,8 +510,10 @@ mod tests {
     #[test]
     fn a_click_leaves_the_width_and_a_double_click_goes_back_to_the_default() {
         let _serial = crate::test_support::serial();
-        let mut rt = window_with(Prefs { sidebar_width: 420.0, ask_width: 520.0, ..Prefs::default() });
-        assert_eq!(widths(&rt), (420.0, 520.0), "the widths it opens with are the ones kept");
+        // Widths the window has room for beside the review's card: wider, Ask would be drawn
+        // narrower than chosen, and its divider would move that and not the width chosen.
+        let mut rt = window_with(Prefs { sidebar_width: 420.0, ask_width: 440.0, ..Prefs::default() });
+        assert_eq!(widths(&rt), (420.0, 440.0), "the widths it opens with are the ones kept");
         // A press that wobbles a point is still a click.
         let (x, y) = grab(&mut rt, SIDEBAR);
         rt.pointer_move(x + 1.0, y);
@@ -573,7 +602,7 @@ mod tests {
         let mut rt = window();
         let tree = rt.accessibility_json();
         for (key, name, range, of) in
-            [(SIDEBAR, "Resize Sidebar", [300.0, 240.0, 520.0, 8.0], "sidebar"), (ASK, "Resize Ask", [400.0, 320.0, 680.0, 8.0], "ask")]
+            [(SIDEBAR, "Resize Sidebar", [300.0, 240.0, 520.0, 8.0], "sidebar"), (ASK, "Resize Ask", [400.0, 320.0, 564.0, 8.0], "ask")]
         {
             let at = node(&tree, key).unwrap_or_else(|| panic!("{key} is in the tree"));
             assert_eq!((at["role"].as_str(), at["name"].as_str(), at["orientation"].as_str()), (Some("splitter"), Some(name), Some("vertical")), "{key}");
@@ -587,15 +616,16 @@ mod tests {
         assert!(rt.accessibility_action(SIDEBAR, Action::Increment, None));
         rt.frame(1.0 / 60.0);
         assert_eq!(widths(&rt).0, 308.0);
-        assert!(rt.accessibility_action(SIDEBAR, Action::SetValue, Some(ActionData::NumericValue(900.0))));
-        rt.frame(1.0 / 60.0);
-        assert_eq!(widths(&rt).0, 520.0, "a value past the range stops at its end");
         assert!(rt.accessibility_action(ASK, Action::Decrement, None));
         assert!(rt.accessibility_action(ASK, Action::SetValue, Some(ActionData::NumericValue(351.4))));
         rt.frame(1.0 / 60.0);
-        assert_eq!((widths(&rt), saved()), ((520.0, 351.0), (520.0, 351.0)));
+        assert_eq!((widths(&rt), saved()), ((308.0, 351.0), (308.0, 351.0)));
         let tree = rt.accessibility_json();
         assert_eq!(node(&tree, ASK).and_then(|at| at["range"][0].as_f64()), Some(351.0), "and the new width is its value");
+        assert!(rt.accessibility_action(SIDEBAR, Action::SetValue, Some(ActionData::NumericValue(900.0))));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(widths(&rt).0, 520.0, "a value past the range stops at its end");
+        assert_eq!(saved(), (520.0, 351.0));
     }
 
     #[test]
@@ -629,6 +659,70 @@ mod tests {
         frames(&mut rt, 60);
         assert_eq!((named(&rt, "sidebar-slot").rect[2], named(&rt, "ask-column").rect[2]), (0.0, 0.0));
         assert_eq!(widths(&rt), (300.0, 400.0), "closed, a pane keeps its width");
+    }
+
+    #[test]
+    fn the_panes_fit_a_window_by_what_the_reviews_card_needs() {
+        use crate::app::Fit;
+        // No Ask, or a window not yet measured: nothing is held.
+        assert_eq!(Fit::of(900.0, Some(300.0), None), Fit::default());
+        assert_eq!(Fit::of(0.0, Some(300.0), Some(400.0)), Fit::default());
+        // Room for everything: Ask may be as wide as leaves the card 360.
+        assert_eq!(Fit::of(1240.0, Some(300.0), Some(400.0)), Fit { ask: Some(564.0), sidebar_capped: false });
+        // Less: Ask gives way first, down to its narrowest.
+        assert_eq!(Fit::of(1000.0, Some(300.0), Some(400.0)), Fit { ask: Some(324.0), sidebar_capped: false });
+        // Then the sidebar is held to its compact width.
+        assert_eq!(Fit::of(900.0, Some(300.0), Some(400.0)), Fit { ask: Some(320.0), sidebar_capped: true });
+        // A sidebar already that narrow, or closed, isn't held.
+        assert_eq!(Fit::of(900.0, Some(240.0), Some(400.0)), Fit { ask: Some(320.0), sidebar_capped: false });
+        assert_eq!(Fit::of(700.0, None, Some(400.0)), Fit { ask: Some(320.0), sidebar_capped: false });
+    }
+
+    #[test]
+    fn ask_gives_the_reviews_card_room_in_a_small_window_and_keeps_the_width_chosen() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window();
+        let drawn = |rt: &Runtime<App>| (named(rt, "sidebar-slot").rect[2], card(rt), named(rt, "ask").rect[2]);
+        assert_eq!(drawn(&rt), (300.0, 524.0, 400.0));
+        resize(&mut rt, (1000.0, 820.0));
+        assert_eq!(drawn(&rt), (300.0, 360.0, 324.0), "Ask is as wide as leaves the card its floor");
+        assert_eq!((widths(&rt), saved()), ((300.0, 400.0), (300.0, 400.0)), "and neither chosen width changed");
+        let tree = rt.accessibility_json();
+        let said: Vec<f64> = node(&tree, ASK).expect("Ask's divider")["range"].as_array().expect("a range").iter().filter_map(Value::as_f64).collect();
+        assert_eq!(said, vec![324.0, 320.0, 324.0, 8.0], "a screen reader hears the width drawn, and how far it goes");
+
+        // A drag starts from the drawn edge, goes no wider, and leaves the chosen width alone.
+        let (x, y) = grab(&mut rt, ASK);
+        rt.pointer_move(x + 3.0, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!((rt.state.ask_shown(), named(&rt, "ask").rect[2]), (321.0, 321.0), "the edge follows the pointer from where it was drawn");
+        rt.pointer_move(x - 200.0, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.ask_shown(), 324.0, "no wider than leaves the card its floor");
+        rt.pointer_move(x + 2.0, y);
+        rt.pointer_up(x + 2.0, y);
+        frames(&mut rt, 4);
+        assert_eq!(rt.state.ask_shown(), 322.0);
+        assert_eq!((widths(&rt).1, saved().1), (400.0, 400.0), "the drag neither changes nor saves the width chosen");
+
+        // Smaller still, Ask is at its narrowest and the sidebar is held to its compact width.
+        resize(&mut rt, (900.0, 820.0));
+        assert!(!rt.state.compact.get() && rt.state.sidebar_capped());
+        assert_eq!(drawn(&rt), (250.0, 314.0, 320.0));
+        let (x, y) = grab(&mut rt, SIDEBAR);
+        rt.pointer_move(x - 6.0, y);
+        rt.pointer_up(x - 6.0, y);
+        frames(&mut rt, 4);
+        assert_eq!((rt.state.sidebar_shown(), widths(&rt).0, saved().0), (244.0, 300.0, 300.0), "its divider moves the drawn width, as in a compact window");
+
+        // Ask closed, the window has room for the sidebar chosen; wide again, for both.
+        rt.update(|s, tx| crate::ui::actions::toggle_ask(s, tx));
+        frames(&mut rt, 60);
+        assert_eq!(named(&rt, "sidebar-slot").rect[2], 300.0);
+        rt.update(|s, tx| crate::ui::actions::toggle_ask(s, tx));
+        resize(&mut rt, (1240.0, 820.0));
+        frames(&mut rt, 60);
+        assert_eq!(drawn(&rt), (300.0, 524.0, 400.0));
     }
 
     #[test]

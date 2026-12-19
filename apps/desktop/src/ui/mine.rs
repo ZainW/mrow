@@ -4,13 +4,13 @@
 
 use std::rc::Rc;
 
-use rune::{El, GrowthSpec, PointerPress, Tx, col, el, icon, row, text};
+use rune::{El, FocusGroupAxis, GrowthSpec, PointerPress, Tx, col, el, icon, row, text};
 
 use crate::app::{App, Confirm};
 use crate::data::mine::{self, Standing, Status};
 use crate::data::models::{MergeRequest, PipelineStatus, ReviewState};
 use crate::data::store::{MineLine, Rail, Store};
-use crate::ui::components::{action_button, filled_mark, forge_mark, short_time, state_icon};
+use crate::ui::components::{action_button, filled_mark, forge_mark, reach, short_time, state_icon};
 use crate::ui::icons as I;
 use crate::ui::menus;
 use crate::ui::sidebar::{Folds, HEAD, Head, Stop};
@@ -45,38 +45,65 @@ pub fn standing_mark(p: &Pal, standing: Standing, size: f32, ground: rune::Color
 
 // MARK: Sidebar
 
+/// The command that shows the Mine list standing one way, or all of it: the palette's and a
+/// shortcut's way to a filter, and where a chip's tip gets its keys.
+pub fn filter_command(standing: Option<Standing>) -> &'static str {
+    match standing {
+        None => "mine-all",
+        Some(Standing::Ready) => "mine-ready",
+        Some(Standing::NeedsYou) => "mine-needs-you",
+        Some(Standing::Draft) => "mine-draft",
+        Some(_) => "mine-waiting",
+    }
+}
+
 /// The status filters above the Mine list: everything, or only the requests standing one way.
+///
+/// The row is one Tab stop: the arrows, Home and End move among its chips, and Return or Space
+/// presses the one in focus. Each says whether it's the one on, as a pressed button does.
 pub fn filters(store: &Store, p: &Pal) -> El {
     let chip = |key: &str, on: bool, label: &str| {
-        let c =
-            row().key(key.to_string()).role("button").label(label.to_string()).h(26.0).gap(5.0).center_y().radius(13.0).help(label.to_string()).press(p.hover);
+        let c = row().key(key.to_string()).role("button").label(label.to_string()).h(26.0).gap(5.0).center_y().radius(13.0).press(p.hover);
         if on { c.fill(p.elevated).border(1.0, p.strong_line) } else { c.border(1.0, p.line).hover(p.hover) }
+    };
+    // The arrows pass over the chips, so a chip's tip is the pointer's alone; Tab comes to the
+    // one that's on.
+    let stop = |c: El, on: bool, standing: Option<Standing>, tip: &str| {
+        Tip::new(tip).command(filter_command(standing)).for_pointer(reach(p, c)).checked(on).focus_selected(on)
     };
     let ink = |on: bool| if on { p.text } else { p.secondary };
     let all = store.mine_filter.is_none();
-    let mut r = row().key("mine-filters").gap(4.0).center_y().child(
-        chip("standing-all", all, "Everything of yours").px(11.0).child(text("All").font(ui(12.0, MEDIUM)).color(ink(all)).single_line()).on_press(
-            |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                s.store.mine_filter = None;
-            },
-        ),
-    );
+    let everything = chip("standing-all", all, "Everything of yours")
+        .px(11.0)
+        .child(text("All").font(ui(12.0, MEDIUM)).color(ink(all)).single_line())
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            s.store.mine_filter = None;
+        });
+    let mut r = row()
+        .key("mine-filters")
+        .role("group")
+        .label("Show yours standing")
+        .focus_group()
+        .focus_group_axis(FocusGroupAxis::Horizontal)
+        .no_focus_follows()
+        .gap(4.0)
+        .center_y()
+        .child(stop(everything, all, None, "Everything of yours"));
     for standing in Standing::FILTERS {
         let on = store.mine_filter == Some(standing);
         let count = store.mine_count(standing);
-        r = r.child(
-            chip(&format!("standing-{}", standing.word()), on, &format!("{}: {count}", standing.label()))
-                .pl(7.0)
-                .pr(10.0)
-                .child(standing_mark(p, standing, 12.0, if on { p.elevated } else { p.chrome }))
-                .child(text(count.to_string()).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(ink(on)).single_line())
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    // A filter is flipped often while triaging: the list changes at once.
-                    tx.instant();
-                    s.store.mine_filter = if on { None } else { Some(standing) };
-                }),
-        );
+        let c = chip(&format!("standing-{}", standing.word()), on, &format!("{}: {count}", standing.label()))
+            .pl(7.0)
+            .pr(10.0)
+            .child(standing_mark(p, standing, 12.0, if on { p.elevated } else { p.chrome }).a11y_hidden())
+            .child(text(count.to_string()).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(ink(on)).single_line().a11y_hidden())
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                // A filter is flipped often while triaging: the list changes at once.
+                tx.instant();
+                s.store.mine_filter = if on { None } else { Some(standing) };
+            });
+        r = r.child(stop(c, on, Some(standing), standing.label()));
     }
     r
 }
@@ -144,10 +171,12 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
                 ROW_HEIGHT,
                 move |_: &App, i| std::borrow::Cow::Owned(list_keys[i].clone()),
                 move |s: &App, i| match lines.get(i) {
-                    None => crate::ui::sidebar::fold_row(&s.store, &pal, &folds[i - lines.len()]),
+                    None => crate::ui::sidebar::fold_row(&s.store, &pal, crate::ui::sidebar::meta_line(s), &folds[i - lines.len()]),
                     Some(line) => match line {
                         MineLine::Header(t) => heading(&pal, t),
-                        MineLine::Item { item, status, rail, place } => item_row(&pal, item, status, *rail, *place, flags[i].0, flags[i].1, mark),
+                        MineLine::Item { item, status, rail, place } => {
+                            item_row(&pal, crate::ui::sidebar::meta_line(s), item, status, *rail, *place, flags[i].0, flags[i].1, mark)
+                        }
                         MineLine::StackHead { key, name, count, open, merging } => stack_head(&pal, key, name, *count, *open, *merging),
                         MineLine::Folded { key, text, rail } => folded(&pal, key, text, *rail),
                         MineLine::Whole { key, name, text } => whole(&pal, key, name, text),
@@ -192,7 +221,17 @@ fn rail_lines(p: &Pal, rail: Rail, node_y: f32) -> Vec<El> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, place: Option<(usize, usize)>, selected: bool, unread: bool, mark: bool) -> El {
+fn item_row(
+    p: &Pal,
+    line: f32,
+    item: &MergeRequest,
+    status: &Status,
+    rail: Option<Rail>,
+    place: Option<(usize, usize)>,
+    selected: bool,
+    unread: bool,
+    mark: bool,
+) -> El {
     let quiet = status.standing == Standing::Quiet;
     // The row says its title, reference and next step in one name: those texts are for the eye.
     let title_row = row()
@@ -224,11 +263,32 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
         )
         .a11y_hidden();
     let step_color = match status.standing {
+        // On the selected row's fill the green steps toward the ink, as the quiet text does: on
+        // warm paper it would otherwise sit near 3.6:1.
+        Standing::Ready if selected && !p.dark => standing_color(p, status.standing).mix(p.text, 0.3),
         Standing::Ready | Standing::NeedsYou | Standing::Quiet => standing_color(p, status.standing),
         _ => p.secondary,
     };
     let step = text(status.step.clone()).font(ui(12.0, 400.0)).color(step_color).single_line().truncate().a11y_hidden();
-    let mut meta = row().gap(6.0).center_y();
+    // The reference keeps its number, as in the queue's rows. What's beside it gives way first:
+    // Ask Again drops to its bell in a narrow sidebar or once the reference wouldn't fit whole,
+    // then the place's words go ("2/4").
+    const GAP: f32 = 6.0;
+    let reference = item.short_reference();
+    let reference_font = mono(12.0, 400.0);
+    let whole = rune::text::measure(&reference, &[], reference_font, None).0;
+    let asks = !mine::ask_again(item, status).is_empty();
+    // The spring and the standing mark, with the gaps around them.
+    let ends = if mark { 12.0 + GAP } else { 0.0 } + GAP + 4.0 + GAP + 12.0;
+    let taken = |bell: bool, short: bool| {
+        ends + place.map_or(0.0, |(at, of)| GAP + crate::ui::stack::place_chip_width(at, of, short))
+            + if asks { GAP + crate::ui::manage::ask_again_width(bell) } else { 0.0 }
+    };
+    let narrow = line < 228.0;
+    let (bell, short) =
+        [(narrow, false), (true, false), (true, true)].into_iter().find(|&(bell, short)| whole + taken(bell, short) <= line).unwrap_or((true, true));
+    let room = (line - taken(bell, short)).max(crate::ui::sidebar::REFERENCE_LEAST);
+    let mut meta = row().h(16.0).gap(GAP).center_y();
     // With both accounts in one list, each row opens its meta line with its forge's mark.
     if mark {
         meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
@@ -236,18 +296,19 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
     let mut meta = meta
         // Cut from the start, so the number that identifies the request stays.
         .child(
-            text(item.short_reference())
-                .font(mono(12.0, 400.0))
+            text(reference)
+                .font(reference_font)
                 .color(if selected { p.secondary } else { p.tertiary })
                 .single_line()
                 .truncate_head()
+                .min_w(if whole <= room { whole.ceil() } else { room.floor() })
                 .a11y_hidden(),
         )
         .child(el().grow(1.0).min_w(4.0));
     if let Some((at, of)) = place {
-        meta = meta.child(crate::ui::stack::place_chip(p, at, of));
+        meta = meta.child(crate::ui::stack::place_chip(p, at, of, short));
     }
-    if let Some(again) = crate::ui::manage::ask_again_chip(p, item, status) {
+    if let Some(again) = crate::ui::manage::ask_again_chip(p, item, status, bell) {
         meta = meta.child(again);
     }
     meta = meta.child(standing_mark(p, status.standing, 12.0, p.chrome).a11y_hidden());
@@ -310,32 +371,34 @@ pub fn chevron(p: &Pal, open: bool) -> El {
     icon(&I::CHEVRON_RIGHT, 10.0).key("chevron").color(p.tertiary).group_color(p.text).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
 }
 
+/// A stack's head, the same wherever a stack starts: its chevron, its name, and how many parts
+/// it has. `more` is what follows the count on the same line (a stack that's merging).
+fn head_line(p: &Pal, name: &str, open: bool, count: String, count_color: rune::Color) -> El {
+    row()
+        .w_full()
+        .h(26.0)
+        .gap(6.0)
+        .center_y()
+        .child(el().size(10.0, 10.0).center().child(chevron(p, open)))
+        .child(text(name.to_string()).font(ui(12.0, SEMIBOLD)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
+        .child(text(count).font(ui(12.0, 400.0)).color(count_color).single_line())
+}
+
 /// A stack's name above its rows; a press shows every part, or folds them again.
 fn stack_head(p: &Pal, key: &str, name: &str, count: usize, open: bool, merging: bool) -> El {
     let label = if open { "Fold the parts that aren't on you" } else { "Show every part" };
-    let button = row()
+    let said = if merging { format!("stack of {count} · merging") } else { format!("stack of {count}") };
+    let button = head_line(p, name, open, said, if merging { p.accent } else { p.tertiary })
         .key(HEAD)
         .role("button")
         // Open or not is said as its state: its name is the stack's.
         .label(if merging { format!("{name}, a stack of {count}, merging") } else { format!("{name}, a stack of {count}") })
-        .w_full()
-        .h(26.0)
         .pl(8.0)
         .pr(12.0)
-        .gap(6.0)
-        .center_y()
         .radius(6.0)
         .hover_group()
         .hover(p.hover)
         .press(p.hover)
-        .child(el().size(10.0, 10.0).center().child(chevron(p, open)))
-        .child(text(name.to_string()).font(ui(12.0, SEMIBOLD)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
-        .child(
-            text(if merging { format!("stack of {count} · merging") } else { format!("stack of {count}") })
-                .font(ui(12.0, 400.0))
-                .color(if merging { p.accent } else { p.tertiary })
-                .single_line(),
-        )
         .on_press(toggle(key));
     el().key(format!("stack-{key}")).w_full().px(8.0).pt(4.0).child(crate::ui::sidebar::head(button, p, open, Tip::new(label)))
 }
@@ -369,32 +432,27 @@ fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
     outer.child(crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show every part")).focus_ring_radius(7.0)).on_press(toggle(key))
 }
 
-/// A stack with nothing on me, as a single row. A press unfolds it.
+/// A stack with nothing on me, folded whole under the head every stack has, with where its
+/// parts stand on the line under it, as a folded run of parts says it. A press unfolds it.
 fn whole(p: &Pal, key: &str, name: &str, summary: &str) -> El {
-    let body = col()
-        .gap(4.0)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .child(text(name.to_string()).font(ui(13.0, MEDIUM).lines(1.3)).color(p.secondary).single_line().truncate())
-        .child(text(summary.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate());
-    let card = row()
+    // "Stack of 2 · 1 waiting, 1 draft": the count is the head's, the rest the line under it.
+    let (count, standing) = summary.split_once(" · ").unwrap_or((summary, ""));
+    let count = count.strip_prefix("Stack").map_or_else(|| count.to_string(), |rest| format!("stack{rest}"));
+    let card = col()
         .key(HEAD)
         .role("button")
         .label(format!("{name}. {summary}"))
         .w_full()
-        .items_start()
-        .gap(6.0)
         .pl(8.0)
         .pr(12.0)
-        .py(8.0)
-        .radius(7.0)
+        .pb(6.0)
+        .radius(6.0)
         .hover_group()
         .hover(p.hover)
-        .child(el().size(10.0, 17.0).center().child(chevron(p, false)))
-        .child(body);
-    let button = crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show its parts")).focus_ring_radius(7.0);
-    el().key(format!("whole-{key}")).w_full().px(8.0).pb(1.0).child(button).on_press(toggle(key))
+        .child(head_line(p, name, false, count, p.tertiary))
+        .child(text(standing.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).group_color(p.secondary).single_line().truncate().pl(16.0));
+    let button = crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show its parts"));
+    el().key(format!("whole-{key}")).w_full().px(8.0).pt(4.0).pb(1.0).child(button).on_press(toggle(key))
 }
 
 // MARK: The request

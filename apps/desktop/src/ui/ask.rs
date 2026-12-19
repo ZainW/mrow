@@ -66,7 +66,7 @@ pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, reduced: bool) -> E
         .key("ask")
         .role("complementary")
         .label(format!("Ask {}", s.ask.agent_for(&item.id).name()))
-        .w(s.ask_width)
+        .w(s.ask_shown())
         .h_full()
         .radius(CARD_RADIUS)
         .fill(p.paper)
@@ -362,7 +362,7 @@ fn transcript(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
         .virtual_rows_version(version)
         .virtual_rows(count, 40.0, move |_: &App, i| keys.rows[i].key().into(), move |s: &App, i| chat_row(s, &page, i))
         .virtual_row_estimates(move |s: &App, i| estimate(s, &sizes, i))
-        .virtual_row_estimates_version((version, s.ask_width.to_bits()));
+        .virtual_row_estimates_version((version, s.ask_shown().to_bits()));
     let view = col().key(format!("ask-transcript-{}", item.id)).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(list);
     if s.bench.is_some() { view.on_scroll_offset(crate::bench::note_chat_scroll) } else { view }
 }
@@ -409,7 +409,7 @@ fn steps(chat: &Chat, first: At, last: At) -> Option<Vec<&Entry>> {
 fn estimate(s: &App, page: &Page, index: usize) -> Option<f32> {
     let chat = s.ask.chat(&page.item.id)?;
     // The reading face at 14 points, on a column the panel's width less its edges.
-    let wide = (((s.ask_width - 34.0) / 7.5) as usize).max(20);
+    let wide = (((s.ask_shown() - 34.0) / 7.5) as usize).max(20);
     let lines = |e: &Entry| (e.text.len() / wide + 1) as f32;
     Some(match page.rows[index] {
         Row::Question(q, context) => 22.0 + 20.0 * lines(q.entry(chat)?) + if context.is_some() { 27.0 } else { 0.0 },

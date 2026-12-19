@@ -117,8 +117,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let (p, k) = (&look.p, &*look.k);
     let reduced = cx.is_reduced_motion();
     let compact = cx.window_size().0 < COMPACT_BELOW;
-    if s.compact.replace(compact) != compact {
+    s.compact.set(compact);
+    s.window_width.set(cx.window_size().0);
+    // A width dragged to while a pane was held narrower than chosen lasts as long as the hold.
+    let fitted = (s.sidebar_capped(), s.ask_squeezed());
+    let was = s.fitted.replace(fitted);
+    if was.0 != fitted.0 {
         s.compact_sidebar_width.set(None);
+    }
+    if was.1 != fitted.1 {
+        s.squeezed_ask_width.set(None);
     }
     // Every tip in the window, here and in what floats over it. One a scene holds open is a
     // still, there in its first frame.
@@ -141,8 +149,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if ask.is_some() {
         card_wrap = card_wrap.child(panes::grip(s, p, panes::Pane::Ask));
     }
+    // In a window with no room for Ask as wide as chosen beside the review's card, it's drawn
+    // as wide as leaves the card its floor (`App::fit`).
+    let ask_width = s.ask_shown();
     let ask_column =
-        motion::dock("ask-column", s.ask_width + GUTTER, true, ask.map(|item| row().h_full().pr(GUTTER).pb(GUTTER).child(ask::panel(s, p, k, item, reduced))));
+        motion::dock("ask-column", ask_width + GUTTER, true, ask.map(|item| row().h_full().pr(GUTTER).pb(GUTTER).child(ask::panel(s, p, k, item, reduced))));
     let body = row().key("body").w_full().grow(1.0).min_h(0.0).child(sidebar).child(card_wrap).child(ask_column);
     let mut root = col().key("root").w_full().h_full().fill(p.chrome).child(header(s, p, &look.tabs, cx)).child(body).on_window_focus(
         |s: &mut App, focused, tx: &mut Tx| {
@@ -165,7 +176,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // After the card, whose overview holds the reviewers button it hangs from.
     root = root.children(manage::picker(s, p, k).into_iter().flatten());
     // After the sidebar, which holds the bell it hangs from.
-    if s.inbox_open && s.sidebar_visible {
+    // And never before an account works, when the sidebar has no bell.
+    if s.inbox_open && s.sidebar_visible && crate::data::first_run::rows(&s.store).is_none() {
         root = root.children(inbox::panel(s, p, k));
     }
     // Under Settings, which can open over it and is where it's switched off.
