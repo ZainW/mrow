@@ -822,6 +822,9 @@ const TAB_FADE: f32 = 16.0;
 /// What the tab row keeps past its last tab, so the unread dot hanging off it isn't cut.
 const TAB_DOT_ROOM: f32 = 3.0;
 
+/// The key of the bar's Approve.
+const APPROVE_BUTTON: &str = "approve";
+
 /// The key of the review button, which the review panel hangs from and hands focus back to.
 const REVIEW_BUTTON: &str = "review-button";
 
@@ -947,7 +950,15 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
         .child(row().w_full().padding(12.0).child(verdicts));
     let panel =
         Panel { key: "review-panel", label: "Finish your review", anchor: REVIEW_BUTTON, placement: Placement::BottomEnd, gap: 6.0, arrival: Arrival::Grows };
-    Some(panel.layers(k, content, |s: &mut App, _: &mut Tx| s.review_panel = None))
+    let mut layers = panel.layers(k, content, |s: &mut App, _: &mut Tx| s.review_panel = None);
+    // A press on the bar's Approve is a press outside the panel, which would only close it: a
+    // layer over the button takes the press instead, and the keyboard goes to the panel's Approve.
+    if let Some([x, y, w, h]) = rune::memo::window_layout(APPROVE_BUTTON).filter(|_| approves(item, mine)) {
+        // The panel is a modal, so the layer is placed as part of it, where it hears the press.
+        let over = el().key("approve-over-panel").size(w, h).a11y_hidden().on_press(actions::approve);
+        layers.push(over.anchored_rect([x, y, w, 0.0], rune::Side::Bottom, rune::Align::Start, 0.0).anchored_margin(0.0).anchored_scope("review-panel"));
+    }
+    Some(layers)
 }
 
 /// The way out to the forge, as its icon alone, bare like More beside it: the window's toolbar
@@ -2076,8 +2087,9 @@ fn is_open(thread: &Discussion) -> bool {
 /// Approve, or Revoke Approval once approved, as the `room` allows: written out, then Revoke
 /// for short, then their icons alone, named in full in their labels and tips.
 fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
-    // With comments held the filled button is Review's; Approve waits as a neutral one.
-    let prominent = s.store.pending_count(item) == 0;
+    // With comments pending the filled button is Review's; Approve waits as a neutral one.
+    let pending = s.store.pending_count(item);
+    let prominent = pending == 0;
     let idle = s.store.busy.is_none();
     if i_approved(s, item) {
         let it = item.clone();
@@ -2092,12 +2104,23 @@ fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
             }
         })
     } else {
+        // With comments pending it opens the review panel, where they go out with the approval,
+        // and its face says it opens something: "Approve…", as the command is "Finish Review…".
+        let title = if pending > 0 { "Approve…" } else { "Approve" };
         let approve = match room {
-            Room::Tight => action_icon_button(p, "approve", &I::CHECK, "Approve", prominent, idle),
-            _ => action_button(p, "approve", Some(&I::CHECK), "Approve", prominent, idle),
+            // Its icon alone is a seal: a bare tick in a bordered square reads as a checkbox.
+            Room::Tight => action_icon_button(p, APPROVE_BUTTON, &I::SEAL_CHECK, title, prominent, idle),
+            // Written out with its three dots it's a word longer than the tabs beside Ask have
+            // room for, so there it goes without its tick.
+            Room::Narrow if pending > 0 => action_button(p, APPROVE_BUTTON, None, title, prominent, idle),
+            _ => action_button(p, APPROVE_BUTTON, Some(&I::CHECK), title, prominent, idle),
         };
-        // With comments held, it opens the review panel, where they go out with the approval.
-        approve.tip_if_keys("Approve", "approve").on_press(actions::approve)
+        let approve = match pending {
+            0 => approve.tip_if_keys("Approve", "approve"),
+            1 => approve.tip_for("Opens your review, to send your pending comment with the approval", "approve"),
+            _ => approve.tip_for("Opens your review, to send your pending comments with the approval", "approve"),
+        };
+        approve.on_press(actions::approve)
     }
 }
 

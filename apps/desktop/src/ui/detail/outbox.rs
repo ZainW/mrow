@@ -620,6 +620,34 @@ mod tests {
             }
         }
 
+        /// Approve on the bar with comments pending opens the panel; pressed again with the panel
+        /// open it isn't swallowed: the keyboard goes to the panel's own Approve.
+        #[test]
+        fn approve_with_the_panel_open_goes_to_the_panels_approve() {
+            let _serial = crate::test_support::serial();
+            let mut rt = window(crate::scene_to_review, (1240.0, 820.0));
+            assert!(rt.state.review_panel.is_none());
+            rt.update(|s, tx| crate::ui::actions::approve(s, tx));
+            frames(&mut rt);
+            assert!(rt.state.review_panel.is_some() && rt.find("review-panel").is_some(), "nothing is approved over pending comments: the panel opens");
+            rt.update(|s, tx| crate::ui::actions::approve(s, tx));
+            frames(&mut rt);
+            assert!(rt.state.review_panel.is_some(), "the panel stays");
+            let on = |rt: &Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+            assert_eq!(on(&rt).as_deref(), Some("verdict-APPROVE"));
+            // The pointer on the bar's button would be a press outside the panel: with the
+            // keyboard back in the summary, it does the same.
+            rt.update(|_, tx| tx.focus_when_shown("review-summary", false));
+            frames(&mut rt);
+            assert_ne!(on(&rt).as_deref(), Some("verdict-APPROVE"));
+            let at = rt.find("approve").expect("the bar's Approve");
+            rt.pointer_down(at.0, at.1);
+            rt.pointer_up(at.0, at.1);
+            frames(&mut rt);
+            assert!(rt.state.review_panel.is_some() && rt.state.store.busy.is_none(), "it neither closes the panel nor approves");
+            assert_eq!(on(&rt).as_deref(), Some("verdict-APPROVE"));
+        }
+
         /// On my own request there's nothing to approve or ask for: Comment is the only verdict.
         #[test]
         fn my_own_request_offers_only_comment() {

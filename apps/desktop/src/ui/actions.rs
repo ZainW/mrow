@@ -127,13 +127,15 @@ pub fn copy(s: &mut App, tx: &mut Tx, value: String) {
     s.store.show("Copied");
 }
 
-/// Approves at once; with comments held in a review, opens the review panel instead, so they
-/// don't go out unseen.
+/// Approves at once; with comments pending in a review, opens the review panel instead, so they
+/// don't go out unseen. With the panel open already, the keyboard goes to its Approve.
 pub fn approve(s: &mut App, tx: &mut Tx) {
     let Some(item) = s.store.selected().cloned() else { return };
     if s.store.pending_count(&item) > 0 {
         if s.review_panel.is_none() {
             review(s, tx);
+        } else if crate::ui::detail::approves(&item, s.store.is_mine(&item)) {
+            tx.focus_when_shown_in("review-panel", crate::ui::detail::outbox::verdict_key(crate::data::models::Verdict::Approve), true);
         }
     } else if item.is_open() && s.store.busy.is_none() {
         s.store.approve(&item);
