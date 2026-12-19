@@ -105,6 +105,12 @@ pub fn combined_subtitle(store: &Store) -> String {
     down.into_iter().chain(up).map(|f| account_words(store, f)).collect::<Vec<_>>().join(" · ")
 }
 
+/// What the account button holds beside its names: its padding, the accounts' marks, the
+/// chevron and the gaps between them.
+const ACCOUNT_AROUND_NAMES: f32 = 2.0 * 8.0 + 20.0 + 10.0 + 3.0 * 8.0;
+/// The least room worth giving the accounts that answered, after one that's down: a word's start.
+const UP_ROOM: f32 = 28.0;
+
 /// The line under the account's name. Always there, so the name doesn't move when a first load
 /// lands and brings the username.
 fn account_subtitle(store: &Store, p: &Pal) -> El {
@@ -118,10 +124,15 @@ fn account_subtitle(store: &Store, p: &Pal) -> El {
         if !down.is_empty() {
             parts = parts.child(line(words(&down), p.red));
         }
-        if !down.is_empty() && !up.is_empty() {
+        // The account that answered fades out where the room ends. With too little left for a
+        // word of it, it and its dot go: a narrow sidebar ended the line in a stray "· (".
+        let measure = |words: &str| rune::text::measure(words, &[], font, None).0;
+        let room = rune::memo::layout_with("account", |[_, _, w, _]| w).map(|w| w - ACCOUNT_AROUND_NAMES);
+        let fits = down.is_empty() || room.is_none_or(|room| room - measure(&words(&down)) - measure("·") - 2.0 * 4.0 >= UP_ROOM);
+        if !down.is_empty() && !up.is_empty() && fits {
             parts = parts.child(line("·".into(), p.tertiary));
         }
-        if !up.is_empty() {
+        if !up.is_empty() && fits {
             parts = parts.child(line(words(&up), p.tertiary).truncate_fade().shrink().min_w(0.0));
         }
         return parts;
@@ -1401,6 +1412,8 @@ fn footer(s: &App, p: &Pal, dark: bool) -> El {
                 .truncate()
                 .shrink()
                 .min_w(0.0)
+                // Twice the row’s gap before the Update pill: at 4 points the two read as one control.
+                .mr(if pill.is_some() { 4.0 } else { 0.0 })
                 .help(tip),
         );
     }
@@ -1423,6 +1436,8 @@ fn slowed_note(store: &Store, p: &Pal) -> Option<El> {
     let (forge, until) = store.slowed_down(chrono::Utc::now())?;
     let at = crate::data::limits::time_of_day(until);
     let line = format!("{} asked Mrow to slow down · trying again at {at}", forge.name());
+    // The time stays with its words: wrapped, the line ended "at 02:13" on its own.
+    let together = line.find("trying").unwrap_or(line.len())..line.len();
     let tip = format!("{} asked Mrow to slow down, so its refreshes wait until {at}. Refresh asks now.", forge.name());
     Some(
         col()
@@ -1432,7 +1447,7 @@ fn slowed_note(store: &Store, p: &Pal) -> Option<El> {
             .label(line.clone())
             .px(16.0)
             .pt(8.0)
-            .child(text(line).font(ui(12.0, 400.0)).color(p.tertiary).wrap().w_full().help(tip)),
+            .child(text(line).font(ui(12.0, 400.0)).color(p.tertiary).wrap().no_wrap_range(together).w_full().help(tip)),
     )
 }
 
