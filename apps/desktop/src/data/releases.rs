@@ -77,6 +77,14 @@ pub enum Visual {
     Shape,
     /// The window in small: the sidebar, the card, and the Ask panel halfway in from the right.
     Panes,
+    /// Three rows of the Changes file list on a return visit, each saying why it wants a look.
+    SinceReview,
+    /// The Finish Review panel: two held comments by their lines, a count, and the verdicts.
+    FinishReview,
+    /// A line of a diff with a thread hanging from its mark, and a resolved one folded to a row.
+    Threads,
+    /// Three rows of one queue, from both forges, each opening with its forge's mark.
+    AllAccounts,
 }
 
 /// Every entry, parsed once from `releases.json`, which the site's /changelog reads too.

@@ -378,6 +378,10 @@ fn visual(p: &Pal, v: Visual) -> El {
         Visual::Reviewers => reviewer_picks(p),
         Visual::Shape => shape_rows(p),
         Visual::Panes => panes(p),
+        Visual::SinceReview => since_rows(p),
+        Visual::FinishReview => held_comments(p),
+        Visual::Threads => hung_thread(p),
+        Visual::AllAccounts => both_accounts(p),
     }
 }
 
@@ -517,6 +521,126 @@ fn panes(p: &Pal) -> El {
         .child(el().w_full().h(8.0).radius(3.0).border(1.0, p.line));
     let slot = el().w(40.0).h_full().clip_rounded(0.0).child(ask);
     row().w_full().h_full().padding(10.0).gap(6.0).fill(p.chrome).child(sidebar).child(card).child(slot)
+}
+
+/// The Changes file list on a return visit: each file's row says why it wants another look, in
+/// the words the list uses.
+fn since_rows(p: &Pal) -> El {
+    let files: [(&str, &str, bool); 3] =
+        [("src/export/job.rs", "Changed again", true), ("web/src/exports.ts", "Unseen reply", true), ("tests/export_retry.rs", "New in the diff", false)];
+    let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
+    for (path, why, mine) in files {
+        list = list.child(
+            row()
+                .w_full()
+                .h(15.0)
+                .gap(8.0)
+                .center_y()
+                .child(text(path).font(mono(11.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0))
+                .child(el().grow(1.0))
+                .child(text(why).font(ui(11.0, MEDIUM)).color(if mine { p.accent } else { p.secondary }).single_line()),
+        );
+    }
+    list
+}
+
+/// The Finish Review panel in small: the comments held in the review, each under its line, then
+/// how many there are beside the verdicts.
+fn held_comments(p: &Pal) -> El {
+    let held: [(&str, &str); 2] = [("job.rs:28", "A one-line comment here would settle it."), ("job.rs:31", "The docs call this a byte count.")];
+    let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
+    for (place, words) in held {
+        list = list.child(
+            row()
+                .w_full()
+                .h(15.0)
+                .gap(8.0)
+                .center_y()
+                .child(text(place).font(mono(11.0, 400.0)).color(p.tertiary).single_line())
+                .child(text(words).font(ui(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0)),
+        );
+    }
+    let verdict = |name: &'static str, filled: bool| {
+        let (fill, ink) = if filled { (p.accent, p.paper) } else { (p.paper, p.text) };
+        row()
+            .h(15.0)
+            .px(6.0)
+            .radius(4.0)
+            .center_y()
+            .fill(fill)
+            .border(1.0, if filled { p.accent } else { p.line })
+            .child(text(name).font(ui(10.0, MEDIUM)).color(ink).single_line())
+    };
+    list.child(
+        row()
+            .w_full()
+            .h(15.0)
+            .gap(5.0)
+            .center_y()
+            .child(text("2 pending comments").font(ui(11.0, 400.0)).color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+            .child(verdict("Comment", true))
+            .child(verdict("Approve", false)),
+    )
+}
+
+/// A changed line with a thread hanging from the mark in its gutter, and under it a resolved
+/// thread folded to its row.
+fn hung_thread(p: &Pal) -> El {
+    const GUTTER: f32 = 30.0;
+    let line = row()
+        .w_full()
+        .h(15.0)
+        .center_y()
+        .child(
+            row()
+                .w(GUTTER)
+                .gap(4.0)
+                .center_y()
+                .child(text("28").font(mono(10.0, 400.0)).color(p.tertiary).single_line())
+                .child(icon(&I::BUBBLE_LINE_12, 9.0).color(p.accent)),
+        )
+        .child(text("while let Some(rows) = self.next_batch()").font(mono(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
+    let card = |child: El| row().grow(1.0).min_w(0.0).h(17.0).px(6.0).gap(6.0).radius(4.0).center_y().fill(p.paper).border(1.0, p.line).child(child);
+    let open = card(text("Should the flush be optional?").font(ui(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
+    let folded = card(icon(&I::CHEVRON_RIGHT, 8.0).color(p.tertiary))
+        .child(text("Every two seconds feels eager").font(ui(11.0, 400.0)).color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+        .child(icon(&I::SMALL_CHECK, 9.0).color(p.green))
+        .child(text("Resolved").font(ui(10.0, MEDIUM)).color(p.green).single_line());
+    // The rule down from the mark, in the gutter beside both cards.
+    let rule = el().w(GUTTER).self_stretch().child(el().w(1.0).h_full().ml(21.0).fill(p.accent.alpha(0.5)));
+    col()
+        .w_full()
+        .h_full()
+        .px(12.0)
+        .py(7.0)
+        .justify_center()
+        .gap(3.0)
+        .child(line)
+        .child(row().w_full().child(rule).child(col().grow(1.0).min_w(0.0).gap(3.0).child(open).child(folded)))
+}
+
+/// One queue holding both accounts: each row opens with its forge's mark, as the list draws it.
+fn both_accounts(p: &Pal) -> El {
+    use crate::data::forge::Forge;
+    let rows: [(Forge, &str, &str); 3] = [
+        (Forge::Github, "cli#47", "Retry flaky registry pulls"),
+        (Forge::Gitlab, "ledger!214", "Stream ledger exports in batches"),
+        (Forge::Github, "cli#42", "Add a --dry-run flag"),
+    ];
+    let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
+    for (forge, reference, title) in rows {
+        list = list.child(
+            row()
+                .w_full()
+                .h(15.0)
+                .gap(7.0)
+                .center_y()
+                .child(crate::ui::components::forge_mark_quiet(p, forge, 13.0))
+                .child(text(reference).font(mono(11.0, 400.0)).color(p.tertiary).single_line())
+                .child(text(title).font(ui(12.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0)),
+        );
+    }
+    list
 }
 
 // MARK: Footer

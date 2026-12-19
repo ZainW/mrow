@@ -3945,6 +3945,117 @@ button.thread-where {
   font-weight: 500;
 }
 
+/* Rows of a list in small: Since your review's files, the Finish Review panel, one queue for both accounts. */
+.rel-rows {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  max-width: 300px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.rel-rows li,
+.rel-thread-line,
+.rel-thread-card {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+}
+.rel-row-main {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rel-row-mono {
+  font: 400 11px/1.4 var(--mono);
+}
+.rel-row-mono.quiet {
+  color: var(--text-3);
+}
+.rel-row-why {
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.rel-row-why.on {
+  color: var(--accent);
+}
+.rel-row-note {
+  color: var(--text-2);
+}
+.rel-verdict {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--paper);
+  font-size: 10px;
+  font-weight: 500;
+}
+.rel-verdict.on {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--paper);
+}
+.rel-forge {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--text-3);
+  border-radius: 4px;
+  color: var(--text-3);
+  font-size: 7px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* A thread hanging from the mark in its line's gutter, over a resolved one folded to a row. */
+.rel-thread {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  max-width: 300px;
+  font-size: 11px;
+}
+.rel-thread-mark {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--accent);
+  border-radius: 2px;
+}
+.rel-thread .rel-thread-hung {
+  display: grid;
+  gap: 3px;
+  margin-left: 21px;
+  padding-left: 8px;
+  border-left: 1px solid var(--accent);
+}
+.rel-thread p.rel-thread-card {
+  padding: 2px 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--paper);
+}
+.rel-thread p.rel-thread-card.folded {
+  color: var(--text-2);
+}
+.rel-thread-done {
+  color: var(--green);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
 /* The Shape tab's ledger: a projection open on a file, another below it. */
 .rel-shape {
   display: grid;
