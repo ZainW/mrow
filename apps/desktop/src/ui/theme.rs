@@ -108,7 +108,7 @@ impl Pal {
             line: if dark { glow(0.08) } else { ink(0.1) },
             strong_line: if dark { glow(0.14) } else { ink(0.16) },
             hover: if dark { glow(0.05) } else { ink(0.05) },
-            selected: if dark { glow(0.12) } else { ink(0.085) },
+            selected: if dark { glow(0.12) } else { ink(0.12) },
             accent: pick("#A64B26", "#E08A66"),
             accent_soft: if dark { c("#E08A66").alpha(0.16) } else { c("#B95A33").alpha(0.12) },
             green: pick("#3F7D4E", "#7BC48D"),
