@@ -11,7 +11,7 @@ export const Route = createFileRoute('/ask')({
       path: '/ask',
       title: 'Ask your own agent about the change, in Mrow',
       description:
-        'A chat beside the review with the agent you already use: Cursor, Claude Code, opencode or pi, on your own plan. It reads your clone, drafts review comments, and posts nothing until you do.',
+        'A chat beside the review with the agent you already use: Cursor, Claude Code, opencode or pi, on your own plan. It reads your clone, explains a hunk, checks your review, drafts comments, and posts nothing until you do.',
     }),
   component: Ask,
 })
@@ -86,11 +86,43 @@ function Ask() {
         </p>
       </Chapter>
 
+      <Chapter
+        id="hunks"
+        title="Ask about a hunk, or about your own review"
+        aside={
+          <p>
+            The palette has both for the hunk you’re on, as <strong>Ask About This Hunk</strong> and{' '}
+            <strong>Explain This Hunk</strong>.
+          </p>
+        }
+      >
+        <p>
+          Every hunk in Changes has <strong>Ask</strong> and <strong>Explain</strong> on its header.{' '}
+          <strong>Ask</strong> opens the chat with that hunk attached and leaves the question to you; nothing goes
+          until you send it. <strong>Explain</strong> attaches it and asks a set question: what the change does, and
+          what to check before approving it.
+        </p>
+        <p>
+          Before a review goes out, <strong>Check My Review</strong> in the{' '}
+          <Link to="/reviewing" hash="finish" className="text-link inline">
+            Finish Review panel
+          </Link>{' '}
+          attaches the comments pending in it, with a question already written: is any of them contradicted by another
+          changed file, a test or the author’s reply, and does the change do something none of them cover? It waits in
+          the box for you to change or send.
+        </p>
+      </Chapter>
+
       <Chapter id="drafts" title="It drafts, you post" figure={<DraftFigure />} figureWidth="text">
         <p>
           The agent has no way to post. When you ask for review comments, or one would help, it writes each as a draft:
           on a line of a file, or on the whole request. The chat shows every draft as a card. Edit it, post it, or leave
           it where it is.
+        </p>
+        <p>
+          A draft can also wait with your own comments. <strong>Start a Review</strong> puts it in your pending review
+          instead of posting it, <strong>Add to Review</strong> once one is under way, and it goes out when you finish
+          the review. GitHub can’t hold a comment on the whole pull request that way, so there such a draft only posts.
         </p>
       </Chapter>
 

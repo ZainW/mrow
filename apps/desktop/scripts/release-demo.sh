@@ -36,7 +36,7 @@ if [[ ! -s "$work/changes.md" ]]; then
   echo "v$VERSION's notes have no \"## Every change\"; left as they are." >&2
   exit 1
 fi
-scripts/whats-new-demo.sh target/debug/mrow "$work/$GIF" 2>/dev/null
+scripts/whats-new-demo.sh target/debug/mrow "$work/$GIF" "$VERSION" 2>/dev/null
 gh release upload -R "$REPO" "v$VERSION" "$work/$GIF" --clobber
 { target/debug/mrow --release-notes "$VERSION" "$URL"; cat "$work/changes.md"; } >"$work/notes.md"
 gh release edit -R "$REPO" "v$VERSION" --notes-file "$work/notes.md" >/dev/null
@@ -44,7 +44,7 @@ echo "v$VERSION now shows its demo: https://github.com/$REPO/releases/tag/v$VERS
 
 # The same demo as web video, for the site.
 web="../web/public/whats-new/$VERSION"
-scripts/whats-new-demo.sh target/debug/mrow --web "$web" 2>/dev/null
+scripts/whats-new-demo.sh target/debug/mrow --web "$web" "$VERSION" 2>/dev/null
 cd ../..
 rel="apps/web/public/whats-new/$VERSION"
 msg="chore(web): What's New demo for $VERSION"

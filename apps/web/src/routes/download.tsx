@@ -54,6 +54,11 @@ function Download() {
           On Linux it also needs <code>libxkbcommon-x11-0</code>, and <code>mesa-vulkan-drivers</code> covers Intel, AMD
           and software rendering.
         </p>
+        <p>
+          You can open Mrow before either tool is set up. Until one account works, it shows a card that says for each
+          of <code>gh</code> and <code>glab</code> whether it’s missing, at a path that doesn’t hold it, switched off in
+          Settings or signed out, with the command or link for the next step and <strong>Check Again</strong>.
+        </p>
       </Chapter>
 
       <Chapter id="updates" title="It keeps itself up to date">

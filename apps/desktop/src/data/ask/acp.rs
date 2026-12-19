@@ -144,7 +144,7 @@ impl Client {
         let id = {
             let mut s = self.state.lock().unwrap();
             if s.stdin.is_none() {
-                return Err(format!("{} isn't running.", self.kind.process()));
+                return Err(format!("{} isn’t running.", self.kind.process()));
             }
             s.next_id += 1;
             let id = s.next_id;
@@ -209,7 +209,7 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| format!("Couldn't start {name} at {}: {e}", command[0]))?;
+            .map_err(|e| format!("Couldn’t start {name} at {}: {e}", command[0]))?;
         let stdout = child.stdout.take().ok_or_else(|| format!("No output from {name}."))?;
         let mut stderr = child.stderr.take().ok_or_else(|| format!("No error output from {name}."))?;
         let generation = {
@@ -312,7 +312,7 @@ impl Client {
     /// Mrow for.
     fn answer(&self, id: Value, method: &str, params: Option<&Value>) {
         if method != "session/request_permission" {
-            self.write(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("Mrow doesn't offer {method}.")}}));
+            self.write(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("Mrow doesn’t offer {method}.")}}));
             return;
         }
         let call = params.and_then(|p| p.get("toolCall")).cloned().unwrap_or(json!({}));

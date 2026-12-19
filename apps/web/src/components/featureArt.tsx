@@ -232,7 +232,99 @@ const SHAPE = [
   { glyph: '›', name: 'Imports', added: '+6', removed: '−2' },
 ]
 
+// Two hunks of a diff with the keys that move between them; the reader is on the second.
+const HUNKS = [
+  { old: '@@ −12,8', now: ' +12,9', key: 'H', on: false },
+  { old: '@@ −27,6', now: ' +28,9', key: 'L', on: true },
+]
+
+// Rows of the inbox, a request each: what happened to it, and which it is.
+const INBOX = [
+  { kind: 'ready', glyph: '✓', what: 'Ready to merge', reference: 'cli#40' },
+  { kind: 'failed', glyph: '✕', what: 'Pipeline failed', reference: 'hooks!92' },
+  { kind: 'reply', glyph: '↩', what: 'Ines replied to you', reference: 'cli#42' },
+]
+
 export function ReleaseArt({ visual }: { visual: Visual }) {
+  if (visual === 'hunk-keys') {
+    return (
+      <Art label="Two hunks of a diff, the reader on the second. H is beside the first and L beside the second, the keys that move between them, and Go Back has its own key.">
+        <ul className="rel-rows">
+          {HUNKS.map((h) => (
+            <li key={h.key} className={h.on ? 'rel-hunk on' : 'rel-hunk'}>
+              <span className="rel-row-mono rel-row-main">
+                {h.old}
+                <span className="rel-wide">{h.now}</span>
+              </span>
+              <Keys keys={[h.key]} />
+            </li>
+          ))}
+          <li className="rel-hunk">
+            <span className="rel-row-main rel-row-note">Go Back</span>
+            <Keys keys={['⌘[']} />
+          </li>
+        </ul>
+      </Art>
+    )
+  }
+  if (visual === 'hunk-ask') {
+    return (
+      <Art label="A hunk's header with Ask and Explain at its end, over line 28 of the hunk. Under it, Check My Review, with 2 comments pending.">
+        <ul className="rel-rows">
+          <li>
+            <span className="rel-row-mono quiet rel-row-main">@@ −27,6</span>
+            <span className="rel-act">Ask</span>
+            <span className="rel-act rel-wide">Explain</span>
+          </li>
+          <li className="rel-code">
+            <span className="rel-row-mono quiet">28</span>
+            <span className="rel-row-mono rel-row-main">while let Some(rows)</span>
+          </li>
+          <li>
+            <span className="rel-row-main">Check My Review</span>
+            <span className="rel-row-note rel-wide">2 pending</span>
+          </li>
+        </ul>
+      </Art>
+    )
+  }
+  if (visual === 'inbox') {
+    return (
+      <Art label="Three rows of the inbox, one for each request: cli#40 is ready to merge, the pipeline of hooks!92 failed, and Ines replied to you on cli#42.">
+        <ul className="rel-rows">
+          {INBOX.map((e) => (
+            <li key={e.reference}>
+              <span className={`rel-event ${e.kind}`} aria-hidden="true">
+                {e.glyph}
+              </span>
+              <span className="rel-row-main">{e.what}</span>
+              <span className="rel-row-mono quiet rel-wide">{e.reference}</span>
+            </li>
+          ))}
+        </ul>
+      </Art>
+    )
+  }
+  if (visual === 'kept-comment') {
+    return (
+      <Art label="Line 28 of a diff with a comment half written in the box under it: “Should the flush be optional, or”. Under the box are Start a Review and Comment.">
+        <ul className="rel-rows">
+          <li className="rel-code">
+            <span className="rel-row-mono quiet">28</span>
+            <span className="rel-row-mono rel-row-main">while let Some(rows)</span>
+          </li>
+          <li className="rel-draft">
+            <span>Should the flush be optional, or</span>
+          </li>
+          <li>
+            <span className="rel-row-main" />
+            <span className="rel-verdict rel-wide">Start a Review</span>
+            <span className="rel-verdict on">Comment</span>
+          </li>
+        </ul>
+      </Art>
+    )
+  }
   if (visual === 'agent-edits') {
     return (
       <Art label="The agent's steps: it edited src/feeder.rs and tests/feeder.rs, then ran cargo test, which passed.">

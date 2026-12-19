@@ -23,7 +23,7 @@ pub const FEATURED: [(&str, &str); 5] = [
     ("claude-opus", "Most capable, for the hardest questions"),
     ("claude-sonnet", "Smart and quick, for most reviews"),
     ("claude-haiku", "Fastest, for quick lookups"),
-    ("composer", "Cursor's own model, built for code"),
+    ("composer", "Cursor’s own model, built for code"),
 ];
 
 fn is_version(part: &str) -> bool {

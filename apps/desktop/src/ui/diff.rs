@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use rune::color::{over, srgb_decode};
 use rune::text::Span;
 use rune::{Color, El, PointerButton, PointerEvent, Tx, VirtualDocumentCopyRange, VirtualDocumentEndpoint, col, el, icon, rich, row, text};
 use rune_kit::Kit;
@@ -15,9 +16,10 @@ use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Item, LineKind};
 use crate::data::models::FileDiff;
 use crate::data::styler::{self, LineStyle, Merge};
+use crate::ui::detail::ranges;
 use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
-use crate::ui::theme::{Pal, mono};
+use crate::ui::theme::{MEDIUM, Pal, mono};
 
 type Styles = Rc<Vec<LineStyle<Paint>>>;
 
@@ -39,7 +41,7 @@ thread_local! {
     /// Styled files by "id|digest", most recent last; the oldest go past `LIMIT`.
     static STYLED: RefCell<Lru<Styles>> = RefCell::new((HashMap::new(), Vec::new()));
     /// Per appearance, the syntax theme and the colours it was derived from, so a theme switch rebuilds it.
-    static THEMES: RefCell<[Option<(ThemeKey, Rc<SyntaxTheme>)>; 2]> = const { RefCell::new([None, None]) };
+    static THEMES: RefCell<[Option<(ThemeKey, Rc<DiffTheme>)>; 2]> = const { RefCell::new([None, None]) };
     /// Files' texts styled whole, by "commit|path": the lines a diff's gaps show.
     static TEXTS: RefCell<HashMap<String, Styles>> = RefCell::new(HashMap::new());
     /// Files' rows in Inline and Split, by "id|digest|mode", laid out once; most recent last.
@@ -50,10 +52,58 @@ thread_local! {
 const TEXT_LIMIT: usize = 40;
 
 const LIMIT: usize = 400;
+const WORD_WASH: f32 = 0.30;
+
+/// What a file's styles and layouts are kept under: the file and its content.
+pub fn file_key(file: &FileDiff) -> String {
+    format!("{}|{}", file.id(), file.digest)
+}
+
+/// Lets go of the entries `keep` doesn't take, and of the room they had. How many went.
+fn retain<T>(cache: &RefCell<Lru<T>>, keep: impl Fn(&str) -> bool) -> usize {
+    let mut c = cache.borrow_mut();
+    let (kept, order) = &mut *c;
+    let before = kept.len();
+    kept.retain(|key, _| keep(key));
+    order.retain(|key| kept.contains_key(key));
+    kept.shrink_to_fit();
+    order.shrink_to_fit();
+    before - kept.len()
+}
+
+/// Lets go of what's kept for every file but those in `keep` (by `file_key`), and of every whole
+/// text but those at the commits `heads`. What's let go is styled again the next time it's drawn,
+/// in that frame, so nothing on screen changes for it. How many entries went.
+pub fn forget_all_but(keep: &std::collections::HashSet<String>, heads: &[&str]) -> usize {
+    let styled = STYLED.with(|s| retain(s, |key| keep.contains(key)));
+    // A layout's key ends in its mode.
+    let layouts = LAYOUTS.with(|l| retain(l, |key| key.rsplit_once('|').is_some_and(|(file, _)| keep.contains(file))));
+    let texts = TEXTS.with(|t| {
+        let mut t = t.borrow_mut();
+        let before = t.len();
+        t.retain(|key, _| heads.iter().any(|sha| key.strip_prefix(sha).is_some_and(|rest| rest.starts_with('|'))));
+        t.shrink_to_fit();
+        before - t.len()
+    });
+    styled + layouts + texts
+}
+
+/// Whether `file`'s styles are kept, for the tests of what rests.
+#[cfg(test)]
+pub fn is_kept(file: &FileDiff) -> bool {
+    let key = file_key(file);
+    STYLED.with(|s| s.borrow().0.contains_key(&key))
+}
+
+/// How many files' styles, files' layouts and whole texts are kept, for the tests of what rests.
+#[cfg(test)]
+pub fn kept() -> (usize, usize, usize) {
+    (STYLED.with(|s| s.borrow().0.len()), LAYOUTS.with(|l| l.borrow().0.len()), TEXTS.with(|t| t.borrow().len()))
+}
 
 /// The file's line styles, lexing it the first time it's drawn.
 pub fn styles(file: &FileDiff) -> Styles {
-    let key = format!("{}|{}", file.id(), file.digest);
+    let key = file_key(file);
     if let Some(found) = STYLED.with(|s| s.borrow().0.get(&key).cloned()) {
         return found;
     }
@@ -105,16 +155,55 @@ pub fn forget_styles() {
     LAYOUTS.with(|l| *l.borrow_mut() = (HashMap::new(), Vec::new()));
 }
 
-type ThemeKey = (rune::Color, rune::Color, rune::Color);
+type ThemeKey = [Color; 7];
 
-fn theme(p: &Pal, k: &Kit) -> Rc<SyntaxTheme> {
-    let key = (p.paper, p.text, p.accent);
+struct DiffTheme {
+    syntax: SyntaxTheme,
+    word_fills: [Color; 4],
+    word_ink: RefCell<HashMap<[u32; 4], Color>>,
+}
+
+impl DiffTheme {
+    fn word_color(&self, ink: Color) -> Color {
+        let key = [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits);
+        *self.word_ink.borrow_mut().entry(key).or_insert_with(|| rune_kit::legible_on_all(ink, &self.word_fills, 4.5))
+    }
+
+    /// Keep the hue of syntax on a changed word. The wash still covers only the changed bytes.
+    fn mark(&self, spans: &mut Vec<Span>, words: impl Iterator<Item = Range<usize>>, tint: Color) {
+        let first_mark = spans.len();
+        spans.extend(words.map(|r| Span::new(r.start, r.end).bg(tint.alpha(WORD_WASH), 0.0)));
+        let (syntax, marks) = spans.split_at_mut(first_mark);
+        if marks.is_empty() {
+            return;
+        }
+        for span in syntax {
+            if marks.iter().any(|m| m.start < span.end && span.start < m.end) {
+                span.color = span.color.map(|ink| self.word_color(ink));
+            }
+        }
+    }
+}
+
+fn theme(p: &Pal, k: &Kit) -> Rc<DiffTheme> {
+    let key = [p.paper, p.text, p.accent, p.added_line, p.removed_line, p.added_word, p.removed_word];
     THEMES.with(|t| {
         let slot = &mut t.borrow_mut()[p.dark as usize];
         match slot {
             Some((built, theme)) if *built == key => theme.clone(),
             _ => {
-                let theme = Rc::new(SyntaxTheme::from_kit(k));
+                // Match the renderer's sRGB blending when measuring ink over both washes.
+                let fill = |line: Color, word: Color| {
+                    let [r, g, b, _] = over(word.alpha(WORD_WASH).premul_srgb(1.0), over(line.premul_srgb(1.0), p.paper.premul_srgb(1.0)));
+                    Color { r: srgb_decode(r), g: srgb_decode(g), b: srgb_decode(b), a: 1.0 }
+                };
+                let word_fills = [
+                    fill(p.added_line, p.added_word),
+                    fill(p.removed_line, p.removed_word),
+                    fill(p.merged_line(), p.added_word),
+                    fill(p.merged_line(), p.removed_word),
+                ];
+                let theme = Rc::new(DiffTheme { syntax: SyntaxTheme::from_kit(k), word_fills, word_ink: RefCell::default() });
                 *slot = Some((key, theme.clone()));
                 theme
             }
@@ -130,24 +219,59 @@ pub fn line_spans(p: &Pal, k: &Kit, file: &FileDiff, l: usize) -> Vec<Span> {
     }
     let styled = styles(file);
     let Some(style) = styled.get(l) else { return Vec::new() };
-    let mut spans = theme(p, k).spans(&style.tokens, 0);
+    let theme = theme(p, k);
+    let mut spans = theme.syntax.spans(&style.tokens, 0);
     let mark = if line.kind == LineKind::Added { p.added_word } else { p.removed_word };
-    spans.extend(style.marks.iter().map(|r| Span::new(r.start, r.end).bg(mark, 0.0)));
+    theme.mark(&mut spans, style.marks.iter().cloned(), mark);
     spans
 }
 
-fn number_column(n: Option<i64>) -> String {
-    match n {
-        Some(n) => format!("{n:>5}"),
-        None => "     ".to_string(),
-    }
+pub fn number_digits(number: i64) -> usize {
+    (number.max(1).ilog10() as usize + 1).max(2)
 }
 
-/// A gutter: its numbers and sign, and the comment button over it on a line that takes one.
-fn gutter(p: &Pal, numbers: String, sign: &str, sign_color: rune::Color, number_color: rune::Color, width: f32, comment: Option<DraftKey>) -> El {
-    let gutter_text = format!("{numbers}{sign}");
-    let gutter_spans = vec![Span::new(0, numbers.len()).size(11.0).color(number_color), Span::new(numbers.len(), gutter_text.len()).color(sign_color)];
-    let mut gutter = el().w(width).child(rich(gutter_text, gutter_spans).font(mono(12.0, 400.0)).single_line());
+pub fn file_digits(file: &FileDiff) -> usize {
+    // Each side counts upwards. Look back from the end for each side's largest number.
+    let old = file.lines.iter().rev().find_map(|l| l.old_number).unwrap_or(0);
+    let new = file.lines.iter().rev().find_map(|l| l.new_number).unwrap_or(0);
+    number_digits(old.max(new))
+}
+
+/// The room at a gutter's right end for a thread's mark, between its sign and the code.
+pub const MARK_ROOM: f32 = 20.0;
+
+/// The side of the square a thread's mark is pressed in, centred in `MARK_ROOM`: its glyph
+/// stands 4 points clear of the sign before it and of the code after.
+pub const MARK_TARGET: f32 = 18.0;
+
+/// Between a gutter's two line numbers: more than a digit, so they read as two.
+const NUMBER_GAP: f32 = 12.0;
+
+/// How far a gutter reaches, which is where its line's code starts: the gutter holds `columns`
+/// line numbers of `digits` each, then the sign and the room for a thread's mark.
+pub fn gutter_width(columns: usize, digits: usize) -> f32 {
+    8.0 + (7.0 * digits as f32) * columns as f32 + NUMBER_GAP * columns.saturating_sub(1) as f32 + 8.0 + 8.0 + MARK_ROOM
+}
+
+/// A gutter: its numbers and sign, the comment button over it on a line that takes one, and the
+/// mark of a thread on the line (`mark`, drawn by the thread's own code) at its right end.
+fn gutter(p: &Pal, numbers: &[Option<i64>], digits: usize, sign: Option<(&str, Color)>, comment: Option<DraftKey>, mark: Option<El>) -> El {
+    let color = if sign.is_some() { p.secondary } else { p.tertiary };
+    let columns = row().gap(NUMBER_GAP).children(numbers.iter().map(|n| {
+        row()
+            .w(7.0 * digits as f32)
+            .justify_end()
+            .children(n.map(|n| text(n.to_string()).font(mono(11.0, 400.0).lines(18.0 / 11.0)).color(color).single_line()))
+    }));
+    let mut gutter = row()
+        .key("gutter")
+        .pl(8.0)
+        .pr(MARK_ROOM)
+        .gap(8.0)
+        .items_start()
+        .self_stretch()
+        .child(columns)
+        .child(el().w(8.0).children(sign.map(|(sign, color)| text(sign).font(mono(12.0, 400.0).lines(1.5)).color(color).single_line())));
     if let Some(key) = comment {
         gutter = gutter.child(
             el().key("comment")
@@ -163,6 +287,11 @@ fn gutter(p: &Pal, numbers: String, sign: &str, sign_color: rune::Color, number_
                 .child(icon(&I::PLUS, 11.0).color(p.paper))
                 .on_press(move |s: &mut App, tx: &mut Tx| crate::ui::detail::comment_on_line(s, tx, key.clone())),
         );
+        // Experimental: a drag down the numbers, or from the button, picks several lines.
+        gutter = ranges::presses(gutter);
+    }
+    if let Some(mark) = mark {
+        gutter = gutter.child(mark.absolute(gutter_width(numbers.len(), digits) - (MARK_ROOM + MARK_TARGET) / 2.0, 0.0));
     }
     gutter
 }
@@ -173,14 +302,58 @@ const CODE: &str = "diff-code";
 const OLD: &str = "diff-old";
 const NEW: &str = "diff-new";
 const ASIDE: &str = "diff-aside";
+const CODE_LEADING: f32 = 18.0;
 
 fn code_cell(code: El) -> El {
-    code.font(mono(12.0, 400.0).lines(1.5)).wrap_anywhere().grow(1.0).shrink().min_w(0.0)
+    code.font(mono(12.0, 400.0).lines(CODE_LEADING / 12.0)).wrap_anywhere().hanging_indent(14.0).grow(1.0).shrink().min_w(0.0)
+}
+
+/// Where `code` writes an operator of two characters or more (`->`, `!=`, `||`, `/*`). Rune
+/// wraps at a space before it cuts a word, but it also takes the break Unicode allows after a
+/// hyphen, a bar or a bang, which put `-` at one line's end and `>` at the next's start.
+fn operators(code: &str) -> Vec<std::ops::Range<usize>> {
+    let bytes = code.as_bytes();
+    let mut runs = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let from = at;
+        while at < bytes.len() && b"-=!<>|&+*/%^~?:.".contains(&bytes[at]) {
+            at += 1;
+        }
+        if at - from > 1 {
+            runs.push(from..at);
+        }
+        at = at.max(from + 1);
+    }
+    runs
+}
+
+/// A line of `code` that wraps without cutting an operator in two. The scan is a pass over the
+/// line's bytes as its row is built, and a line with no such operator allocates nothing.
+fn whole_operators(line: El, code: &str) -> El {
+    let runs = operators(code);
+    if runs.is_empty() { line } else { line.no_wrap_ranges(runs) }
 }
 
 /// A line's text, which selects with the lines around it.
 fn selectable_code(code: El, key: &'static str) -> El {
     code_cell(code).key(key).selectable(true)
+}
+
+/// Paint continuation marks beside the laid-out text, so only the side that wraps gets marks.
+/// Rune still sees the whole source line in one text element for selection and Find.
+fn continuations(row: El, p: &Pal, code: &'static str) -> El {
+    let ink = p.tertiary.alpha(0.55);
+    row.child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert().shape_between([code.into()], move |frames, mut shape| {
+        let Some([[x, y, _, height]]) = frames else { return shape };
+        let mut top = CODE_LEADING;
+        while top + CODE_LEADING / 2.0 < height {
+            let middle = y + top + CODE_LEADING / 2.0;
+            shape = shape.rect([x - 9.0, middle - 3.0, 1.0, 4.0], ink).rect([x - 9.0, middle, 5.0, 1.0], ink);
+            top += CODE_LEADING;
+        }
+        shape
+    }))
 }
 
 /// An empty line's code: a space to give the row its height, which copying leaves out.
@@ -381,14 +554,41 @@ fn hovering(r: El, commentable: bool) -> El {
     if commentable { r.hover_group().hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT) } else { r }
 }
 
+pub const HUNK_HEIGHT: f32 = 27.0;
+
+/// A hunk's header with the hairline over it.
+pub(super) fn hunk(p: &Pal, header: &str) -> El {
+    hunk_text(p, header).border_sides([1.0, 0.0, 0.0, 0.0], p.line)
+}
+
+/// A hunk's header alone, for a row that draws the hairline over it edge to edge.
+pub(super) fn hunk_text(p: &Pal, header: &str) -> El {
+    let context = header.strip_prefix("@@").and_then(|rest| rest.find("@@")).map_or(header.len(), |close| 2 + close + 2);
+    let spans = vec![Span::new(context, header.len()).color(p.secondary).weight(MEDIUM)];
+    row()
+        .w_full()
+        .h(HUNK_HEIGHT)
+        .px(12.0)
+        .center_y()
+        .child(selectable_code(rich(header.to_owned(), spans).color(p.tertiary), ASIDE).single_line().help_when_truncated(header))
+}
+
 /// A diff line's row; `comment` is where its comment button's box writes, on a line that takes one.
-pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<DraftKey>) -> El {
+pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize, comment: Option<DraftKey>) -> El {
+    line_view_with(p, line, spans, digits, comment, None)
+}
+
+/// `line_view` with the mark of a thread on the line in its gutter.
+pub fn line_view_with(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize, comment: Option<DraftKey>, mark: Option<El>) -> El {
+    if line.kind == LineKind::Hunk {
+        return hunk(p, &line.text);
+    }
     let commentable = comment.is_some();
-    let numbers = format!("{} {} ", number_column(line.old_number), number_column(line.new_number));
-    let (sign, sign_color) = match line.kind {
-        LineKind::Added => ("+", p.green),
-        LineKind::Removed => ("−", p.red),
-        _ => ("", p.tertiary),
+    let numbers = [line.old_number, line.new_number];
+    let sign = match line.kind {
+        LineKind::Added => Some(("+", p.green)),
+        LineKind::Removed => Some(("−", p.red)),
+        _ => None,
     };
     let key = match line.kind {
         LineKind::Removed => OLD,
@@ -399,38 +599,57 @@ pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<Dra
     let code = match line.kind {
         LineKind::Hunk | LineKind::Note => selectable_code(text(line.text.clone()).color(p.tertiary), key),
         _ if line.text.is_empty() => selectable_code(blank(p), key),
-        _ => selectable_code(rich(line.text.clone(), spans).color(p.text), key),
+        _ => selectable_code(whole_operators(rich(line.text.clone(), spans).color(p.text), &line.text), key),
     };
     let fill = match line.kind {
         LineKind::Added => Some(p.added_line),
         LineKind::Removed => Some(p.removed_line),
-        LineKind::Hunk => Some(p.well),
         _ => None,
     };
-    let number_color = if matches!(line.kind, LineKind::Added | LineKind::Removed) { p.secondary } else { p.tertiary };
-    let mut r = row()
-        .w_full()
-        .items_start()
-        .py(if line.kind == LineKind::Hunk { 5.0 } else { 1.0 })
-        .pr(12.0)
-        .child(gutter(p, numbers, sign, sign_color, number_color, 96.0, comment))
-        .child(code);
-    if let Some(f) = fill {
-        r = r.fill(f);
+    let r = row().w_full().items_start().py(1.0).pr(12.0).child(gutter(p, &numbers, digits, sign, comment, mark)).child(code);
+    hovering(continuations(line_wash(r, fill.zip(sign.map(|(_, color)| color))), p, key), commentable)
+}
+
+fn line_wash(row: El, wash: Option<(Color, Color)>) -> El {
+    match wash {
+        Some((fill, stripe)) => row.fill(fill).border_sides([0.0, 0.0, 0.0, 2.0], stripe),
+        None => row,
     }
-    hovering(r, commentable)
 }
 
 /// Inline: the new line with the words the old one had struck in front of those that replaced
 /// them, the new words marked, on a row that's both the removed and the added colour.
-pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, comment: Option<DraftKey>) -> El {
+pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, digits: usize, comment: Option<DraftKey>) -> El {
+    merged_view_with(p, k, file, old, new, digits, comment, (None, None))
+}
+
+/// `merged_view` with the marks of the threads on its old and new lines; a row that shows both
+/// as one line has one gutter, and the new line's mark is the one it draws.
+#[allow(clippy::too_many_arguments)]
+pub fn merged_view_with(
+    p: &Pal,
+    k: &Kit,
+    file: &FileDiff,
+    old: usize,
+    new: usize,
+    digits: usize,
+    comment: Option<DraftKey>,
+    (old_mark, new_mark): (Option<El>, Option<El>),
+) -> El {
     let styled = styles(file);
     let (before, after) = (&file.lines[old], &file.lines[new]);
     let (removed, inserted) = (&styled[old].marks, &styled[new].marks);
     let merge = styler::merge_words(&before.text, &after.text, removed, inserted);
     if merge.apart {
         let spans = |l: usize| line_spans(p, k, file, l);
-        return col().w_full().child(line_view(p, before, spans(old), None)).child(line_view(p, after, spans(new), comment));
+        return col().w_full().child(line_view_with(p, before, spans(old), digits, None, old_mark)).child(line_view_with(
+            p,
+            after,
+            spans(new),
+            digits,
+            comment,
+            new_mark,
+        ));
     }
     // The new line's colours, split where words went back in and moved past them.
     let mut tokens = Vec::new();
@@ -442,16 +661,20 @@ pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, co
         }
         tokens.push((merge.shift(from, true)..merge.shift(range.end, false), paint.clone()));
     }
-    let mut spans = if merge.text.is_empty() { Vec::new() } else { theme(p, k).spans(&tokens, 0) };
+    let theme = theme(p, k);
+    let mut spans = if merge.text.is_empty() { Vec::new() } else { theme.syntax.spans(&tokens, 0) };
     if !merge.whitespace {
-        spans.extend(inserted.iter().map(|r| Span::new(merge.shift(r.start, true), merge.shift(r.end, false)).bg(p.added_word, 0.0)));
-        spans.extend(merge.removed.iter().map(|r| Span::new(r.start, r.end).color(p.red).bg(p.removed_word, 0.0)));
+        let removed = p.removed_word.alpha(WORD_WASH);
+        let struck = theme.word_color(p.red);
+        theme.mark(&mut spans, inserted.iter().map(|r| merge.shift(r.start, true)..merge.shift(r.end, false)), p.added_word);
+        spans.extend(merge.removed.iter().map(|r| Span::new(r.start, r.end).color(struck).bg(removed, 0.0)));
     }
-    let numbers = format!("{} {} ", number_column(before.old_number), number_column(after.new_number));
+    let numbers = [before.old_number, after.new_number];
     let code = if merge.text.is_empty() {
         blank(p)
     } else {
-        let code = rich(merge.text.clone(), spans).color(p.text).strikes(merge.removed.iter().map(|r| (r.start, r.end, Some(p.red))));
+        let code =
+            whole_operators(rich(merge.text.clone(), spans).color(p.text), &merge.text).strikes(merge.removed.iter().map(|r| (r.start, r.end, Some(p.red))));
         // The struck words are drawn but not copied: what copies is the new line.
         merge.removed.iter().fold(code, |code, r| code.uncopied(r.clone()))
     };
@@ -461,48 +684,41 @@ pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, co
         .py(1.0)
         .pr(12.0)
         .fill(p.merged_line())
-        .child(gutter(p, numbers, "~", p.amber, p.secondary, 96.0, comment.clone()))
+        .child(gutter(p, &numbers, digits, Some(("~", p.amber)), comment.clone(), new_mark.or(old_mark)))
         .child(selectable_code(code, CODE));
-    hovering(r, comment.is_some())
+    hovering(continuations(r, p, CODE), comment.is_some())
 }
 
 /// One side of a split row: its number and sign, and its code. `None` is the recessed cell where
 /// the other side has a line this one doesn't. A selection keeps to one column, so with `unlit`
 /// the highlight of one that runs through this side isn't drawn.
-fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, old_side: bool, unlit: bool, comment: Option<DraftKey>) -> El {
-    let Some((line, spans, tinted)) = line else {
-        return row().grow(1.0).min_w(0.0).pr(12.0).fill(p.well);
+fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>)>, digits: usize, old_side: bool, unlit: bool, comment: Option<DraftKey>, mark: Option<El>) -> El {
+    let cell = row().grow(1.0).flex_basis(0.0).min_w(0.0).pr(12.0);
+    let Some((line, spans)) = line else {
+        return cell.fill(p.well);
     };
     let commentable = comment.is_some();
     let number = if old_side { line.old_number } else { line.new_number };
-    let (sign, sign_color, fill) = match line.kind {
-        LineKind::Added => ("+", p.green, Some(p.added_line)),
-        LineKind::Removed if tinted => ("−", p.red, Some(p.removed_line)),
-        _ => ("", p.tertiary, None),
+    let (sign, wash) = match line.kind {
+        LineKind::Added => (Some(("+", p.green)), Some((p.added_line, p.green))),
+        LineKind::Removed => (Some(("−", p.red)), Some((p.removed_line, p.red))),
+        _ => (None, None),
     };
-    let mut code = if line.text.is_empty() { blank(p) } else { rich(line.text.clone(), spans).color(p.text) };
+    let mut code = if line.text.is_empty() { blank(p) } else { whole_operators(rich(line.text.clone(), spans).color(p.text), &line.text) };
     if unlit {
         code = code.selection_color(Color::TRANSPARENT);
     }
-    let number_color = if fill.is_some() { p.secondary } else { p.tertiary };
-    let mut r = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .items_start()
-        .py(1.0)
-        .pr(12.0)
-        .child(gutter(p, format!("{} ", number_column(number)), sign, sign_color, number_color, 56.0, comment))
-        .child(selectable_code(code, if old_side { OLD } else { NEW }).on_any_press(move |s: &mut App, button, at, tx: &mut Tx| {
+    let key = if old_side { OLD } else { NEW };
+    let r = cell.items_start().py(1.0).child(gutter(p, &[number], digits, sign, comment, mark)).child(selectable_code(code, key).on_any_press(
+        move |s: &mut App, button, at, tx: &mut Tx| {
             // Shift goes on from where the selection began, in that column.
             if pressed_in(button, at) && !tx.mods().shift {
                 s.pressed_column = Some(old_side);
             }
             tx.live_only();
-        }));
-    if let Some(f) = fill {
-        r = r.fill(f);
-    }
-    hovering(r, commentable)
+        },
+    ));
+    hovering(continuations(line_wash(r, wash), p, key), commentable)
 }
 
 /// Split: the old line on the left, the new on the right, on one row as tall as the taller
@@ -514,24 +730,36 @@ pub fn split_view(
     file: &FileDiff,
     left: Option<(usize, Option<DraftKey>)>,
     right: Option<(usize, Option<DraftKey>)>,
+    digits: usize,
     old_column: Option<bool>,
 ) -> El {
-    let styled = styles(file);
-    let marked = |l: usize| styled.get(l).is_some_and(|s| !s.marks.is_empty());
-    // An insertion has only new words: its old line is shown as it was, not as removed.
-    let pure = matches!((&left, &right), (Some((o, _)), Some((n, _))) if o != n && !marked(*o) && marked(*n));
-    let side = |at: Option<(usize, Option<DraftKey>)>, old_side: bool| {
-        let line = at.as_ref().map(|(l, _)| (&file.lines[*l], line_spans(p, k, file, *l), !(old_side && pure)));
-        half(p, line, old_side, old_column.is_some_and(|old| old != old_side), at.and_then(|(_, key)| key))
+    split_view_with(p, k, file, left, right, digits, old_column, (None, None))
+}
+
+/// `split_view` with the marks of the threads on its left and right lines.
+#[allow(clippy::too_many_arguments)]
+pub fn split_view_with(
+    p: &Pal,
+    k: &Kit,
+    file: &FileDiff,
+    left: Option<(usize, Option<DraftKey>)>,
+    right: Option<(usize, Option<DraftKey>)>,
+    digits: usize,
+    old_column: Option<bool>,
+    (left_mark, right_mark): (Option<El>, Option<El>),
+) -> El {
+    let side = |at: Option<(usize, Option<DraftKey>)>, old_side: bool, mark: Option<El>| {
+        let line = at.as_ref().map(|(l, _)| (&file.lines[*l], line_spans(p, k, file, *l)));
+        half(p, line, digits, old_side, old_column.is_some_and(|old| old != old_side), at.and_then(|(_, key)| key), mark)
     };
-    row().w_full().items_stretch().child(side(left, true)).child(el().w(1.0).fill(p.line)).child(side(right, false))
+    row().w_full().items_stretch().child(side(left, true, left_mark).key(OLD)).child(el().w(1.0).fill(p.line)).child(side(right, false, right_mark).key(NEW))
 }
 
 /// Split, for a line both sides share (context, or a line shown from a gap).
-pub fn split_context(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<DraftKey>, old_column: Option<bool>) -> El {
-    let left = half(p, Some((line, spans.clone(), true)), true, old_column == Some(false), comment.clone());
-    let right = half(p, Some((line, spans, true)), false, old_column == Some(true), comment);
-    row().w_full().items_stretch().child(left).child(el().w(1.0).fill(p.line)).child(right)
+pub fn split_context(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize, comment: Option<DraftKey>, old_column: Option<bool>) -> El {
+    let left = half(p, Some((line, spans.clone())), digits, true, old_column == Some(false), comment.clone(), None);
+    let right = half(p, Some((line, spans)), digits, false, old_column == Some(true), comment, None);
+    row().w_full().items_stretch().child(left.key(OLD)).child(el().w(1.0).fill(p.line)).child(right.key(NEW))
 }
 
 /// The spans for line `i` of a file's text (`lines`, by "commit|path" in `key`), lexed whole
@@ -560,7 +788,7 @@ pub fn text_spans(p: &Pal, k: &Kit, key: &str, path: &str, lines: &[String], i: 
         });
         styled
     });
-    styled.get(i).map_or_else(Vec::new, |style| theme(p, k).spans(&style.tokens, 0))
+    styled.get(i).map_or_else(Vec::new, |style| theme(p, k).syntax.spans(&style.tokens, 0))
 }
 
 #[cfg(test)]
@@ -582,6 +810,50 @@ mod tests {
         view_of(s, job(), split, mode)
     }
 
+    #[test]
+    fn a_wrapped_line_keeps_its_operators_whole() {
+        let line = "pub async fn run(&mut self, out: &mut Writer) -> Result<()> {";
+        let arrow = line.find("->").unwrap();
+        assert_eq!(operators(line), vec![arrow..arrow + 2], "the arrow is one word; a lone & or < is nothing to keep together");
+        assert_eq!(operators("if a != b || c <= d { x /* y */ }").len(), 5);
+        assert!(operators("let rows = replica.rows(self.ledger);").is_empty(), "most lines have none, and allocate nothing");
+        assert!(operators("naïve — é").is_empty(), "bytes past ASCII are no operator's");
+    }
+
+    #[test]
+    fn letting_go_keeps_the_files_asked_for_and_the_texts_at_their_commit() {
+        forget_all_but(&Default::default(), &[]);
+        let look = crate::ui::look(true);
+        let (p, k) = (&look.p, &*look.k);
+        let kept_file = job();
+        let other = FileDiff { new_path: "src/export/other.rs".into(), ..job() };
+        for file in [&kept_file, &other] {
+            styles(file);
+            items(file, DiffMode::Split);
+            items(file, DiffMode::Inline);
+        }
+        let text = vec!["fn main() {}".to_string()];
+        text_spans(p, k, "abc123|src/main.rs", "src/main.rs", &text, 0);
+        text_spans(p, k, "abc1234|src/main.rs", "src/main.rs", &text, 0);
+        assert_eq!(kept(), (2, 4, 2));
+
+        let keep = std::collections::HashSet::from([file_key(&kept_file)]);
+        assert_eq!(forget_all_but(&keep, &["abc123"]), 1 + 2 + 1, "the other file's styles, its two layouts and the other commit's text");
+        assert_eq!(kept(), (1, 2, 1));
+        // What's left is the kept file's: asking for it again makes nothing new.
+        let again = styles(&kept_file);
+        assert!(Rc::ptr_eq(&again, &styles(&kept_file)));
+        items(&kept_file, DiffMode::Split);
+        items(&kept_file, DiffMode::Inline);
+        assert_eq!(kept(), (1, 2, 1));
+        // And what went comes back when it's next drawn, as it was.
+        assert_eq!(styles(&other).len(), other.lines.len());
+        assert_eq!(kept().0, 2);
+        // The oldest still go first once the limit is passed.
+        assert_eq!(forget_all_but(&Default::default(), &[]), 2 + 2 + 1);
+        assert_eq!(kept(), (0, 0, 0));
+    }
+
     fn job() -> FileDiff {
         let (_, diffs, _) = crate::fixtures::load();
         diffs.into_values().flatten().find(|f| f.new_path == "src/export/job.rs").expect("the fixture has the job")
@@ -599,6 +871,7 @@ mod tests {
                 .collect(),
         );
         let (count, old_column) = (rows.len(), split.then_some(s.selecting_old_side));
+        let digits = file_digits(&file);
         let (drawn, shown) = (file.clone(), rows.clone());
         let list = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
             count,
@@ -609,9 +882,9 @@ mod tests {
                 let (p, k) = (&look.p, &*look.k);
                 let side = |l: Option<usize>| l.map(|l| (l, None));
                 match shown[i] {
-                    Item::Line(l) => line_view(p, &drawn.lines[l], line_spans(p, k, &drawn, l), None),
-                    Item::Merged { old, new } => merged_view(p, k, &drawn, old, new, None),
-                    Item::Pair(old, new) => split_view(p, k, &drawn, side(old), side(new), old_column),
+                    Item::Line(l) => line_view(p, &drawn.lines[l], line_spans(p, k, &drawn, l), digits, None),
+                    Item::Merged { old, new } => merged_view(p, k, &drawn, old, new, digits, None),
+                    Item::Pair(old, new) => split_view(p, k, &drawn, side(old), side(new), digits, old_column),
                 }
             },
         );

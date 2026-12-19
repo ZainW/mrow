@@ -13,21 +13,35 @@ export const Route = createFileRoute('/keys')({
   component: KeysPage,
 })
 
-// apps/desktop/README.md's Keys table and COMMANDS in apps/desktop/src/ui/actions.rs.
-const GROUPS: { title: string; keys: [string[], string][] }[] = [
+// COMMANDS and the letter keys in apps/desktop/src/ui/actions.rs, then the keys its lists and
+// panels take themselves (sidebar.rs, inbox.rs, detail/outbox.rs, lightbox.rs).
+const GROUPS: { title: string; note?: string; keys: [string[], string][] }[] = [
   {
     title: 'Lists',
     keys: [
       [['⌘1', '⌘2', '⌘3', '⌘4'], 'To review, Reviewed, Mine, Done'],
-      [['⌃1', '⌃2'], 'Switch account'],
-      [['↑', '↓', 'J', 'K'], 'Move through the list'],
-      [['↩'], 'Open the selected request in the browser'],
-      [['→', '←'], 'In Mine: show every part of the stacks, fold them again'],
+      [['⌃1', '⌃2', '⌃0'], 'The first account, the second, All accounts'],
+      [['↑', '↓'], 'Move through the list, the heads of its folds and stacks too'],
+      [['J', 'K'], 'Next or previous request'],
+      [['Home', 'End'], 'The top or the end of the list'],
+      [['Page Up', 'Page Down'], 'A page up or down'],
+      [['↩'], 'Open the selected request in the browser; on a fold or a stack, open or close it'],
+      [['→', '←'], 'Show what’s folded away, in Mine every part of the stacks too; fold it again'],
       [['⌘K', '⌘F'], 'Filter the list'],
       [['⇧⌘S'], 'Snooze until morning'],
+      [['⌘Z'], 'Take back a snooze or a mute, while its message is up'],
       [['⌘R'], 'Refresh'],
-      [['⇧⌘I'], 'Inbox'],
       [['⌃⌘S'], 'Show or hide the sidebar'],
+    ],
+  },
+  {
+    title: 'The inbox',
+    keys: [
+      [['⇧⌘I'], 'Open or close the inbox'],
+      [['↑', '↓', 'J', 'K'], 'Move through the requests in it'],
+      [['Home', 'End', 'Page Up', 'Page Down'], 'The top, the end, a page up or down'],
+      [['↩'], 'Open what changed on the request'],
+      [['Delete'], 'Mark the request’s updates done and go on to the next'],
     ],
   },
   {
@@ -35,19 +49,32 @@ const GROUPS: { title: string; keys: [string[], string][] }[] = [
     keys: [
       [['⌥⌘1', '⌥⌘2', '⌥⌘3'], 'Overview, Changes, Conversation'],
       [['J', 'K'], 'Next or previous file, in Changes'],
+      [['L', 'H'], 'Next or previous hunk, in Changes'],
       [[']', '['], 'Next or previous commit, when Changes lists commits'],
+      [['⌘['], 'Go back to the place before a jump in this review'],
       [['N', 'P'], 'Next or previous open thread'],
       [['⇧N', '⇧P'], 'Next or previous thread, resolved ones too'],
-      [['V'], 'Mark the file viewed and go to the next one not viewed'],
+      [['V'], 'Mark the file viewed and go on to the next, in the order the files show in'],
       [['R'], 'Reply to the thread'],
+      [['E'], 'Resolve the thread, or reopen it'],
       [['C'], 'Write a comment'],
-      [['⌥⌘]', '⌥⌘['], 'Next or previous review'],
-      [['⇧⌘A'], 'Approve; with comments pending, finish the review'],
-      [['⇧⌘R'], 'Finish the review: comment, request changes or approve'],
       [['⌘↩'], 'Post the comment; once a review is started, add it to the review'],
-      [['esc'], 'Close the review panel'],
+      [['⇧⌘A'], 'Approve; with comments pending, open Finish Review'],
+      [['⌥⌘]', '⌥⌘['], 'Next or previous review'],
       [['⌘O'], 'Open in GitHub or GitLab'],
       [['⇧⌘C'], 'Copy the link'],
+      [['←', '→'], 'Previous or next picture, with one open in the viewer'],
+      [['⌘C'], 'Copy the picture open in the viewer'],
+    ],
+  },
+  {
+    title: 'Finish Review',
+    keys: [
+      [['⇧⌘R'], 'Open or close the panel'],
+      [['⌘↩'], 'Comment'],
+      [['⇧⌘↩'], 'Approve'],
+      [['⌥⌘↩'], 'Request Changes'],
+      [['esc'], 'Close the panel'],
     ],
   },
   {
@@ -55,7 +82,8 @@ const GROUPS: { title: string; keys: [string[], string][] }[] = [
     keys: [
       [['⌘T'], 'Keep in a tab'],
       [['⌘W', '⌥⌘W'], 'Close the tab, close the others'],
-      [['⌃Tab', '⇧⌘]', '⇧⌘['], 'Next or previous tab'],
+      [['⌃Tab', '⇧⌘]'], 'Next tab'],
+      [['⌃⇧Tab', '⇧⌘['], 'Previous tab'],
     ],
   },
   {
@@ -74,6 +102,16 @@ const GROUPS: { title: string; keys: [string[], string][] }[] = [
       [['⌘,'], 'Settings'],
     ],
   },
+  {
+    title: 'Experiments',
+    note: 'Each of these works once its experiment is switched on in Settings → Experimental. One more, Custom shortcuts, lets you give a command keys of your own in Settings → Shortcuts; the plain letters stay as they are.',
+    keys: [
+      [['⌘F'], 'Find in the open review, instead of filtering the list (Find in a review)'],
+      [['⌘G', '⇧⌘G'], 'Next or previous match (Find in a review, Find in job logs)'],
+      [['⌥⌘O'], 'Open the request in a window of its own (Review windows)'],
+      [['⌥←', '⌥→'], 'Move the tab left or right (Reorder tabs by dragging)'],
+    ],
+  },
 ]
 
 function KeysPage() {
@@ -82,9 +120,9 @@ function KeysPage() {
       <PageHead title="Every action has a key">
         <p>
           You can work through a morning’s reviews without touching the trackpad, and <Keys keys={['⇧⌘P']} /> finds any
-          command whose key you’ve forgotten. On Linux, Ctrl stands in for ⌘ and Alt
-          for ⌥, and switching accounts is Alt+1 and Alt+2. The keys below are written for the computer you’re reading
-          this on.
+          command whose key you’ve forgotten. On Linux, Ctrl stands in for ⌘ and
+          Alt for ⌥, and switching accounts is Alt+1, Alt+2 and Alt+0. The keys below are written for the computer
+          you’re reading this on.
         </p>
       </PageHead>
       <div className="chapter keys-chapter">
@@ -97,6 +135,11 @@ function KeysPage() {
                   {g.title}
                 </th>
               </tr>
+              {g.note && (
+                <tr className="shortcuts-note">
+                  <td colSpan={2}>{g.note}</td>
+                </tr>
+              )}
               {g.keys.map(([keys, action]) => (
                 <tr key={action}>
                   <td>

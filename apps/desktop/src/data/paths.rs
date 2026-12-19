@@ -67,3 +67,29 @@ pub fn login_shell() -> String {
 pub fn install_hint(name: &str) -> String {
     if cfg!(target_os = "macos") { format!("brew install {name}") } else { format!("install {name} with your package manager") }
 }
+
+/// How to get a forge CLI onto this machine, for the first-run view.
+pub struct Install {
+    /// The one line that does it, where there is one: Homebrew on macOS. Linux has a package
+    /// manager for each distribution, so it has none.
+    pub command: Option<String>,
+    /// What to do, in a sentence.
+    pub how: String,
+    /// The tool's own page of install instructions.
+    pub page: &'static str,
+}
+
+/// `name` is the CLI's (`gh`, `glab`).
+pub fn install(name: &str) -> Install {
+    let (package, page) = match name {
+        // Arch calls GitHub's `github-cli`; Debian, Fedora and Homebrew call it `gh`.
+        "gh" => ("github-cli", "https://github.com/cli/cli#installation"),
+        _ => ("glab", "https://gitlab.com/gitlab-org/cli#installation"),
+    };
+    if cfg!(target_os = "macos") {
+        Install { command: Some(format!("brew install {name}")), how: "Install it with Homebrew.".into(), page }
+    } else {
+        let called = if package == name { format!("the {name} package") } else { format!("the {package} package (it’s {name} on Debian and Fedora)") };
+        Install { command: None, how: format!("Install {called} with your package manager."), page }
+    }
+}

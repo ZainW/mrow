@@ -7,11 +7,12 @@ use super::cli::{Cli, paged_rest, pages, parallel};
 use super::diff::{DiffLine, LineKind};
 use super::forge::{Forge, QueueResult};
 use super::models::*;
+use super::stack::{Direction, Part};
 
 const MR_FIELDS: &str = "
     id iid title webUrl createdAt updatedAt mergedAt closedAt state draft
-    sourceBranch targetBranch detailedMergeStatus userNotesCount description
-    project { fullPath name }
+    sourceBranch targetBranch diffHeadSha detailedMergeStatus userNotesCount description
+    project { fullPath name repository { rootRef } }
     sourceProject { fullPath name }
     author { username name avatarUrl }
     reviewers { nodes { username name avatarUrl mergeRequestInteraction { reviewState approved } } }
@@ -154,6 +155,7 @@ struct MrNode {
     draft: bool,
     source_branch: String,
     target_branch: String,
+    diff_head_sha: Option<String>,
     detailed_merge_status: Option<String>,
     user_notes_count: Option<i64>,
     description: Option<String>,
@@ -176,6 +178,13 @@ struct MrNode {
 struct ProjectNode {
     full_path: String,
     name: String,
+    repository: Option<Repository>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Repository {
+    root_ref: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -248,7 +257,7 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     let closed = pages.pop().unwrap()?;
     let merged = pages.pop().unwrap()?;
     let opened = pages.pop().unwrap()?;
-    let me = opened.0.ok_or("glab isn't signed in.")?;
+    let me = opened.0.ok_or("glab isn’t signed in.")?;
 
     let all: Vec<MrNode> = opened.1.iter().chain(&merged.1).chain(&closed.1).cloned().collect();
     let extra = fetch_missing_request_notes(&on, &all, &me.username);
@@ -450,7 +459,9 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote], host: &str) -> MergeRe
         merge_method: None,
         my_review_at,
         pushed_since_review,
+        head_sha: node.diff_head_sha.clone(),
         source_project: node.source_project.as_ref().map(|p| p.full_path.clone()),
+        default_branch: node.project.repository.as_ref().and_then(|r| r.root_ref.clone()),
         host: Some(host.into()),
         unresolved_threads: node.resolvable_discussions_count.map(|all| (all - node.resolved_discussions_count.unwrap_or(0)).max(0)),
         failed_job: node.head_pipeline.as_ref().and_then(|p| p.jobs.as_ref()).and_then(|j| j.nodes.iter().find_map(|n| n.name.clone())),
@@ -458,6 +469,48 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote], host: &str) -> MergeRe
 }
 
 // MARK: Details
+
+pub(super) fn stack_parts(item: &MergeRequest, direction: Direction, branch: &str) -> Result<Vec<Part>, String> {
+    stack_parts_from_json(&item.cli().api(&[stack_path(item, direction, branch)], None)?)
+}
+
+pub(super) fn stack_path(item: &MergeRequest, direction: Direction, branch: &str) -> String {
+    let field = match direction {
+        Direction::Below => "source_branch",
+        Direction::Above => "target_branch",
+    };
+    format!("projects/{}/merge_requests?scope=all&state=opened&per_page=100&{field}={}", item.project_id(), escape(branch))
+}
+
+pub(super) fn stack_parts_from_json(raw: &[u8]) -> Result<Vec<Part>, String> {
+    #[derive(Deserialize)]
+    struct Request {
+        iid: u64,
+        title: String,
+        web_url: String,
+        state: String,
+        draft: Option<bool>,
+        work_in_progress: Option<bool>,
+        source_branch: String,
+        target_branch: String,
+        source_project_id: Option<u64>,
+        target_project_id: u64,
+    }
+    let requests: Vec<Request> = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    Ok(requests
+        .into_iter()
+        .map(|m| Part {
+            iid: m.iid.to_string(),
+            title: m.title,
+            url: m.web_url,
+            state: m.state,
+            draft: m.draft.or(m.work_in_progress).unwrap_or_default(),
+            source: m.source_branch,
+            target: m.target_branch,
+            source_in_project: m.source_project_id.map(|id| id == m.target_project_id),
+        })
+        .collect())
+}
 
 fn base(item: &MergeRequest) -> String {
     format!("projects/{}/merge_requests/{}", item.project_id(), item.iid)
@@ -689,8 +742,21 @@ fn discussion(d: RestDiscussion) -> Discussion {
 
 // MARK: Actions
 
-pub fn approve(item: &MergeRequest) -> Result<(), String> {
-    item.cli().send(&format!("{}/approve", base(item)), "POST", &json!({})).map(drop)
+/// Approves the commit `sha`: GitLab refuses with a 409 when it isn't the head any more.
+pub fn approve(item: &MergeRequest, sha: &str) -> Result<(), String> {
+    item.cli().send(&format!("{}/approve", base(item)), "POST", &approval(sha)).map(drop)
+}
+
+/// What an approval is sent with: always its commit, or GitLab approves whatever is the head.
+pub(super) fn approval(sha: &str) -> Value {
+    json!({ "sha": sha })
+}
+
+/// Whether GitLab refused an approval because the head isn't the commit's: "409 Conflict",
+/// "SHA does not match HEAD of source branch".
+pub(super) fn head_moved(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("sha does not match") || error.contains("http 409") || error.contains("409 conflict")
 }
 
 pub fn unapprove(item: &MergeRequest) -> Result<(), String> {
@@ -733,23 +799,90 @@ pub fn comment(item: &MergeRequest, body: &str) -> Result<(), String> {
     item.cli().send(&format!("{}/notes", base(item)), "POST", &json!({ "body": body })).map(drop)
 }
 
-pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    item.cli().send(&format!("{}/discussions", base(item)), "POST", &json!({ "body": body, "position": line_position(file, line, refs) })).map(drop)
+pub fn comment_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    item.cli().send(&format!("{}/discussions", base(item)), "POST", &json!({ "body": body, "position": line_position(file, line, from, refs) })).map(drop)
 }
 
-fn line_position(file: &FileDiff, line: &DiffLine, refs: &DiffRefs) -> Value {
+/// Where a comment on `line` goes; `from` is the first line of one on several, which GitLab
+/// takes as a `line_range` beside the last line's own place.
+pub(super) fn line_position(file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs) -> Value {
     let mut position = json!({
         "position_type": "text", "base_sha": refs.base_sha, "start_sha": refs.start_sha, "head_sha": refs.head_sha,
         "old_path": file.old_path, "new_path": file.new_path,
     });
-    // GitLab places a comment by the side it's on: new line for added, old for removed, both for context.
-    if let (Some(new), true) = (line.new_number, line.kind != LineKind::Removed) {
-        position["new_line"] = json!(new);
-    }
-    if let (Some(old), true) = (line.old_number, line.kind != LineKind::Added) {
-        position["old_line"] = json!(old);
+    place_line(&mut position, line);
+    if let Some(range) = from {
+        position["line_range"] = json!({ "start": range_end(file, &range.first), "end": range_end(file, line) });
     }
     position
+}
+
+/// GitLab places a comment by the side it's on: new line for added, old for removed, both for context.
+fn place_line(at: &mut Value, line: &DiffLine) {
+    if let (Some(new), true) = (line.new_number, line.kind != LineKind::Removed) {
+        at["new_line"] = json!(new);
+    }
+    if let (Some(old), true) = (line.old_number, line.kind != LineKind::Added) {
+        at["old_line"] = json!(old);
+    }
+}
+
+/// One end of a comment on several lines, as `position[line_range][start]` and `[end]` take
+/// it: the line's code, `type` "new" for an added line and "old" for a removed one (left out
+/// for an unchanged one), and its numbers. The API lists each as optional; the code is sent
+/// whenever it can be worked out, since GitLab's own pages find the range's lines by it.
+fn range_end(file: &FileDiff, line: &DiffLine) -> Value {
+    let mut end = json!({});
+    if let Some(code) = line_code(file, line) {
+        end["line_code"] = json!(code);
+    }
+    match line.kind {
+        LineKind::Added => end["type"] = json!("new"),
+        LineKind::Removed => end["type"] = json!("old"),
+        _ => {}
+    }
+    place_line(&mut end, line);
+    end
+}
+
+/// GitLab's name for a line of a file's diff: `<SHA-1 of the path>_<old>_<new>`, the two
+/// numbers being where the line is on each side. An added line has no old number of its own,
+/// nor a removed one a new: GitLab counts on from the hunk's header, so those come from walking
+/// the diff as it does. `None` when the diff doesn't show the line and it lacks a number.
+fn line_code(file: &FileDiff, line: &DiffLine) -> Option<String> {
+    let path = if file.new_path.is_empty() { &file.old_path } else { &file.new_path };
+    let (old, new) = match (line.old_number, line.new_number) {
+        (Some(old), Some(new)) => (old, new),
+        _ => {
+            let (mut old, mut new) = (0, 0);
+            let mut found = None;
+            for l in &file.lines {
+                match l.kind {
+                    LineKind::Hunk => {
+                        // @@ -343,8 +343,8 @@ context
+                        let mut starts = l
+                            .text
+                            .split(' ')
+                            .filter(|p| !p.is_empty())
+                            .skip(1)
+                            .map(|p| p.get(1..).and_then(|p| p.split(',').next()).and_then(|n| n.parse().ok()));
+                        (old, new) = (starts.next().flatten()?, starts.next().flatten()?);
+                    }
+                    LineKind::Note => {}
+                    kind => {
+                        let at = (l.old_number.unwrap_or(old), l.new_number.unwrap_or(new));
+                        if kind == line.kind && l.old_number == line.old_number && l.new_number == line.new_number {
+                            found = Some(at);
+                            break;
+                        }
+                        (old, new) = (at.0 + i64::from(kind != LineKind::Added), at.1 + i64::from(kind != LineKind::Removed));
+                    }
+                }
+            }
+            found?
+        }
+    };
+    Some(format!("{}_{old}_{new}", super::sha1::hex(path.as_bytes())))
 }
 
 pub fn reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Result<(), String> {
@@ -766,8 +899,19 @@ pub fn draft_comment(item: &MergeRequest, body: &str) -> Result<(), String> {
     item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body })).map(drop)
 }
 
-pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
-    item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body, "position": line_position(file, line, refs) })).map(drop)
+pub fn draft_reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Result<i64, String> {
+    let (path, payload) = draft_reply_request(item, thread, body);
+    let response = item.cli().send(&path, "POST", &payload)?;
+    let draft: RestDraft = serde_json::from_slice(&response).map_err(|e| format!("GitLab sent something unexpected: {e}"))?;
+    Ok(draft.id)
+}
+
+pub(super) fn draft_reply_request(item: &MergeRequest, thread: &Discussion, body: &str) -> (String, Value) {
+    (format!("{}/draft_notes", base(item)), json!({ "note": body, "in_reply_to_discussion_id": thread.id }))
+}
+
+pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body, "position": line_position(file, line, from, refs) })).map(drop)
 }
 
 pub fn edit_draft(item: &MergeRequest, note: &Note, body: &str) -> Result<(), String> {
@@ -778,27 +922,37 @@ pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
     item.cli().send(&format!("{}/draft_notes/{}", base(item), note.id), "DELETE", &json!({})).map(drop)
 }
 
-/// Publishes my drafts, then the summary as a comment, then the verdict: Approve approves, and
-/// Request Changes sets my reviewer state with `mergeRequestRequestChanges` (GitLab 17.x; an
-/// older GitLab answers that it has no such mutation, after the comments are already out).
-/// Comment sets no state of its own: GitLab's API has no call to mark me Reviewed, so it stands
-/// wherever posting the comments left it.
-pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Result<(), String> {
-    let drafts: Vec<RestDraft> = paged_rest(&item.cli(), &format!("{}/draft_notes", base(item)), 5)?;
+/// A review is three calls here: publish my drafts, post the summary as a comment, give the
+/// verdict. An approval goes first: it names the commit, so it's the one step GitLab refuses
+/// when the author has pushed, and refused first it leaves nothing posted. The other verdicts
+/// go last. Request Changes sets my reviewer state with `mergeRequestRequestChanges` (GitLab
+/// 17.x; an older GitLab answers that it has no such mutation, after the comments are already
+/// out). Comment sets no state of its own: GitLab's API has no call to mark me Reviewed, so it
+/// stands wherever posting the comments left it. A step that fails says what the ones before
+/// it made public.
+pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), Stopped> {
+    let mut sent = Sent::default();
+    let stopped = |at: ReviewStep, sent: Sent| move |error: String| Stopped { at, sent, error };
+    // Read before anything is sent: whether there are comments to publish.
+    let drafts: Vec<RestDraft> = paged_rest(&item.cli(), &format!("{}/draft_notes", base(item)), 5).map_err(Stopped::whole)?;
+    if verdict == Verdict::Approve {
+        let sha = sha.ok_or_else(|| Stopped::whole(super::store::NOT_LOADED))?;
+        approve(item, sha).map_err(stopped(ReviewStep::Verdict, sent))?;
+        sent.verdict = true;
+    }
     if !drafts.is_empty() {
-        item.cli().send(&format!("{}/draft_notes/bulk_publish", base(item)), "POST", &json!({}))?;
+        item.cli().send(&format!("{}/draft_notes/bulk_publish", base(item)), "POST", &json!({})).map_err(stopped(ReviewStep::Comments, sent))?;
+        sent.comments = true;
     }
     if !body.trim().is_empty() {
-        comment(item, body)?;
+        comment(item, body).map_err(stopped(ReviewStep::Summary, sent))?;
+        sent.summary = true;
     }
-    match verdict {
-        Verdict::Comment => Ok(()),
-        Verdict::Approve => approve(item),
-        Verdict::RequestChanges => {
-            let query = "mutation($path: ID!, $iid: String!) { mergeRequestRequestChanges(input: { projectPath: $path, iid: $iid }) { errors } }";
-            mutate(item, query, "mergeRequestRequestChanges")
-        }
+    if verdict == Verdict::RequestChanges {
+        let query = "mutation($path: ID!, $iid: String!) { mergeRequestRequestChanges(input: { projectPath: $path, iid: $iid }) { errors } }";
+        mutate(item, query, "mergeRequestRequestChanges").map_err(stopped(ReviewStep::Verdict, sent))?;
     }
+    Ok(())
 }
 
 // MARK: Files
@@ -806,8 +960,16 @@ pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Resul
 /// A file's bytes at a commit. The commit can be on a fork's branch: the project keeps a ref to
 /// each merge request's head, so its commits are found here too.
 pub fn file_at(item: &MergeRequest, path: &str, sha: &str) -> Result<Vec<u8>, String> {
+    item.cli().api(&file_args(&item.project_id(), path, sha, false), None)
+}
+
+/// What `glab api` is given for the bytes of `path` as it stands at `rev` (a commit, a branch or
+/// a tag) in the project `id`, its number or its escaped path. With `lfs` a file kept in Git LFS
+/// comes as itself instead of its pointer, which is what a picture needs and a diff's lines don't.
+pub(super) fn file_args(id: &str, path: &str, rev: &str, lfs: bool) -> Vec<String> {
     let path = super::forge::encode_path(path, false);
-    item.cli().api(&[format!("projects/{}/repository/files/{path}/raw?ref={sha}", item.project_id())], None)
+    let rev = super::forge::encode_path(rev, false);
+    vec![format!("projects/{id}/repository/files/{path}/raw?ref={rev}{}", if lfs { "&lfs=true" } else { "" })]
 }
 
 // MARK: Managing my own
@@ -898,7 +1060,7 @@ pub fn ask_again(item: &MergeRequest, reviewer: &Reviewer) -> Result<(), String>
     }
     let found: Found =
         item.cli().graphql("query($username: String!) { user(username: $username) { id } }", &[("username", Some(reviewer.person.username.clone()))], &[])?;
-    let id = found.user.ok_or_else(|| format!("GitLab doesn't know @{}.", reviewer.person.username))?.id;
+    let id = found.user.ok_or_else(|| format!("GitLab doesn’t know @{}.", reviewer.person.username))?.id;
     let query = format!(
         "mutation($path: ID!, $iid: String!) {{ mergeRequestReviewerRereview(input: {{ projectPath: $path, iid: $iid, userId: {} }}) {{ errors }} }}",
         literal(&id)
@@ -920,7 +1082,7 @@ pub fn rebase(item: &MergeRequest) -> Result<(), String> {
         let now: Progress = item.cli().api_json(&format!("{}?include_rebase_in_progress=true", base(item)))?;
         if now.rebase_in_progress != Some(true) {
             return match now.merge_error.filter(|e| !e.trim().is_empty()) {
-                Some(e) => Err(format!("GitLab couldn't rebase it: {e}")),
+                Some(e) => Err(format!("GitLab couldn’t rebase it: {e}")),
                 None => Ok(()),
             };
         }

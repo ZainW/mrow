@@ -35,6 +35,9 @@ pub struct Hero {
 pub enum Demo {
     /// The Changes tab's three diff views, then review by commit.
     CommitByCommit,
+    /// A review come back to after a push: what to read again, a thread on its line, the
+    /// review reread and sent, then both accounts in one list.
+    ReturnVisit,
 }
 
 /// One step of a demo: its name on the chapter pills, and the caption under the stage.
@@ -44,6 +47,9 @@ pub struct Chapter {
 }
 
 impl Demo {
+    #[cfg(test)]
+    pub const ALL: [Demo; 2] = [Demo::CommitByCommit, Demo::ReturnVisit];
+
     pub fn chapters(self) -> &'static [Chapter] {
         match self {
             Demo::CommitByCommit => &[
@@ -51,6 +57,12 @@ impl Demo {
                 Chapter { name: "Inline", caption: "Changed words marked in place." },
                 Chapter { name: "Split", caption: "Old on the left, new on the right." },
                 Chapter { name: "Commits", caption: "Step through commits with [ and ]." },
+            ],
+            Demo::ReturnVisit => &[
+                Chapter { name: "Revisit", caption: "Changes says which files to read again, and why." },
+                Chapter { name: "Threads", caption: "A thread hangs from its line. Resolved, it folds." },
+                Chapter { name: "Finish", caption: "Reread what’s pending, then send your verdict." },
+                Chapter { name: "Accounts", caption: "All accounts puts both accounts in one list." },
             ],
         }
     }
@@ -77,6 +89,14 @@ pub enum Visual {
     Shape,
     /// The window in small: the sidebar, the card, and the Ask panel halfway in from the right.
     Panes,
+    /// Two hunk headers with the keys that move between them, and the key that goes back.
+    HunkKeys,
+    /// A hunk's header with Ask and Explain, a line of it, and Check My Review.
+    HunkAsk,
+    /// Three rows of the inbox, a request each, saying what happened to it.
+    Inbox,
+    /// A line of a diff with a half-written comment in the box under it.
+    KeptComment,
 }
 
 /// Every entry, parsed once from `releases.json`, which the site's /changelog reads too.
@@ -216,6 +236,11 @@ mod tests {
             if let Some(hero) = &r.hero {
                 assert!(!hero.demo.chapters().is_empty());
             }
+        }
+        // The recorder and the `whats-new` scene show the newest entry with a demo: every demo
+        // has an entry that plays it.
+        for demo in Demo::ALL {
+            assert!(RELEASES.iter().any(|r| r.hero.as_ref().is_some_and(|hero| hero.demo == demo)), "{demo:?} is played by an entry");
         }
     }
 

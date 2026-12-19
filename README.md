@@ -22,9 +22,11 @@ Or download it: on a Mac, [the disk image](https://mrow.wania.app/download/macos
 into Applications; on Linux, the archive for your machine from the
 [releases](https://github.com/ZainW/mrow/releases/latest).
 
-The macOS build is signed ad hoc, not notarized. Installed with the script above it opens
-normally. A downloaded copy is blocked the first time you open it: allow it under System Settings
-→ Privacy & Security → Open Anyway.
+Release builds for macOS are signed with a Developer ID and notarized, so Mrow opens normally
+whether installed with the script or downloaded as a disk image. A build made from source with
+`scripts/bundle.sh` is signed ad hoc unless `MROW_SIGN_IDENTITY` is set, and a downloaded copy of
+one is blocked the first time you open it: allow it under System Settings → Privacy & Security →
+Open Anyway.
 
 ## This repository
 

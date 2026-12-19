@@ -143,6 +143,12 @@ icon!(
     "bubble-text",
     r#"<path d="M2.6 4c0-.9.7-1.6 1.6-1.6h7.6c.9 0 1.6.7 1.6 1.6v5.2c0 .9-.7 1.6-1.6 1.6H7l-3 2.6v-2.6h0c-.8 0-1.4-.7-1.4-1.6z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M5.2 5.4h5.6M5.2 7.6h3.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
 );
+// Ask's mark: asking the agent, wherever that's offered. The bubble is for comments and reviews.
+icon!(
+    SPARK,
+    "spark",
+    r#"<path d="M8 2.2v3.5M8 10.3v3.5M2.2 8h3.5M10.3 8h3.5M3.9 3.9l2.4 2.4M9.7 9.7l2.4 2.4M12.1 3.9L9.7 6.3M6.3 9.7l-2.4 2.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" fill="none"/>"#
+);
 icon!(
     EXCLAIM_CIRCLE,
     "exclaim-circle",
@@ -242,6 +248,11 @@ icon!(
     "brain",
     r#"<path d="M6.2 3.2a2 2 0 0 0-2 2 2 2 0 0 0-1.4 3.2 2 2 0 0 0 1.4 3.2 2 2 0 0 0 2 1.6c.8 0 1.4-.4 1.8-1V4.2c-.4-.6-1-1-1.8-1zM9.8 3.2a2 2 0 0 1 2 2 2 2 0 0 1 1.4 3.2 2 2 0 0 1-1.4 3.2 2 2 0 0 1-2 1.6c-.8 0-1.4-.4-1.8-1" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#
 );
+icon!(
+    LIGHTBULB,
+    "lightbulb",
+    r#"<path d="M6.2 10.8c0-1.1-1.7-1.8-1.7-4a3.5 3.5 0 0 1 7 0c0 2.2-1.7 2.9-1.7 4zM6.5 13.3h3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
+);
 icon!(SQUARE, "square", r#"<rect x="3" y="3" width="10" height="10" rx="2.2" stroke="currentColor" stroke-width="1.3" fill="none"/>"#);
 icon!(ROUNDED_FILL, "rounded-fill", r#"<rect x="2.6" y="2.6" width="10.8" height="10.8" rx="2.4" fill="currentColor"/>"#);
 icon!(
@@ -286,4 +297,9 @@ icon!(
     PLAY,
     "play",
     r#"<path d="M5.2 3.6v8.8a.6.6 0 0 0 .9.5l6.8-4.4a.6.6 0 0 0 0-1L6.1 3.1a.6.6 0 0 0-.9.5z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#
+);
+icon!(
+    KEYBOARD,
+    "keyboard",
+    r#"<rect x="1.8" y="4" width="12.4" height="8" rx="1.8" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M4.5 6.7h.01M6.85 6.7h.01M9.15 6.7h.01M11.5 6.7h.01M5.6 9.4h4.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#
 );

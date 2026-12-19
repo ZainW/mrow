@@ -1,10 +1,12 @@
 //! Descriptions and comments: markdown drawn with rune-kit, in the reading face, with
 //! `<details>` sections that fold and pictures loaded through the forge's CLI.
 
-use std::cell::RefCell;
+use std::ops::Range;
 
-use rune::{El, InlineAlign, InlineBox, Tx, col, el, icon, row, text};
-use rune_kit::{InlineDecorations, InlineTextCtx, Kit, Markdown, MarkdownStyle};
+use rune::{El, InlineAlign, InlineBox, Tx, col, el, row, text};
+use rune_kit::markdown::Dialect;
+use rune_kit::search::Fold;
+use rune_kit::{Case, Collapsible, ControlSize, InlineDecorations, InlineTextCtx, InputEdit, InputTransform, Kit, Markdown, MarkdownStyle};
 use rune_markdown::{Event, LinkType, Options, Parser, Tag};
 
 use crate::app::App;
@@ -31,20 +33,25 @@ pub struct Doc<'a> {
     /// Part of the selected review's thread (its description or a comment): its pictures and
     /// diagrams open in the lightbox with the thread's others. Otherwise each opens alone.
     pub in_thread: bool,
+    /// A finished thread's comment: its words in the secondary ink, at full strength.
+    pub secondary: bool,
 }
 
+/// The text's colour, the muted one, a link's and a rule's are the kit's own, which `Pal::kit`
+/// takes from the palette.
 pub fn style(p: &Pal, k: &Kit, size: f32, reading: bool) -> MarkdownStyle {
     let face = |s: f32, w: f32| if reading { serif(s, w) } else { ui(s, w) };
+    let found = crate::ui::theme::find_colors(k);
     MarkdownStyle::from_kit(k)
-        .text(p.text)
-        .muted(p.secondary)
-        .link(p.accent)
+        .highlight_current_bg(found.current_bg)
+        .highlight_current_fg(found.current_fg)
+        .highlight_current_ring(found.current_ring)
         .link_underline(p.accent.alpha(0.35))
         .inline_code_bg(p.hover)
         .code_block(p.well, p.line)
         .code_block_padding(12.0, 10.0)
+        .wide_fade(28.0)
         .quote(p.strong_line, 2.0, 12.0, p.secondary)
-        .rule(p.line)
         .body_font(face(size, 400.0).lines(1.5))
         .heading_font(1, face((size * 1.5).round(), SEMIBOLD).lines(1.25))
         .heading_font(2, face((size * 1.3).round(), SEMIBOLD).lines(1.25))
@@ -62,7 +69,7 @@ pub fn markdown(s: &App, p: &Pal, k: &Kit, doc: Doc<'_>) -> El {
     let mut c = col().w_full().gap(doc.size * 0.75);
     for (index, section) in sections.into_iter().enumerate() {
         match section {
-            Section::Markdown(text) => c = c.child(block(s, p, k, &doc, &text)),
+            Section::Markdown(text) => c = c.child(block(s, p, k, &doc, index, &text)),
             Section::Details { summary, open, body } => {
                 let key = format!("{}#{index}", doc.key);
                 let expanded = s.details.get(&key).copied().unwrap_or(open);
@@ -73,64 +80,118 @@ pub fn markdown(s: &App, p: &Pal, k: &Kit, doc: Doc<'_>) -> El {
     c
 }
 
-fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, source: &str) -> El {
+/// One text `markdown` draws of a document, in the order it draws them: what find reads.
+pub struct Part {
+    /// The part's name: `block_key` of its document and place there, or its section's key.
+    pub key: String,
+    /// A block as `Markdown` is given it, or a section's summary as it's written.
+    pub source: String,
+    /// What makes the block's links whole as it's parsed.
+    links: Option<InputTransform>,
+    /// A folded section's summary line, which is plain text.
+    pub summary: bool,
+    /// The sections it's inside, outermost first: the keys `App::details` opens them with, and
+    /// whether each is written open.
+    pub inside: Vec<(String, bool)>,
+}
+
+/// The name of block `index` of the document `doc` (`Doc::key`).
+pub fn block_key(doc: &str, index: usize) -> String {
+    format!("{doc}@{index}")
+}
+
+/// Every text `markdown` draws of `source`, the document `key`, folded sections' too.
+pub fn parts(key: &str, source: &str, base: Option<&str>) -> Vec<Part> {
+    let mut out = Vec::new();
+    parts_in(key, source, base, &[], &mut out);
+    out
+}
+
+fn parts_in(key: &str, source: &str, base: Option<&str>, inside: &[(String, bool)], out: &mut Vec<Part>) {
+    for (index, section) in markup::parse(source).into_iter().enumerate() {
+        match section {
+            Section::Markdown(text) => {
+                let (source, _sizes) = markup::strip_sizes(&text);
+                let links = whole_links(&source, base);
+                out.push(Part { key: block_key(key, index), source, links, summary: false, inside: inside.to_vec() });
+            }
+            Section::Details { summary, open, body } => {
+                let section = format!("{key}#{index}");
+                out.push(Part { key: section.clone(), source: summary, links: None, summary: true, inside: inside.to_vec() });
+                let inside = [inside, &[(section.clone(), open)]].concat();
+                parts_in(&section, &body, base, &inside, out);
+            }
+        }
+    }
+}
+
+impl Part {
+    /// Where `query` is in a block as it's drawn, each match as the ranges of `source` that
+    /// `Markdown::highlights` takes.
+    pub fn find(&self, query: &str, fold: Fold) -> Vec<Vec<Range<usize>>> {
+        match &self.links {
+            Some(links) => Markdown::find_with_transform(&self.source, query, Case::Folded(fold), Dialect::new(), links),
+            None => Markdown::find(&self.source, query, Case::Folded(fold)),
+        }
+    }
+}
+
+fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -> El {
     let (source, _sizes) = markup::strip_sizes(source);
-    // Rune offers Open Link and Copy Link only on a whole address.
-    let source = absolute_links_cached(source, doc.base.as_deref());
+    let links = whole_links(&source, doc.base.as_deref());
+    let found = crate::ui::detail::find::in_block(s, doc.key, index);
     let base = doc.base.clone();
     let base_for_images = doc.base.clone();
     let loaded = images::lookup(s);
     let (pal, mark, refs, size) = (*p, doc.forge, doc.base.clone(), doc.size);
+    let cards = crate::ui::hover::references(s, doc.forge, doc.base.as_deref(), doc.key, &source);
     let frames = std::rc::Rc::new(lightbox::Frames::new(s, doc.key, doc.base.clone(), doc.in_thread));
     let diagrams = frames.clone();
     let diagram_key = {
         let (key, in_thread, showing) = frames.diagram_key();
         (key.to_string(), in_thread, showing.map(str::to_string), pal.dark)
     };
-    Markdown::new(source)
-        .style(style(p, k, doc.size, doc.serif))
+    let style = style(p, k, doc.size, doc.serif);
+    let style = if doc.secondary { style.text(p.secondary).muted(p.secondary) } else { style };
+    let markdown = Markdown::new(source)
+        .style(style)
+        .highlights(found)
         .selectable(true)
         .scroll_wide(true)
         .streaming(doc.streaming)
         // Answers arrive a word at a time; the structure streams, the words don't animate.
         .streaming_motion(false)
-        .on_inline_text_key((pal.dark, doc.base.clone(), doc.forge))
-        .on_inline_text(move |ctx, content| references(ctx, content, &pal, mark, refs.as_deref(), size))
+        .on_inline_text_key((pal.dark, doc.base.clone(), doc.forge, &cards))
+        .on_inline_text(move |ctx, content| references(ctx, content, &pal, mark, refs.as_deref(), size, cards.as_ref()))
         .images(move |src| loaded(src, base_for_images.as_deref()))
         .image_frame(move |e, frame| frames.picture(e, frame))
         .diagram_frame(move |card, frame| diagrams.diagram(card, frame))
         .diagram_frame_key(diagram_key)
+        // All the handler reads, so rune-kit keeps a settled block with links as an answer arrives.
+        .on_link_key(doc.base.as_deref())
         .on_link_tx(move |_: &mut App, url: &str, tx: &mut Tx| {
             let _ = tx.open_url(&resolve_link(url, base.as_deref()));
-        })
-        .build(k)
-        .w_full()
+        });
+    let markdown = match links {
+        Some(links) => markdown.input_transform(links),
+        None => markdown,
+    };
+    markdown.build(k).w_full()
 }
 
-thread_local! {
-    /// `absolute_links` parses the block with pulldown-cmark, and every block is asked for again
-    /// on each repaint, so the answers to the last few are kept.
-    static LINKS: RefCell<Vec<(String, Option<String>, String)>> = const { RefCell::new(Vec::new()) };
+/// Whether `source` writes a link's destination: after a link's `](`, or a definition's `]:`.
+fn writes_links(source: &str) -> bool {
+    source.contains("](") || source.contains("]:")
 }
 
-/// `absolute_links`, through a small cache keyed by the block and its project address.
-fn absolute_links_cached(source: String, base: Option<&str>) -> String {
-    if base.is_none() || !(source.contains("](") || source.contains("]:")) {
-        return source;
-    }
-    let base = base.map(str::to_string);
-    LINKS.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some((_, _, made)) = cache.iter().find(|(block, address, _)| *address == base && *block == source) {
-            return made.clone();
-        }
-        let made = absolute_links(source.clone(), base.as_deref());
-        if cache.len() >= 64 {
-            cache.remove(0);
-        }
-        cache.push((source, base, made.clone()));
-        made
-    })
+/// What makes the links of the block `source` whole as rune-kit parses it, when it writes any:
+/// Rune offers Open Link and Copy Link only on a whole address. rune-kit keeps the parse by the
+/// block and the project's address, reads only what's new of a block still arriving, and takes
+/// matches and highlights by the block as it's written.
+fn whole_links(source: &str, base: Option<&str>) -> Option<InputTransform> {
+    let base = base.filter(|_| writes_links(source))?.to_string();
+    let key = base.clone();
+    Some(InputTransform::new(move |written: &str| absolute_links(written, &base)).key(key))
 }
 
 /// A link as written, made absolute against the project's web URL.
@@ -147,14 +208,14 @@ pub fn resolve_link(url: &str, base: Option<&str>) -> String {
     format!("{}/{url}", base.trim_end_matches('/'))
 }
 
-/// `source` with every link's destination made absolute, as [`resolve_link`] reads it.
-/// Pictures keep theirs: they load through the forge's CLI.
-fn absolute_links(source: String, base: Option<&str>) -> String {
-    if base.is_none() || !(source.contains("](") || source.contains("]:")) {
-        return source;
+/// What to write over each link's destination in `source` to make it absolute, as
+/// [`resolve_link`] reads it. Pictures keep theirs: they load through the forge's CLI.
+fn absolute_links(source: &str, base: &str) -> Vec<InputEdit> {
+    if !writes_links(source) {
+        return Vec::new();
     }
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
-    let parser = Parser::new_ext(&source, options);
+    let parser = Parser::new_ext(source, options);
     let definitions = parser.reference_definitions().clone();
     // Where each destination is written: after the link's `](`, or its definition's `]:`.
     let mut written = Vec::new();
@@ -177,23 +238,16 @@ fn absolute_links(source: String, base: Option<&str>) -> String {
         let span = def.span.clone();
         written.extend(source[span.clone()].find("]:").map(|at| (span.start + at + 2..span.end, def.dest.to_string())));
     }
-    let mut edits: Vec<(usize, usize, String)> = written
+    // One definition can serve several links: rune-kit keeps the first edit of a place.
+    written
         .into_iter()
         .filter_map(|(within, dest)| {
-            let whole = resolve_link(&dest, base);
+            let whole = resolve_link(&dest, Some(base));
             // A destination written with escapes is left as it is; a click still resolves it.
             let at = within.start + source[within].find(&dest).filter(|_| !dest.is_empty() && whole != dest)?;
-            Some((at, at + dest.len(), whole))
+            Some(InputEdit::new(at..at + dest.len(), whole))
         })
-        .collect();
-    // From the end, so earlier places hold. One definition can serve several links.
-    edits.sort_by(|a, b| b.0.cmp(&a.0));
-    edits.dedup_by_key(|e| e.0);
-    let mut source = source;
-    for (start, end, whole) in edits {
-        source.replace_range(start..end, &whole);
-    }
-    source
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -201,41 +255,65 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
     let size = doc.size;
     let face = if doc.serif { serif(size, MEDIUM) } else { ui(size, MEDIUM) };
     let toggle_key = key.clone();
-    let head = row()
+    let (words, ink) = (summary.to_string(), if doc.secondary { p.secondary } else { p.text });
+    let found = crate::ui::detail::find::in_summary(s, k, &key);
+    let mut fold = Collapsible::new(summary, expanded)
         .key(format!("details-{key}"))
-        .role("button")
-        .label(summary.to_string())
-        .gap(7.0)
-        .items_center()
-        .w_full()
-        .child(el().w(size * 0.7).center().child(icon(if expanded { &I::CHEVRON_DOWN } else { &I::CHEVRON_RIGHT }, size * 0.7).color(p.tertiary)))
-        .child(text(summary.to_string()).font(face).color(p.text).wrap().grow(1.0).shrink().min_w(0.0))
-        .on_press(move |s: &mut App| {
-            let now = !expanded;
-            s.details.insert(toggle_key.clone(), now);
+        .control_size(ControlSize::Small)
+        .arrow_start()
+        .arrow_always()
+        .arrow_glyph(&I::CHEVRON_RIGHT)
+        .arrow_size(size * 0.7)
+        .arrow_color(p.tertiary)
+        .grow_header()
+        .title_with(move |_, _| text(words).font(face).color(ink).text_highlights(found).wrap().shrink().min_w(0.0))
+        .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
+            // Folding a section is a frequent click: it lands at once, chevron and all.
+            tx.instant();
+            s.details.insert(toggle_key.clone(), !expanded);
         });
-    let mut c = col().w_full().gap(size * 0.6).child(head);
     // Built only while open: folded, it has no scroll or field of its own to keep, and Rune keeps
     // the parse by content, so opening it again costs a layout rather than a parse.
     if expanded {
-        let inner =
-            Doc { key: &key, source: body, base: doc.base.clone(), forge: doc.forge, size, serif: doc.serif, streaming: false, in_thread: doc.in_thread };
-        c = c.child(
+        let inner = Doc {
+            key: &key,
+            source: body,
+            base: doc.base.clone(),
+            forge: doc.forge,
+            size,
+            serif: doc.serif,
+            streaming: false,
+            in_thread: doc.in_thread,
+            secondary: doc.secondary,
+        };
+        // The rule hangs under the chevron and the text under the summary's: the header's chevron
+        // box is 16 points and its gap 6.
+        fold = fold.child(
             row()
                 .w_full()
-                .pl(size * 0.3)
-                .gap(size * 0.75)
+                .pt(size * 0.6)
+                .pl(7.0)
+                .gap(13.0)
                 .child(el().w(2.0).self_stretch().radius(1.0).fill(p.line))
                 .child(markdown(s, p, k, inner).grow(1.0).shrink().min_w(0.0)),
         );
     }
-    c
+    fold.build(k)
 }
 
 /// `#12` and `!12` in prose become the forge's issue and merge request links, which is what they
 /// are on the web. Only what's certain is linked: a cross-project `group/project#12` and marks
 /// outside the plain text (code, links, maths) are left as written.
-fn references(ctx: &InlineTextCtx<'_>, content: &str, p: &Pal, forge: Forge, base: Option<&str>, size: f32) -> InlineDecorations {
+/// A pill for a request Mrow has gets its hover card from `cards` (experimental).
+fn references(
+    ctx: &InlineTextCtx<'_>,
+    content: &str,
+    p: &Pal,
+    forge: Forge,
+    base: Option<&str>,
+    size: f32,
+    cards: Option<&crate::ui::hover::References>,
+) -> InlineDecorations {
     let mut out = InlineDecorations::new();
     let Some(base) = base.map(|b| b.trim_end_matches('/')) else { return out };
     let font = mono((size * 0.86).round().max(11.0), 600.0);
@@ -265,6 +343,10 @@ fn references(ctx: &InlineTextCtx<'_>, content: &str, p: &Pal, forge: Forge, bas
                 .on_press(move |_: &mut App, tx: &mut Tx| {
                     let _ = tx.open_url(&url);
                 });
+            let pill = match cards {
+                Some(cards) => cards.pill(pill, forge, mark, number, content, range.start),
+                None => pill,
+            };
             out.push_box_replacing(range, slot, pill);
         }
     }
@@ -304,7 +386,17 @@ mod tests {
 
     #[test]
     fn links_are_made_whole_and_pictures_are_left() {
-        let whole = |source: &str| absolute_links(source.to_string(), Some(BASE));
+        // The block as rune-kit parses it: edits in order, the first of a place kept.
+        let whole = |source: &str| {
+            let mut edits = whole_links(source, Some(BASE)).map_or(Vec::new(), |_| absolute_links(source, BASE));
+            edits.sort_by_key(|edit| edit.range.start);
+            edits.dedup_by_key(|edit| edit.range.start);
+            let mut made = source.to_string();
+            for edit in edits.into_iter().rev() {
+                made.replace_range(edit.range, &edit.replacement);
+            }
+            made
+        };
         assert_eq!(whole("[a](docs/a.md \"A\")"), format!("[a]({BASE}/docs/a.md \"A\")"));
         assert_eq!(whole("[root](/uploads/x.log)"), "[root](https://gitlab.example.com/uploads/x.log)");
         assert_eq!(whole("[![shot](/uploads/s.png)](b.md)"), format!("[![shot](/uploads/s.png)]({BASE}/b.md)"));
@@ -312,7 +404,7 @@ mod tests {
         for kept in ["[x](https://a.example/y)", "![p](/uploads/p.png)", "`[x](y.md)`", "```\n[x](y.md)\n```", "![p][d]\n\n[d]: p.png"] {
             assert_eq!(whole(kept), kept);
         }
-        assert_eq!(absolute_links("[a](b.md)".into(), None), "[a](b.md)");
+        assert!(whole_links("[a](b.md)", None).is_none());
         // A definition a picture shares keeps its address, so the picture still loads through
         // the forge's CLI rather than as a plain web address.
         let shared = "![preview][asset]\n\n[download][asset]\n\n[asset]: /uploads/abc/shot.png\n";
@@ -320,6 +412,240 @@ mod tests {
         // Labels match however they're spaced or cased.
         let spaced = "![preview][Asset  one]\n\n[download][asset one]\n\n[asset one]: /uploads/abc/shot.png\n";
         assert_eq!(whole(spaced), spaced);
+    }
+
+    #[test]
+    fn a_details_section_opens_from_the_keyboard_and_says_it_is_open() {
+        use rune::{Env, Key, KeyEvent};
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_to_review(s));
+        let settle = |rt: &mut rune::Runtime<App>| {
+            for _ in 0..30 {
+                if !rt.frame(1.0 / 60.0) {
+                    break;
+                }
+            }
+        };
+        settle(&mut rt);
+        let fold = |rt: &rune::Runtime<App>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("details-") && k.ends_with("-trigger")))
+                .expect("the description's section")
+        };
+        let head = fold(&rt);
+        assert_eq!((head.role, head.expanded, head.focusable, head.label.as_deref()), ("button", Some(false), true, Some("How I tested it")));
+        let key = head.key.clone().unwrap();
+        for (with, open) in [(Key::Enter, true), (Key::Text(" ".into()), false)] {
+            let focus = key.clone();
+            rt.update(move |_, tx| tx.focus(focus.clone(), true));
+            settle(&mut rt);
+            rt.key(KeyEvent::from(with));
+            settle(&mut rt);
+            assert_eq!(fold(&rt).expanded, Some(open));
+            assert_eq!(rt.state.details.values().copied().collect::<Vec<_>>(), [open], "the app still holds which are open");
+            assert_eq!(rt.elements().iter().any(|e| e.role == "region" && e.label.as_deref() == Some("How I tested it")), open);
+        }
+    }
+
+    /// The window as `main` builds it, on a made-up scene, with find in a review switched on.
+    fn window(scene: fn(&mut App)) -> rune::Runtime<App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        let prefs = crate::data::prefs::Prefs { experimental_find: true, ..Default::default() };
+        crate::data::prefs::set_ephemeral(Some(prefs));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(move |s, _| scene(s));
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut rune::Runtime<App>) {
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// The selected request's project address and its host's, neither ending in a slash.
+    fn addresses(rt: &rune::Runtime<App>) -> (String, String) {
+        let base = rt.state.store.selected().and_then(|item| item.project_url()).expect("the request's project");
+        let base = base.trim_end_matches('/').to_string();
+        let host = base.match_indices('/').nth(2).map_or(base.clone(), |(at, _)| base[..at].to_string());
+        (base, host)
+    }
+
+    /// Writes `text` as the selected request's description.
+    fn describe(rt: &mut rune::Runtime<App>, text: String) {
+        rt.update(move |s, _| {
+            let id = s.store.selected_id.clone().expect("a selected request");
+            let open = &mut s.store.accounts.get_mut(&s.store.forge).expect("the account").open;
+            open.iter_mut().find(|m| m.id == id).expect("the selected request").description = text.clone();
+        });
+        settle(rt);
+    }
+
+    /// Everything the window draws: where each element is and what it says.
+    fn drawn(rt: &rune::Runtime<App>) -> Vec<String> {
+        rt.elements().into_iter().map(|e| format!("{} {:?} {} {:?} {:?} {:?}", e.path, e.key, e.role, e.label, e.text, e.rect)).collect()
+    }
+
+    /// A description with every kind of link there is, each destination written as `at` gives it.
+    fn linked(at: impl Fn(&str) -> String) -> String {
+        [
+            format!(
+                "[Notes]({} \"Notes\") and [up]({}), [here]({}), [cdn]({}), [root]({}),",
+                at("docs/notes.md"),
+                at("../other/README.md"),
+                at("#testing"),
+                at("//cdn.example.com/lib.js"),
+                at("/uploads/x.log")
+            ),
+            "[whole](https://example.com/a) and [mail](mailto:robin@example.com).\n".into(),
+            "[First][doc] and [doc] again, `[code](left.md)` in the notes.\n".into(),
+            "![shot][asset one] [download][Asset  One]\n".into(),
+            "![inline](/uploads/abc/inline.png){width=120 height=40} after the sized picture, notes included\n".into(),
+            format!("| where | what |\n|---|---|\n| [cell]({}) | notes |\n", at("docs/cell.md")),
+            // A section is a document of its own, so the definitions come before it.
+            format!("[doc]: {}\n[asset one]: /uploads/abc/shot.png\n", at("docs/d.md")),
+            format!("<details open><summary>More notes</summary>\n\n[inside]({}) the notes\n\n</details>", at("docs/in.md")),
+        ]
+        .join("\n")
+    }
+
+    #[test]
+    fn a_link_draws_as_its_whole_address_wherever_it_is_written() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_to_review);
+        let (base, host) = addresses(&rt);
+        describe(&mut rt, linked(str::to_string));
+        let whole = [
+            format!("{base}/docs/notes.md"),
+            format!("{base}/../other/README.md"),
+            format!("{base}/#testing"),
+            format!("{host}//cdn.example.com/lib.js"),
+            format!("{host}/uploads/x.log"),
+            "https://example.com/a".to_string(),
+            "mailto:robin@example.com".to_string(),
+            format!("{base}/docs/d.md"),
+            format!("{base}/docs/cell.md"),
+            format!("{base}/docs/in.md"),
+            // A definition a picture shares keeps its address, which a click still resolves.
+            "/uploads/abc/shot.png".to_string(),
+        ];
+        for address in &whole {
+            assert!(rt.find(address).is_some(), "a link to {address}");
+        }
+        for written in [
+            "docs/notes.md",
+            "../other/README.md",
+            "#testing",
+            "//cdn.example.com/lib.js",
+            "/uploads/x.log",
+            "docs/d.md",
+            "docs/cell.md",
+            "docs/in.md",
+            "left.md",
+        ] {
+            assert!(rt.find(written).is_none(), "no link is left as {written}");
+        }
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(texts.iter().any(|t| t.contains("after the sized picture")) && !texts.iter().any(|t| t.contains("width=")), "a picture's size isn't printed");
+        // It draws as the same description does with every address written whole.
+        let relative = drawn(&rt);
+        let mut rt = window(crate::scene_to_review);
+        describe(&mut rt, linked(|dest| resolve_link(dest, Some(&base))));
+        assert_eq!(relative, drawn(&rt));
+    }
+
+    #[test]
+    fn find_marks_the_same_words_around_a_link_made_whole() {
+        let _serial = crate::test_support::serial();
+        let marks = |source: &dyn Fn(&str) -> String| {
+            let mut rt = window(crate::scene_to_review);
+            let (base, _) = addresses(&rt);
+            describe(&mut rt, source(&base));
+            let find = crate::ui::actions::listed(&rt.state).into_iter().find(|c| c.id == "find").expect("find is a command").run;
+            rt.update(move |s, tx| find(s, tx));
+            settle(&mut rt);
+            for c in "notes".chars() {
+                rt.key(rune::KeyEvent::from(rune::Key::Text(c.to_string().into())));
+                rt.frame(1.0 / 60.0);
+            }
+            settle(&mut rt);
+            let marks: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "mark").map(|e| format!("{:?} {:?}", e.key, e.rect)).collect();
+            let status = rt.elements().into_iter().find(|e| e.role == "status" && e.label.as_deref().is_some_and(|l| l.contains(" of "))).and_then(|e| e.label);
+            (marks, status)
+        };
+        let (relative, status) = marks(&|_| linked(str::to_string));
+        // Notes, the code's line, the picture's line, the table's cell, the section's summary and its line.
+        assert_eq!(status.as_deref(), Some("1 of 6"));
+        assert!(relative.len() >= 6, "{relative:?}");
+        assert_eq!((relative, status), marks(&|base| linked(|dest| resolve_link(dest, Some(base)))));
+    }
+
+    #[test]
+    fn an_answer_arriving_has_its_links_whole_at_every_step() {
+        use crate::data::ask::{EntryKind, Phase};
+        let _serial = crate::test_support::serial();
+        let answer = |at: &dyn Fn(&str) -> String| {
+            [
+                format!("See [the job]({}) and [its test][t], then `Cursor`.\n", at("src/export/job.rs")),
+                format!(
+                    "| file | why |\n|---|---|\n| [job]({}) | the cursor |\n| [queue]({}) | the batches |\n",
+                    at("src/export/job.rs"),
+                    at("src/export/queue.rs")
+                ),
+                format!("1. [The docs]({}) say more.\n2. So does [the test][t].\n", at("docs/export.md")),
+                format!("[t]: {}\n", at("tests/export_test.rs")),
+            ]
+            .join("\n")
+        };
+        // The answer arriving a few letters at a time, and what the window draws once it's all there.
+        let arrive = |text: String, written: &[&str]| {
+            let mut rt = window(crate::scene_to_review);
+            let id = rt.state.store.selected_id.clone().expect("a selected request");
+            rt.update(|s, _| {
+                s.ask_visible = true;
+                let id = s.store.selected_id.clone().unwrap_or_default();
+                s.ask.insert_fixture(&id, None, vec![(EntryKind::Question, "Where should I look?", 9.0), (EntryKind::Answer, "", 2.0)], Phase::Working);
+            });
+            let letters: Vec<char> = text.chars().collect();
+            for chunk in letters.chunks(3) {
+                let more: String = chunk.iter().collect();
+                let id = id.clone();
+                rt.update(move |s, _| s.ask.chat_mut(&id).entries.last_mut().expect("the answer").text.push_str(&more));
+                rt.frame(1.0 / 60.0);
+                for written in written {
+                    assert!(rt.find(written).is_none(), "no link is left as {written}");
+                }
+            }
+            settle(&mut rt);
+            rt
+        };
+        let written = ["src/export/job.rs", "src/export/queue.rs", "docs/export.md", "tests/export_test.rs"];
+        let rt = arrive(answer(&|dest| dest.to_string()), &written);
+        let (base, _) = addresses(&rt);
+        for written in written {
+            assert!(rt.find(&format!("{base}/{written}")).is_some(), "a link to {written} in the project");
+        }
+        let whole = arrive(answer(&|dest| resolve_link(dest, Some(&base))), &[]);
+        assert_eq!(drawn(&rt), drawn(&whole));
+    }
+
+    #[test]
+    fn the_text_link_and_rule_colours_are_the_kits_own_in_every_theme() {
+        use crate::ui::theme::{pal_for, theme_options};
+        for dark in [true, false] {
+            for (id, _) in theme_options(dark) {
+                let p = pal_for(dark, id);
+                let k = p.kit();
+                // Setting a link's colour sets its underline too, which `style` makes fainter.
+                let spelled = style(&p, &k, 15.0, true).text(p.text).muted(p.secondary).link(p.accent).link_underline(p.accent.alpha(0.35)).rule(p.line);
+                assert_eq!(format!("{:?}", style(&p, &k, 15.0, true)), format!("{spelled:?}"), "the {id} theme, dark: {dark}");
+            }
+        }
     }
 
     fn found(prose: &str) -> Vec<(usize, char, &str)> {

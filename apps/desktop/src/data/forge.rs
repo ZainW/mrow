@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::cli::{Cli, parallel_map};
 use super::models::{
-    Commit, Cut, DiffRefs, Discussion, FileDiff, FilesRead, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, ReviewRequests, Reviewer, Verdict,
+    CommentRange, Commit, Cut, DiffRefs, Discussion, FileDiff, FilesRead, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, ReviewRequests, Reviewer,
+    Stopped, Verdict,
 };
 use super::{github, gitlab};
 use crate::data::diff::DiffLine;
@@ -79,6 +80,14 @@ impl Forge {
         self == Forge::Gitlab
     }
 
+    pub fn draft_reply_limit(self, thread: &Discussion) -> Option<&'static str> {
+        match self {
+            Forge::Github if !thread.id.starts_with("rc-") => Some("GitHub can’t hold replies to conversation comments in a review."),
+            Forge::Github if thread.node_id.is_none() => Some("GitHub didn’t say which thread this is. Refresh to add a reply to your review."),
+            _ => None,
+        }
+    }
+
     pub fn cli(self) -> Cli {
         match self {
             Forge::Gitlab => Cli::glab(),
@@ -113,6 +122,14 @@ impl Forge {
         }
     }
 
+    /// Open requests in this project with the matching branch on one side.
+    pub fn stack_parts(self, item: &MergeRequest, direction: super::stack::Direction, branch: &str) -> Result<Vec<super::stack::Part>, String> {
+        match self {
+            Forge::Gitlab => gitlab::stack_parts(item, direction, branch),
+            Forge::Github => github::stack_parts(item, direction, branch),
+        }
+    }
+
     /// The request's commits, oldest first, each with the files it changed, and the end left
     /// unread when there are more than the forge lists. Files already in `cache` aren't read
     /// again; a commit whose files can't be read says so instead of failing the rest. Once `stop`
@@ -129,19 +146,35 @@ impl Forge {
         Ok((with_files(commits, cache, stop, read), cut))
     }
 
-    /// Comment threads, oldest first.
-    pub fn discussions(self, item: &MergeRequest) -> Result<Vec<Discussion>, String> {
+    /// Comment threads, oldest first, and whether there's a separate pending review.
+    pub fn discussions(self, item: &MergeRequest) -> Result<(Vec<Discussion>, bool), String> {
         match self {
-            Forge::Gitlab => gitlab::discussions(item),
+            Forge::Gitlab => gitlab::discussions(item).map(|threads| (threads, false)),
             Forge::Github => github::discussions(item),
         }
     }
 
-    pub fn approve(self, item: &MergeRequest) -> Result<(), String> {
+    /// Approves the commit `sha`, the head the reviewer read. There's no approving without one:
+    /// the forge would take it for whatever the head is by then.
+    pub fn approve(self, item: &MergeRequest, sha: &str) -> Result<(), String> {
         match self {
-            Forge::Gitlab => gitlab::approve(item),
-            Forge::Github => github::approve(item),
+            Forge::Gitlab => gitlab::approve(item, sha),
+            Forge::Github => github::approve(item, sha),
         }
+    }
+
+    /// Whether an error from `approve` or `submit_review` says the head moved on from `sha`.
+    pub fn head_moved(self, error: &str) -> bool {
+        match self {
+            Forge::Gitlab => gitlab::head_moved(error),
+            Forge::Github => github::head_moved(error),
+        }
+    }
+
+    /// Whether an error from `submit_review` says my pending review is on a commit other than
+    /// the one I'm approving, so the approval wasn't sent (GitHub alone: see its `submit_review`).
+    pub fn pending_elsewhere(self, error: &str) -> bool {
+        self == Forge::Github && error == github::PENDING_ELSEWHERE
     }
 
     pub fn unapprove(self, item: &MergeRequest) -> Result<(), String> {
@@ -189,10 +222,18 @@ impl Forge {
         }
     }
 
-    pub fn comment_on_line(self, item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    pub fn comment_on_line(
+        self,
+        item: &MergeRequest,
+        file: &FileDiff,
+        line: &DiffLine,
+        from: Option<&CommentRange>,
+        refs: &DiffRefs,
+        body: &str,
+    ) -> Result<(), String> {
         match self {
-            Forge::Gitlab => gitlab::comment_on_line(item, file, line, refs, body),
-            Forge::Github => github::comment_on_line(item, file, line, refs, body),
+            Forge::Gitlab => gitlab::comment_on_line(item, file, line, from, refs, body),
+            Forge::Github => github::comment_on_line(item, file, line, from, refs, body),
         }
     }
 
@@ -217,14 +258,32 @@ impl Forge {
     pub fn draft_comment(self, item: &MergeRequest, body: &str) -> Result<(), String> {
         match self {
             Forge::Gitlab => gitlab::draft_comment(item, body),
-            Forge::Github => Err("GitHub can't hold a comment on the whole pull request in a review. Write it in the review's summary.".into()),
+            Forge::Github => Err("GitHub can’t hold a comment on the whole pull request in a review. Write it in the review’s summary.".into()),
         }
     }
 
-    pub fn draft_on_line(self, item: &MergeRequest, file: &FileDiff, line: &DiffLine, refs: &DiffRefs, body: &str) -> Result<(), String> {
+    pub fn draft_reply(self, item: &MergeRequest, thread: &Discussion, body: &str) -> Result<(i64, Option<String>), String> {
+        if let Some(why) = self.draft_reply_limit(thread) {
+            return Err(why.into());
+        }
         match self {
-            Forge::Gitlab => gitlab::draft_on_line(item, file, line, refs, body),
-            Forge::Github => github::draft_on_line(item, file, line, refs, body),
+            Forge::Gitlab => gitlab::draft_reply(item, thread, body).map(|id| (id, None)),
+            Forge::Github => github::draft_reply(item, thread, body).map(|(id, node)| (id, Some(node))),
+        }
+    }
+
+    pub fn draft_on_line(
+        self,
+        item: &MergeRequest,
+        file: &FileDiff,
+        line: &DiffLine,
+        from: Option<&CommentRange>,
+        refs: &DiffRefs,
+        body: &str,
+    ) -> Result<(), String> {
+        match self {
+            Forge::Gitlab => gitlab::draft_on_line(item, file, line, from, refs, body),
+            Forge::Github => github::draft_on_line(item, file, line, from, refs, body),
         }
     }
 
@@ -242,11 +301,16 @@ impl Forge {
         }
     }
 
-    /// Posts the held comments and the summary (when there is one) with the verdict.
-    pub fn submit_review(self, item: &MergeRequest, verdict: Verdict, body: &str) -> Result<(), String> {
+    /// Posts the held comments and the summary (when there is one) with the verdict. An approval
+    /// is for the commit `sha`, and isn't sent without one; the other verdicts name none. One
+    /// that stops partway says what was already out (`Stopped`): GitHub takes a review whole.
+    pub fn submit_review(self, item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), Stopped> {
+        if verdict == Verdict::Approve && sha.is_none() {
+            return Err(Stopped::whole(super::store::NOT_LOADED));
+        }
         match self {
-            Forge::Gitlab => gitlab::submit_review(item, verdict, body),
-            Forge::Github => github::submit_review(item, verdict, body),
+            Forge::Gitlab => gitlab::submit_review(item, verdict, body, sha),
+            Forge::Github => github::submit_review(item, verdict, body, sha).map_err(Stopped::whole),
         }
     }
 
@@ -423,9 +487,24 @@ impl Forge {
             Forge::Github => github::file_at(item, path, sha),
         }?;
         if raw.contains(&0) {
-            return Err("It's a binary file.".into());
+            return Err("It’s a binary file.".into());
         }
-        String::from_utf8(raw).map_err(|_| "It isn't text.".into())
+        String::from_utf8(raw).map_err(|_| "It isn’t text.".into())
+    }
+
+    /// What the forge's CLI is given, after `api`, for the bytes of `path` as it stands at `rev`
+    /// in `project` (its path: "group/project", "owner/repo").
+    pub fn file_args(self, project: &str, path: &str, rev: &str) -> Vec<String> {
+        match self {
+            Forge::Gitlab => gitlab::file_args(&super::models::project_id(project), path, rev, true),
+            Forge::Github => github::file_args(project, path, rev),
+        }
+    }
+
+    /// The bytes of `path` at `rev` in `project`, whatever they are: one side of a changed
+    /// picture. None when there are more than `cap` of them, which stops the CLI there.
+    pub fn file_bytes(self, cli: &Cli, project: &str, path: &str, rev: &str, cap: usize) -> Result<Option<Vec<u8>>, String> {
+        cli.api_up_to(&self.file_args(project, path, rev), cap)
     }
 
     /// Whether a comment can go on a line the diff leaves out, once it's shown. GitHub takes

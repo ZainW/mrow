@@ -1,6 +1,6 @@
 //! Snoozing and muting requests in To review and Mine. A snoozed request leaves its list and the
-//! waiting count until tomorrow morning or until it changes, then comes back on its own. A muted
-//! one stays out, re-requests included, until it's unmuted.
+//! waiting count until tomorrow morning, the morning of a picked day or until it changes, then
+//! comes back on its own. A muted one stays out, re-requests included, until it's unmuted.
 //!
 //! What changed is read off the shared models only, so it means the same on both forges: for a
 //! review, a new push (the diff's size moves), a new comment, or being asked again; for one of
@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use chrono::{DateTime, Datelike, Duration, NaiveTime, TimeZone, Timelike, Weekday};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Timelike, Weekday};
 use serde::{Deserialize, Serialize};
 
 use super::forge::Forge;
@@ -29,7 +29,8 @@ const SAME_ASK_SECONDS: i64 = 60;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "until", content = "at")]
 pub enum Hold {
-    /// Until a moment (tomorrow morning), or until I'm asked again, whichever comes first.
+    /// Until a moment (tomorrow morning, a picked day's), or until I'm asked again, whichever
+    /// comes first.
     Time(Date),
     /// Until the request changes.
     Change,
@@ -113,10 +114,29 @@ pub fn morning_after<Tz: TimeZone>(now: &DateTime<Tz>) -> Date {
     while matches!(day.weekday(), Weekday::Sat | Weekday::Sun) {
         day = day.succ_opt().unwrap_or(day);
     }
+    morning_on(day, &now.timezone()).unwrap_or_else(|| now.to_utc() + Duration::days(1))
+}
+
+/// 9:00 on `day` in `zone`: the moment every snooze until a morning ends, tomorrow's or a
+/// picked day's.
+pub fn morning_on<Tz: TimeZone>(day: NaiveDate, zone: &Tz) -> Option<Date> {
     let at = day.and_time(NaiveTime::from_hms_opt(MORNING_HOUR, 0, 0).expect("a time"));
     // A morning a clock change skips falls back to an hour later.
-    let local = now.timezone().from_local_datetime(&at).earliest().or_else(|| now.timezone().from_local_datetime(&(at + Duration::hours(1))).earliest());
-    local.map_or_else(|| now.to_utc() + Duration::days(1), |t| t.to_utc())
+    let local = zone.from_local_datetime(&at).earliest().or_else(|| zone.from_local_datetime(&(at + Duration::hours(1))).earliest());
+    local.map(|t| t.to_utc())
+}
+
+/// The first day a snooze can end on: today while its morning is still to come, otherwise
+/// tomorrow.
+pub fn first_day<Tz: TimeZone>(now: &DateTime<Tz>) -> NaiveDate {
+    let today = now.date_naive();
+    if until_day(today, now).is_some() { today } else { today.succ_opt().unwrap_or(today) }
+}
+
+/// A snooze until the morning of `day`, one picked off a calendar: weekends are taken at their
+/// word. None for a day whose morning has passed.
+pub fn until_day<Tz: TimeZone>(day: NaiveDate, now: &DateTime<Tz>) -> Option<Hold> {
+    morning_on(day, &now.timezone()).filter(|at| *at > now.to_utc()).map(Hold::Time)
 }
 
 /// "Monday" when tomorrow morning is after a weekend, otherwise "Tomorrow": the menu's word.
@@ -139,7 +159,8 @@ pub fn back_label<Tz: TimeZone>(hold: Hold, now: &DateTime<Tz>) -> String {
     }
 }
 
-/// "9:00", "tomorrow at 9:00", "Monday at 9:00", "Dec 3 at 9:00": what follows "Snoozed until".
+/// "9:00", "tomorrow at 9:00", "Monday at 9:00", "Dec 3 at 9:00", "Jan 5, 2027 at 9:00": what
+/// follows "Snoozed until".
 pub fn until<Tz: TimeZone>(at: Date, now: &DateTime<Tz>) -> String {
     let local = at.with_timezone(&now.timezone());
     let time = format!("{}:{:02}", local.hour(), local.minute());
@@ -159,7 +180,7 @@ enum Day {
     Tomorrow,
     /// Within the week: "Monday".
     Weekday(String),
-    /// Further off: "Dec 3".
+    /// Further off: "Dec 3", with its year when that isn't this one.
     Date(String),
 }
 
@@ -169,7 +190,8 @@ fn day<Tz: TimeZone>(at: Date, now: &DateTime<Tz>) -> Day {
         ..=0 => Day::Today,
         1 => Day::Tomorrow,
         2..=6 => Day::Weekday(WEEKDAYS[local.weekday().num_days_from_monday() as usize].into()),
-        _ => Day::Date(format!("{} {}", MONTHS[local.month0() as usize], local.day())),
+        _ if local.year() == now.year() => Day::Date(format!("{} {}", MONTHS[local.month0() as usize], local.day())),
+        _ => Day::Date(format!("{} {}, {}", MONTHS[local.month0() as usize], local.day(), local.year())),
     }
 }
 

@@ -1,7 +1,11 @@
 //! The shared models both forges map onto. `MergeRequest` stands for GitHub pull requests too;
 //! `item.kind()` says which forge it came from.
 
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use chrono::{DateTime, Utc};
+use rune_kit::AnsiLog;
 use serde::{Deserialize, Serialize};
 
 use super::cli::Cli;
@@ -193,10 +197,16 @@ pub struct MergeRequest {
     /// When commits last landed after `my_review_at`; None when nothing new, or unknown.
     #[serde(default)]
     pub pushed_since_review: Option<Date>,
+    /// The commit its branch is at, as the last refresh found it; None when the forge didn't say.
+    #[serde(default)]
+    pub head_sha: Option<String>,
     /// The project its branch lives in ("group/name"), when the forge says: a fork's, for a
     /// request from one.
     #[serde(default)]
     pub source_project: Option<String>,
+    /// The target project's default branch, when the forge says.
+    #[serde(default)]
+    pub default_branch: Option<String>,
     /// The Settings host its queue was fetched under, blank for the CLI's default. None for
     /// one saved before this was kept.
     #[serde(default)]
@@ -204,7 +214,7 @@ pub struct MergeRequest {
 }
 
 /// Which request this is. Two hosts can hand out the same ID, so the ID alone doesn't say.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RequestKey {
     pub forge: Forge,
     pub host: String,
@@ -275,7 +285,7 @@ impl MergeRequest {
 
     /// The project path escaped for REST URLs.
     pub fn project_id(&self) -> String {
-        self.project_path.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+        project_id(&self.project_path)
     }
 
     pub fn merge_status_label(&self) -> Option<&'static str> {
@@ -439,6 +449,11 @@ impl CommitSet {
     }
 }
 
+/// A project's path ("group/project") escaped for REST URLs.
+pub fn project_id(path: &str) -> String {
+    path.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 /// FNV-1a over the UTF-8 bytes, as the Swift app stored it (so viewed marks carry over).
 pub fn fnv1a(text: &str) -> i64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -480,6 +495,69 @@ pub struct Position {
     pub old_line: Option<i64>,
     /// The commit the line numbers belong to; an older one means the thread is outdated.
     pub head_sha: Option<String>,
+    /// Its first and last lines when it's on several; the lines above are its last one's.
+    #[serde(default, deserialize_with = "range_or_none")]
+    pub line_range: Option<LineRange>,
+}
+
+/// The lines a comment is on, an end each, in GitLab's own words for them (`position[line_range]`),
+/// so its answers read straight in; GitHub's `start_line` and `start_side` are put the same way.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LineRange {
+    pub start: RangeEnd,
+    pub end: RangeEnd,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RangeEnd {
+    #[serde(default)]
+    pub line_code: Option<String>,
+    /// "new" for a line on the new side, "old" for one on the old; GitLab leaves it out for an
+    /// unchanged line.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub old_line: Option<i64>,
+    #[serde(default)]
+    pub new_line: Option<i64>,
+}
+
+/// A range the forge wrote some other way reads as none, so the thread still shows on its line.
+fn range_or_none<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<LineRange>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+impl RangeEnd {
+    fn old_side(&self) -> bool {
+        self.kind.as_deref() == Some("old")
+    }
+
+    /// Its number on the `old` side or the new, else the one it has.
+    fn number(&self, old: bool) -> Option<i64> {
+        if old { self.old_line.or(self.new_line) } else { self.new_line.or(self.old_line) }
+    }
+}
+
+impl Position {
+    /// The lines of a comment on several: whether they're the old side's, the first and the
+    /// last. The side is its last line's; a first line that's only on the other side (a range
+    /// from a removed line to an added one, which the forges' unified views allow) is named by
+    /// the number it has. `None` for a comment on one line, which GitLab also writes as a range.
+    pub fn lines(&self) -> Option<(bool, i64, i64)> {
+        let range = self.line_range.as_ref()?;
+        let old = range.end.old_side();
+        let (first, last) = (range.start.number(old)?, range.end.number(old)?);
+        (first != last).then_some((old, first.min(last), first.max(last)))
+    }
+}
+
+/// A new comment on several lines: the first of them, the last being the line it's posted on,
+/// and whether they were picked on the old side of the diff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommentRange {
+    pub first: DiffLine,
+    pub old_side: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -526,6 +604,38 @@ impl Verdict {
             Verdict::Approve => "APPROVE",
             Verdict::RequestChanges => "REQUEST_CHANGES",
         }
+    }
+}
+
+/// The steps of sending a review. GitHub takes them in one call; GitLab takes one call each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewStep {
+    Verdict,
+    Comments,
+    Summary,
+}
+
+/// What a review made public at the forge before it stopped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sent {
+    pub verdict: bool,
+    /// The pending comments were posted (false when there were none to post).
+    pub comments: bool,
+    pub summary: bool,
+}
+
+/// A review that didn't go through whole: the step that failed, why, and what was already out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    pub at: ReviewStep,
+    pub sent: Sent,
+    pub error: String,
+}
+
+impl Stopped {
+    /// A review refused whole, as a forge that takes it in one call refuses it.
+    pub fn whole(error: impl Into<String>) -> Stopped {
+        Stopped { at: ReviewStep::Verdict, sent: Sent::default(), error: error.into() }
     }
 }
 
@@ -618,39 +728,59 @@ pub fn by_stage(mut jobs: Vec<Job>) -> Vec<Job> {
     jobs
 }
 
-/// The end of a job's log, made readable: colours and cursor codes gone, each line as a terminal
-/// would have left it after carriage returns, GitHub's timestamps off the front.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The end of a job's log, made readable: each line as a terminal would have left it after
+/// carriage returns, in the colours it was written in, GitHub's timestamps off the front.
+#[derive(Clone, Debug, Default)]
 pub struct JobLog {
-    pub text: String,
+    /// The last lines, read once as the log arrives: their text without its escape codes, and
+    /// the runs those coloured, for the viewer to draw in the theme's palette.
+    pub lines: AnsiLog,
     /// Lines before these were left out.
     pub cut: bool,
+    /// Which reading of a log this is. No two have the same, so what was drawn from one is
+    /// never taken for another's: a running job's log read again, or another job's.
+    pub reading: u64,
 }
 
-/// How many lines of a log show inline.
+/// How many lines of a log show inline, and the most of one kept in memory.
 pub const LOG_LINES: usize = 200;
 
 impl JobLog {
     pub fn tail(raw: &[u8], lines: usize) -> JobLog {
         let raw = String::from_utf8_lossy(raw);
-        let clean = strip_ansi(&raw);
-        let mut all: Vec<&str> = clean
-            .split('\n')
-            .filter_map(|line| {
-                let line = line.strip_suffix('\r').unwrap_or(line);
-                // What a carriage return wrote over is gone on a terminal too (GitLab's section
-                // markers sit in front of one).
-                let line = line.rsplit('\r').next().unwrap_or(line);
-                // A section's end marker stands alone on its line.
-                (!line.starts_with("section_end:") && !line.starts_with("section_start:")).then(|| strip_timestamp(line))
-            })
-            .collect();
-        while all.last().is_some_and(|l| l.trim().is_empty()) {
-            all.pop();
+        let mut kept: Vec<&str> = Vec::new();
+        // One past the last line with something to read on it: the blank ones after it go.
+        let mut end = 0;
+        for line in raw.split('\n') {
+            let line = strip_timestamp(line.strip_suffix('\r').unwrap_or(line));
+            let seen = if line.contains('\u{1b}') { Cow::Owned(strip_ansi(line)) } else { Cow::Borrowed(line) };
+            let seen = seen.strip_suffix('\r').unwrap_or(&seen);
+            // What a carriage return wrote over is gone on a terminal too (GitLab's section
+            // markers sit in front of one).
+            let seen = seen.rsplit('\r').next().unwrap_or(seen);
+            // A section's end marker stands alone on its line.
+            if seen.starts_with("section_end:") || seen.starts_with("section_start:") {
+                continue;
+            }
+            kept.push(line);
+            if !seen.trim().is_empty() {
+                end = kept.len();
+            }
         }
-        let cut = all.len() > lines;
-        let start = all.len().saturating_sub(lines);
-        JobLog { text: all[start..].join("\n"), cut }
+        // Every line goes through the reader, so a colour set above the tail still holds in it,
+        // but only the last `lines` are kept: a long log costs no more memory than a short one.
+        // A carriage return starts its line over, so a progress bar leaves its last state.
+        let mut log = AnsiLog::with_max_lines(lines).overwrite_cr(true);
+        for (at, line) in kept[..end].iter().enumerate() {
+            if at > 0 {
+                log.push("\n");
+            }
+            log.push(line);
+        }
+        log.finish();
+        let cut = log.evicted_lines() > 0;
+        static READINGS: AtomicU64 = AtomicU64::new(1);
+        JobLog { lines: log, cut, reading: READINGS.fetch_add(1, Ordering::Relaxed) }
     }
 }
 

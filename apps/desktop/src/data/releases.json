@@ -1,5 +1,43 @@
 [
   {
+    "version": "0.7.0",
+    "headline": "Pick a review up where you left it",
+    "hero": {
+      "title": "Come back to a review and finish it",
+      "body": "After a push, Changes lists the files to read again and says why. Threads hang from their lines and fold once resolved. Finish Review (⇧⌘R) shows your pending comments before you send them, and All accounts puts both accounts in one list.",
+      "demo": "return-visit"
+    },
+    "features": [
+      {
+        "title": "Keys inside the diff",
+        "body": "L and H move between a diff’s hunks, and Go Back (⌘[) returns to where a jump left from. E resolves or reopens the thread the keys are on. Tab reaches every button in a review, on through a long diff.",
+        "visual": "hunk-keys"
+      },
+      {
+        "title": "Ask about any hunk",
+        "body": "Every hunk has Ask and Explain: Ask attaches the hunk to the chat, and Explain also sends a question about it. Check My Review, in the Finish Review panel, puts your pending comments to Ask and sends nothing until you do.",
+        "visual": "hunk-ask"
+      },
+      {
+        "title": "An inbox that opens what changed",
+        "body": "The inbox keeps one row for each request, and a press opens the thing that changed: the thread, the failed job, the new commits. It hears replies to you and mentions too.",
+        "visual": "inbox"
+      },
+      {
+        "title": "A comment you were writing is kept",
+        "body": "A comment you were writing is still there after Mrow quits. One on a line comes back on that line and follows it when a push moves it. When the line itself has changed, it waits under the review’s bar, to copy or discard.",
+        "visual": "kept-comment"
+      }
+    ],
+    "also": [
+      "Overview has a Start Reading or Continue Reading card for every review.",
+      "Approve names the commit you read, and stops if Mrow saw newer ones.",
+      "A review’s Overview shows where it sits in its stack.",
+      "Changes hides tests, stories and generated files without an experiment.",
+      "New experiments in Settings → Experimental, like Find in a review."
+    ]
+  },
+  {
     "version": "0.6.0",
     "headline": "Everything slides into place",
     "hero": null,

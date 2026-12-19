@@ -54,7 +54,7 @@ impl Agent for Pi {
                 let proc = launch(Path::new(&s("cwd")), None, Reach::from_params(&params))?;
                 let state = proc.command(json!({"type": "get_state"}))?;
                 let session =
-                    state.get("sessionFile").or_else(|| state.get("sessionId")).and_then(Value::as_str).ok_or("pi didn't start a session.")?.to_string();
+                    state.get("sessionFile").or_else(|| state.get("sessionId")).and_then(Value::as_str).ok_or("pi didn’t start a session.")?.to_string();
                 *proc.session.lock().unwrap() = session.clone();
                 let options = proc.options()?;
                 self.procs.lock().unwrap().insert(session.clone(), proc);
@@ -99,7 +99,7 @@ impl Agent for Pi {
             }
             // pi has no modes; its tools are limited when it starts.
             "session/set_mode" => Ok(json!({})),
-            _ => Err(format!("pi doesn't offer {method}.")),
+            _ => Err(format!("pi doesn’t offer {method}.")),
         }
     }
 
@@ -157,7 +157,7 @@ fn launch(cwd: &Path, session: Option<&str>, reach: Reach) -> Result<Arc<Proc>, 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Couldn't start pi at {}: {e}", command[0]))?;
+        .map_err(|e| format!("Couldn’t start pi at {}: {e}", command[0]))?;
     let stdout = child.stdout.take().ok_or("No output from pi.")?;
     let mut stderr = child.stderr.take().ok_or("No error output from pi.")?;
     let proc = Arc::new(Proc::default());
