@@ -393,20 +393,22 @@ struct Page {
     mine: bool,
     /// In commit mode, the commits whose files `files` is; the threads aren't placed on them.
     commits: Option<Rc<CommitSet>>,
-    copying: Copying,
+    code: CodeRows,
     /// Which of `files` the quick filter hides, and what it offers to hide.
     filter: Rc<Filtered>,
     /// Which of `files` the experimental filter's words keep in the list, while it narrows it.
     kept: Option<Rc<Vec<bool>>>,
 }
 
-/// What copying the diff reads that its rows and files don't hold.
+/// Shared measurements and text for drawing and copying the code rows.
 #[derive(Clone)]
-struct Copying {
+struct CodeRows {
     /// Changes whenever the lines the rows show do, which lets go of a selection over them.
     revision: u64,
     /// The texts of the files with lines shown from their gaps, by file.
     shown: Rc<HashMap<usize, Rc<Vec<String>>>>,
+    /// How many digits each file's line numbers take.
+    digits: Rc<Vec<usize>>,
 }
 
 impl Page {
@@ -427,7 +429,7 @@ impl Page {
             mine: self.mine,
             filter: Rc::new(Filtered::off(set.files.len())),
             commits: Some(set),
-            copying: self.copying.clone(),
+            code: self.code.clone(),
             kept: None,
         }
     }
@@ -492,7 +494,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         look,
         mine,
         commits: None,
-        copying: lists.copying.clone(),
+        code: lists.code.clone(),
         filter: lists.filter.clone(),
         kept: lists.kept.clone(),
     });
@@ -545,7 +547,7 @@ fn code_of(page: &Page, rows: &[Row], split: bool, i: usize) -> diff::Code {
         Some(&Row::Merged(f, old, new)) => (f, Item::Merged { old, new }),
         Some(&Row::Split(f, old, new)) => (f, Item::Pair(old, new)),
         Some(&Row::Shown(f, new, _)) => {
-            let line = page.copying.shown.get(&f).and_then(|lines| lines.get((new - 1).max(0) as usize)).cloned().unwrap_or_default();
+            let line = page.code.shown.get(&f).and_then(|lines| lines.get((new - 1).max(0) as usize)).cloned().unwrap_or_default();
             return if split { diff::Code::Split(Some(line.clone()), Some(line)) } else { diff::Code::One(line) };
         }
         _ => return diff::Code::None,
@@ -578,7 +580,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     if tab == Tab::Changes {
         let (page, rows) = (page.clone(), rows.clone());
         let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
-        let revision = page.copying.revision;
+        let revision = page.code.revision;
         if let Some(version) = version {
             let (page, rows) = (page.clone(), rows.clone());
             list = list
@@ -885,7 +887,7 @@ struct PageRows {
     fresh: bool,
     /// Counts the times the rows were worked out, so the list re-reads its keys only then.
     version: u64,
-    copying: Copying,
+    code: CodeRows,
     filter: Rc<Filtered>,
     kept: Option<Rc<Vec<bool>>>,
 }
@@ -1103,7 +1105,7 @@ fn page_rows(
         }
         None => rows.iter().map(|r| r.key(files, threads)).collect(),
     };
-    let copying = copying(s, item, &inputs, &rows, &keys, files);
+    let code = code_rows(s, item, &inputs, &rows, &keys, files);
     let talk_rows = conversation_rows(talk, threads.len());
     let talk_keys = talk_rows.iter().map(|r| r.key(files, threads)).collect();
     let fresh = inputs.seen.is_some() && threads.iter().any(|t| s.store.has_fresh(item, t));
@@ -1129,7 +1131,7 @@ fn page_rows(
         tree: Rc::new(tree),
         fresh,
         version,
-        copying,
+        code,
         filter,
         kept,
     };
@@ -1139,7 +1141,7 @@ fn page_rows(
 
 /// What copying reads for these `rows`. Its revision comes from what their lines say rather than
 /// from `version`, so a comment arriving doesn't let go of a selection.
-fn copying(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[String], files: &[FileDiff]) -> Copying {
+fn code_rows(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[String], files: &[FileDiff]) -> CodeRows {
     let files = match inputs.commits.as_ref().and_then(Loadable::value) {
         Some(set) => set.files.as_slice(),
         None => files,
@@ -1150,15 +1152,17 @@ fn copying(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[
         file.digest.hash(&mut revision);
     }
     let mut shown = HashMap::new();
+    let mut digits: Vec<_> = files.iter().map(diff::file_digits).collect();
     for row in rows {
-        let Row::Shown(f, ..) = *row else { continue };
+        let Row::Shown(f, new, old) = *row else { continue };
+        digits[f] = digits[f].max(diff::number_digits(new.max(old)));
         if let Entry::Vacant(slot) = shown.entry(f) {
             if let Some(text) = s.store.file_text(item, &files[f]).and_then(Loadable::value) {
                 slot.insert(text.clone());
             }
         }
     }
-    Copying { revision: revision.finish(), shown: Rc::new(shown) }
+    CodeRows { revision: revision.finish(), shown: Rc::new(shown), digits: Rc::new(digits) }
 }
 
 /// A file's lines with the gaps around its hunks: the lines shown from each gap's ends, the
@@ -2299,11 +2303,7 @@ fn path_tip(name: El, whole: &str, says: bool) -> El {
 fn file_path(p: &Pal, path: &str) -> El {
     let basename = path.rfind('/').map_or(0, |slash| slash + 1);
     let name = Span::new(basename, path.len()).color(p.text).weight(MEDIUM);
-    path_tip(
-        rich(path.to_string(), vec![name]).font(mono(12.0, 400.0)).color(p.secondary).single_line().truncate_head().shrink().min_w(0.0),
-        path,
-        true,
-    )
+    path_tip(rich(path.to_string(), vec![name]).font(mono(12.0, 400.0)).color(p.secondary).single_line().truncate_head().shrink().min_w(0.0), path, true)
 }
 
 /// Lines added and removed, each left out at none.
@@ -2519,6 +2519,7 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     let item = &page.item;
     let file = &page.files[f];
     let line = &file.lines[l];
+    let digits = page.code.digits[f];
     let commentable =
         item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id) && matches!(line.kind, LineKind::Context | LineKind::Added | LineKind::Removed);
     let styled = diff::line_spans(p, k, file, l);
@@ -2534,12 +2535,12 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
                 page,
                 f,
                 &[find::Site::Line(l)],
-                diff::line_view(p, line, styled, None),
+                diff::line_view(p, line, styled, digits, None),
             )))
             .child(guide::ask(s, p, page, f, l).mr(6.0));
     }
     let comment = commentable.then(|| DraftKey::Line(item.id.clone(), file.id(), l));
-    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view(p, line, styled, comment.clone()));
+    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view(p, line, styled, digits, comment.clone()));
     let view = ranges::dress(s, p, page, f, false, view, || ranges::RowLines::line(&item.id, file, line, comment));
     under_lines(s, p, k, page, f, &[l], col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view))
 }
@@ -2585,7 +2586,7 @@ fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new:
     let file = &page.files[f];
     let comment = (item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id)).then(|| DraftKey::Line(item.id.clone(), file.id(), new));
     let sites = [find::Site::Merged(old, new), find::Site::Line(old), find::Site::Line(new)];
-    let merged = find::marked(s, page, f, &sites, diff::merged_view(p, k, file, old, new, comment.clone()));
+    let merged = find::marked(s, page, f, &sites, diff::merged_view(p, k, file, old, new, page.code.digits[f], comment.clone()));
     let merged = ranges::dress(s, p, page, f, false, merged, || {
         let line = |l: usize| (&file.lines[l], comment.is_some().then(|| DraftKey::Line(item.id.clone(), file.id(), l)));
         ranges::RowLines::sides(&item.id, file, Some(line(old)), Some(line(new)))
@@ -2604,7 +2605,7 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
     let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
     lines.dedup();
     let sites: Vec<find::Site> = lines.iter().map(|&l| find::Site::Line(l)).collect();
-    let halves = find::marked(s, page, f, &sites, diff::split_view(p, k, file, side(old), side(new), Some(s.selecting_old_side)));
+    let halves = find::marked(s, page, f, &sites, diff::split_view(p, k, file, side(old), side(new), page.code.digits[f], Some(s.selecting_old_side)));
     let halves = ranges::dress(s, p, page, f, true, halves, || {
         let line = |l: Option<usize>| side(l).map(|(l, key)| (&file.lines[l], key));
         ranges::RowLines::sides(&item.id, file, line(old), line(new))
@@ -2706,10 +2707,11 @@ fn shown_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, new: i64, old: i6
     let key = DraftKey::Context(item.id.clone(), file.id(), new);
     let comment = (item.is_open() && item.kind().comments_outside_diff()).then(|| key.clone());
     let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
+    let digits = page.code.digits[f];
     let view = if split {
-        diff::split_context(p, &line, spans, comment.clone(), Some(s.selecting_old_side))
+        diff::split_context(p, &line, spans, digits, comment.clone(), Some(s.selecting_old_side))
     } else {
-        diff::line_view(p, &line, spans, comment.clone())
+        diff::line_view(p, &line, spans, digits, comment.clone())
     };
     let view = find::marked(s, page, f, &[find::Site::Shown(new)], view);
     let view = ranges::dress(s, p, page, f, split, view, || ranges::RowLines::line(&item.id, file, &line, comment));

@@ -226,18 +226,34 @@ pub fn line_spans(p: &Pal, k: &Kit, file: &FileDiff, l: usize) -> Vec<Span> {
     spans
 }
 
-fn number_column(n: Option<i64>) -> String {
-    match n {
-        Some(n) => format!("{n:>5}"),
-        None => "     ".to_string(),
-    }
+pub fn number_digits(number: i64) -> usize {
+    (number.max(1).ilog10() as usize + 1).max(2)
+}
+
+pub fn file_digits(file: &FileDiff) -> usize {
+    // Each side counts upwards. Look back from the end for each side's largest number.
+    let old = file.lines.iter().rev().find_map(|l| l.old_number).unwrap_or(0);
+    let new = file.lines.iter().rev().find_map(|l| l.new_number).unwrap_or(0);
+    number_digits(old.max(new))
 }
 
 /// A gutter: its numbers and sign, and the comment button over it on a line that takes one.
-fn gutter(p: &Pal, numbers: String, sign: &str, sign_color: rune::Color, number_color: rune::Color, width: f32, comment: Option<DraftKey>) -> El {
-    let gutter_text = format!("{numbers}{sign}");
-    let gutter_spans = vec![Span::new(0, numbers.len()).size(11.0).color(number_color), Span::new(numbers.len(), gutter_text.len()).color(sign_color)];
-    let mut gutter = el().w(width).child(rich(gutter_text, gutter_spans).font(mono(12.0, 400.0)).single_line());
+fn gutter(p: &Pal, numbers: &[Option<i64>], digits: usize, sign: Option<(&str, Color)>, comment: Option<DraftKey>) -> El {
+    let color = if sign.is_some() { p.secondary } else { p.tertiary };
+    let columns = row().gap(6.0).children(numbers.iter().map(|n| {
+        row()
+            .w(7.0 * digits as f32)
+            .justify_end()
+            .children(n.map(|n| text(n.to_string()).font(mono(11.0, 400.0).lines(18.0 / 11.0)).color(color).single_line()))
+    }));
+    let mut gutter = row()
+        .key("gutter")
+        .px(8.0)
+        .gap(10.0)
+        .items_start()
+        .self_stretch()
+        .child(columns)
+        .child(el().w(8.0).children(sign.map(|(sign, color)| text(sign).font(mono(12.0, 400.0).lines(1.5)).color(color).single_line())));
     if let Some(key) = comment {
         gutter = gutter.child(
             el().key("comment")
@@ -488,16 +504,16 @@ fn hunk(p: &Pal, header: &str) -> El {
 }
 
 /// A diff line's row; `comment` is where its comment button's box writes, on a line that takes one.
-pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<DraftKey>) -> El {
+pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize, comment: Option<DraftKey>) -> El {
     if line.kind == LineKind::Hunk {
         return hunk(p, &line.text);
     }
     let commentable = comment.is_some();
-    let numbers = format!("{} {} ", number_column(line.old_number), number_column(line.new_number));
-    let (sign, sign_color) = match line.kind {
-        LineKind::Added => ("+", p.green),
-        LineKind::Removed => ("−", p.red),
-        _ => ("", p.tertiary),
+    let numbers = [line.old_number, line.new_number];
+    let sign = match line.kind {
+        LineKind::Added => Some(("+", p.green)),
+        LineKind::Removed => Some(("−", p.red)),
+        _ => None,
     };
     let key = match line.kind {
         LineKind::Removed => OLD,
@@ -515,30 +531,27 @@ pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<Dra
         LineKind::Removed => Some(p.removed_line),
         _ => None,
     };
-    let number_color = if matches!(line.kind, LineKind::Added | LineKind::Removed) { p.secondary } else { p.tertiary };
-    let mut r = row()
-        .w_full()
-        .items_start()
-        .py(1.0)
-        .pr(12.0)
-        .child(gutter(p, numbers, sign, sign_color, number_color, 96.0, comment))
-        .child(code);
-    if let Some(f) = fill {
-        r = r.fill(f);
+    let r = row().w_full().items_start().py(1.0).pr(12.0).child(gutter(p, &numbers, digits, sign, comment)).child(code);
+    hovering(line_wash(r, fill.zip(sign.map(|(_, color)| color))), commentable)
+}
+
+fn line_wash(row: El, wash: Option<(Color, Color)>) -> El {
+    match wash {
+        Some((fill, stripe)) => row.fill(fill).border_sides([0.0, 0.0, 0.0, 2.0], stripe),
+        None => row,
     }
-    hovering(r, commentable)
 }
 
 /// Inline: the new line with the words the old one had struck in front of those that replaced
 /// them, the new words marked, on a row that's both the removed and the added colour.
-pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, comment: Option<DraftKey>) -> El {
+pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, digits: usize, comment: Option<DraftKey>) -> El {
     let styled = styles(file);
     let (before, after) = (&file.lines[old], &file.lines[new]);
     let (removed, inserted) = (&styled[old].marks, &styled[new].marks);
     let merge = styler::merge_words(&before.text, &after.text, removed, inserted);
     if merge.apart {
         let spans = |l: usize| line_spans(p, k, file, l);
-        return col().w_full().child(line_view(p, before, spans(old), None)).child(line_view(p, after, spans(new), comment));
+        return col().w_full().child(line_view(p, before, spans(old), digits, None)).child(line_view(p, after, spans(new), digits, comment));
     }
     // The new line's colours, split where words went back in and moved past them.
     let mut tokens = Vec::new();
@@ -558,7 +571,7 @@ pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, co
         theme.mark(&mut spans, inserted.iter().map(|r| merge.shift(r.start, true)..merge.shift(r.end, false)), p.added_word);
         spans.extend(merge.removed.iter().map(|r| Span::new(r.start, r.end).color(struck).bg(removed, 0.0)));
     }
-    let numbers = format!("{} {} ", number_column(before.old_number), number_column(after.new_number));
+    let numbers = [before.old_number, after.new_number];
     let code = if merge.text.is_empty() {
         blank(p)
     } else {
@@ -572,7 +585,7 @@ pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, co
         .py(1.0)
         .pr(12.0)
         .fill(p.merged_line())
-        .child(gutter(p, numbers, "~", p.amber, p.secondary, 96.0, comment.clone()))
+        .child(gutter(p, &numbers, digits, Some(("~", p.amber)), comment.clone()))
         .child(selectable_code(code, CODE));
     hovering(r, comment.is_some())
 }
@@ -580,40 +593,32 @@ pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, co
 /// One side of a split row: its number and sign, and its code. `None` is the recessed cell where
 /// the other side has a line this one doesn't. A selection keeps to one column, so with `unlit`
 /// the highlight of one that runs through this side isn't drawn.
-fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, old_side: bool, unlit: bool, comment: Option<DraftKey>) -> El {
+fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, digits: usize, old_side: bool, unlit: bool, comment: Option<DraftKey>) -> El {
+    let cell = row().grow(1.0).flex_basis(0.0).min_w(0.0).pr(12.0);
     let Some((line, spans, tinted)) = line else {
-        return row().grow(1.0).min_w(0.0).pr(12.0).fill(p.well);
+        return cell.fill(p.well);
     };
     let commentable = comment.is_some();
     let number = if old_side { line.old_number } else { line.new_number };
-    let (sign, sign_color, fill) = match line.kind {
-        LineKind::Added => ("+", p.green, Some(p.added_line)),
-        LineKind::Removed if tinted => ("−", p.red, Some(p.removed_line)),
-        _ => ("", p.tertiary, None),
+    let (sign, wash) = match line.kind {
+        LineKind::Added => (Some(("+", p.green)), Some((p.added_line, p.green))),
+        LineKind::Removed if tinted => (Some(("−", p.red)), Some((p.removed_line, p.red))),
+        _ => (None, None),
     };
     let mut code = if line.text.is_empty() { blank(p) } else { rich(line.text.clone(), spans).color(p.text) };
     if unlit {
         code = code.selection_color(Color::TRANSPARENT);
     }
-    let number_color = if fill.is_some() { p.secondary } else { p.tertiary };
-    let mut r = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .items_start()
-        .py(1.0)
-        .pr(12.0)
-        .child(gutter(p, format!("{} ", number_column(number)), sign, sign_color, number_color, 56.0, comment))
-        .child(selectable_code(code, if old_side { OLD } else { NEW }).on_any_press(move |s: &mut App, button, at, tx: &mut Tx| {
+    let r = cell.items_start().py(1.0).child(gutter(p, &[number], digits, sign, comment)).child(
+        selectable_code(code, if old_side { OLD } else { NEW }).on_any_press(move |s: &mut App, button, at, tx: &mut Tx| {
             // Shift goes on from where the selection began, in that column.
             if pressed_in(button, at) && !tx.mods().shift {
                 s.pressed_column = Some(old_side);
             }
             tx.live_only();
-        }));
-    if let Some(f) = fill {
-        r = r.fill(f);
-    }
-    hovering(r, commentable)
+        }),
+    );
+    hovering(line_wash(r, wash), commentable)
 }
 
 /// Split: the old line on the left, the new on the right, on one row as tall as the taller
@@ -625,6 +630,7 @@ pub fn split_view(
     file: &FileDiff,
     left: Option<(usize, Option<DraftKey>)>,
     right: Option<(usize, Option<DraftKey>)>,
+    digits: usize,
     old_column: Option<bool>,
 ) -> El {
     let styled = styles(file);
@@ -633,16 +639,16 @@ pub fn split_view(
     let pure = matches!((&left, &right), (Some((o, _)), Some((n, _))) if o != n && !marked(*o) && marked(*n));
     let side = |at: Option<(usize, Option<DraftKey>)>, old_side: bool| {
         let line = at.as_ref().map(|(l, _)| (&file.lines[*l], line_spans(p, k, file, *l), !(old_side && pure)));
-        half(p, line, old_side, old_column.is_some_and(|old| old != old_side), at.and_then(|(_, key)| key))
+        half(p, line, digits, old_side, old_column.is_some_and(|old| old != old_side), at.and_then(|(_, key)| key))
     };
-    row().w_full().items_stretch().child(side(left, true)).child(el().w(1.0).fill(p.line)).child(side(right, false))
+    row().w_full().items_stretch().child(side(left, true).key(OLD)).child(el().w(1.0).fill(p.line)).child(side(right, false).key(NEW))
 }
 
 /// Split, for a line both sides share (context, or a line shown from a gap).
-pub fn split_context(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<DraftKey>, old_column: Option<bool>) -> El {
-    let left = half(p, Some((line, spans.clone(), true)), true, old_column == Some(false), comment.clone());
-    let right = half(p, Some((line, spans, true)), false, old_column == Some(true), comment);
-    row().w_full().items_stretch().child(left).child(el().w(1.0).fill(p.line)).child(right)
+pub fn split_context(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize, comment: Option<DraftKey>, old_column: Option<bool>) -> El {
+    let left = half(p, Some((line, spans.clone(), true)), digits, true, old_column == Some(false), comment.clone());
+    let right = half(p, Some((line, spans, true)), digits, false, old_column == Some(true), comment);
+    row().w_full().items_stretch().child(left.key(OLD)).child(el().w(1.0).fill(p.line)).child(right.key(NEW))
 }
 
 /// The spans for line `i` of a file's text (`lines`, by "commit|path" in `key`), lexed whole
@@ -744,6 +750,7 @@ mod tests {
                 .collect(),
         );
         let (count, old_column) = (rows.len(), split.then_some(s.selecting_old_side));
+        let digits = file_digits(&file);
         let (drawn, shown) = (file.clone(), rows.clone());
         let list = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
             count,
@@ -754,9 +761,9 @@ mod tests {
                 let (p, k) = (&look.p, &*look.k);
                 let side = |l: Option<usize>| l.map(|l| (l, None));
                 match shown[i] {
-                    Item::Line(l) => line_view(p, &drawn.lines[l], line_spans(p, k, &drawn, l), None),
-                    Item::Merged { old, new } => merged_view(p, k, &drawn, old, new, None),
-                    Item::Pair(old, new) => split_view(p, k, &drawn, side(old), side(new), old_column),
+                    Item::Line(l) => line_view(p, &drawn.lines[l], line_spans(p, k, &drawn, l), digits, None),
+                    Item::Merged { old, new } => merged_view(p, k, &drawn, old, new, digits, None),
+                    Item::Pair(old, new) => split_view(p, k, &drawn, side(old), side(new), digits, old_column),
                 }
             },
         );
