@@ -153,7 +153,7 @@ export function FinishFigure() {
   return (
     <figure
       className="review-figure finish-figure"
-      aria-label="The Conversation tab of a review. A thread on IssueList.tsx ends with your comment marked Pending, then Reply and Resolve; a resolved thread on useSearchParam.ts is dimmed. The Finish your review panel hangs from the Review button: one pending comment posts with it, a summary, then Comment, Request Changes and Approve."
+      aria-label="The Conversation tab of a review. A thread on IssueList.tsx ends with your comment marked Pending, then Reply and Resolve; a thread on useSearchParam.ts is marked Resolved. The Finish your review panel hangs from the Review button: one pending comment posts with it, a summary, then Comment, Request Changes and Approve."
     >
       <div className="card" inert>
         <ReviewBar
