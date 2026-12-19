@@ -426,6 +426,14 @@ pub fn forge_mark(p: &Pal, forge: Forge, size: f32) -> El {
     tile.child(text(forge.monogram()).font(ui((size * 0.42).round(), BOLD).tracking(-0.2)).color(ink).single_line())
 }
 
+/// The forge's monogram on a row of a list that mixes accounts: an outlined tile in the
+/// tertiary ink for either forge. A coloured tile on every row was the loudest thing in the
+/// list, beside an unread dot of nearly its hue; which account a row is from is a quiet fact.
+pub fn forge_mark_quiet(p: &Pal, forge: Forge, size: f32) -> El {
+    let monogram = text(forge.monogram()).font(ui((size * 0.5).round(), BOLD).tracking(-0.2)).color(p.tertiary).single_line();
+    el().size(size, size).radius(size * 0.28).border(1.0, p.tertiary.alpha(0.55)).center().a11y_hidden().child(monogram)
+}
+
 pub fn pipeline_color(p: &Pal, status: PipelineStatus) -> rune::Color {
     match status {
         PipelineStatus::Success => p.green,

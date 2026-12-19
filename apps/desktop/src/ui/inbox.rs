@@ -11,7 +11,7 @@ use rune_kit::{Kit, Placement};
 use crate::app::App;
 use crate::data::inbox::{Event, Group, Kind, Target, groups};
 use crate::data::models::Date;
-use crate::ui::components::{Chrome, ChromeButton, filled_mark, forge_mark, long_date, message, rule, short_time};
+use crate::ui::components::{Chrome, ChromeButton, filled_mark, forge_mark_quiet, long_date, message, rule, short_time};
 use crate::ui::detail::{self, Jump};
 use crate::ui::icons as I;
 use crate::ui::overlay::{Arrival, Panel};
@@ -339,7 +339,7 @@ fn request_row(p: &Pal, e: &Event, summary: Option<&str>, newest: Date, show_for
         .child(corner);
     let mut reference = row().gap(5.0).center_y().w_full();
     if show_forge {
-        reference = reference.child(forge_mark(p, e.forge, 12.0));
+        reference = reference.child(forge_mark_quiet(p, e.forge, 12.0));
     }
     reference = reference.child(text(e.reference.clone()).font(mono(12.0, 400.0)).color(p.tertiary).single_line().truncate().shrink().min_w(0.0));
     if let Some(summary) = summary {

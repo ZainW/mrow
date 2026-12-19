@@ -14,7 +14,9 @@ use crate::data::models::{Date, MergeRequest, PipelineStatus, ReviewState};
 use crate::data::prefs::{self, Appearance};
 use crate::data::snooze;
 use crate::data::store::{QueueMode, Store};
-use crate::ui::components::{Chrome, ChromeButton, avatar, forge_mark, long_date, message, pipeline_dot, reach, short_time, state_color, state_icon};
+use crate::ui::components::{
+    Chrome, ChromeButton, avatar, forge_mark, forge_mark_quiet, long_date, message, pipeline_dot, reach, short_time, state_color, state_icon,
+};
 use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, ui};
@@ -871,7 +873,7 @@ fn sidebar_row(s: &App, p: &Pal, item: &MergeRequest, selected: bool, unread: bo
     // With both accounts in one list, each row opens its meta line with its forge's mark.
     let mut meta = row().h(META_HEIGHT).gap(META_GAP).center_y();
     if mark {
-        meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
+        meta = meta.child(forge_mark_quiet(p, item.kind(), 12.0).help(item.kind().name()));
     }
     meta = meta.child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(fit.reference));
     if fit.author {
@@ -1159,7 +1161,7 @@ fn quiet_row(store: &Store, p: &Pal, line_width: f32, item: &MergeRequest, line:
     let room = (line_width - taken).max(REFERENCE_LEAST);
     let mut meta = row().h(META_HEIGHT).gap(META_GAP).center_y();
     if mark {
-        meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
+        meta = meta.child(forge_mark_quiet(p, item.kind(), 12.0).help(item.kind().name()));
     }
     let mut meta = meta
         .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(if whole <= room { whole.ceil() } else { room.floor() }))
