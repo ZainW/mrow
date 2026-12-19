@@ -850,6 +850,17 @@ pub fn draft_comment(item: &MergeRequest, body: &str) -> Result<(), String> {
     item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body })).map(drop)
 }
 
+pub fn draft_reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Result<i64, String> {
+    let (path, payload) = draft_reply_request(item, thread, body);
+    let response = item.cli().send(&path, "POST", &payload)?;
+    let draft: RestDraft = serde_json::from_slice(&response).map_err(|e| format!("GitLab sent something unexpected: {e}"))?;
+    Ok(draft.id)
+}
+
+pub(super) fn draft_reply_request(item: &MergeRequest, thread: &Discussion, body: &str) -> (String, Value) {
+    (format!("{}/draft_notes", base(item)), json!({ "note": body, "in_reply_to_discussion_id": thread.id }))
+}
+
 pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from: Option<&CommentRange>, refs: &DiffRefs, body: &str) -> Result<(), String> {
     item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body, "position": line_position(file, line, from, refs) })).map(drop)
 }

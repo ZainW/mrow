@@ -1820,7 +1820,7 @@ fn dump_queue(name: &str) -> i32 {
             }
         }
         match forge.discussions(item) {
-            Ok(threads) => println!("threads: {}, on lines: {}", threads.len(), threads.iter().filter(|t| t.position().is_some()).count()),
+            Ok((threads, _)) => println!("threads: {}, on lines: {}", threads.len(), threads.iter().filter(|t| t.position().is_some()).count()),
             Err(e) => {
                 println!("error: {e}");
                 return 1;

@@ -15,6 +15,118 @@ fn crlf_diff_splits_into_lines() {
     assert_eq!((crlf[3].old_number, crlf[3].new_number), (Some(2), Some(2)));
 }
 
+mod held_replies {
+    use std::rc::Rc;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::app::{App, DraftKey};
+    use crate::data::store::{Loadable, Msg};
+    use crate::data::{github, gitlab, prefs};
+    use crate::ui::detail::{ReviewAction, review_action};
+
+    fn app() -> (App, MergeRequest) {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut app = App::default();
+        crate::fixture(&mut app);
+        let item = app.store.selected().unwrap().clone();
+        (app, item)
+    }
+
+    #[test]
+    fn gitlab_replies_use_the_discussion_id_without_a_diff_position() {
+        let _serial = crate::test_support::serial();
+        let (app, item) = app();
+        let thread = &app.store.discussions[&item.id].value().unwrap()[0];
+        let (path, body) = gitlab::draft_reply_request(&item, thread, "That works.\nThanks!");
+        assert_eq!(path, "projects/fieldnotes%2Fledger/merge_requests/214/draft_notes");
+        assert_eq!(body, json!({ "note": "That works.\nThanks!", "in_reply_to_discussion_id": "t1" }));
+    }
+
+    #[test]
+    fn github_opens_a_review_without_submitting_it_then_replies_by_review_and_thread_id() {
+        let squeeze = |query: &str| query.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            squeeze(github::START_PENDING_REVIEW),
+            "mutation($pull: ID!) { addPullRequestReview(input: { pullRequestId: $pull }) { pullRequestReview { id } } }"
+        );
+        assert_eq!(
+            squeeze(github::DRAFT_REPLY),
+            "mutation($review: ID!, $thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewId: $review, pullRequestReviewThreadId: $thread, body: $body }) { comment { id fullDatabaseId } } }"
+        );
+        assert_eq!(github::database_id(&json!("3123456789")), Some(3_123_456_789));
+        assert_eq!(github::database_id(&json!(3_123_456_789_i64)), Some(3_123_456_789));
+    }
+
+    #[test]
+    fn the_reply_shortcut_adds_to_an_existing_review_and_posts_otherwise() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = app();
+        let key = DraftKey::Reply(item.id.clone(), "t1".into());
+        assert_eq!(review_action(&app, &key), ReviewAction::AddToReview);
+        let mut threads = app.store.discussions[&item.id].value().unwrap().as_ref().clone();
+        for thread in &mut threads {
+            thread.notes.retain(|n| !n.pending);
+        }
+        app.store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(threads)));
+        assert_eq!(review_action(&app, &key), ReviewAction::StartReview);
+
+        // A forge that keeps a separate review can already have one with no notes.
+        let threads = app.store.discussions[&item.id].value().unwrap().as_ref().clone();
+        app.store.bg.inert = true;
+        app.store.offline = false;
+        app.store.discussions.insert(item.id.clone(), Loadable::Failed("Try again".into()));
+        app.store.reload_details(&item);
+        app.store.offline = true;
+        app.store.bg.send(Msg::Threads { id: item.id.clone(), request: 1, result: Ok((threads, true)) });
+        app.store.poll(0.0);
+        assert_eq!(app.store.pending_count(&item), 0);
+        assert_eq!(review_action(&app, &key), ReviewAction::AddToReview);
+    }
+
+    #[test]
+    fn github_can_hold_replies_only_when_it_has_the_review_threads_id() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = app();
+        for account in app.store.accounts.values_mut() {
+            account.open.iter_mut().filter(|m| m.id == item.id).for_each(|m| m.forge = Forge::Github);
+        }
+        let mut threads = app.store.discussions[&item.id].value().unwrap().as_ref().clone();
+        threads[0].id = "rc-1".into();
+        threads[1].id = "ic-3".into();
+        let review = DraftKey::Reply(item.id.clone(), "rc-1".into());
+        let conversation = DraftKey::Reply(item.id.clone(), "ic-3".into());
+        app.store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(threads.clone())));
+        assert!(matches!(review_action(&app, &review), ReviewAction::PostOnly(Some(why)) if why.contains("Refresh")));
+        assert!(matches!(review_action(&app, &conversation), ReviewAction::PostOnly(Some(why)) if why.contains("conversation comments")));
+        threads[0].node_id = Some("PRRT_1".into());
+        app.store.discussions.insert(item.id, Loadable::Loaded(Rc::new(threads)));
+        assert_eq!(review_action(&app, &review), ReviewAction::AddToReview);
+    }
+
+    #[test]
+    fn a_refused_held_reply_stays_in_its_box() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = app();
+        let key = DraftKey::Reply(item.id.clone(), "t1".into());
+        let count = app.store.pending_count(&item);
+        app.replying.insert(format!("{}|t1", item.id));
+        app.draft_mut(&key).text = "Please keep these words.".into();
+        app.store.answer = Some(Err("Cannot add to your review".into()));
+        app.hold(key.clone());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while app.store.busy.is_some() && std::time::Instant::now() < until {
+            app.store.poll(0.0);
+            std::thread::yield_now();
+        }
+        assert!(app.settle_posts());
+        assert_eq!(app.draft_text(&key), "Please keep these words.");
+        assert!(app.replying.contains(&format!("{}|t1", item.id)));
+        assert_eq!(app.store.pending_count(&item), count);
+    }
+}
+
 #[test]
 fn marker_before_a_combining_mark() {
     let lines = DiffLine::parse("@@ -1 +1 @@\n+\u{301}x\n");
@@ -2011,7 +2123,7 @@ mod saved {
     fn load(store: &mut Store, id: &str, files: Vec<FileDiff>, threads: Vec<Discussion>) {
         // The first load of each for this request is numbered 1.
         store.bg.send(Msg::Diffs { id: id.into(), request: 1, result: Ok((files, None)) });
-        store.bg.send(Msg::Threads { id: id.into(), request: 1, result: Ok(threads) });
+        store.bg.send(Msg::Threads { id: id.into(), request: 1, result: Ok((threads, false)) });
         store.poll(0.0);
     }
 
@@ -2031,7 +2143,7 @@ mod saved {
         let now = before + chrono::Duration::minutes(5);
         later.values_mut().flat_map(|a| a.open.iter_mut().chain(&mut a.mine)).filter(|m| m.id == id).for_each(|m| m.updated_at = now);
         fetch(&mut store, &later);
-        store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok(threads[&id].clone()) });
+        store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok((threads[&id].clone(), false)) });
         store.poll(0.0);
         assert!(dir.disk().read_detail(&id, now).is_none(), "the changes on screen are from before the push");
         store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((diffs[&id].clone(), None)) });

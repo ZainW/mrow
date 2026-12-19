@@ -1592,7 +1592,8 @@ pub fn reply_to_picked(s: &mut App, tx: &mut Tx) -> bool {
     let threads = s.store.discussions.get(&item.id).and_then(Loadable::value).cloned().unwrap_or_default();
     let Some(thread) = threads.iter().find(|t| t.id == thread) else { return false };
     if !takes_replies(thread) {
-        s.store.show("This thread takes no replies.");
+        let why = item.kind().draft_reply_limit(thread).filter(|_| thread.individual_note);
+        s.store.show(why.unwrap_or("This thread takes no replies."));
         return true;
     }
     tx.instant();
@@ -3136,6 +3137,30 @@ fn composer_key(key: &DraftKey) -> String {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReviewAction {
+    PostOnly(Option<&'static str>),
+    StartReview,
+    AddToReview,
+}
+
+pub(crate) fn review_action(s: &App, key: &DraftKey) -> ReviewAction {
+    let Some(item) = s.store.item(key.item()).filter(|m| m.is_open()) else { return ReviewAction::PostOnly(None) };
+    match key {
+        DraftKey::Line(..) | DraftKey::Context(..) => {}
+        DraftKey::Comment(_) if item.kind().drafts_general_comments() => {}
+        DraftKey::Reply(id, thread) => {
+            let threads = s.store.discussions.get(id).and_then(Loadable::value);
+            let Some(thread) = threads.and_then(|threads| threads.iter().find(|d| &d.id == thread)) else { return ReviewAction::PostOnly(None) };
+            if let Some(why) = item.kind().draft_reply_limit(thread) {
+                return ReviewAction::PostOnly(Some(why));
+            }
+        }
+        _ => return ReviewAction::PostOnly(None),
+    }
+    if s.store.has_pending_review(item) { ReviewAction::AddToReview } else { ReviewAction::StartReview }
+}
+
 /// A comment box: the text, "⌘↩ to post", and Cancel (for all but the comment at the end) and
 /// post. Where a review in progress can hold the comment, it offers that too, and once a review
 /// is under way, holding it is what ⌘↩ does.
@@ -3143,16 +3168,8 @@ pub fn composer(s: &App, p: &Pal, k: &Kit, key: DraftKey, placeholder: &str, sub
     let empty = TextEditHolder::empty();
     let edit = s.draft(&key).unwrap_or(&empty.0);
     let can_post = !edit.text.trim().is_empty() && s.store.busy.is_none();
-    let item = s.store.item(key.item());
-    let holds = item.is_some_and(|m| {
-        m.is_open()
-            && match &key {
-                DraftKey::Line(..) | DraftKey::Context(..) => true,
-                DraftKey::Comment(_) => m.kind().drafts_general_comments(),
-                _ => false,
-            }
-    });
-    let reviewing = holds && item.is_some_and(|m| s.store.pending_count(m) > 0);
+    let action = review_action(s, &key);
+    let reviewing = action == ReviewAction::AddToReview;
     let edit_key = key.clone();
     let post_key = key.clone();
     let hold_key = key.clone();
@@ -3200,19 +3217,23 @@ pub fn composer(s: &App, p: &Pal, k: &Kit, key: DraftKey, placeholder: &str, sub
     }
     let post = move |s: &mut App| s.post(post_key.clone());
     let hold = move |s: &mut App| s.hold(hold_key.clone());
-    buttons = match (holds, reviewing) {
-        (true, true) => buttons
+    buttons = match action {
+        ReviewAction::AddToReview => buttons
             .child(action_button(p, "post", None, &format!("{submit} Now"), false, can_post).on_press(post))
             .child(action_button(p, "hold", Some(&I::BUBBLE_TEXT), "Add to Review", true, can_post).on_press(hold)),
-        (true, false) => buttons
+        ReviewAction::StartReview => buttons
             .child(action_button(p, "hold", None, "Start a Review", false, can_post).on_press(hold))
             .child(action_button(p, "post", Some(&I::BUBBLE_TEXT), submit, true, can_post).on_press(post)),
-        _ => {
+        ReviewAction::PostOnly(_) => {
             let glyph = (!matches!(key, DraftKey::Edit(..) | DraftKey::Revise(..))).then_some(&I::BUBBLE_TEXT);
             buttons.child(action_button(p, "post", glyph, submit, true, can_post).on_press(post))
         }
     };
-    col().key(composer_key(&key)).w_full().gap(8.0).child(field).child(buttons)
+    let limit = match action {
+        ReviewAction::PostOnly(Some(why)) => Some(text(why).font(ui(12.0, 400.0)).color(p.secondary).wrap()),
+        _ => None,
+    };
+    col().key(composer_key(&key)).w_full().gap(8.0).child(field).children(limit).child(buttons)
 }
 
 fn cancel(s: &mut App, key: &DraftKey) {

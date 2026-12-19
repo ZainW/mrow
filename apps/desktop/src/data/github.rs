@@ -66,7 +66,7 @@ fn search_query(mine: bool) -> String {
 const REVIEW_THREADS: &str = "query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) {
-          reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { databaseId } } } }
+          reviewThreads(first: 100) { nodes { id isResolved comments(first: 1) { nodes { fullDatabaseId } } } }
         }
       }
     }";
@@ -671,7 +671,7 @@ fn user(u: Option<&GhUser>) -> Person {
 }
 
 /// Conversation comments, review summaries and line threads, in the order they started.
-pub fn discussions(item: &MergeRequest) -> Result<Vec<Discussion>, String> {
+pub fn discussions(item: &MergeRequest) -> Result<(Vec<Discussion>, bool), String> {
     let repo = format!("repos/{}", item.project_path);
     let (issue_path, line_path, review_path) =
         (format!("{repo}/issues/{}/comments", item.iid), format!("{}/comments", base(item)), format!("{}/reviews", base(item)));
@@ -693,7 +693,8 @@ pub fn discussions(item: &MergeRequest) -> Result<Vec<Discussion>, String> {
         }
         None => None,
     };
-    Ok(threads_of(comments, lines, summaries, resolved, pending))
+    let has_pending_review = pending.is_some();
+    Ok((threads_of(comments, lines, summaries, resolved, pending), has_pending_review))
 }
 
 /// Recorded REST responses (and the review threads' resolution), for the self-tests.
@@ -862,13 +863,17 @@ fn resolved_threads(item: &MergeRequest) -> Option<HashMap<i64, (String, bool)>>
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct CommentT {
-        database_id: Option<i64>,
+        full_database_id: Value,
     }
     let (owner, name) = item.project_path.split_once('/')?;
     let number: i64 = item.iid.parse().ok()?;
     let payload: Payload = item.cli().graphql(REVIEW_THREADS, &[("owner", Some(owner.into())), ("name", Some(name.into()))], &[("number", number)]).ok()?;
     let threads = payload.repository?.pull_request?.review_threads.nodes;
-    Some(threads.into_iter().filter_map(|t| Some((t.comments.nodes.first()?.database_id?, (t.id, t.is_resolved)))).collect())
+    Some(threads.into_iter().filter_map(|t| Some((database_id(&t.comments.nodes.first()?.full_database_id)?, (t.id, t.is_resolved)))).collect())
+}
+
+pub(super) fn database_id(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_str()?.parse().ok())
 }
 
 // MARK: Actions
@@ -1037,6 +1042,34 @@ pub fn draft_on_line(item: &MergeRequest, file: &FileDiff, line: &DiffLine, from
         }
     }
     item.cli().graphql::<Value>(&draft_thread(review.is_some(), from.is_some()), &vars, &numbers).map(drop)
+}
+
+pub(super) const START_PENDING_REVIEW: &str = "mutation($pull: ID!) {
+    addPullRequestReview(input: { pullRequestId: $pull }) { pullRequestReview { id } }
+}";
+
+pub(super) const DRAFT_REPLY: &str = "mutation($review: ID!, $thread: ID!, $body: String!) {
+    addPullRequestReviewThreadReply(input: { pullRequestReviewId: $review, pullRequestReviewThreadId: $thread, body: $body }) {
+        comment { id fullDatabaseId }
+    }
+}";
+
+pub fn draft_reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Result<(i64, String), String> {
+    let thread = thread.node_id.clone().ok_or("GitHub didn’t say which thread this is. Refresh, then try again.")?;
+    let cli = item.cli();
+    let review = match pending_review(item)? {
+        Some(review) => review,
+        None => {
+            let data: Value = cli.graphql(START_PENDING_REVIEW, &[("pull", Some(item.id.clone()))], &[])?;
+            data["addPullRequestReview"]["pullRequestReview"]["id"].as_str().ok_or("GitHub didn’t return the new review’s ID.")?.to_string()
+        }
+    };
+    let data: Value = cli.graphql(DRAFT_REPLY, &[("review", Some(review)), ("thread", Some(thread)), ("body", Some(body.into()))], &[])?;
+    let comment = &data["addPullRequestReviewThreadReply"]["comment"];
+    match (database_id(&comment["fullDatabaseId"]), comment["id"].as_str()) {
+        (Some(id), Some(node)) => Ok((id, node.to_string())),
+        _ => Err("GitHub didn’t return the pending reply’s ID. Refresh before trying again.".into()),
+    }
 }
 
 /// The mutation that holds a thread on a line: into my pending review (`pending`), or as a new

@@ -143,6 +143,9 @@ struct Outcome {
     item: Option<(RequestKey, Rc<dyn Fn(&mut MergeRequest)>)>,
     /// How the request's loaded threads change; the reload that follows has the last word.
     threads: Option<(String, Box<dyn Fn(&mut Vec<Discussion>)>)>,
+    /// A failed write may have created the review before it failed to add the reply.
+    reload_on_failure: bool,
+    review_submitted: bool,
     /// Set while a draft is being marked ready.
     readies: Option<Readying>,
 }
@@ -219,7 +222,7 @@ pub enum Msg {
     Threads {
         id: String,
         request: u64,
-        result: Result<Vec<Discussion>, String>,
+        result: Result<(Vec<Discussion>, bool), String>,
     },
     /// A thread was resolved or reopened, already shown so; `was` is how it stood before, to
     /// go back to if the forge said no.
@@ -353,6 +356,8 @@ pub struct Store {
     /// Shared, so drawing a page takes a reference rather than copying every line.
     pub diffs: HashMap<String, Loadable<Rc<Vec<FileDiff>>>>,
     pub discussions: HashMap<String, Loadable<Rc<Vec<Discussion>>>>,
+    /// A pending review can exist before its first comment is added.
+    pending_reviews: HashSet<String>,
     /// The commits the loaded diffs were taken between; a comment on a line needs them.
     pub diff_refs: HashMap<String, DiffRefs>,
     pub comparison: Option<(analysis::Range, Loadable<Rc<analysis::Comparison>>)>,
@@ -452,6 +457,7 @@ impl Default for Store {
             commit_crawl: None,
             diffs: HashMap::new(),
             discussions: HashMap::new(),
+            pending_reviews: HashSet::new(),
             diff_refs: HashMap::new(),
             comparison: None,
             scope: None,
@@ -1341,6 +1347,7 @@ impl Store {
         let windowed = self.windowed.clone();
         self.diffs.retain(|k, _| Some(k) == selected.as_ref() || windowed.contains(k));
         self.discussions.retain(|k, _| Some(k) == selected.as_ref() || windowed.contains(k));
+        self.pending_reviews.retain(|k| self.discussions.contains_key(k));
         self.saved.forget(selected.as_deref());
         self.forget_jobs(selected.as_deref());
         self.forget_file_texts(selected.as_deref());
@@ -1783,11 +1790,37 @@ impl Store {
         threads.map_or(0, |t| t.iter().flat_map(|t| &t.notes).filter(|n| n.pending).count())
     }
 
+    pub fn has_pending_review(&self, item: &MergeRequest) -> bool {
+        self.pending_reviews.contains(&item.id) || self.pending_count(item) > 0
+    }
+
     /// Holds a comment on the whole request in my review. The ticket's result lands in `finished`.
     pub fn hold(&mut self, item: &MergeRequest, body: String) -> u64 {
         let it = item.clone();
         let label = "Adding to your review…";
         self.perform(label, "Added to your review".into(), false, Some(item.clone()), Outcome::default(), move || it.kind().draft_comment(&it, &body))
+    }
+
+    pub fn hold_reply(&mut self, item: &MergeRequest, thread: &Discussion, body: String) -> u64 {
+        let (it, thread) = (item.clone(), thread.clone());
+        let me = self.me_on(item.forge).unwrap_or_else(|| Person::new("", "You"));
+        let created = Arc::new(OnceLock::new());
+        let shown = {
+            let (created, id) = (created.clone(), thread.id.clone());
+            Outcome::threads(item, move |threads| {
+                let Some(note): Option<&Note> = created.get() else { return };
+                let Some(thread) = threads.iter_mut().find(|t| t.id == id) else { return };
+                if !thread.notes.iter().any(|n| n.pending && n.id == note.id) {
+                    thread.notes.push(note.clone());
+                }
+            })
+        };
+        let shown = Outcome { reload_on_failure: true, ..shown };
+        self.perform("Adding to your review…", "Added to your review".into(), false, Some(item.clone()), shown, move || {
+            let (id, node_id) = it.kind().draft_reply(&it, &thread, &body)?;
+            let _ = created.set(Note { id, node_id, pending: true, ..posted(me, body) });
+            Ok(())
+        })
     }
 
     /// Holds a comment on a line in my review, like `comment_on_line`.
@@ -1857,9 +1890,10 @@ impl Store {
             Verdict::Comment if item.my_state == ReviewState::Approved => ReviewState::Approved,
             Verdict::Comment => ReviewState::Reviewed,
         };
-        let shown = Outcome::item(item, reviewed(self.me_on(item.forge), state)).and_threads(item, |threads| {
+        let mut shown = Outcome::item(item, reviewed(self.me_on(item.forge), state)).and_threads(item, |threads| {
             threads.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
         });
+        shown.review_submitted = true;
         let it = item.clone();
         self.perform("Submitting your review…", done, true, Some(item.clone()), self.checkpoint_after(item, shown), move || {
             it.kind().submit_review(&it, verdict, &body, sha.as_deref()).map_err(|e| head_moved_or(it.kind(), e))
@@ -2025,6 +2059,9 @@ impl Store {
     /// before now (see `Overlay`).
     fn show_outcome(&mut self, outcome: Outcome) {
         if let Some((key, change)) = outcome.item {
+            if outcome.review_submitted {
+                self.pending_reviews.remove(&key.id);
+            }
             self.reshape(&key, &*change);
             self.overlays.push(Overlay { key, from: self.refresh_gen + 1, change });
         }
@@ -2114,7 +2151,12 @@ impl Store {
                         continue;
                     }
                     match result {
-                        Ok(threads) => {
+                        Ok((threads, pending_review)) => {
+                            if pending_review {
+                                self.pending_reviews.insert(id.clone());
+                            } else {
+                                self.pending_reviews.remove(&id);
+                            }
                             let threads = threads.into_iter().filter(|t| !t.notes.iter().all(|n| n.system)).collect();
                             self.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(threads)));
                             self.saved.landed(format!("threads {id}"));
@@ -2189,6 +2231,11 @@ impl Store {
                             // A timeout may have gone through all the same.
                             if refresh {
                                 self.refresh();
+                            }
+                            if outcome.is_some_and(|o| o.reload_on_failure)
+                                && let Some(item) = reload
+                            {
+                                self.load_discussions(&item);
                             }
                         }
                     }
@@ -2642,6 +2689,7 @@ impl Store {
     pub fn load_fixture(&mut self, accounts: BTreeMap<Forge, Account>, diffs: HashMap<String, Vec<FileDiff>>, threads: HashMap<String, Vec<Discussion>>) {
         self.offline = true;
         self.accounts = accounts;
+        self.pending_reviews.clear();
         self.diffs = diffs.into_iter().map(|(k, v)| (k, Loadable::Loaded(Rc::new(v)))).collect();
         self.discussions = threads.into_iter().map(|(k, v)| (k, Loadable::Loaded(Rc::new(v)))).collect();
     }
