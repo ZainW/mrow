@@ -586,6 +586,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= lightbox::follow(s, false);
     changed |= snooze_date::follow(s, tx);
     changed |= super::overlay::follow(s);
+    changed |= crate::data::drafts::poll(s, clock, tx);
     let Some(item) = s.store.selected().cloned() else { return changed };
     // The pipeline's jobs load when its overview first shows, and again after each refresh of
     // the queue. Following a running job is the main window's (the store follows one request).
