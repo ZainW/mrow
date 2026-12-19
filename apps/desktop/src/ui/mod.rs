@@ -279,7 +279,9 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
 /// The header's Filter field; in a compact window its icon alone, with the shortcut in its tip,
 /// so the review's title keeps the room.
 fn filter_button(s: &App, p: &Pal) -> El {
-    let button = ChromeButton::new("find", "Filter").icon(&I::SEARCH, 12.0).keys(actions::keys_for("filter"));
+    // With no account working there's no list, and no field in the sidebar to put the caret in.
+    let button =
+        ChromeButton::new("find", "Filter").icon(&I::SEARCH, 12.0).keys(actions::keys_for("filter")).enabled(crate::data::first_run::rows(&s.store).is_none());
     if s.compact.get() {
         return button.build(p).mr(6.0).on_press(actions::focus_filter);
     }

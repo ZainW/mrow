@@ -68,6 +68,11 @@ pub fn toggle_sidebar(s: &mut App, tx: &mut Tx) {
 
 /// Shows the sidebar and puts the caret in its filter.
 pub fn focus_filter(s: &mut App, tx: &mut Tx) {
+    // The first-run card stands where the list would: there's no filter to go to, and asking
+    // for it would leave the caret waiting to jump there once an account works.
+    if crate::data::first_run::rows(&s.store).is_some() {
+        return;
+    }
     if !s.sidebar_visible || s.settings_open {
         tx.animated();
     } else {
@@ -738,6 +743,8 @@ fn not_now(s: &App, id: &str) -> Option<String> {
                 .is_none()
                 .then(|| "There’s no request in that direction in this stack.".into());
         }
+        // The sidebar's filter isn't drawn while the first-run card shows.
+        "filter" | "find" => return crate::data::first_run::rows(store).map(|_| "Connect a forge first: there’s no list to filter yet.".into()),
         "toasts" => return s.toasts.is_empty().then(|| "No message is showing.".into()),
         "undo" => return crate::ui::toasts::undo_title(s).is_none().then(|| crate::ui::toasts::NOTHING_TO_UNDO.into()),
         "next-tab" | "previous-tab" => {
