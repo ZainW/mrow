@@ -5,9 +5,11 @@ and Linux. It's written in Rust and drawn with [Rune](https://github.com/anomaly
 GPU UI library. Warm paper in light mode, neutral ink in dark, one clay accent; Inter for the
 interface and Geist Mono for code.
 
-Everything goes through the `glab` and `gh` CLIs, which keep their own tokens. Mrow never sees
-them, stores nothing but a few preferences, and talks to nothing but those CLIs (and, for the Ask
-panel, Cursor's `cursor-agent`). The one exception is updates: release builds fetch
+All forge access goes through the `glab` and `gh` CLIs, which keep their own tokens; Mrow never
+sees them. It keeps its settings, unsent comment drafts and a cache of the last queue and
+recently opened requests on disk, and talks to nothing but those CLIs and the Ask agent you pick
+(Cursor's agent, Claude Code, opencode or pi). Pictures in descriptions and comments are fetched
+with `curl` (GitLab uploads go through `glab` and are cached). Release builds also fetch
 `latest.json` from this repository's GitHub releases with `curl` every few hours, sending no
 more than a `Mrow/<version>` user agent (Settings → Updates turns that off).
 
@@ -60,11 +62,17 @@ badge is macOS-only for now.
 ## What it does
 
 - **Two accounts, one switcher**: GitLab and GitHub each have their own queue, and the switcher at
-  the top of the sidebar flips between them. Both refresh together, so the badge and notifications
-  cover both. Turn either off, or point it at a self-hosted or Enterprise host, in Settings.
+  the top of the sidebar flips between them or chooses **All accounts**, which puts both queues in
+  every list and marks each row with its forge. Both refresh together, so the badge and
+  notifications cover both. Turn either off, or point it at a self-hosted or Enterprise host, in
+  Settings. The command palette's **Go to** finds a request in any list of either account.
 - **Four lists**: *To review* (your turn), *Reviewed* (you approved, commented or asked for
   changes, still open), *Mine* (the ones you opened) and *Done* (merged or closed recently). The
   review lists are grouped by when you were asked: Today, Yesterday, This week, This month, Older.
+- **First run**: when no account works yet, a card says for each forge whether its tool is
+  missing, at the wrong path, switched off in Settings, or installed and signed out. It gives the
+  next step (an install or sign-in command to copy, or a link) and **Check Again**, and goes once
+  one account is signed in.
 - **Mine**: your own requests sorted by whose move it is: *Your move* (ready to merge first, then
   changes requested, a failed pipeline, conflicts, open threads), *Waiting on reviewers* and
   *Drafts*. Each row says its next step, and the marks above the list filter by standing. A
@@ -76,7 +84,8 @@ badge is macOS-only for now.
   shows the parts that are on you and folds the rest into a count; click the fold or the stack's
   name (or press →) to see every part. **Merge the Stack** on a ready bottom part merges it,
   then each part above it as soon as that one is approved and green, and stops at the first that
-  isn't. Mrow has to stay open while it does.
+  isn't. Mrow has to stay open while it does. On a review, Overview shows where the request sits
+  in its stack, including context parts you weren't asked to review, and jumps between them.
 - **Reviews**: three tabs under a bar that keeps Approve / Revoke and the way out to the forge
   in reach. Overview is the ask and the description rendered natively; Changes is the list of
   files (by folder past eight, the folders open as deep as fits the first screen), then every
@@ -85,27 +94,48 @@ badge is macOS-only for now.
   thread's file and line jump to that line in Changes, and each file shows its thread count,
   filled when there's a reply you haven't seen.
 - **Tabs**: keep several reviews open; a single click previews, a double click keeps.
-- **Ask**: a chat with Cursor's agent about the open review, beside the card.
-- **Inbox**: the bell at the top of the sidebar counts what changed since you last looked: a
-  review asked of you or asked again, and on your own requests an approval, changes asked for,
-  a failed pipeline, new threads, ready to merge, merged or closed. Click a row to open its
-  request; mark one or all done. Mrow works these out by comparing each refresh with the last,
-  so the first refresh finds nothing and your own approvals and merges don't count.
-- **Notifications**: one per request when something set to Notify happens (review requests,
-  changes asked for, a failed pipeline, ready to merge, by default). Settings → Notifications
-  sets each kind to Notify, Inbox only or Off.
+- **Ask**: a chat with the coding agent you choose — Cursor's agent, Claude Code, opencode or
+  pi — about the open review, beside the card. On your own requests, Settings → Ask can let the
+  agent edit files and run commands in a checkout of the branch; opencode only reads. Comments
+  the agent drafts post only when you approve them.
+- **Inbox**: the bell at the top of the sidebar counts requests with something new since you last
+  looked, one row per request grouping its updates: a review asked of you or asked again, new
+  commits on a request you asked changes on, a reply to you, a mention, and on your own requests
+  an approval, changes asked for, a failed pipeline, new threads, ready to merge, merged or
+  closed. Click a row to open the thing that changed (the thread, the failed job, the new
+  commits); mark one or all done, or press Delete on a row. Mrow works these out by comparing each
+  refresh with the last, so the first refresh finds nothing and your own approvals and merges
+  don't count.
+- **Notifications**: one per request when something set to Notify happens (review requests and
+  re-requests, new commits pushed, changes asked for, a failed pipeline, ready to merge, replies
+  to you and mentions, by default). Settings → Notifications sets each kind to Notify, Inbox or
+  Off.
 - Unread dots (on Mine, from the inbox), a badge with what's waiting on you, and a refresh every
   5 minutes (configurable) and whenever you come back to the app.
 
 GitHub keeps no per-reviewer state, so yours is pieced together from review requests and your
 latest review. Revoking an approval dismisses your review, which needs maintainer rights there.
 
-## Return to a review
+## Finishing a review
 
-After you submit a review in Mrow and the author pushes again, Overview and Changes
-summarize the files to revisit. Mrow compares patches against your Viewed marks and
-points out new files and replies in threads you took part in. It says when it lacks
-enough information to compare. This works without Guided review and without a clone.
+**Review** (⇧⌘R) opens the Finish Review panel before anything goes out. It lists every comment
+held in your review, in the order Changes shows its files, with **Edit** and **Delete**, how many
+files you viewed, and the keys for Comment (⌘↩), Approve (⇧⌘↩) and Request Changes (⌥⌘↩). The
+summary is in the panel too; nothing posts until you choose one of the three.
+
+When you comment on a line, reply to a thread or comment on the whole request, you can start a
+review or add the comment to your pending review on the forge instead of posting it at once.
+Held comments and replies stay there, shown in place in the diff and the conversation, until you
+submit the review. GitHub can't hold a comment on the whole pull request or a reply to a
+conversation comment in a review, so those post straight away and the summary stands in.
+
+## Since your review
+
+After you submit a review in Mrow and the author pushes again, **Since your review** in Overview
+and Changes list the files to revisit: patches that changed, files new to or gone from the diff,
+unviewed files, unseen replies in your threads and threads left on older lines. Mrow compares
+against your Viewed marks and the file list saved with the review, and says when it lacks enough
+information to compare. This works without Guided review and without a clone.
 
 ## Guided review (experimental)
 
@@ -115,7 +145,8 @@ in Files to mark the current file viewed and advance. After the last visible fil
 return to Overview. Filters still apply. Mrow tracks paths and patch digests, so renames
 can appear as new files and rebases can bring files back.
 
-Authors can use **Edit description** on their own request to add a Markdown walkthrough.
+Authors can use **Edit** on their own request (or the **Edit Title and Description** command) to
+add a Markdown walkthrough.
 Use exact repository paths in backticks. For example,
 
 ```md
@@ -150,6 +181,15 @@ blobs over 1 MB or beyond the remaining budget are skipped for syntax analysis.
 **Ask** on a hunk attaches a short excerpt to your draft. Remove the attachment or
 type a question and send it to your configured agent. Attaching code sends nothing.
 
+## Quick filter in Changes
+
+In Files, chips under the Files and Commits switch hide **Tests**, **Stories** and **Generated**
+files, with the number in each category; they hide the files from the list and their diffs, and
+the choice is remembered for every request. While anything is hidden, a line above Changes says
+how many files and open threads are hidden, with **Show all** to bring them back. This needs no
+experiment switched on. The **Exported changes** chip shows only files whose exported
+declarations changed.
+
 ## Exported changes
 
 In **Changes**, a file's **exported** count marks changed lines starting with `pub` in Rust
@@ -159,27 +199,33 @@ chip in the quick filter shows only files with those changes.
 
 ## Keys
 
-On Linux, Ctrl stands in for ⌘, and the account switch is Alt+1 / Alt+2.
+On Linux, Ctrl stands in for ⌘, and the account switch is Alt+1 / Alt+2 / Alt+0.
 
 | | |
 |---|---|
-| ⌃1 ⌃2 | Switch account |
+| ⌃1 ⌃2 ⌃0 | Account 1, account 2, All accounts |
 | ⌘1 ⌘2 ⌘3 ⌘4 | To review, Reviewed, Mine, Done |
 | → ← | In Mine: show every part of a stack, fold it again |
 | ⌥⌘1 ⌥⌘2 ⌥⌘3 | The Overview, Changes and Conversation tabs |
+| ⇧⌘P | Command palette |
 | J K | Next / previous file in Changes |
+| N P, ⇧N ⇧P | Next / previous open thread, all threads |
+| V | Mark the file viewed (and advance in Guided review) |
+| R C E | Reply to the thread, comment, resolve or reopen the thread |
+| ⇧⌘R | Finish Review |
 | ⌥⌘] ⌥⌘[ | Next / previous review |
-| ⌘K or ⌘F | Filter the list |
+| ⌘K, or ⌘F (finds in an open review with Find in a review on) | Filter the list |
 | ⌘R | Refresh |
 | ⇧⌘I | Inbox |
-| ⌘O | Open in GitLab / GitHub |
+| ⌘O | Open in the forge |
 | ⇧⌘A | Approve |
 | ⇧⌘C | Copy link |
 | ⌘T, ⌘W, ⌥⌘W | Keep in a tab, close the tab, close the others |
 | ⌃Tab, ⇧⌘] ⇧⌘[ | Next / previous tab |
-| ⌘↩ | Post the comment |
+| ⌘↩ | Post or hold the comment; in Finish Review, Comment |
+| ⌘Z | Take back a snooze or mute while its message is up |
 | ⌃⌘S | Toggle the sidebar |
-| ⌘L, ⇧⌘L, ⌥⌘L | Ask Cursor, new chat, choose the model |
+| ⌘L, ⇧⌘L, ⌥⌘L | Ask an agent, new chat, choose the model |
 
 ## Development
 
