@@ -1724,6 +1724,9 @@ mod shown_on_success {
         store.load_fixture(accounts, diffs, threads);
         let item = store.visible_items()[0].clone();
         assert_eq!(item.my_state, ReviewState::Unreviewed);
+        // Its changes are on screen, at a commit: there's no approving what hasn't loaded.
+        let refs = crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) };
+        store.diff_refs.insert(item.id.clone(), refs);
         (store, item)
     }
 
@@ -3948,8 +3951,7 @@ mod approving_what_was_read {
 
     #[test]
     fn gitlab_names_the_commit_it_approves() {
-        assert_eq!(gitlab::approval(Some("abc")), serde_json::json!({ "sha": "abc" }));
-        assert_eq!(gitlab::approval(None), serde_json::json!({}));
+        assert_eq!(gitlab::approval("abc"), serde_json::json!({ "sha": "abc" }));
         assert!(gitlab::head_moved("glab: SHA does not match HEAD of source branch (HTTP 409)"));
         assert!(gitlab::head_moved("409 Conflict"));
         assert!(!gitlab::head_moved("glab: 401 Unauthorized (HTTP 401)"));
@@ -3958,7 +3960,7 @@ mod approving_what_was_read {
     #[test]
     fn github_names_the_commit_of_an_approval_and_of_nothing_else() {
         assert_eq!(github::review_of(Verdict::Approve, "", Some("abc")), serde_json::json!({ "event": "APPROVE", "commit_id": "abc" }));
-        assert_eq!(github::review_of(Verdict::Approve, "Nice", None), serde_json::json!({ "event": "APPROVE", "body": "Nice" }));
+        assert_eq!(github::review_of(Verdict::Approve, "Nice", Some("abc")), serde_json::json!({ "event": "APPROVE", "body": "Nice", "commit_id": "abc" }));
         assert_eq!(github::review_of(Verdict::Comment, "Hm", Some("abc")), serde_json::json!({ "event": "COMMENT", "body": "Hm" }));
         assert!(github::head_moved("Unprocessable Entity: commit_id is not part of the pull request (HTTP 422)"));
         assert!(!github::head_moved("Bad credentials (HTTP 401)"));
@@ -4229,6 +4231,9 @@ mod all_accounts {
                 store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
                 store.discussions.entry(id).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
             }
+            // Its changes are on screen, at a commit, as an approval needs.
+            let refs = crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) };
+            store.diff_refs.insert(item.id.clone(), refs);
             let mut tape = reached(&mut store, |s| act(s, &item));
             // What it reads ahead, of the requests around it, is theirs to send to theirs.
             tape.retain(|(_, args)| !about_another(args, &item));
@@ -4407,10 +4412,10 @@ mod finishing_a_review {
 
     use crate::data::cli::{REPLIES, TAPE};
     use crate::data::forge::Forge;
-    use crate::data::models::{DiffRefs, FileDiff, MergeRequest, Verdict};
+    use crate::data::models::{DiffRefs, FileDiff, MergeRequest, ReviewState, Verdict};
     use crate::data::prefs;
     use crate::data::since::{self, Patch, Since};
-    use crate::data::store::{Loadable, Store};
+    use crate::data::store::{Loadable, NO_COMMIT, NOT_LOADED, Store};
 
     fn sha(letter: &str) -> String {
         letter.repeat(40)
@@ -4461,6 +4466,72 @@ mod finishing_a_review {
     /// GitHub's answers to a review with nothing pending: no pending review, then the review as
     /// posted, which names the commit GitHub put it on.
     const NO_PENDING: (&str, Result<&str, &str>) = ("reviews(states: PENDING", Ok(r#"{"data":{"node":{"reviews":{"nodes":[]}}}}"#));
+
+    /// Whether a call is one that approves: GitLab's own, or a review GitHub is sent.
+    fn approves(call: &str) -> bool {
+        call.contains("submitPullRequestReview") || call.contains("-X POST") && ["/approve", "/reviews", "bulk_publish"].iter().any(|at| call.contains(at))
+    }
+
+    /// Approve is there to press before a request's changes have loaded. Pressed then, it has no
+    /// commit to name, and an approval that names none is for whatever the forge has by now.
+    #[test]
+    fn nothing_is_approved_before_the_changes_have_loaded() {
+        let _serial = crate::test_support::serial();
+        for (forge, iid) in [(Forge::Gitlab, "214"), (Forge::Github, "42")] {
+            let (mut first, item) = store(forge, iid);
+            let calls = scripted(&mut first, &[], |s| s.approve(&item));
+            assert!(!calls.iter().any(|c| approves(c)), "{forge:?} was sent an approval of no commit: {calls:#?}");
+            assert_eq!(first.toast.as_deref(), Some(NOT_LOADED));
+            assert!(calls.iter().any(|c| c.contains("/diffs") || c.contains("/files")), "the changes are sent for: {calls:#?}");
+            assert_ne!(first.item(&item.id).unwrap().my_state, ReviewState::Approved);
+
+            let (mut again, item) = store(forge, iid);
+            let mut ticket = 0;
+            let calls = scripted(&mut again, &[], |s| ticket = s.submit_review(&item, Verdict::Approve, "Fine.".into()));
+            assert!(!calls.iter().any(|c| approves(c)), "{forge:?} was sent a review that approves no commit: {calls:#?}");
+            assert_eq!(again.toast.as_deref(), Some(NOT_LOADED));
+            assert_eq!(again.finished.get(&ticket), Some(&false), "the summary stays in its box");
+        }
+    }
+
+    /// Changes that loaded without their commits (a push landed mid-load) have no head to name.
+    #[test]
+    fn nothing_is_approved_while_the_loaded_changes_name_no_commit() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store(Forge::Gitlab, "214");
+        load(&mut store, &item, &sha("a"), &["src/a.rs"]);
+        store.diff_refs.remove(&item.id);
+        let calls = scripted(&mut store, &[], |s| s.approve(&item));
+        assert!(!calls.iter().any(|c| approves(c)), "{calls:#?}");
+        assert_eq!(store.toast.as_deref(), Some(NO_COMMIT));
+        assert!(calls.iter().any(|c| c.contains("/diffs")), "they're read again: {calls:#?}");
+    }
+
+    /// The other verdicts are about the conversation, so they go whatever has loaded.
+    #[test]
+    fn a_comment_or_a_request_for_changes_goes_before_the_changes_load() {
+        let _serial = crate::test_support::serial();
+        for verdict in [Verdict::Comment, Verdict::RequestChanges] {
+            let (mut store, item) = store(Forge::Github, "42");
+            let calls = scripted(&mut store, &[NO_PENDING, ("/reviews", Ok("{}"))], |s| {
+                s.submit_review(&item, verdict, "A thought.".into());
+            });
+            assert!(calls.iter().any(|c| c.contains("pulls/42/reviews")), "{verdict:?}: {calls:#?}");
+        }
+    }
+
+    /// Whatever asks a forge to approve, it is given the commit or it isn't asked.
+    #[test]
+    fn a_forge_is_never_asked_to_approve_no_commit() {
+        let _serial = crate::test_support::serial();
+        for (forge, iid) in [(Forge::Gitlab, "214"), (Forge::Github, "42")] {
+            let (_, item) = store(forge, iid);
+            *TAPE.lock().unwrap() = Some(Vec::new());
+            let answer = forge.submit_review(&item, Verdict::Approve, "Fine.", None);
+            let calls = TAPE.lock().unwrap().take().unwrap_or_default();
+            assert!(answer.is_err() && calls.is_empty(), "{forge:?} was reached: {calls:#?}");
+        }
+    }
 
     /// A verdict given while reading A, after the author pushed B, records A as what was read:
     /// once B is loaded, Since your review has what changed between the two.

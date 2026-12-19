@@ -34,7 +34,7 @@ roughly by value.
 
 ### Reviewing
 
-- Approving sends the commit you read, and says so when new changes have arrived instead of approving them.
+- Approving sends the commit you read, says so when new changes have arrived instead of approving them, and waits until the changes have loaded.
 - A notice under a review's bar reloads the changes when new ones arrive.
 - **Finish Review** (⇧⌘R) opens a panel listing the comments held in your review, in Changes order, with Edit and Delete, how much was viewed, and keys for Comment, Approve and Request Changes.
 - A reply to a thread is held in your pending review until you send the review; on GitHub, replies to conversation comments post straight away.

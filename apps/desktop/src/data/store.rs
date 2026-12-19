@@ -1696,16 +1696,46 @@ impl Store {
         self.reload_changes(item);
     }
 
-    pub fn approve(&mut self, item: &MergeRequest) {
+    /// Why an approval of `item` has to wait: its changes aren't here to have been read. None
+    /// once they're loaded. A control that approves is switched off meanwhile, and says this.
+    pub fn approval_waits(&self, item: &MergeRequest) -> Option<&'static str> {
+        match self.diffs.get(&item.id) {
+            Some(Loadable::Loaded(_)) => None,
+            Some(Loadable::Failed(_)) => Some(NOT_LOADED_FAILED),
+            _ => Some(NOT_LOADED),
+        }
+    }
+
+    /// The commit an approval of `item` names: the head its changes on screen were loaded at.
+    /// Every approval goes through here, since one that names no commit is for whatever the
+    /// forge has by the time it arrives. None when there's no such head, or the request has
+    /// moved past it: the reason is said, and the changes are on their way.
+    fn head_to_approve(&mut self, item: &MergeRequest) -> Option<String> {
         if self.changes_moved(item) {
             self.refuse_unread(item);
-            return;
+            return None;
         }
+        if let Some(why) = self.approval_waits(item) {
+            self.show(why);
+            self.load_details_if_needed(item);
+            self.reload_details(item);
+            return None;
+        }
+        let head = self.read_head(item);
+        // They loaded without their commits: a push landed while they were being read.
+        if head.is_none() {
+            self.show(NO_COMMIT);
+            self.load_diffs(item);
+        }
+        head
+    }
+
+    pub fn approve(&mut self, item: &MergeRequest) {
+        let Some(sha) = self.head_to_approve(item) else { return };
         let it = item.clone();
-        let sha = self.read_head(item);
         let shown = Outcome::item(item, reviewed(self.me_on(item.forge), ReviewState::Approved));
         self.perform("Approving…", format!("Approved {}", item.short_reference()), true, Some(item.clone()), self.review_after(item, shown), move || {
-            it.kind().approve(&it, sha.as_deref()).map_err(|e| head_moved_or(it.kind(), e))
+            it.kind().approve(&it, &sha).map_err(|e| head_moved_or(it.kind(), e))
         });
     }
 
@@ -2065,13 +2095,17 @@ impl Store {
     /// Submits my review with a verdict and an optional summary, then reloads its threads and
     /// the queue, as approving does.
     pub fn submit_review(&mut self, item: &MergeRequest, verdict: Verdict, body: String) -> u64 {
-        if verdict == Verdict::Approve && self.changes_moved(item) {
-            self.refuse_unread(item);
-            let ticket = self.ticket();
-            self.finished.insert(ticket, false);
-            return ticket;
-        }
-        let sha = self.read_head(item);
+        // Only an approval is about the code as it stands; the others go whatever has loaded.
+        let sha = if verdict == Verdict::Approve {
+            let Some(sha) = self.head_to_approve(item) else {
+                let ticket = self.ticket();
+                self.finished.insert(ticket, false);
+                return ticket;
+            };
+            Some(sha)
+        } else {
+            None
+        };
         let done = match verdict {
             Verdict::Comment => format!("Reviewed {}", item.short_reference()),
             Verdict::Approve => format!("Approved {}", item.short_reference()),
@@ -2928,6 +2962,15 @@ impl Store {
         self.discussions = threads.into_iter().map(|(k, v)| (k, Loadable::Loaded(Rc::new(v)))).collect();
     }
 }
+
+/// Said when an approval is stopped because the request's changes aren't on screen to approve.
+pub const NOT_LOADED: &str = "The changes haven’t loaded yet, so there’s nothing to approve.";
+
+/// The same, once loading them has failed.
+pub const NOT_LOADED_FAILED: &str = "The changes didn’t load, so there’s nothing to approve.";
+
+/// Said when an approval is stopped because the changes loaded without the commit they're at.
+pub const NO_COMMIT: &str = "The changes moved while loading, so your approval wasn’t sent. They’re loading again.";
 
 /// Said when an approval is stopped because the request has commits the reviewer hasn't read.
 pub const HEAD_MOVED: &str = "New changes arrived, so your approval wasn’t sent. Read them, then approve again.";

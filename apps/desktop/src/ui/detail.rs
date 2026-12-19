@@ -30,8 +30,8 @@ use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, Note, R
 use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed, relative};
 use crate::ui::components::{
-    Chrome, ChromeButton, action_button, action_icon_button, avatar, chip, comment_count, filled_mark, keys, long_date, month_day, pipeline_dot, progress_bar,
-    reach, reach_within, rule, state_icon,
+    Chrome, ChromeButton, action_button, action_button_waiting, action_icon_button, action_icon_button_waiting, avatar, chip, comment_count, filled_mark, keys,
+    long_date, month_day, pipeline_dot, progress_bar, reach, reach_within, rule, state_icon,
 };
 use crate::ui::diff;
 use crate::ui::icons as I;
@@ -1091,6 +1091,11 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
         let enabled = outbox::allowed(verdict, idle, said, mine);
         let id = id.clone();
         // The filled one is the verdict ⌘↩ sends, as everywhere a comment is written.
+        // An approval waits for the changes it approves; the other verdicts don't.
+        if let Some(why) = s.store.approval_waits(item).filter(|_| verdict == Verdict::Approve && enabled) {
+            verdicts = verdicts.child(action_button_waiting(p, outbox::verdict_key(verdict), None, verdict.title(), why));
+            continue;
+        }
         let button = action_button(p, outbox::verdict_key(verdict), None, verdict.title(), verdict == Verdict::Comment, enabled);
         let button = button.on_press(move |s: &mut App| s.submit_review(&id, verdict));
         verdicts = verdicts.child(button.tip(verdict.title(), outbox::keys_of(verdict)));
@@ -2284,6 +2289,16 @@ fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
         // With comments pending it opens the review panel, where they go out with the approval,
         // and its face says it opens something: "Approve…", as the command is "Finish Review…".
         let title = if pending > 0 { "Approve…" } else { "Approve" };
+        // Pressed with nothing pending it approves, which it can't before the changes are here
+        // to have been read: it waits for them, and its tip says so.
+        if let Some(why) = s.store.approval_waits(item).filter(|_| pending == 0) {
+            let waiting = match room {
+                Room::Tight => action_icon_button_waiting(p, APPROVE_BUTTON, &I::SEAL_CHECK, title, why),
+                _ => action_button_waiting(p, APPROVE_BUTTON, Some(&I::CHECK), title, why),
+            };
+            // A scene holds its tip open, to draw it.
+            return waiting.help_open(s.tip_held == Some(APPROVE_BUTTON));
+        }
         let approve = match room {
             // Its icon alone is a seal: a bare tick in a bordered square reads as a checkbox.
             Room::Tight => action_icon_button(p, APPROVE_BUTTON, &I::SEAL_CHECK, title, prominent, idle),

@@ -743,15 +743,13 @@ fn discussion(d: RestDiscussion) -> Discussion {
 // MARK: Actions
 
 /// Approves the commit `sha`: GitLab refuses with a 409 when it isn't the head any more.
-pub fn approve(item: &MergeRequest, sha: Option<&str>) -> Result<(), String> {
+pub fn approve(item: &MergeRequest, sha: &str) -> Result<(), String> {
     item.cli().send(&format!("{}/approve", base(item)), "POST", &approval(sha)).map(drop)
 }
 
-pub(super) fn approval(sha: Option<&str>) -> Value {
-    match sha {
-        Some(sha) => json!({ "sha": sha }),
-        None => json!({}),
-    }
+/// What an approval is sent with: always its commit, or GitLab approves whatever is the head.
+pub(super) fn approval(sha: &str) -> Value {
+    json!({ "sha": sha })
 }
 
 /// Whether GitLab refused an approval because the head isn't the commit's: "409 Conflict",
@@ -939,7 +937,7 @@ pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Opt
     }
     match verdict {
         Verdict::Comment => Ok(()),
-        Verdict::Approve => approve(item, sha),
+        Verdict::Approve => approve(item, sha.ok_or(super::store::NOT_LOADED)?),
         Verdict::RequestChanges => {
             let query = "mutation($path: ID!, $iid: String!) { mergeRequestRequestChanges(input: { projectPath: $path, iid: $iid }) { errors } }";
             mutate(item, query, "mergeRequestRequestChanges")

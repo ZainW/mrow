@@ -153,8 +153,9 @@ impl Forge {
         }
     }
 
-    /// Approves the commit `sha`, the head the reviewer read, when it's known.
-    pub fn approve(self, item: &MergeRequest, sha: Option<&str>) -> Result<(), String> {
+    /// Approves the commit `sha`, the head the reviewer read. There's no approving without one:
+    /// the forge would take it for whatever the head is by then.
+    pub fn approve(self, item: &MergeRequest, sha: &str) -> Result<(), String> {
         match self {
             Forge::Gitlab => gitlab::approve(item, sha),
             Forge::Github => github::approve(item, sha),
@@ -294,8 +295,11 @@ impl Forge {
     }
 
     /// Posts the held comments and the summary (when there is one) with the verdict. An approval
-    /// is for the commit `sha`, when it's known.
+    /// is for the commit `sha`, and isn't sent without one; the other verdicts name none.
     pub fn submit_review(self, item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), String> {
+        if verdict == Verdict::Approve && sha.is_none() {
+            return Err(super::store::NOT_LOADED.into());
+        }
         match self {
             Forge::Gitlab => gitlab::submit_review(item, verdict, body, sha),
             Forge::Github => github::submit_review(item, verdict, body, sha),

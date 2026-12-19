@@ -812,6 +812,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         "approve" | "review" if !item.is_open() => Some(closed()),
         "approve" if mine => Some(format!("You can’t approve your own {noun}.")),
         "approve" if !idle => Some(wait()),
+        "approve" if store.approval_waits(item).is_some() => store.approval_waits(item).map(Into::into),
         "review" if !crate::ui::detail::offers_review(s, item) => Some(format!("Leave a comment to send with the review first.")),
         "edit-title" | "edit-reviewers" | "update-branch" | "close-request" | "ask-again" | "reopen" if !mine => Some(only_mine()),
         "edit-title" | "edit-reviewers" | "update-branch" | "close-request" | "ask-again" if !item.is_open() => Some(closed()),

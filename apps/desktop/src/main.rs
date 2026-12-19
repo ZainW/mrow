@@ -499,6 +499,16 @@ fn scene_head_moved(s: &mut App) {
     s.pending_jump = Some(Jump::Tab(Tab::Changes));
 }
 
+/// A request whose changes are still on their way: Approve waits for them, and its tip says so.
+fn scene_approve_waits(s: &mut App) {
+    fixture(s);
+    let Some(id) = s.store.selected_id.clone() else { return };
+    // Nothing pending, so the bar's Approve is the one that approves.
+    s.store.discussions.insert(id.clone(), data::store::Loadable::Loaded(Default::default()));
+    s.store.diffs.insert(id, data::store::Loadable::Loading);
+    s.tip_held = Some("approve");
+}
+
 /// What a load that failed says: the conversation that didn't come, and an answer that stopped.
 fn scene_load_failed(s: &mut App) {
     use ask::EntryKind as K;
@@ -2039,6 +2049,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("discussion", scene_discussion),
     ("load-failed", scene_load_failed),
     ("head-moved", scene_head_moved),
+    ("approve-waits", scene_approve_waits),
     ("start-file", scene_start_file),
     ("thread-line", scene_thread_line),
     ("thread-line-inline", scene_thread_line_inline),

@@ -370,6 +370,30 @@ pub fn action_icon_button(p: &Pal, key: impl Into<String>, glyph: &'static Icon,
     action_finish(p, b, key.into(), prominent && enabled, enabled)
 }
 
+/// [`action_button`] switched off for a reason. It's dimmed and a press does nothing, but it
+/// stays a Tab stop, so its tip says `why` to the keyboard as it does to the pointer.
+pub fn action_button_waiting(p: &Pal, key: impl Into<String>, glyph: Option<&'static Icon>, title: &str, why: &str) -> El {
+    let face = title.to_string();
+    let mut b = Button::new(title)
+        .label_with(move |_, ink| text(face).font(ui(13.0, SEMIBOLD)).color(ink).single_line())
+        .skin(action_skin(p, false, false))
+        .aria_disabled(true);
+    if let Some(i) = glyph {
+        b = b.leading_with(move |ink| icon(i, 13.0).color(ink));
+    }
+    action_finish(p, b.build(&p.kit()), key.into(), false, false).tip(why, None)
+}
+
+/// [`action_button_waiting`] with its icon alone: its title is its label, and its tip is `why`.
+pub fn action_icon_button_waiting(p: &Pal, key: impl Into<String>, glyph: &'static Icon, title: &str, why: &str) -> El {
+    let b = IconButton::from_el_with(move |ink| icon(glyph, 13.0).color(ink))
+        .side(ACTION_HEIGHT)
+        .skin(action_skin(p, false, false))
+        .aria_disabled(true)
+        .build(&p.kit());
+    action_finish(p, b.label(title), key.into(), false, false).tip(why, None)
+}
+
 /// A small rounded tag: branches, labels, states.
 pub fn chip(p: &Pal, glyph: Option<&'static Icon>, label: &str, tint: rune::Color, fill: Option<rune::Color>, is_mono: bool) -> El {
     let font = if is_mono { mono(12.0, 400.0) } else { ui(12.0, MEDIUM) };

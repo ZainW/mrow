@@ -648,6 +648,34 @@ mod tests {
             assert_eq!(on(&rt).as_deref(), Some("verdict-APPROVE"));
         }
 
+        /// Before a request's changes have loaded there's nothing read to approve: the bar's
+        /// Approve and the panel's are switched off, still Tab stops, and a press sends nothing.
+        #[test]
+        fn approve_waits_for_the_changes_in_the_bar_and_in_the_panel() {
+            let _serial = crate::test_support::serial();
+            let mut rt = window(crate::scene_approve_waits, (1240.0, 820.0));
+            let found = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).expect(key);
+            let bar = found(&rt, "approve");
+            assert!(bar.disabled && bar.focusable, "switched off, and still a Tab stop for its tip");
+            let at = rt.find("approve").expect("the bar's Approve");
+            rt.pointer_down(at.0, at.1);
+            rt.pointer_up(at.0, at.1);
+            frames(&mut rt);
+            assert!(rt.state.store.busy.is_none() && rt.state.review_panel.is_none(), "a press does nothing");
+            rt.update(|s, tx| crate::ui::actions::review(s, tx));
+            frames(&mut rt);
+            let (approve, comment) = (found(&rt, "verdict-APPROVE"), found(&rt, "verdict-REQUEST_CHANGES"));
+            assert!(approve.disabled && approve.focusable, "the panel's Approve waits too");
+            assert!(comment.disabled && !comment.focusable, "Request Changes is off for its own reason: nothing is said yet");
+            // Once they're here, both approve.
+            rt.update(|s, _| {
+                let id = s.store.selected_id.clone().unwrap();
+                s.store.diffs.insert(id, crate::data::store::Loadable::Loaded(Default::default()));
+            });
+            frames(&mut rt);
+            assert!(!found(&rt, "approve").disabled && !found(&rt, "verdict-APPROVE").disabled);
+        }
+
         /// On my own request there's nothing to approve or ask for: Comment is the only verdict.
         #[test]
         fn my_own_request_offers_only_comment() {

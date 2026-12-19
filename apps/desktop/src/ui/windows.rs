@@ -757,6 +757,13 @@ mod tests {
         (items[0].id.clone(), items[1].id.clone(), items[2].id.clone())
     }
 
+    /// Puts the changes of the request `id` on screen at a commit, as an approval needs them.
+    fn read(s: &mut App, id: &str) {
+        let refs = crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) };
+        s.store.diffs.entry(id.to_string()).or_insert_with(|| Loadable::Loaded(Default::default()));
+        s.store.diff_refs.insert(id.to_string(), refs);
+    }
+
     fn open_window(rt: &mut Runtime<App>, id: &str) -> String {
         let id = id.to_string();
         rt.update(|s, tx| open(s, tx, &id));
@@ -1069,6 +1076,7 @@ mod tests {
         rt.update(|s, _| {
             s.store.select(Some(id.clone()));
             s.store.discussions.insert(id.clone(), Loadable::Loaded(Default::default()));
+            read(s, &id);
         });
         let key = open_window(&mut rt, &second);
         assert!(rt.find("approve").is_some() && drawn(&mut rt, &key, "approve"));
@@ -1263,8 +1271,11 @@ mod tests {
         assert!(drawn(&mut rt, &key, "review-panel"));
 
         // A review sent from the window's panel closes that panel once the forge takes it.
-        rt.update(|s, _| s.store.answer = Some(Ok(())));
         let id = second.clone();
+        rt.update(|s, _| {
+            s.store.answer = Some(Ok(()));
+            read(s, &id);
+        });
         rt.with_window(&key, |w| w.update(|s, _| s.submit_review(&id, crate::data::models::Verdict::Approve)));
         land(&mut rt);
         assert!(!drawn(&mut rt, &key, "review-panel"));

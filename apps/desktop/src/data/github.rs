@@ -938,8 +938,8 @@ pub(super) fn database_id(value: &Value) -> Option<i64> {
 // MARK: Actions
 
 /// Approves the commit `sha`, which GitHub records the review against.
-pub fn approve(item: &MergeRequest, sha: Option<&str>) -> Result<(), String> {
-    post_review(item, &review_of(Verdict::Approve, "", sha))
+pub fn approve(item: &MergeRequest, sha: &str) -> Result<(), String> {
+    post_review(item, &review_of(Verdict::Approve, "", Some(sha)))
 }
 
 /// The body of a review made in one call. `commit_id` goes only with an approval, which is the
@@ -1172,6 +1172,9 @@ pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
 /// one takes none (neither the REST call nor the mutation), so only the review made here is
 /// given the one the reviewer read; the store has already refused an approval over a newer head.
 pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), String> {
+    if verdict == Verdict::Approve && sha.is_none() {
+        return Err(super::store::NOT_LOADED.into());
+    }
     let body = body.trim();
     match pending_review(item)? {
         Some(review) => {
