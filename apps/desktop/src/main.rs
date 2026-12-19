@@ -478,6 +478,21 @@ fn scene_thread_line(s: &mut App) {
     s.pending_jump = Some(Jump::Line("t1".into()));
 }
 
+/// The first thread of the changes in Inline and Split, as `thread-line` has it in Unified.
+fn scene_thread_line_inline(s: &mut App) {
+    scene_thread_line(s);
+    let mut p = prefs::get();
+    p.diff_mode = data::diff::DiffMode::Inline;
+    prefs::set_ephemeral(Some(p));
+}
+
+fn scene_thread_line_split(s: &mut App) {
+    scene_thread_line(s);
+    let mut p = prefs::get();
+    p.diff_mode = data::diff::DiffMode::Split;
+    prefs::set_ephemeral(Some(p));
+}
+
 /// N in the changes: the first open thread picked under its line, marked as where R replies.
 fn scene_thread_keys(s: &mut App) {
     fixture(s);
@@ -1781,6 +1796,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("head-moved", scene_head_moved),
     ("start-file", scene_start_file),
     ("thread-line", scene_thread_line),
+    ("thread-line-inline", scene_thread_line_inline),
+    ("thread-line-split", scene_thread_line_split),
     ("thread-keys", scene_thread_keys),
     ("talk-keys", scene_talk_keys),
     ("file-keys", scene_file_keys),

@@ -20,7 +20,7 @@ Start site, pnpm).
     show. Headless runs fail on duplicate sibling keys; `RUNE_STRICT_KEYS=1` does the same live.
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
     include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `start-file` and `thread-line`
-    (jumps into the Changes tab), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four held comments, one on a line that has changed, and how much was viewed), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
+    (jumps into the Changes tab; `thread-line-inline` and `thread-line-split` are the same in those views), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four held comments, one on a line that has changed, and how much was viewed), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the quick filter in Changes), `changes-exports`
     (export counts, the Exported changes chip and an open disclosure),
@@ -167,6 +167,7 @@ Start site, pnpm).
   `LineChart` in a sheet. Experimental: behind Settings → Experimental → Insights
   (`prefs.experimental_insights`), opened by the Insights command. It never asks a forge, and its
   colophon says what the loaded queue can't show.
+- A thread under a line of the Changes tab hangs from it (`src/ui/detail/threads.rs`): a mark in the line's gutter (the slot `diff::gutter` leaves at its right end, `MARK_ROOM`), a rule down from it, and the card starting at the line's code (`diff::gutter_width` says where that is, so a gutter's widths live in one place). In Split it hangs in the column of its side. The Conversation tab's cards stay as they were.
 - Find in a review (`src/ui/detail/find.rs`, matching in `src/data/find.rs`) is rune-kit's `FindBar`
   floating over the open tab. Experimental: behind Settings → Experimental → Find in a review
   (`prefs.experimental_find`); off, ⌘F is the queue's filter. It searches the diff's own lines, so

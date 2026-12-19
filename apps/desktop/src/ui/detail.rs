@@ -55,6 +55,7 @@ mod moved;
 mod outbox;
 pub(crate) mod ranges;
 mod since;
+mod threads;
 mod walk;
 
 /// Files longer than this wait for a click before their lines are drawn.
@@ -602,11 +603,12 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         if let Some(version) = version {
             let (page, rows) = (page.clone(), rows.clone());
             list = list
-                .virtual_row_estimates(move |_: &App, i| match rows[i] {
+                .virtual_row_estimates(move |s: &App, i| match rows[i] {
                     Row::ListHead if i == 0 => Some(top + 40.0),
                     Row::Line(f, l) if page.files[f].lines[l].kind == LineKind::Hunk => Some(diff::HUNK_HEIGHT),
                     Row::Exports(_) => Some(exports::HEAD_HEIGHT),
                     Row::Export(..) => Some(exports::ITEM_HEIGHT),
+                    Row::Line(..) | Row::Merged(..) | Row::Split(..) => threads::estimate(s, &page, &rows[i]),
                     _ if i == 0 => Some(top + 22.0),
                     _ => None,
                 })
@@ -2645,27 +2647,23 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
             .child(guide::ask(s, p, page, f, l).mr(6.0));
     }
     let comment = commentable.then(|| DraftKey::Line(item.id.clone(), file.id(), l));
-    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view(p, line, styled, digits, comment.clone()));
+    let mark = threads::mark(s, p, page, f, l);
+    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view_with(p, line, styled, digits, comment.clone(), mark));
     let view = ranges::dress(s, p, page, f, false, view, || ranges::RowLines::line(&item.id, file, line, comment));
-    under_lines(s, p, k, page, f, &[l], col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view))
+    under_lines(s, p, k, page, f, &[(l, threads::Side::Whole)], col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view))
 }
 
 /// A diff row's card with what hangs under it: the threads on its lines (`lines` are their indices
-/// in the file, the old side's first), and the comment box if one of them is being written.
-fn under_lines(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[usize], mut c: El) -> El {
+/// in the file, the old side's first, each with the part of the row its thread hangs in), and the
+/// comment box if one of them is being written.
+fn under_lines(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[(usize, threads::Side)], mut c: El) -> El {
     let item = &page.item;
     let file = &page.files[f];
     if s.store.scoped(&item.id) {
         return c;
     }
-    for &l in lines {
-        for &thread in page.placed.on(f, l) {
-            let thread = &page.threads[thread];
-            let here = is_here(s, item, Tab::Changes, thread);
-            c = c.child(el().w_full().px(14.0).py(8.0).fill(p.well).child(thread_card(s, p, k, item, thread, Head::Bare, here).max_w(760.0)));
-        }
-    }
-    for &l in lines {
+    c = c.children(threads::hang(s, p, k, page, f, lines));
+    for &(l, _) in lines {
         let key = DraftKey::Line(item.id.clone(), file.id(), l);
         if s.line_comment.as_ref() == Some(&key) {
             let line = &file.lines[l];
@@ -2691,13 +2689,14 @@ fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new:
     let file = &page.files[f];
     let comment = (item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id)).then(|| DraftKey::Line(item.id.clone(), file.id(), new));
     let sites = [find::Site::Merged(old, new), find::Site::Line(old), find::Site::Line(new)];
-    let merged = find::marked(s, page, f, &sites, diff::merged_view(p, k, file, old, new, page.code.digits[f], comment.clone()));
+    let marks = threads::marks(s, p, page, f, (Some(old), Some(new)));
+    let merged = find::marked(s, page, f, &sites, diff::merged_view_with(p, k, file, old, new, page.code.digits[f], comment.clone(), marks));
     let merged = ranges::dress(s, p, page, f, false, merged, || {
         let line = |l: usize| (&file.lines[l], comment.is_some().then(|| DraftKey::Line(item.id.clone(), file.id(), l)));
         ranges::RowLines::sides(&item.id, file, Some(line(old)), Some(line(new)))
     });
     let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(merged);
-    under_lines(s, p, k, page, f, &[old, new], card)
+    under_lines(s, p, k, page, f, &[(old, threads::Side::Whole), (new, threads::Side::Whole)], card)
 }
 
 /// Split: the old line beside the new. Each half's comment button writes on its own line.
@@ -2710,13 +2709,17 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
     let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
     lines.dedup();
     let sites: Vec<find::Site> = lines.iter().map(|&l| find::Site::Line(l)).collect();
-    let halves = find::marked(s, page, f, &sites, diff::split_view(p, k, file, side(old), side(new), page.code.digits[f], Some(s.selecting_old_side)));
+    // A line both columns show has its thread under the new one.
+    let marks = threads::marks(s, p, page, f, (old.filter(|&o| Some(o) != new), new));
+    let halves =
+        find::marked(s, page, f, &sites, diff::split_view_with(p, k, file, side(old), side(new), page.code.digits[f], Some(s.selecting_old_side), marks));
     let halves = ranges::dress(s, p, page, f, true, halves, || {
         let line = |l: Option<usize>| side(l).map(|(l, key)| (&file.lines[l], key));
         ranges::RowLines::sides(&item.id, file, line(old), line(new))
     });
     let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(halves);
-    under_lines(s, p, k, page, f, &lines, card)
+    let hung: Vec<(usize, threads::Side)> = lines.iter().map(|&l| (l, threads::split_side(l, old, new))).collect();
+    under_lines(s, p, k, page, f, &hung, card)
 }
 
 // MARK: Context
@@ -2864,6 +2867,11 @@ impl Placed {
     /// How many threads were left on the files the quick filter hides.
     fn on_hidden(&self) -> usize {
         self.on_hidden
+    }
+
+    /// Whether no thread is on a line of the changes.
+    fn is_empty(&self) -> bool {
+        self.by_line.is_empty()
     }
 
     /// The threads under line `l` of file `f`.
