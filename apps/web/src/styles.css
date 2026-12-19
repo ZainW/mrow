@@ -4695,3 +4695,14 @@ button.thread-where {
     transition: none !important;
   }
 }
+
+/* 0.7.0: the window on the home page and the pages' figures, as the app that ships draws them. */
+
+/* Keys: the line under a group's heading that says what the group needs. */
+.shortcuts .shortcuts-note td {
+  width: auto;
+  padding-right: 0;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 1.5;
+}

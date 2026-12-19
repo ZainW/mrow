@@ -5,7 +5,7 @@ const MODS = new Set(['⌃', '⌥', '⇧', '⌘'])
 /** A shortcut written with Mac glyphs, as Linux writes it: "⇧⌘A" is "Ctrl+Shift+A" (`off_mac` in the app). */
 export function offMac(mac: string) {
   // The account switch is the one key that moves: Ctrl+1 is "To review" off macOS.
-  if (mac === '⌃1' || mac === '⌃2') return `Alt+${mac.slice(1)}`
+  if (mac === '⌃1' || mac === '⌃2' || mac === '⌃0') return `Alt+${mac.slice(1)}`
   if (mac === 'esc') return 'Esc'
   let out = ''
   const chars = [...mac]
