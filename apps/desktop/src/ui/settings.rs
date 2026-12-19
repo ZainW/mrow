@@ -907,7 +907,12 @@ fn updates(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     };
     // A text button's words sit its padding in from its edge: pulled back by that much, they
     // start where the labels over them do, and its hover fill reaches a little past them.
-    let notes = ChromeButton::new("release-notes", "Release Notes").style(Chrome::Text).pad(NOTES_PAD).build(p).on_press(actions::release_notes);
+    let notes = ChromeButton::new("release-notes", "Release Notes")
+        .icon(&I::ARROW_UP_RIGHT, 12.0)
+        .style(Chrome::Text)
+        .pad(NOTES_PAD)
+        .build(p)
+        .on_press(actions::release_notes);
     let mut rows = vec![line(p, "Version", None, row().grow(1.0).gap(8.0).center_y().child(version).child(button))];
     if update::ENABLED {
         rows.push(check(p, k, "Download updates automatically", None, prefs.auto_update, |p| p.auto_update = !p.auto_update, false));
