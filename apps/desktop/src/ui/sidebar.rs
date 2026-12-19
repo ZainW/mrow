@@ -9,6 +9,7 @@ use rune_kit::list_nav::{self, NavAction, NavPolicy, NavStep};
 use rune_kit::{Kit, Skeleton, TextInput};
 
 use crate::app::App;
+use crate::data::forge::Forge;
 use crate::data::models::{Date, MergeRequest, PipelineStatus, ReviewState};
 use crate::data::prefs::{self, Appearance};
 use crate::data::snooze;
@@ -66,9 +67,40 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
     c.child(crate::ui::components::rule(p)).child(footer(s, p, dark))
 }
 
+/// What the switcher's head says under "All accounts": each account's name on it, and a word
+/// for one that couldn't be reached, whose rows are as the last fetch left them.
+pub fn combined_subtitle(store: &Store) -> String {
+    store
+        .forges()
+        .into_iter()
+        .map(|f| {
+            let who = store.me_of(f).map_or_else(|| f.name().to_string(), |me| format!("@{}", me.username));
+            if store.is_offline(f) { format!("{who} offline") } else { who }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Both accounts' marks overlapped in one square: the head of All accounts.
+fn both_marks(p: &Pal, forges: &[Forge], size: f32) -> El {
+    let small = (size * 0.55).round();
+    let mut stack = el().size(size, size);
+    for (i, f) in forges.iter().enumerate() {
+        let at = (size - small) * i as f32 / forges.len().saturating_sub(1).max(1) as f32;
+        // A ring in the sidebar's colour keeps the one on top from running into the other.
+        stack = stack.child(
+            el().pin(Some(at), Some(at), None, None).size(small + 2.0, small + 2.0).radius(small * 0.3).fill(p.chrome).center().child(forge_mark(p, *f, small)),
+        );
+    }
+    stack
+}
+
 fn account_switcher(store: &Store, p: &Pal) -> El {
     let forge = store.forge;
-    let subtitle = if store.error().is_some() {
+    let combined = store.combined();
+    let subtitle = if combined {
+        Some(combined_subtitle(store))
+    } else if store.error().is_some() {
         Some("Offline".to_string())
     } else {
         store.me().map(|me| {
@@ -76,14 +108,16 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
             if host.is_empty() { format!("@{}", me.username) } else { format!("@{} · {host}", me.username) }
         })
     };
-    let mut names = col().child(text(forge.name()).font(ui(13.0, SEMIBOLD)).color(p.text).single_line());
+    let title = if combined { "All accounts" } else { forge.name() };
+    let mut names = col().child(text(title).font(ui(13.0, SEMIBOLD)).color(p.text).single_line());
     if let Some(sub) = subtitle {
-        let color = if store.error().is_some() { p.red } else { p.tertiary };
+        let color = if store.error().is_some() || (combined && store.forges().iter().any(|f| store.is_offline(*f))) { p.red } else { p.tertiary };
         names = names.child(text(sub).font(ui(12.0, 400.0)).color(color).single_line().truncate());
     }
     // What waits in the other accounts, each beside its forge's mark, so the count says where.
-    let others: Vec<_> = store.forges().into_iter().filter(|f| *f != forge).map(|f| (f, store.waiting_count(f))).filter(|(_, n)| *n > 0).collect();
-    let mut label = format!("Account: {}", forge.name());
+    // With both in the list, the room goes to naming them and the rows carry the accounts.
+    let others: Vec<_> = store.forges().into_iter().filter(|f| !combined && *f != forge).map(|f| (f, store.waiting_count(f))).filter(|(_, n)| *n > 0).collect();
+    let mut label = if combined { format!("Accounts: all, {}", combined_subtitle(store)) } else { format!("Account: {}", forge.name()) };
     for (other, n) in &others {
         label.push_str(&format!(", {n} waiting in {}", other.name()));
     }
@@ -101,7 +135,7 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
         .radius(8.0)
         .hover(p.hover)
         .press(p.hover)
-        .child(forge_mark(p, forge, 20.0))
+        .child(if combined { both_marks(p, &store.forges(), 20.0) } else { forge_mark(p, forge, 20.0) })
         .child(names.shrink().min_w(0.0))
         .child(icon(&I::CHEVRON_UP_DOWN, 10.0).color(p.tertiary))
         .child(el().grow(1.0));
@@ -125,6 +159,9 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
     let accounts = store.forges();
     for (index, account) in accounts.iter().enumerate().take(2).filter(|_| accounts.len() > 1) {
         tip = tip.row(account.name()).command(&format!("account-{index}"));
+    }
+    if accounts.len() > 1 {
+        tip = tip.row("All accounts").command("account-all");
     }
     tip.on(r).on_press(|s: &mut App, tx: &mut Tx| menus::accounts(s, tx))
 }
@@ -159,7 +196,7 @@ fn clear_filter(s: &mut App) {
 }
 
 fn filter_box(s: &App, p: &Pal, k: &Kit) -> El {
-    let noun = s.store.forge.plural_noun();
+    let noun = if s.store.combined() { "requests".to_string() } else { s.store.forge.plural_noun() };
     let mut input = TextInput::new(&s.filter)
         .width(None)
         .height(28.0)
@@ -210,7 +247,7 @@ fn filter_box(s: &App, p: &Pal, k: &Kit) -> El {
 
 fn selected_author(store: &Store) -> Option<String> {
     let username = store.author_filter.as_ref()?;
-    let name = store.open().iter().chain(store.done()).find(|m| &m.author.username == username).map(|m| m.author.name.clone());
+    let name = store.open_view().into_iter().chain(store.done_view()).find(|m| &m.author.username == username).map(|m| m.author.name.clone());
     Some(name.unwrap_or_else(|| username.clone()))
 }
 
@@ -283,6 +320,7 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
     if sections.is_empty() && folds.is_empty() {
         return empty();
     }
+    let mark = store.combined();
     let mut lines = Vec::new();
     for section in sections {
         lines.push(Line::Header(section.title));
@@ -309,6 +347,7 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
             Line::Item(m, ..) => m.id.as_str(),
             Line::Fold(f) => f.key(),
         })
+        .chain(mark.then_some("forge-marks"))
         .collect();
     let rows = col()
         .key("rows")
@@ -326,7 +365,7 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
             },
             move |s: &App, i| match &lines[i] {
                 Line::Header(t) => section_header(&pal, t),
-                Line::Item(m, selected, unread, came) => sidebar_row(&pal, m, *selected, *unread, *came, s.sidebar_shown()),
+                Line::Item(m, selected, unread, came) => sidebar_row(&pal, m, *selected, *unread, *came, s.sidebar_shown(), mark),
                 Line::Fold(f) => fold_row(&pal, f),
             },
         )
@@ -644,8 +683,10 @@ pub fn display_title(item: &MergeRequest) -> &str {
 
 /// What a screen reader calls a request in the list: its title, its reference, who wrote it,
 /// why it's here, and where it stands, which the row otherwise shows as marks.
-fn spoken(item: &MergeRequest, reason: Option<&str>, unread: bool) -> String {
-    let mut said = vec![display_title(item).to_string(), item.short_reference(), item.author.name.clone()];
+fn spoken(item: &MergeRequest, reason: Option<&str>, unread: bool, mark: bool) -> String {
+    let mut said = vec![display_title(item).to_string(), item.short_reference()];
+    said.extend(mark.then(|| item.kind().name().to_string()));
+    said.push(item.author.name.clone());
     said.extend(reason.map(str::to_string));
     if unread {
         said.push("unread".into());
@@ -666,7 +707,7 @@ fn spoken(item: &MergeRequest, reason: Option<&str>, unread: bool) -> String {
     said.join(", ")
 }
 
-fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came: Option<(Date, bool)>, sidebar_width: f32) -> El {
+fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came: Option<(Date, bool)>, sidebar_width: f32, mark: bool) -> El {
     let stale = item.is_open() && item.my_state.needs_review() && !item.draft && (chrono::Utc::now() - item.requested_at).num_seconds() > 2 * 86_400;
     let when = match came {
         Some((at, _)) => at,
@@ -720,9 +761,12 @@ fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came:
     let reference_font = mono(12.0, 400.0);
     let whole = rune::text::measure(&reference, &[], reference_font, None).0;
     let room = (sidebar_width - 52.0) * 0.6;
-    let meta = row()
-        .gap(6.0)
-        .center_y()
+    // With both accounts in one list, each row opens its meta line with its forge's mark.
+    let mut meta = row().gap(6.0).center_y();
+    if mark {
+        meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
+    }
+    let meta = meta
         .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(whole.min(room).ceil()))
         .child(text("·").font(ui(12.0, 400.0)).color(quiet))
         .child(text(item.author.name.clone()).font(ui(12.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
@@ -753,7 +797,7 @@ fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came:
     let id = item.id.clone();
     let id2 = item.id.clone();
     let id3 = item.id.clone();
-    option(el().key(item.id.clone()), &spoken(item, reason.as_deref(), unread), selected)
+    option(el().key(item.id.clone()), &spoken(item, reason.as_deref(), unread, mark), selected)
         .w_full()
         .px(8.0)
         .pb(1.0)
@@ -790,6 +834,7 @@ pub enum Fold {
         back: String,
         muted: bool,
         selected: bool,
+        mark: bool,
     },
     /// Requests I asked changes on, waiting on their authors.
     WaitingHead {
@@ -799,6 +844,7 @@ pub enum Fold {
     Waiting {
         item: MergeRequest,
         selected: bool,
+        mark: bool,
     },
 }
 
@@ -865,7 +911,7 @@ pub fn fold_lines(store: &Store, alone: bool) -> Vec<Fold> {
     if !waiting.is_empty() {
         lines.push(Fold::WaitingHead { count: waiting.len(), open: store.waiting_open });
         if store.waiting_open {
-            lines.extend(waiting.into_iter().map(|item| Fold::Waiting { selected: selected(&item), item }));
+            lines.extend(waiting.into_iter().map(|item| Fold::Waiting { selected: selected(&item), mark: store.combined(), item }));
         }
     }
     if !held.is_empty() {
@@ -877,6 +923,7 @@ pub fn fold_lines(store: &Store, alone: bool) -> Vec<Fold> {
                 selected: selected(&item),
                 back: snooze::back_label(h.hold, &now),
                 muted: h.hold.muted(),
+                mark: store.combined(),
                 item,
             }));
         }
@@ -888,16 +935,17 @@ pub fn fold_row(p: &Pal, line: &Fold) -> El {
     match line {
         Fold::Note(note) => el().key("snoozed-note").w_full().px(18.0).pt(14.0).child(text(*note).font(ui(13.0, 400.0)).color(p.secondary).wrap()),
         Fold::Head { snoozed, muted, open } => fold_head(p, "snoozed", &snooze::fold_label(*snoozed, *muted), *open, |s| s.snoozed_open = !s.snoozed_open),
-        Fold::Held { item, back, muted, selected } => {
+        Fold::Held { item, back, muted, selected, mark } => {
             let verb = if *muted { "Unmute" } else { "Unsnooze" };
-            quiet_row(p, item, back, *selected, QuietAction { key: "unsnooze", verb, icon: &I::UNDO, run: Store::unsnooze })
+            quiet_row(p, item, back, *selected, *mark, QuietAction { key: "unsnooze", verb, icon: &I::UNDO, run: Store::unsnooze })
         }
         Fold::WaitingHead { count, open } => fold_head(p, "waiting", &format!("Waiting on authors {count}"), *open, |s| s.waiting_open = !s.waiting_open),
-        Fold::Waiting { item, selected } => quiet_row(
+        Fold::Waiting { item, selected, mark } => quiet_row(
             p,
             item,
             &crate::data::mine::waiting_line(item),
             *selected,
+            *mark,
             QuietAction { key: "review-again", verb: "Review again", icon: &I::REFRESH, run: Store::review_again },
         ),
     }
@@ -942,7 +990,7 @@ struct QuietAction {
 /// A request in an open fold: quieter than the list's rows, with a line saying what happened
 /// since or when it comes back. The action shows on hover and while it's selected; the row's
 /// menu and the Review menu carry it too, so it's never only a hover away.
-fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: QuietAction) -> El {
+fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, mark: bool, action: QuietAction) -> El {
     let back = line;
     let verb = action.verb;
     let run = action.run;
@@ -978,9 +1026,11 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
     let reference = item.short_reference();
     let reference_font = mono(12.0, 400.0);
     let whole = rune::text::measure(&reference, &[], reference_font, None).0;
-    let meta = row()
-        .gap(6.0)
-        .center_y()
+    let mut meta = row().gap(6.0).center_y();
+    if mark {
+        meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
+    }
+    let meta = meta
         .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(whole.min(150.0).ceil()))
         .child(text("·").font(ui(12.0, 400.0)).color(quiet))
         .child(text(back.to_string()).font(ui(12.0, 400.0)).color(quiet).single_line().truncate().shrink().min_w(0.0));
@@ -1003,21 +1053,25 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
     let card = if selected { card.fill(p.selected) } else { card.hover(p.hover) };
     let act = id;
     let (id, id2) = (item.id.clone(), item.id.clone());
-    option(el().key(item.id.clone()), &format!("{}, {}, {back}", item.title, item.short_reference()), selected)
-        .a11y_action(action.key, verb, move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            run(&mut s.store, &act);
-        })
-        .w_full()
-        .px(8.0)
-        .pb(1.0)
-        .child(card)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            s.store.select(Some(id.clone()));
-            tx.focus("queue", false);
-        })
-        .on_secondary_press(move |s: &mut App, at: PointerPress, tx: &mut Tx| menus::row(s, &id2, at, tx))
+    option(
+        el().key(item.id.clone()),
+        &format!("{}, {}{}, {back}", item.title, item.short_reference(), if mark { format!(", {}", item.kind().name()) } else { String::new() }),
+        selected,
+    )
+    .a11y_action(action.key, verb, move |s: &mut App, tx: &mut Tx| {
+        tx.instant();
+        run(&mut s.store, &act);
+    })
+    .w_full()
+    .px(8.0)
+    .pb(1.0)
+    .child(card)
+    .on_press(move |s: &mut App, tx: &mut Tx| {
+        tx.instant();
+        s.store.select(Some(id.clone()));
+        tx.focus("queue", false);
+    })
+    .on_secondary_press(move |s: &mut App, at: PointerPress, tx: &mut Tx| menus::row(s, &id2, at, tx))
 }
 
 fn badges(p: &Pal, item: &MergeRequest) -> El {
@@ -1055,7 +1109,7 @@ fn empty_state(s: &App, p: &Pal) -> El {
             ChromeButton::new("try-again", "Try Again").icon(&I::REFRESH, 13.0).style(Chrome::Field).build(p).on_press(|s: &mut App| s.store.refresh()),
         );
     }
-    if store.mode == QueueMode::Mine && store.filter.is_empty() && store.mine_filter.is_some_and(|_| !store.mine().is_empty()) {
+    if store.mode == QueueMode::Mine && store.filter.is_empty() && store.mine_filter.is_some_and(|_| !store.mine_view().is_empty()) {
         return message(p, None, &["None of yours stand like that."]);
     }
     if !store.filter.is_empty() || store.author_filter.is_some() {
@@ -1068,7 +1122,7 @@ fn empty_state(s: &App, p: &Pal) -> El {
         QueueMode::Reviewed => (&I::TRAY, "Nothing you've reviewed is still open.".to_string()),
         QueueMode::Mine => match store.mine_error() {
             Some(error) => (&I::WARNING, format!("Couldn't load yours: {error}")),
-            None => (&I::TRAY, format!("None of your {} are open.", forge.plural_noun())),
+            None => (&I::TRAY, format!("None of your {} are open.", if store.combined() { "requests".to_string() } else { forge.plural_noun() })),
         },
         QueueMode::Done => (&I::TRAY, format!("Nothing merged or closed in the last {done_days} days.")),
     };
@@ -1086,10 +1140,13 @@ fn footer(s: &App, p: &Pal, dark: bool) -> El {
     if let Some(ready) = s.updater.ready() {
         r = r.child(update_button(p, &ready.version));
     } else if let Some(last) = store.last_refreshed() {
+        // With both accounts in the list, one down leaves the list up: the footer names it.
+        let down: Vec<Forge> = if store.combined() { store.forges().into_iter().filter(|f| store.is_offline(*f)).collect() } else { vec![] };
         let offline = store.error();
         let at = last.with_timezone(&chrono::Local).format("%H:%M").to_string();
         let label = match (&offline, store.from_cache(), short_time(last)) {
             (Some(_), _, _) => "Offline".to_string(),
+            _ if !down.is_empty() => format!("{} offline", down.iter().map(|f| f.name()).collect::<Vec<_>>().join(" and ")),
             // Lists from the last run, until the refresh lands: say how old they are.
             // A duration ("3d"), not a date ("Nov 3"), which reads fine without "ago".
             (None, true, ago) if ago != "now" && !ago.ends_with(|c: char| c.is_ascii_digit()) => format!("Updated {ago} ago"),
@@ -1097,10 +1154,13 @@ fn footer(s: &App, p: &Pal, dark: bool) -> El {
         };
         let tip = match offline {
             Some(error) => error,
+            None if !down.is_empty() => format!("Its rows are as the last fetch left them, at {at}."),
             None if store.from_cache() => format!("Saved at {at}, from the last time Mrow ran. Refreshing…"),
             None => at,
         };
-        r = r.child(text(label).font(ui(12.0, 400.0)).color(if store.error().is_some() { p.red } else { p.tertiary }).single_line().help(tip));
+        r = r.child(
+            text(label).font(ui(12.0, 400.0)).color(if store.error().is_some() || !down.is_empty() { p.red } else { p.tertiary }).single_line().help(tip),
+        );
     }
     r.child(ChromeButton::new("appearance", "Switch Appearance").icon(&I::APPEARANCE, 14.0).build(p).on_press(move |_: &mut App| {
         prefs::update(|p| p.appearance = if dark { Appearance::Light } else { Appearance::Dark });

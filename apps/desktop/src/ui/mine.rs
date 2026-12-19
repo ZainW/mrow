@@ -10,7 +10,7 @@ use crate::app::{App, Confirm};
 use crate::data::mine::{self, Standing, Status};
 use crate::data::models::{MergeRequest, PipelineStatus, ReviewState};
 use crate::data::store::{MineLine, Rail, Store};
-use crate::ui::components::{action_button, filled_mark, short_time, state_icon};
+use crate::ui::components::{action_button, filled_mark, forge_mark, short_time, state_icon};
 use crate::ui::icons as I;
 use crate::ui::menus;
 use crate::ui::sidebar::{Folds, HEAD, Head, Stop};
@@ -113,6 +113,7 @@ pub fn stop(line: &MineLine) -> Option<Stop> {
 pub fn rows(s: &App, p: &Pal) -> Option<El> {
     let store = &s.store;
     let lines = store.mine_lines();
+    let mark = store.combined();
     let folds = Rc::new(crate::ui::sidebar::fold_lines(store, lines.is_empty()));
     if lines.is_empty() && folds.is_empty() {
         return None;
@@ -128,7 +129,8 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
     let places = crate::ui::sidebar::places(lines.iter().map(|l| matches!(l, MineLine::Item { .. })).chain(folds.iter().map(|f| f.is_request())));
     let lines = Rc::new(lines);
     let pal = *p;
-    let version: Vec<&str> = keys.iter().map(String::as_str).collect();
+    // The rows' faces change with the marks, though the requests don't.
+    let version: Vec<&str> = keys.iter().map(String::as_str).chain(mark.then_some("forge-marks")).collect();
     let list_keys = keys.clone();
     Some(
         col()
@@ -145,7 +147,7 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
                     None => crate::ui::sidebar::fold_row(&pal, &folds[i - lines.len()]),
                     Some(line) => match line {
                         MineLine::Header(t) => heading(&pal, t),
-                        MineLine::Item { item, status, rail, place } => item_row(&pal, item, status, *rail, *place, flags[i].0, flags[i].1),
+                        MineLine::Item { item, status, rail, place } => item_row(&pal, item, status, *rail, *place, flags[i].0, flags[i].1, mark),
                         MineLine::StackHead { key, name, count, open, merging } => stack_head(&pal, key, name, *count, *open, *merging),
                         MineLine::Folded { key, text, rail } => folded(&pal, key, text, *rail),
                         MineLine::Whole { key, name, text } => whole(&pal, key, name, text),
@@ -189,7 +191,8 @@ fn rail_lines(p: &Pal, rail: Rail, node_y: f32) -> Vec<El> {
     lines
 }
 
-fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, place: Option<(usize, usize)>, selected: bool, unread: bool) -> El {
+#[allow(clippy::too_many_arguments)]
+fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, place: Option<(usize, usize)>, selected: bool, unread: bool, mark: bool) -> El {
     let quiet = status.standing == Standing::Quiet;
     // The row says its title, reference and next step in one name: those texts are for the eye.
     let title_row = row()
@@ -225,9 +228,12 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
         _ => p.secondary,
     };
     let step = text(status.step.clone()).font(ui(12.0, 400.0)).color(step_color).single_line().truncate().a11y_hidden();
-    let mut meta = row()
-        .gap(6.0)
-        .center_y()
+    let mut meta = row().gap(6.0).center_y();
+    // With both accounts in one list, each row opens its meta line with its forge's mark.
+    if mark {
+        meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
+    }
+    let mut meta = meta
         // Cut from the start, so the number that identifies the request stays.
         .child(
             text(item.short_reference())
@@ -269,7 +275,9 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
     let card = row().key("card").w_full().items_start().gap(8.0).pl(10.0).pr(12.0).py(7.0).radius(7.0).child(dot).child(body);
     let card = if selected { card.fill(p.selected) } else { card.hover(p.hover) };
     let (id, id2, id3) = (item.id.clone(), item.id.clone(), item.id.clone());
-    let mut said = vec![crate::ui::sidebar::display_title(item).to_string(), item.short_reference(), status.step.clone()];
+    let mut said = vec![crate::ui::sidebar::display_title(item).to_string(), item.short_reference()];
+    said.extend(mark.then(|| item.kind().name().to_string()));
+    said.push(status.step.clone());
     if let Some((at, of)) = place {
         said.push(format!("part {at} of {of} in its stack"));
     }

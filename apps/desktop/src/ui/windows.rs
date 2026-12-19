@@ -452,8 +452,8 @@ fn place(s: &App, id: &str) -> Place {
         // isn't, it's the list's filter, which only the main window has.
         "find" if !detail::find::offered(s) => Place::Main { about: false },
         // Settings holds the Shortcuts tab too; Insights reads the whole queue.
-        "settings" | "whats-new" | "filter" | "close-others" | "mode-0" | "mode-1" | "mode-2" | "mode-3" | "account-0" | "account-1" | "sidebar" | "inbox"
-        | "insights" | "next" | "previous" | "next-tab" | "previous-tab" => Place::Main { about: false },
+        "settings" | "whats-new" | "filter" | "close-others" | "mode-0" | "mode-1" | "mode-2" | "mode-3" | "account-0" | "account-1" | "account-all"
+        | "sidebar" | "inbox" | "insights" | "next" | "previous" | "next-tab" | "previous-tab" => Place::Main { about: false },
         "ask" | "new-chat" | "choose-model" => Place::Main { about: true },
         _ => Place::Here,
     }
@@ -697,7 +697,7 @@ fn header(s: &App, p: &Pal, item: Option<&MergeRequest>) -> El {
 
 /// The card of a window whose request has left every list: what happened, and the way out.
 fn gone(s: &App, p: &Pal) -> El {
-    let noun = s.store.forge.noun();
+    let noun = s.store.noun();
     col()
         .key("gone")
         .w_full()

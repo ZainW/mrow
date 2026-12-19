@@ -52,6 +52,8 @@ pub struct Prefs {
     pub gitlab_enabled: bool,
     pub github_enabled: bool,
     pub active_forge: Forge,
+    /// Both accounts' requests in one list (the switcher's All accounts), over `active_forge`.
+    pub all_accounts: bool,
     /// How far back the Done list looks.
     pub done_days: i64,
     pub refresh_minutes: i64,
@@ -225,6 +227,7 @@ impl Default for Prefs {
             gitlab_enabled: true,
             github_enabled: true,
             active_forge: Forge::Gitlab,
+            all_accounts: false,
             done_days: 14,
             refresh_minutes: 5,
             show_drafts: true,

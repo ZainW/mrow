@@ -1287,6 +1287,44 @@ fn scene_palette_query(s: &mut App) {
     s.palette = ui::palette::Palette { query: rune::TextEdit::new("ex"), pick: 1, open: true };
 }
 
+/// Both accounts in one list (the switcher's All accounts): GitLab's and GitHub's reviews
+/// sorted together, each row opening its meta line with its forge's mark.
+fn scene_all_accounts(s: &mut App) {
+    fixture(s);
+    fixtures::github_extras(&mut s.store.accounts);
+    s.store.set_all_accounts(true);
+    let first = s.store.visible_items().first().map(|m| m.id.clone());
+    s.store.select(first);
+}
+
+/// Mine with both accounts in it: GitLab's stacks and GitHub's.
+fn scene_all_accounts_mine(s: &mut App) {
+    scene_all_accounts(s);
+    s.store.set_mode(QueueMode::Mine);
+    for forge in [Forge::Gitlab, Forge::Github] {
+        let bottom = s.store.accounts[&forge].mine.iter().find(|m| matches!(m.iid.as_str(), "240" | "44")).map(|m| m.id.clone());
+        if let Some(key) = bottom {
+            s.store.toggle_stack(&key);
+        }
+    }
+    let github = s.store.accounts[&Forge::Github].mine.iter().find(|m| m.iid == "45").map(|m| m.id.clone());
+    s.store.select(github);
+}
+
+/// The palette over both accounts, finding what's in any of the lists by one word.
+fn scene_all_accounts_palette(s: &mut App) {
+    scene_all_accounts(s);
+    s.palette = ui::palette::Palette { query: rune::TextEdit::new("export"), pick: 1, open: true };
+}
+
+/// One account down while both are in the list: its rows stay from the last good fetch.
+fn scene_all_accounts_offline(s: &mut App) {
+    scene_all_accounts(s);
+    if let Some(a) = s.store.accounts.get_mut(&Forge::Github) {
+        a.error = Some("gh couldn’t reach github.com.".into());
+    }
+}
+
 fn scene_github(s: &mut App) {
     fixture(s);
     s.store.switch_forge(Forge::Github);
@@ -1744,6 +1782,10 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("palette", scene_palette),
     ("palette-query", scene_palette_query),
     ("github", scene_github),
+    ("all-accounts", scene_all_accounts),
+    ("all-accounts-mine", scene_all_accounts_mine),
+    ("all-accounts-palette", scene_all_accounts_palette),
+    ("all-accounts-offline", scene_all_accounts_offline),
     ("empty", scene_empty),
     ("queue-loading", scene_queue_loading),
     ("no-sidebar", scene_no_sidebar),

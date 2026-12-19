@@ -425,40 +425,88 @@ fn mine() -> Vec<MergeRequest> {
             failed: None,
         },
     ];
-    own.into_iter()
-        .map(|o| {
-            let spec = Spec {
-                forge: Forge::Gitlab,
-                iid: o.iid,
-                title: o.title,
-                project: o.project,
-                author: ("robin", "Robin Okafor"),
-                hours: o.minutes / 60,
-                state: "opened",
-                draft: o.draft,
-                my_state: ReviewState::Unknown,
-                pipeline: Some(o.pipeline),
-                branch: o.branches.0,
-                counts: (48, 12, 4),
-            };
-            let mut m = mr(spec, "Cursor paging for the ledger, in parts small enough to review in one sitting.");
-            m.target_branch = o.branches.1.into();
-            m.updated_at = Utc::now() - Duration::minutes(o.minutes);
-            m.merge_status = Some(o.merge.into());
-            m.reviewers = o
-                .reviewers
-                .iter()
-                .map(|(u, n, state)| Reviewer { person: person(u, n), state: *state, approved: *state == ReviewState::Approved, kind: ReviewerKind::Person })
-                .collect();
-            m.approved_by = m.reviewers.iter().filter(|r| r.approved).map(|r| r.person.username.clone()).collect();
-            m.labels.clear();
-            m.requested_by = None;
-            m.requested_at_is_guess = true;
-            m.unresolved_threads = Some(o.threads);
-            m.failed_job = o.failed.map(String::from);
-            m
-        })
-        .collect()
+    own.into_iter().map(|o| own_request(o, Forge::Gitlab)).collect()
+}
+
+/// One of Robin's own requests on `forge`.
+fn own_request(o: Own, forge: Forge) -> MergeRequest {
+    let spec = Spec {
+        forge,
+        iid: o.iid,
+        title: o.title,
+        project: o.project,
+        author: ("robin", "Robin Okafor"),
+        hours: o.minutes / 60,
+        state: "opened",
+        draft: o.draft,
+        my_state: ReviewState::Unknown,
+        pipeline: Some(o.pipeline),
+        branch: o.branches.0,
+        counts: (48, 12, 4),
+    };
+    let mut m = mr(spec, "Cursor paging for the ledger, in parts small enough to review in one sitting.");
+    m.target_branch = o.branches.1.into();
+    m.updated_at = Utc::now() - Duration::minutes(o.minutes);
+    m.merge_status = Some(o.merge.into());
+    m.reviewers = o
+        .reviewers
+        .iter()
+        .map(|(u, n, state)| Reviewer { person: person(u, n), state: *state, approved: *state == ReviewState::Approved, kind: ReviewerKind::Person })
+        .collect();
+    m.approved_by = m.reviewers.iter().filter(|r| r.approved).map(|r| r.person.username.clone()).collect();
+    m.labels.clear();
+    m.requested_by = None;
+    m.requested_at_is_guess = true;
+    m.unresolved_threads = Some(o.threads);
+    m.failed_job = o.failed.map(String::from);
+    m
+}
+
+/// GitHub's side of a queue with both accounts in it: three more reviews asked of Robin, a
+/// merged one, and three of Robin's own (a stack of two and a lone one), under a username that
+/// isn't the GitLab one, so the switcher's head can tell the two apart.
+pub fn github_extras(accounts: &mut BTreeMap<Forge, Account>) {
+    let Some(github) = accounts.get_mut(&Forge::Github) else { return };
+    github.me = Some(person("rokafor", "Robin Okafor"));
+    let spec = |iid, title, author, hours, state| Spec {
+        forge: Forge::Github,
+        iid,
+        title,
+        project: "fieldnotes/cli",
+        author,
+        hours,
+        state,
+        draft: false,
+        my_state: if state == "merged" { ReviewState::Approved } else { ReviewState::Unreviewed },
+        pipeline: Some(PipelineStatus::Success),
+        branch: "topic",
+        counts: (31, 8, 2),
+    };
+    github.open.push(mr(spec("47", "Retry flaky registry pulls with a backoff", ("jo-w", "Jo Whitfield"), 3, "opened"), ""));
+    github.open.push(mr(spec("40", "Document the --format flag", ("priya", "Priya Nair"), 30, "opened"), ""));
+    github.open.push(mr(spec("36", "Pin the release workflow's actions", ("priya", "Priya Nair"), 80, "opened"), ""));
+    github.done.push(mr(spec("39", "Export the config as JSON", ("jo-w", "Jo Whitfield"), 20, "merged"), ""));
+    let own = |iid, title, branches, minutes, draft, merge, reviewers| Own {
+        iid,
+        title,
+        project: "fieldnotes/cli",
+        branches,
+        minutes,
+        draft,
+        merge,
+        pipeline: PipelineStatus::Success,
+        reviewers,
+        threads: 0,
+        failed: None,
+    };
+    let jo: &'static [(&'static str, &'static str, ReviewState)] = &[("jo-w", "Jo Whitfield", ReviewState::Approved)];
+    for o in [
+        own("44", "Import 1: read the manifest", ("robin/import-1", "main"), 50, false, "mergeable", jo),
+        own("45", "Import 2: stream the entries", ("robin/import-2", "robin/import-1"), 120, false, "mergeable", jo),
+        own("46", "Colour the table output", ("robin/colour", "main"), 6 * 60, false, "not_approved", &[]),
+    ] {
+        github.mine.push(own_request(o, Forge::Github));
+    }
 }
 
 fn file(old: &str, new: &str, diff: &str, new_file: bool) -> FileDiff {

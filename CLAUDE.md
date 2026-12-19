@@ -34,7 +34,7 @@ Start site, pnpm).
     sheet as an update shows it, hero or not), `lightbox-thread` (a thread with screenshots and a
     diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
     `toast-stack` (one toast; three stacked, two offering Undo), `toast-over-sheet` and `toast-over-panel` (the stack over Settings and over the inbox), `hover-reference` and
-    `hover-person` (the experimental hover cards: a request named in a comment, a reviewer), `queue-loading` (the queue's outline on a first load)). `MROW_SCENE_THEME=<rex theme id>` draws one in
+    `hover-person` (the experimental hover cards: a request named in a comment, a reviewer), `queue-loading` (the queue's outline on a first load), `all-accounts`, `all-accounts-mine`, `all-accounts-palette` and `all-accounts-offline` (both accounts in one list, Mine with a stack on each forge, the palette finding a request in any list of either, and one account down)). `MROW_SCENE_THEME=<rex theme id>` draws one in
     that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
     The header's tabs have three more: `tabs-overflow` (more tabs than fit; draw it at `--size 900x700`),
@@ -194,6 +194,16 @@ Start site, pnpm).
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.
+- All accounts (the account switcher's last choice, ⌃0 or Alt+0; `prefs.all_accounts`, only while two
+  accounts are enabled) puts both queues in each list. `Store::combined()` says so; `open_view`,
+  `done_view` and `mine_view` are what the lists draw from (`open`, `done`, `mine` stay the account
+  on show's), and `store.forge` goes on being the account on show, which selecting a row doesn't
+  move while combined. Every action goes by the request's own `item.kind()` and `item.cli()`, never
+  `store.forge`; who I am is `me_of(item.kind())`. Rows then open their meta line with the forge's
+  mark (`mark` through `sidebar_row`, `quiet_row` and Mine's `item_row`). The palette's "Go to"
+  searches `Store::listed_everywhere` (all four lists of every enabled account) and `go_to` opens a
+  pick in its list and, unless combined, its account. Self-tests read which CLI an action reached
+  from `cli::TAPE`.
 - The queue (`src/ui/sidebar.rs`) is a list box that keeps the keyboard itself: its rows are
   `option`s that never take focus, the selected one named with `active_descendant`, each with its
   place among the requests (`places`). The keys go through `sidebar::stops`, the rows they can

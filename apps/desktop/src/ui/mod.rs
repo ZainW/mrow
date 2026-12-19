@@ -307,7 +307,7 @@ fn placeholder(s: &App, p: &Pal) -> El {
     } else if caught_up {
         "You’re caught up. New review requests will show up here.".to_string()
     } else {
-        format!("Pick a {} to review.", store.forge.noun())
+        format!("Pick a {} to review.", store.noun())
     };
     let mut c = col()
         .key("placeholder")

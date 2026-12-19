@@ -1,6 +1,6 @@
 //! The command palette (⇧⌘P): every command in `actions::COMMANDS` that would do something now,
-//! found by typing part of its title, and below them the requests in the current list, found by
-//! title or number. It opens and closes at once: it's opened many times a day.
+//! found by typing part of its title, and below them the requests of every account, in any of its
+//! lists, found by title or number. It opens and closes at once: it's opened many times a day.
 
 use std::rc::Rc;
 
@@ -8,9 +8,11 @@ use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Keybind, KeybindMetrics, Kit, TextInput};
 
 use crate::app::App;
+use crate::data::forge::Forge;
 use crate::data::models::MergeRequest;
+use crate::data::store::QueueMode;
 use crate::ui::actions::{self, Listed};
-use crate::ui::components::rule;
+use crate::ui::components::{forge_mark, rule};
 use crate::ui::icons as I;
 use crate::ui::listnav;
 use crate::ui::theme::{HEADER_HEIGHT, MEDIUM, Pal, mono, ui};
@@ -43,10 +45,19 @@ pub struct Palette {
     pub open: bool,
 }
 
-/// One row: a command, or a request in the current list to go to.
+/// One row: a command, or a request in any list to go to.
 pub enum Entry {
     Command(Listed),
-    Request { id: String, reference: String, title: String },
+    Request {
+        id: String,
+        reference: String,
+        title: String,
+        forge: Forge,
+        /// The list it's in.
+        mode: QueueMode,
+        /// Whether to draw its forge's mark: there's more than one account to tell apart.
+        mark: bool,
+    },
 }
 
 /// A row of the list as it's drawn: a caption over a kind of entry, or the entry at an index.
@@ -145,17 +156,49 @@ fn ranked<T>(items: Vec<T>, score: impl Fn(&T) -> Option<i32>) -> Vec<T> {
     scored.into_iter().map(|(_, t)| t).collect()
 }
 
+/// How well `query` finds a request: by its number, its title, or its reference ("web#42").
+fn found_fit(query: &str, m: &MergeRequest) -> Option<i32> {
+    let by_name = request_fit(query, m.kind().reference_mark(), &m.iid, &m.title);
+    by_name.max(fit(query, &m.short_reference()).map(|n| n - 500))
+}
+
+/// Where a list comes in a tie: the lists that need me before the ones that don't.
+fn list_rank(mode: QueueMode) -> u8 {
+    match mode {
+        QueueMode::ToReview => 0,
+        QueueMode::Mine => 1,
+        QueueMode::Reviewed => 2,
+        QueueMode::Done => 3,
+    }
+}
+
+/// The requests of every list that `query` finds, best fit first and at most `MOST_REQUESTS`,
+/// each with its score. Equal fits go by list (to review first), then the latest activity.
+pub fn search<'a>(pool: Vec<(&'a MergeRequest, QueueMode)>, query: &str) -> Vec<(i32, &'a MergeRequest, QueueMode)> {
+    let mut found: Vec<(i32, &MergeRequest, QueueMode)> = pool.into_iter().filter_map(|(m, mode)| Some((found_fit(query, m)?, m, mode))).collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(list_rank(a.2).cmp(&list_rank(b.2))).then(b.1.updated_at.cmp(&a.1.updated_at)));
+    found.truncate(MOST_REQUESTS);
+    found
+}
+
 /// The rows for what's typed: the commands that fit (all of them, in the table's order, before
-/// anything is typed), then the requests in the current list that do.
+/// anything is typed), then the requests of every account that do.
 pub fn entries(s: &App) -> Vec<Entry> {
     let query = if s.palette.open { s.palette.query.text.trim() } else { "" };
-    let fits = |m: &MergeRequest| request_fit(query, m.kind().reference_mark(), &m.iid, &m.title);
-    let requests = if query.is_empty() { vec![] } else { ranked(s.store.visible_items(), fits) };
+    let requests = if query.is_empty() { vec![] } else { search(s.store.listed_everywhere(), query) };
     // A request whose title starts with what's typed beats a command its letters only scatter through.
-    let strong = query.chars().count() >= 3 && requests.first().and_then(fits).is_some_and(|n| n >= 4000);
+    let strong = query.chars().count() >= 3 && requests.first().is_some_and(|(n, ..)| *n >= 4000);
     let commands = ranked(actions::listed(s), |c| fit(query, &c.title).filter(|&n| !strong || n >= 2000));
+    let mark = s.store.forges().len() > 1;
     let mut out: Vec<Entry> = commands.into_iter().map(Entry::Command).collect();
-    out.extend(requests.into_iter().take(MOST_REQUESTS).map(|m| Entry::Request { id: m.id.clone(), reference: m.reference(), title: m.title }));
+    out.extend(requests.into_iter().map(|(_, m, mode)| Entry::Request {
+        id: m.id.clone(),
+        reference: m.reference(),
+        title: m.title.clone(),
+        forge: m.kind(),
+        mode,
+        mark,
+    }));
     out
 }
 
@@ -169,11 +212,15 @@ fn run(s: &mut App, tx: &mut Tx, index: usize) {
     close(s, tx);
     match entry {
         Entry::Command(c) => crate::ui::actions::dispatch(s, tx, c.id, c.run),
-        Entry::Request { id, .. } => {
+        Entry::Request { id, mode, .. } => {
             // Picked over a sheet, it shows rather than opening behind it.
             crate::ui::settings::close(s, tx);
             s.inbox_open = false;
-            s.store.select(Some(id.clone()));
+            s.store.go_to(&id, mode);
+            // A filter that hid it was put away by the store; the field says so too.
+            if s.store.filter.is_empty() {
+                s.filter.clear();
+            }
             tx.scroll_into_view(format!("rows/{id}"));
         }
     }
@@ -244,17 +291,18 @@ fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool) -> El {
             };
             (label, r)
         }
-        Entry::Request { reference, title, .. } => {
-            let r = row()
-                .gap(8.0)
-                .center_y()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
+        Entry::Request { reference, title, forge, mode, mark, .. } => {
+            let mut r = row().gap(8.0).center_y().grow(1.0).shrink().min_w(0.0);
+            if *mark {
+                r = r.child(forge_mark(p, *forge, 14.0));
+            }
+            let r = r
                 .child(text(reference.clone()).font(mono(12.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line())
-                .child(text(title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
+                .child(text(title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(mode.title()).font(ui(12.0, 400.0)).color(p.tertiary).single_line());
             // A long title truncates: its tip has the rest.
-            (format!("Go to {reference}, {title}"), r.help(title.clone()))
+            let on = if *mark { format!(", {}", forge.name()) } else { String::new() };
+            (format!("Go to {reference}, {title}{on}, in {}", mode.title()), r.help(title.clone()))
         }
     };
     // Found again by its key when pressed: a row can outlive the place it had in the list.
@@ -287,7 +335,7 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
     let palette = &s.palette;
     let list = Rc::new(entries(s));
     let on = picked(s, list.len());
-    let noun = s.store.forge.noun();
+    let noun = s.store.noun();
     let field = TextInput::new(&palette.query)
         .plain()
         .width(None)
@@ -689,6 +737,119 @@ mod tests {
         frames(&mut rt);
         assert!(!rt.state.palette.open);
         assert_eq!(rt.state.store.selected_id.as_deref(), Some(item.id.as_str()));
+    }
+
+    /// The fictional queue with GitHub's side filled out, the palette open on `query`.
+    fn both(query: &str) -> App {
+        let mut s = app(query);
+        crate::fixtures::github_extras(&mut s.store.accounts);
+        s
+    }
+
+    fn requests_found(s: &App) -> Vec<(String, Forge, QueueMode)> {
+        entries(s)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Request { reference, forge, mode, .. } => Some((reference, forge, mode)),
+                Entry::Command(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn go_to_finds_requests_of_every_account_in_every_list() {
+        let _serial = crate::test_support::serial();
+        let s = both("export");
+        let found = requests_found(&s);
+        let has = |reference: &str, forge: Forge, mode: QueueMode| found.iter().any(|f| f.0 == reference && f.1 == forge && f.2 == mode);
+        assert!(has("!214", Forge::Gitlab, QueueMode::ToReview), "{found:?}");
+        assert!(has("!61", Forge::Gitlab, QueueMode::Mine), "one of mine, in a list that isn't on show");
+        assert!(has("#39", Forge::Github, QueueMode::Done), "the other account's, and one that has ended");
+        assert!(s.store.visible_items().iter().all(|m| m.kind() == Forge::Gitlab), "the list on show is GitLab's alone");
+        let Some(Entry::Request { mark, .. }) = entries(&s).into_iter().find(|e| matches!(e, Entry::Request { .. })) else { panic!("rows") };
+        assert!(mark, "with two accounts each row carries its forge's mark");
+    }
+
+    #[test]
+    fn go_to_ranks_by_fit_then_list_and_stops_at_twenty() {
+        let _serial = crate::test_support::serial();
+        let s = both("42");
+        let found = requests_found(&s);
+        assert_eq!(found.first().map(|f| f.0.as_str()), Some("#42"), "an exact number is first: {found:?}");
+        // A title that begins with the word beats one that only holds it.
+        let by_title = |q: &str| {
+            let s = both(q);
+            let order = found_titles(&s);
+            (order.first().cloned(), order)
+        };
+        let (first, order) = by_title("retry");
+        assert_eq!(first.as_deref(), Some("Retry flaky registry pulls with a backoff"), "{order:?}");
+        assert!(order.iter().any(|t| t.contains("webhook")), "GitLab's too: {order:?}");
+
+        let mut s = both("a");
+        let template = s.store.accounts[&Forge::Gitlab].open[0].clone();
+        for n in 0..30 {
+            let mut m = template.clone();
+            m.id = format!("many-{n}");
+            m.iid = format!("{}", 9000 + n);
+            m.title = format!("Another change {n}");
+            s.store.accounts.get_mut(&Forge::Gitlab).unwrap().open.push(m);
+        }
+        assert_eq!(found_titles(&s).len(), MOST_REQUESTS);
+        assert_eq!(requests_found(&s).len(), MOST_REQUESTS);
+    }
+
+    fn found_titles(s: &App) -> Vec<String> {
+        entries(s)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Request { title, .. } => Some(title),
+                Entry::Command(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_found_request_opens_in_its_list_and_its_account() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| {
+            crate::fixture(s);
+            crate::fixtures::github_extras(&mut s.store.accounts);
+            s.filter = TextEdit::new("zzz");
+            s.store.filter = "zzz".into();
+        });
+        frames(&mut rt);
+        let done = rt.state.store.item_by_iid(Forge::Github, "39").unwrap();
+        let mine = rt.state.store.item_by_iid(Forge::Gitlab, "61").unwrap();
+        let go = |rt: &mut Runtime<App>, query: &str| {
+            rt.update(toggle);
+            frames(rt);
+            rt.key(KeyEvent::from(Key::Text(query.into())));
+            frames(rt);
+            rt.key(KeyEvent::from(Key::Enter));
+            frames(rt);
+        };
+        go(&mut rt, "Export the config");
+        let store = &rt.state.store;
+        assert_eq!(store.selected_id.as_deref(), Some(done.id.as_str()));
+        assert_eq!((store.mode, store.forge), (QueueMode::Done, Forge::Github), "its list, on its account");
+        assert!(store.filter.is_empty() && rt.state.filter.text.is_empty(), "a filter that hid it gave way");
+        go(&mut rt, "Exports rework 1");
+        let store = &rt.state.store;
+        assert_eq!(store.selected_id.as_deref(), Some(mine.id.as_str()));
+        assert_eq!((store.mode, store.forge), (QueueMode::Mine, Forge::Gitlab));
+
+        // With every account in the list, the account stays where it was.
+        rt.update(|s, _| s.store.set_all_accounts(true));
+        frames(&mut rt);
+        go(&mut rt, "Export the config");
+        let store = &rt.state.store;
+        assert_eq!(store.selected_id.as_deref(), Some(done.id.as_str()));
+        assert_eq!((store.mode, store.forge), (QueueMode::Done, Forge::Gitlab), "only the list changed");
+        assert!(store.combined());
     }
 
     #[test]
