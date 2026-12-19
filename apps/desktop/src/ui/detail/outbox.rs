@@ -708,20 +708,57 @@ mod tests {
             assert!(!comment.disabled, "the summary is there to send");
             assert!(found(&rt, "verdict-APPROVE").is_none() && found(&rt, "verdict-REQUEST_CHANGES").is_none());
             assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("I’ll fix them before this merges"))));
-            // Closed and opened again from the bar, it's the same; emptied, there's nothing left
-            // to finish, and the button goes as it always has.
+            // Closed and opened again from the bar, it's the same. Emptied and closed, there's
+            // nothing left to finish, and the button goes as it always has.
             rt.update(|s, tx| crate::ui::actions::review(s, tx));
             frames(&mut rt);
             assert!(rt.state.review_panel.is_none());
             rt.update(|s, tx| crate::ui::actions::review(s, tx));
             frames(&mut rt);
             assert!(found(&rt, "review-panel").is_some());
-            rt.update(|s, _| {
+            rt.update(|s, tx| {
                 let id = s.store.selected_id.clone().unwrap();
                 s.drafts.remove(&crate::app::DraftKey::Summary(id));
+                crate::ui::actions::review(s, tx);
             });
             frames(&mut rt);
             assert!(found(&rt, "review-button").is_none() && rt.state.review_panel.is_none());
+        }
+
+        /// On my own request with nothing pending, the summary is what keeps the review's
+        /// button on the bar. Deleting its text to write another must not take the panel from
+        /// under the caret: an open panel stays until it's closed.
+        #[test]
+        fn clearing_the_summary_to_rewrite_it_leaves_the_panel_and_the_caret() {
+            let _serial = crate::test_support::serial();
+            let mut rt = window(crate::scene_review_outbox_mine_summary, (1240.0, 820.0));
+            let id = rt.state.store.selected_id.clone().unwrap();
+            let summary = crate::app::DraftKey::Summary(id);
+            let shown = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting);
+            rt.update(|_, tx| tx.focus_when_shown("review-summary", false));
+            frames(&mut rt);
+            // Select all of it and delete, as someone about to write it again does.
+            rt.key(rune::KeyEvent { key: rune::Key::Text("a".into()), mods: rune::Mods { ctrl: true, ..Default::default() } });
+            rt.key(rune::KeyEvent::from(rune::Key::Backspace));
+            frames(&mut rt);
+            assert_eq!(rt.state.draft_text(&summary), "", "the summary is empty");
+            assert!(rt.state.review_panel.is_some() && shown(&rt, "review-panel"), "and the panel is still open");
+            assert!(shown(&rt, "review-button"), "with the button it hangs from");
+            // The caret never left the box: what's typed next is the new summary.
+            for word in ["Fixed", " ", "both."] {
+                rt.key(rune::KeyEvent::from(rune::Key::Text(word.into())));
+            }
+            frames(&mut rt);
+            assert_eq!(rt.state.draft_text(&summary), "Fixed both.");
+            // Emptied again and the panel closed (Escape): now there's nothing to finish, and
+            // the button goes, as it does on a request of mine with nothing pending or written.
+            rt.key(rune::KeyEvent { key: rune::Key::Text("a".into()), mods: rune::Mods { ctrl: true, ..Default::default() } });
+            rt.key(rune::KeyEvent::from(rune::Key::Backspace));
+            frames(&mut rt);
+            assert!(shown(&rt, "review-panel"));
+            rt.key(rune::KeyEvent::from(rune::Key::Escape));
+            frames(&mut rt);
+            assert!(rt.state.review_panel.is_none() && !shown(&rt, "review-panel") && !shown(&rt, "review-button"));
         }
 
         /// On my own request there's nothing to approve or ask for: Comment is the only verdict.

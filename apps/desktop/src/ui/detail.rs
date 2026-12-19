@@ -980,16 +980,18 @@ pub fn approves(item: &MergeRequest, mine: bool) -> bool {
 }
 
 /// Whether the bar offers to finish a review: where it offers Approve, and on my own while
-/// there's something of mine to send there: comments held, or a summary written (`summary`).
+/// there's something of mine to send there: comments held, or a summary in hand (`summary`).
 /// The summary counts so that its box is never out of reach: the comments can go out and the
 /// summary be refused, and then it's all that's left.
 fn reviews(item: &MergeRequest, mine: bool, pending: usize, summary: bool) -> bool {
     item.is_open() && (!mine || pending > 0 || summary)
 }
 
-/// Whether a summary is written in the review panel of `item`, sent or not.
+/// Whether a summary of `item`'s review is in hand: written in its box, sent or not, or being
+/// written, which is the panel open on it. An open panel stays until it's closed, whatever its
+/// box holds: emptied to be written again, the box is still where the caret is.
 fn summary_waits(s: &App, item: &MergeRequest) -> bool {
-    !s.draft_text(&DraftKey::Summary(item.id.clone())).is_empty()
+    s.review_panel.as_ref() == Some(&item.id) || !s.draft_text(&DraftKey::Summary(item.id.clone())).is_empty()
 }
 
 /// Whether the selected merge request's bar has the review button, which its panel hangs from.
