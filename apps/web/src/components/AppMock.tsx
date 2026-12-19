@@ -13,6 +13,10 @@ type Filter = 'all' | 'ready' | 'needs' | 'waiting' | 'draft'
 type Confirm = { id: string; kind: 'merge' | 'stack' }
 type Line = { kind: 'row'; review: Review; inStack?: boolean } | { kind: 'stack'; name: string; parts: Review[] }
 
+const EVERY_REVIEW = [...reviews.github, ...reviews.gitlab]
+/** The account a made-up request belongs to, read off its id. */
+export const providerOf = (r: Review): Provider => (r.id.startsWith('gl-') ? 'gitlab' : 'github')
+
 /** Whether a request shows in its list: not held, and not waiting on its author. */
 function shown(r: Review) {
   return !r.snooze && r.turn !== 'waiting'
@@ -70,15 +74,23 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
   const [confirm, setConfirm] = useState<Confirm>()
   const [walking, setWalking] = useState<Set<string>>(() => new Set())
   const [folds, setFolds] = useState<Set<FoldId>>(() => new Set())
+  // All accounts: both accounts' requests in every list, over the account the page is on.
+  const [combined, setCombined] = useState(false)
+  // Where a click in the inbox lands: the tab the thing that changed is on.
+  const [landing, setLanding] = useState<{ id: string; tab: ReviewTab }>()
   const queueRef = useRef<HTMLDivElement>(null)
   const refocus = useRef<string | undefined>(undefined)
   const bellRef = useRef<HTMLButtonElement>(null)
   const keyLabel = useKeyLabel()
 
-  const all = useMemo(() => reviews[provider].map((r) => ({ ...r, ...changes[r.id] })), [provider, changes])
+  const all = useMemo(
+    () => (combined ? EVERY_REVIEW : reviews[provider]).map((r) => ({ ...r, ...changes[r.id] })),
+    [provider, combined, changes],
+  )
   const byId = (id: string) => all.find((r) => r.id === id)
   const inList = all.filter((r) => r.list === list)
-  const noun = accounts[provider].noun
+  const noun = combined ? 'request' : accounts[provider].noun
+  const byAge = (rows: Review[]) => (combined ? [...rows].sort((a, b) => ageMinutes(a.age) - ageMinutes(b.age)) : rows)
   const came = inList.filter((r) => r.turn === 'came' && !r.snooze).sort((a, b) => ageMinutes(a.age) - ageMinutes(b.age))
   const waiting = inList.filter((r) => r.turn === 'waiting' && !r.snooze)
   const held = inList.filter((r) => r.snooze)
@@ -86,10 +98,13 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
   const mutedCount = held.filter((r) => r.snooze === 'mute').length
   const heldLabel = mutedCount === 0 ? `${held.length} snoozed` : held.length === mutedCount ? `${mutedCount} muted` : `${held.length - mutedCount} snoozed, ${mutedCount} muted`
   const selected = byId(selectedId) ?? inList[0]
-  const fresh = events[provider].filter((e) => e.fresh).length
+  const news = combined ? [...events.github, ...events.gitlab].sort((a, b) => ageMinutes(a.when) - ageMinutes(b.when)) : events[provider]
+  const fresh = news.filter((e) => e.fresh).length
+  const grouped = (g: (typeof GROUP_ORDER)[number]) => byAge(listed.filter((r) => r.group === g))
 
   function select(r: Review) {
     setSelectedId(r.id)
+    setLanding(undefined)
     setConfirm(undefined)
     setRead((prev) => new Set(prev).add(r.id))
   }
@@ -103,7 +118,12 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
     if (r.stack) setUnfolded((prev) => new Set(prev).add(r.stack ?? ''))
     select(r)
   }
+  function showAll() {
+    setCombined(true)
+    setInboxOpen(false)
+  }
   function switchAccount(next: Provider) {
+    setCombined(false)
     onProvider(next)
     setInboxOpen(false)
     const first = reviews[next].find((r) => r.list === list && shown(r))
@@ -178,7 +198,7 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
       ? lines.flatMap((l) => (l.kind === 'row' ? [l.review] : visibleParts(l.name, l.parts)))
       : [
           ...came,
-          ...GROUP_ORDER.flatMap((g) => listed.filter((r) => r.group === g)),
+          ...GROUP_ORDER.flatMap(grouped),
           ...(folds.has('waiting') ? waiting : []),
           ...(folds.has('snoozed') ? held : []),
         ]
@@ -202,6 +222,7 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
 
   const rowProps = (r: Review, inStack?: boolean) => ({
     review: r,
+    forge: combined ? providerOf(r) : undefined,
     inStack,
     active: r.id === selected?.id,
     unread: !!r.unread && !read.has(r.id),
@@ -264,7 +285,7 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
       <div className={chatOpen ? 'window-body with-chat' : 'window-body'}>
         <aside className="sidebar">
           <div className="sidebar-head">
-            <AccountPicker account={accounts[provider]} onChange={switchAccount} />
+            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} />
             <button
               ref={bellRef}
               className={inboxOpen ? 'bell on' : 'bell'}
@@ -289,7 +310,7 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
 
           <div className="filter" aria-hidden="true">
             <SearchIcon />
-            <span>Filter {accounts[provider].noun}s</span>
+            <span>Filter {noun}s</span>
             <kbd>{keyLabel('⌘K')}</kbd>
           </div>
 
@@ -325,7 +346,7 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
             )}
             {list !== 'mine' &&
               GROUP_ORDER.map((g) => {
-                const rows = listed.filter((r) => r.group === g)
+                const rows = grouped(g)
                 if (!rows.length) return null
                 return (
                   <section key={g} className="queue-group">
@@ -356,7 +377,7 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
                   <HeldRow
                     key={r.id}
                     {...rowProps(r)}
-                    line={holdLine(r, noun)}
+                    line={holdLine(r, accounts[providerOf(r)].noun)}
                     verb={r.snooze === 'mute' ? 'Unmute' : 'Unsnooze'}
                     icon={<UndoIcon />}
                     onAct={() => unsnooze(r)}
@@ -416,15 +437,19 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
 
         {inboxOpen && (
           <Inbox
-            events={events[provider]}
+            events={news}
             find={byId}
+            forges={combined}
             onOpen={(e) => {
               const r = byId(e.review)
-              setEvents((prev) => ({ ...prev, [provider]: prev[provider].map((x) => (x.id === e.id ? { ...x, fresh: false } : x)) }))
+              const seen = (rows: InboxEvent[]) => rows.map((x) => (x.id === e.id ? { ...x, fresh: false } : x))
+              setEvents((prev) => ({ github: seen(prev.github), gitlab: seen(prev.gitlab) }))
               setInboxOpen(false)
               if (r) open(r)
+              // After `open`, which clears it: the row opens the thing that changed.
+              setLanding(r && e.opens ? { id: r.id, tab: e.opens } : undefined)
             }}
-            onDoneAll={() => setEvents((prev) => ({ ...prev, [provider]: [] }))}
+            onDoneAll={() => setEvents((prev) => (combined ? { github: [], gitlab: [] } : { ...prev, [provider]: [] }))}
             onClose={(refocus) => {
               setInboxOpen(false)
               if (refocus) bellRef.current?.focus()
@@ -435,10 +460,11 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
 
         {selected && (
           <Detail
-            key={selected.id}
+            key={landing?.id === selected.id ? `${selected.id}:${landing.tab}` : selected.id}
             review={selected}
             all={all}
-            account={accounts[provider]}
+            startTab={landing?.id === selected.id ? landing.tab : undefined}
+            account={accounts[providerOf(selected)]}
             approved={approved.has(selected.id)}
             onApprove={() =>
               setApproved((prev) => {
@@ -465,7 +491,7 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
               })
             }
             onAutoMerge={(on) => {
-              const step = reviews[provider].find((r) => r.id === selected.id)?.step ?? ''
+              const step = EVERY_REVIEW.find((r) => r.id === selected.id)?.step ?? ''
               change(selected.id, { step: on ? `Auto-merge on · ${lower(step)}` : step })
             }}
             onReady={() => change(selected.id, { standing: 'waiting', step: 'No reviewers yet', draft: false, why: 'Ask someone to review it.' })}
@@ -475,7 +501,7 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
 
         {chatOpen && selected && (
           <div className="window-chat">
-            <AskChat key={selected.id} review={selected} account={accounts[provider]} compact onClose={() => setChatOpen(false)} />
+            <AskChat key={selected.id} review={selected} account={accounts[providerOf(selected)]} compact onClose={() => setChatOpen(false)} />
           </div>
         )}
       </div>
@@ -487,6 +513,7 @@ const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1)
 
 export function QueueRow({
   review,
+  forge,
   inStack,
   active,
   unread,
@@ -494,6 +521,8 @@ export function QueueRow({
   onKeep,
 }: {
   review: Review
+  /** The account it's from, marked on the row while both accounts share the list. */
+  forge?: Provider
   inStack?: boolean
   active: boolean
   unread: boolean
@@ -501,8 +530,10 @@ export function QueueRow({
   onKeep: () => void
 }) {
   const mine = review.list === 'mine'
-  const line = mine ? review.step : review.reason
-  const tone = mine ? `step-${review.standing}` : review.again || review.turn === 'came' ? 'step-again' : ''
+  // A review's row says why it's here only when that's news: asked again, new commits, moved back.
+  const newsy = review.again || review.turn === 'came' || review.movedBack
+  const line = mine ? review.step : newsy ? review.reason : undefined
+  const tone = mine ? `step-${review.standing}` : newsy ? 'step-again' : ''
   return (
     <button
       className={`row${active ? ' active' : ''}${inStack ? ' in-stack' : ''}`}
@@ -519,6 +550,7 @@ export function QueueRow({
         </span>
         {line && <span className={`row-line ${tone}`}>{line}</span>}
         <span className="row-sub">
+          {forge && <ForgeTag provider={forge} />}
           <span className="row-ref">{shortRef(review)}</span>
           {!mine && <span className="row-author">{review.author}</span>}
           {review.draft && !mine && <span className="row-draft">Draft</span>}
@@ -638,6 +670,7 @@ export function StackGroup({
 function Inbox({
   events,
   find,
+  forges,
   onOpen,
   onDoneAll,
   onClose,
@@ -645,6 +678,7 @@ function Inbox({
 }: {
   events: InboxEvent[]
   find: (id: string) => Review | undefined
+  forges?: boolean
   onOpen: (e: InboxEvent) => void
   onDoneAll: () => void
   /** Closes it, putting focus back on the bell unless the click went somewhere else. */
@@ -689,19 +723,23 @@ function Inbox({
       {events.length === 0 ? (
         <p className="inbox-empty">Nothing new. What changes after the next refresh shows up here.</p>
       ) : (
-        <InboxList events={events} find={find} onOpen={onOpen} />
+        <InboxList events={events} find={find} forges={forges} onOpen={onOpen} />
       )}
     </div>
   )
 }
 
+/** The inbox's rows: one per request, leading with the change that matters most and naming the rest. */
 export function InboxList({
   events,
   find,
+  forges,
   onOpen,
 }: {
   events: InboxEvent[]
   find: (id: string) => Review | undefined
+  /** Mark each row with its account, as the app does once both are in one list. */
+  forges?: boolean
   onOpen?: (e: InboxEvent) => void
 }) {
   return (
@@ -727,7 +765,11 @@ export function InboxList({
                         <span className="row-age">{e.when}</span>
                       </span>
                       <span className="inbox-title">{r?.title}</span>
-                      <span className="row-ref">{r && shortRef(r)}</span>
+                      <span className="inbox-sub">
+                        {forges && r && <ForgeTag provider={providerOf(r)} />}
+                        <span className="row-ref">{r && shortRef(r)}</span>
+                        {e.more && <span className="inbox-more">{e.more}</span>}
+                      </span>
                     </span>
                   </>
                 )
@@ -772,11 +814,11 @@ export function threadsOf(r: Review): Thread[] {
   return out
 }
 export const pendingIn = (threads: Thread[]) => threads.reduce((n, t) => n + t.comments.filter((c) => c.pending).length, 0)
-const fileName = (path: string) => path.split('/').pop() ?? path
 
 function Detail({
   review,
   all,
+  startTab,
   account,
   approved,
   onApprove,
@@ -792,6 +834,8 @@ function Detail({
 }: {
   review: Review
   all: Review[]
+  /** The tab to open on, when the inbox sent us to the thing that changed. */
+  startTab?: ReviewTab
   account: Account
   approved: boolean
   onApprove: () => void
@@ -806,7 +850,7 @@ function Detail({
   onGo: (r: Review) => void
 }) {
   const id = useId()
-  const [tab, setTab] = useState<ReviewTab>('overview')
+  const [tab, setTab] = useState<ReviewTab>(startTab ?? 'overview')
   const [viewed, setViewed] = useState<Set<string>>(() => new Set())
   const [threads, setThreads] = useState(() => threadsOf(review))
   const [panel, setPanel] = useState(false)
@@ -884,6 +928,7 @@ function Detail({
   const adds = review.files.reduce((n, f) => n + f.lines.filter((l) => l.kind === 'add').length, 0)
   const dels = review.files.reduce((n, f) => n + f.lines.filter((l) => l.kind === 'del').length, 0)
   const unviewed = review.files.findIndex((f) => !viewed.has(f.path))
+  const left = review.files.length - viewed.size
   const openThreads = threads.filter((t) => t.resolvable && !t.resolved).length
   const toggleViewed = (path: string) =>
     setViewed((prev) => {
@@ -923,12 +968,19 @@ function Detail({
         />
         {panel && (
           <ReviewPanel
-            pending={pending}
+            held={heldIn(threads)}
+            viewed={viewed.size}
+            files={review.files.length}
             mine={mine}
             noun={account.noun}
             summary={summary}
             onSummary={setSummary}
             onSubmit={submit}
+            onEdit={() => {
+              closePanel(false)
+              setTab('conversation')
+            }}
+            onDelete={(h) => edit(h.thread, (x) => (x.comments.length > 1 ? { ...x, comments: x.comments.filter((_, k) => k !== h.index) } : undefined))}
             onClose={closePanel}
             anchor={reviewRef}
           />
@@ -1026,6 +1078,18 @@ function Detail({
             </p>
           )}
 
+          {open && !mine && (
+            <ReadingCard
+              files={review.files.length}
+              viewed={viewed.size}
+              next={review.files[unviewed]?.path}
+              openThreads={openThreads}
+              // Its author pushed after you asked for changes: the card leads with what to read again.
+              status={review.turn === 'came' && !review.movedBack && left > 0 ? `${left === 1 ? '1 file' : `${left} files`} to revisit since your review.` : undefined}
+              onGo={() => (unviewed >= 0 ? goFile(unviewed) : setTab('changes'))}
+            />
+          )}
+
           <div className="page-desc">
             {review.description.map((p) => (
               <p key={p}>{p}</p>
@@ -1039,7 +1103,8 @@ function Detail({
                 This {account.noun} {review.outcome === 'Closed' ? 'was closed without merging' : 'was merged'}.
               </p>
             </section>
-          ) : mine ? (
+          ) : (
+            mine &&
             review.checks && (
               <section className="page-section">
                 <h4>Before it merges</h4>
@@ -1052,13 +1117,6 @@ function Detail({
                 />
               </section>
             )
-          ) : (
-            <div className="standing">
-              <p>{sumUp(review.files.length - viewed.size, openThreads)}</p>
-              <button className="act" onClick={() => (unviewed >= 0 ? goFile(unviewed) : setTab('changes'))}>
-                {unviewed >= 0 ? `Start with ${fileName(review.files[unviewed]?.path ?? '')}` : 'See the Changes'}
-              </button>
-            </div>
           )}
         </div>
 
@@ -1071,9 +1129,9 @@ function Detail({
                 lines={f.lines}
                 viewed={viewed.has(f.path)}
                 onToggleViewed={() => toggleViewed(f.path)}
-                threadAt={(li) => {
+                threadAt={(li, fold) => {
                   const t = threads.find((x) => x.id === `${i}-${li}`)
-                  return t && <ThreadView {...threadProps(t)} />
+                  return t && <ThreadView {...threadProps(t)} fold={fold} />
                 }}
               />
             </div>
@@ -1101,11 +1159,49 @@ function Detail({
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
-/** Where the review stands, in one sentence, as the end of the Overview says it. */
-function sumUp(files: number, threads: number) {
-  const f = files === 0 ? 'You’ve viewed every file' : files === 1 ? '1 file still to view' : `${files} files still to view`
-  const t = threads === 0 ? 'no threads are open' : threads === 1 ? '1 thread is open' : `${threads} threads are open`
-  return `${f}, and ${t}.`
+/**
+ * The one card that opens a review from its Overview: on a first visit how many files there are
+ * and where they start, then how far you've got and what's next.
+ */
+export function ReadingCard({
+  files,
+  viewed,
+  next,
+  openThreads,
+  status,
+  progress,
+  onGo,
+}: {
+  files: number
+  viewed: number
+  /** The first file not viewed yet; none once they all are. */
+  next?: string
+  openThreads: number
+  /** Said instead of the card's own words: what Since your review found, after a push. */
+  status?: string
+  progress?: string
+  onGo?: () => void
+}) {
+  const count = files === 1 ? '1 file' : `${files} files`
+  const threads = `${openThreads} open ${openThreads === 1 ? 'thread' : 'threads'}`
+  const says = status ?? (!next ? 'All files viewed' : viewed === 0 ? `${count} to review` : `Next · ${next}`)
+  const under = progress ?? (viewed === 0 && next && !status ? `Starts with ${next}` : `${viewed} of ${files} viewed · ${threads}`)
+  const label = !next ? 'Open Changes' : status || viewed > 0 ? 'Continue Reading' : 'Start Reading'
+  return (
+    <div className="reading-card">
+      <p className="reading-card-text">
+        <span className="reading-card-status">{says}</span>
+        <span className="reading-card-progress">{under}</span>
+      </p>
+      {onGo ? (
+        <button className="act" onClick={onGo}>
+          {label}
+        </button>
+      ) : (
+        <span className="act static">{label}</span>
+      )}
+    </div>
+  )
 }
 
 /** The bar over a review: its three tabs, then Open in the forge, Review and Approve. */
@@ -1172,7 +1268,8 @@ export function ReviewBar({
         {reviews && (
           <button
             ref={reviewRef}
-            className={panelOpen ? 'act review-btn on' : 'act review-btn'}
+            // Once comments are held, Review is the bar's filled button and Approve steps back.
+            className={`act review-btn${pending > 0 ? ' primary' : ''}${panelOpen ? ' on' : ''}`}
             aria-label={reviewLabel}
             aria-expanded={panelOpen}
             aria-haspopup="dialog"
@@ -1185,13 +1282,13 @@ export function ReviewBar({
         )}
         {approves && (
           <button
-            className={approved ? 'act approve-btn' : 'act primary approve-btn'}
+            className={approved || pending > 0 ? 'act approve-btn' : 'act primary approve-btn'}
             aria-label={approved ? 'Revoke Approval' : 'Approve'}
             title={approved ? 'Revoke Approval' : `Approve (${keyLabel('⇧⌘A')})`}
             onClick={onApprove}
           >
             {approved ? <UndoIcon /> : <CheckIcon />}{' '}
-            <span className="act-label">{approved ? <>Revoke<span className="act-label-more"> Approval</span></> : 'Approve'}</span>
+            <span className="act-label">{approved ? <>Revoke<span className="act-label-more"> Approval</span></> : pending > 0 ? 'Approve…' : 'Approve'}</span>
           </button>
         )}
       </div>
@@ -1199,26 +1296,48 @@ export function ReviewBar({
   )
 }
 
-/** "Finish your review": a summary, then Comment, Request Changes or Approve. */
+/** A comment pending in the review, as the panel lists it: where it is, and what it says. */
+export type Held = { thread: string; index: number; where?: string; body: string }
+/** The comments held in a review, in the order Changes shows their files, then those on the request. */
+export function heldIn(threads: Thread[]): Held[] {
+  return threads.flatMap((t) =>
+    t.comments.flatMap((c, index) => (c.pending ? [{ thread: t.id, index, where: t.file && `${t.file}:${t.line}`, body: c.body }] : [])),
+  )
+}
+
+/**
+ * "Finish your review": the comments held in it to reread, how many files were viewed, a summary,
+ * then Comment, Request Changes or Approve.
+ */
 export function ReviewPanel({
-  pending,
+  held,
+  viewed,
+  files,
   mine,
   noun,
   summary,
   onSummary,
   onSubmit,
+  onEdit,
+  onDelete,
   onClose,
   anchor,
 }: {
-  pending: number
+  held: Held[]
+  viewed: number
+  files: number
   mine: boolean
   noun: string
   summary: string
   onSummary?: (s: string) => void
   onSubmit?: (v: Verdict) => void
+  /** Goes to the comment where it stands, to change it there. */
+  onEdit?: (h: Held) => void
+  onDelete?: (h: Held) => void
   onClose?: (refocus: boolean) => void
   anchor?: RefObject<HTMLButtonElement | null>
 }) {
+  const keyLabel = useKeyLabel()
   const ref = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
   useEffect(() => {
@@ -1235,13 +1354,48 @@ export function ReviewPanel({
     return () => document.removeEventListener('pointerdown', away)
     // Only on opening: the panel focuses its summary once.
   }, [])
+  const pending = held.length
   const said = pending > 0 || summary.trim() !== ''
-  const held = pending === 0 ? 'Nothing held yet. Your summary and verdict post on their own.' : pending === 1 ? '1 pending comment posts with it.' : `${pending} pending comments post with it.`
+  const note = pending === 0 ? 'Nothing held yet. Your summary and verdict post on their own.' : pending === 1 ? '1 pending comment posts with it.' : `${pending} pending comments post with it.`
+  const can = (v: Verdict) => (v === 'Approve' ? !mine : v === 'Request Changes' ? said && !mine : said)
+  const keys: Record<Verdict, string> = { Comment: '⌘↩', 'Request Changes': '⌥⌘↩', Approve: '⇧⌘↩' }
+  // With comments to send, Comment is the filled button, as in the app's panel.
+  const lead: Verdict = pending > 0 ? 'Comment' : 'Approve'
   return (
     <div className="review-panel" role="dialog" aria-label="Finish your review" ref={ref}>
       <div className="review-panel-body">
         <h4>Finish your review</h4>
-        <p className="review-panel-note">{held}</p>
+        <p className="review-panel-note">{note}</p>
+        {pending > 0 && (
+          <ul className="outbox" aria-label="Comments in your review">
+            {held.map((h) => (
+              <li key={`${h.thread}-${h.index}`}>
+                <span className="outbox-main">
+                  <span className={h.where ? 'outbox-where mono' : 'outbox-where'}>{h.where ?? `On the ${noun}`}</span>
+                  <span className="outbox-body">{h.body}</span>
+                </span>
+                {onDelete ? (
+                  <span className="outbox-tools">
+                    <button className="icon-btn small" aria-label="Edit this comment" title="Edit" onClick={() => onEdit?.(h)}>
+                      <PencilIcon />
+                    </button>
+                    <button className="icon-btn small" aria-label="Delete from Review" title="Delete from Review" onClick={() => onDelete(h)}>
+                      <TrashIcon />
+                    </button>
+                  </span>
+                ) : (
+                  <span className="outbox-tools" aria-hidden="true">
+                    <PencilIcon />
+                    <TrashIcon />
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="review-panel-note">
+          {viewed} of {files} {files === 1 ? 'file' : 'files'} viewed
+        </p>
         <textarea
           aria-label="Summary"
           placeholder="Sum up your review, if you like. Markdown works."
@@ -1250,22 +1404,25 @@ export function ReviewPanel({
           readOnly={!onSummary}
           onChange={(e) => onSummary?.(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && said) {
-              e.preventDefault()
-              onSubmit?.('Comment')
-            }
+            if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey)) return
+            const verdict: Verdict = e.shiftKey ? 'Approve' : e.altKey ? 'Request Changes' : 'Comment'
+            if (!can(verdict)) return
+            e.preventDefault()
+            onSubmit?.(verdict)
           }}
         />
+        <p className="review-panel-keys" aria-hidden="true">
+          {VERDICTS.map((v) => (
+            <span key={v}>
+              <kbd>{keyLabel(keys[v])}</kbd> {v}
+            </span>
+          ))}
+        </p>
         {mine && <p className="review-panel-note quiet">This {noun} is yours, so you can only comment on it.</p>}
       </div>
       <div className="review-panel-foot">
         {VERDICTS.map((v) => (
-          <button
-            key={v}
-            className={v === 'Approve' ? 'act primary' : 'act'}
-            disabled={v === 'Approve' ? mine : v === 'Request Changes' ? !said || mine : !said}
-            onClick={() => onSubmit?.(v)}
-          >
+          <button key={v} className={v === lead ? 'act primary' : 'act'} disabled={!can(v)} title={`${v} (${keyLabel(keys[v])})`} onClick={() => onSubmit?.(v)}>
             {v}
           </button>
         ))}
@@ -1274,8 +1431,24 @@ export function ReviewPanel({
   )
 }
 
-/** The top of the Changes tab: every file, how many are viewed, and a way to each. */
-export function FileList({ files, viewed, onGo }: { files: DiffFile[]; viewed: Set<string>; onGo?: (i: number) => void }) {
+/**
+ * The top of the Changes tab: every file, how many are viewed, and a way to each. After a push,
+ * `notes` says on a file's row why it wants another look, and `changed` marks the ones whose
+ * diff isn't the one that was viewed.
+ */
+export function FileList({
+  files,
+  viewed,
+  notes,
+  changed,
+  onGo,
+}: {
+  files: DiffFile[]
+  viewed: Set<string>
+  notes?: Record<string, string>
+  changed?: Set<string>
+  onGo?: (i: number) => void
+}) {
   return (
     <div className="files">
       <p className="files-head">
@@ -1289,13 +1462,19 @@ export function FileList({ files, viewed, onGo }: { files: DiffFile[]; viewed: S
       {files.map((f, i) => {
         const adds = f.lines.filter((l) => l.kind === 'add').length
         const dels = f.lines.filter((l) => l.kind === 'del').length
+        const state = changed?.has(f.path) ? 'changed' : viewed.has(f.path) ? 'on' : ''
         return (
-          <button key={f.path} className="file-row" onClick={() => onGo?.(i)}>
+          <button key={f.path} className={state === 'on' && notes ? 'file-row seen' : 'file-row'} onClick={() => onGo?.(i)}>
             <span className="file-path">{f.path}</span>
+            {notes?.[f.path] && <span className="file-note">{notes[f.path]}</span>}
             <span className="diff-stat">
               {adds > 0 && <span className="plus">+{adds}</span>} {dels > 0 && <span className="minus">−{dels}</span>}
             </span>
-            <span className={viewed.has(f.path) ? 'file-viewed on' : 'file-viewed'} role="img" aria-label={viewed.has(f.path) ? 'Viewed' : 'Not viewed yet'} />
+            <span
+              className={`file-viewed ${state}`}
+              role="img"
+              aria-label={state === 'changed' ? 'Changed since you viewed it' : state === 'on' ? 'Viewed' : 'Not viewed yet'}
+            />
           </button>
         )
       })}
@@ -1362,6 +1541,7 @@ export function ThreadView({
   thread,
   live,
   flat,
+  fold,
   onWhere,
   onResolve,
   onDelete,
@@ -1371,6 +1551,8 @@ export function ThreadView({
   /** The request is open, so the thread can be resolved and drafts edited. */
   live?: boolean
   flat?: boolean
+  /** Under its line in Changes a thread folds to one row; Conversation's cards never do. */
+  fold?: ThreadFold
   onWhere?: () => void
   onResolve?: () => void
   onDelete?: (j: number) => void
@@ -1378,6 +1560,32 @@ export function ThreadView({
 }) {
   const started = thread.comments.some((c) => !c.pending)
   const head = flat && thread.file
+  if (fold && !fold.open) {
+    const first = thread.comments[0]
+    const people = [...new Set(thread.comments.map((c) => c.author))].slice(0, 3)
+    const replies = thread.comments.length - 1
+    return (
+      <button className="thread thread-folded" aria-expanded="false" aria-label={`Open the thread: ${first?.body ?? ''}`} onClick={fold.onToggle}>
+        <Chevron className="chev right" />
+        <span className="thread-people">
+          {people.map((name) => (
+            <Avatar key={name} name={name} />
+          ))}
+        </span>
+        <span className="thread-first">{first?.body}</span>
+        {replies > 0 && (
+          <span className="thread-replies">
+            {replies} {replies === 1 ? 'reply' : 'replies'}
+          </span>
+        )}
+        {thread.resolved && (
+          <span className="thread-done">
+            <CheckIcon /> Resolved
+          </span>
+        )}
+      </button>
+    )
+  }
   return (
     <div className={`thread${flat ? ' flat' : ''}${thread.resolved ? ' resolved' : ''}`}>
       {head && (
@@ -1576,26 +1784,40 @@ export function CheckMark({ state }: { state: Check['state'] }) {
   return <StandingMark standing="waiting" />
 }
 
-export function AccountPicker({ account, onChange, forceOpen }: { account: Account; onChange?: (p: Provider) => void; forceOpen?: boolean }) {
+export function AccountPicker({
+  account,
+  all,
+  onChange,
+  onAll,
+  forceOpen,
+}: {
+  account: Account
+  /** All accounts is chosen: both accounts' requests in every list. */
+  all?: boolean
+  onChange?: (p: Provider) => void
+  onAll?: () => void
+  forceOpen?: boolean
+}) {
   const [open, setOpen] = useState(false)
   const isOpen = forceOpen || open
+  const list = Object.values(accounts) as Account[]
   return (
     <div className="picker">
       <button className="picker-btn" aria-expanded={isOpen} aria-haspopup="menu" onClick={() => !forceOpen && setOpen((v) => !v)}>
-        <ProviderMark provider={account.provider} />
+        {all ? <BothMarks /> : <ProviderMark provider={account.provider} />}
         <span className="picker-text">
-          <span className="picker-name">{account.name}</span>
-          <span className="picker-host">{account.handle}</span>
+          <span className="picker-name">{all ? 'All accounts' : account.name}</span>
+          <span className="picker-host">{all ? list.map((a) => a.handle).join(' · ') : account.handle}</span>
         </span>
         <Chevron className="chev" />
       </button>
       {isOpen && (
         <div className="picker-menu" role="menu">
-          {(Object.values(accounts) as Account[]).map((a) => (
+          {list.map((a) => (
             <button
               key={a.provider}
               role="menuitemradio"
-              aria-checked={a.provider === account.provider}
+              aria-checked={!all && a.provider === account.provider}
               className="picker-item"
               onClick={() => {
                 onChange?.(a.provider)
@@ -1611,9 +1833,25 @@ export function AccountPicker({ account, onChange, forceOpen }: { account: Accou
                   {a.host}, through {a.cli}
                 </span>
               </span>
-              {a.provider === account.provider && <CheckIcon className="check" />}
+              {!all && a.provider === account.provider && <CheckIcon className="check" />}
             </button>
           ))}
+          <button
+            role="menuitemradio"
+            aria-checked={!!all}
+            className="picker-item"
+            onClick={() => {
+              onAll?.()
+              setOpen(false)
+            }}
+          >
+            <BothMarks />
+            <span className="picker-text">
+              <span className="picker-name">All Accounts</span>
+              <span className="picker-host">Both in one list</span>
+            </span>
+            {all && <CheckIcon className="check" />}
+          </button>
         </div>
       )}
     </div>
@@ -1632,8 +1870,15 @@ export function DiffView({
   viewed?: boolean
   onToggleViewed?: () => void
   /** The thread under a line, drawn by the review it's in; without it, the line's own, as a still. */
-  threadAt?: (line: number) => ReactNode
+  threadAt?: (line: number, fold: ThreadFold) => ReactNode
 }) {
+  // Which threads are open, by line, once a mark or a folded row has been pressed. Until then a
+  // thread is open unless it's resolved with nothing new in it, as in the app.
+  const [opened, setOpened] = useState<Record<number, boolean>>({})
+  const foldOf = (i: number, l: Line2): ThreadFold => {
+    const open = opened[i] ?? !(l.resolved && !l.thread?.some((c) => c.unseen || c.pending))
+    return { open, onToggle: () => setOpened((prev) => ({ ...prev, [i]: !open })) }
+  }
   const adds = lines.filter((l) => l.kind === 'add').length
   const dels = lines.filter((l) => l.kind === 'del').length
   const threads = lines.filter((l) => l.thread).length
@@ -1660,27 +1905,46 @@ export function DiffView({
       </div>
       {!viewed && (
         <div className="diff-lines" role="group" aria-label={`Changes to ${file}`}>
-          {lines.map((l, i) => (
-            <div key={i}>
-              <div className={`diff-line ${l.kind}`}>
-                <span className="ln">{l.old ?? ''}</span>
-                <span className="ln">{l.new ?? ''}</span>
-                <span className="sign" aria-hidden="true">
-                  {l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}
-                </span>
-                <code>{highlight(l.code)}</code>
+          {lines.map((l, i) => {
+            const fold = foldOf(i, l)
+            const thread = threadAt
+              ? threadAt(i, fold)
+              : l.thread && <ThreadView thread={{ id: `${i}`, comments: l.thread, resolvable: true, resolved: !!l.resolved }} fold={fold} />
+            return (
+              <div key={i}>
+                <div className={`diff-line ${l.kind}`}>
+                  <span className="ln">{l.old ?? ''}</span>
+                  <span className="ln">{l.new ?? ''}</span>
+                  <span className="sign" aria-hidden="true">
+                    {l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}
+                  </span>
+                  {/* The line's own mark that a thread hangs from it: in the accent while there's something new in it. */}
+                  <span className="tmark">
+                    {thread && (
+                      <button
+                        className={l.thread?.some((c) => c.unseen || c.pending) ? 'tmark-btn new' : 'tmark-btn'}
+                        aria-label={fold.open ? 'Fold the thread on this line' : 'Open the thread on this line'}
+                        aria-expanded={fold.open}
+                        onClick={fold.onToggle}
+                      >
+                        <BubbleIcon />
+                      </button>
+                    )}
+                  </span>
+                  <code>{highlight(l.code)}</code>
+                </div>
+                {thread && <div className="thread-hang">{thread}</div>}
               </div>
-              {threadAt
-                ? threadAt(i)
-                : l.thread && <ThreadView thread={{ id: `${i}`, comments: l.thread, resolvable: true, resolved: !!l.resolved }} />}
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>
   )
 }
 type Line2 = Review['files'][number]['lines'][number]
+/** Whether a thread under a line is open, and the press that folds or opens it. */
+type ThreadFold = { open: boolean; onToggle: () => void }
 
 function CommentView({ comment, onDelete, onSave }: { comment: Comment; onDelete?: () => void; onSave?: (body: string) => void }) {
   const [editing, setEditing] = useState<string>()
@@ -1768,7 +2032,9 @@ function Avatar({ name }: { name: string }) {
 /** The chat beside a review, with a comment the agent drafted and you haven't posted. */
 export function AskChat({ review, account, compact, onClose }: { review: Review; account: Account; compact?: boolean; onClose?: () => void }) {
   const [agent, setAgent] = useState<(typeof AGENTS)[number]>('Claude')
-  const [posted, setPosted] = useState(false)
+  // What became of the draft: posted at once, or held in the pending review until it's finished.
+  const [sent, setSent] = useState<'posted' | 'held'>()
+  const posted = sent !== undefined
   const [editing, setEditing] = useState(false)
   const file = review.files[0]
   const line = review.draftLine ?? file?.lines.find((l) => l.kind === 'add')?.new ?? 1
@@ -1815,7 +2081,7 @@ export function AskChat({ review, account, compact, onClose }: { review: Review;
               Draft comment · On {name} line {line}
             </span>
             <span className="spacer" />
-            <span className="quiet">{posted ? 'Posted' : 'Not posted'}</span>
+            <span className="quiet">{sent === 'held' ? 'In your review' : sent ? 'Posted' : 'Not posted'}</span>
           </p>
           {editing ? (
             <textarea aria-label="Comment" value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} />
@@ -1828,11 +2094,21 @@ export function AskChat({ review, account, compact, onClose }: { review: Review;
                 {editing ? 'Done' : 'Edit'}
               </button>
               <button
+                className="act"
+                disabled={draft.trim() === ''}
+                onClick={() => {
+                  setEditing(false)
+                  setSent('held')
+                }}
+              >
+                Start a Review
+              </button>
+              <button
                 className="act primary"
                 disabled={draft.trim() === ''}
                 onClick={() => {
                   setEditing(false)
-                  setPosted(true)
+                  setSent('posted')
                 }}
               >
                 Post
@@ -1846,7 +2122,8 @@ export function AskChat({ review, account, compact, onClose }: { review: Review;
         <span className="chat-folder">{review.project.split('/').pop()}</span>
       </div>
       <span className="sr-only">
-        {agent} reads your clone of {review.project}. Nothing is posted to {account.name} until you press Post.
+        {agent} reads your clone of {review.project}. Nothing is posted to {account.name} until you press Post, or finish the review you
+        started with it.
       </span>
     </div>
   )
@@ -1905,6 +2182,25 @@ export function ProviderMark({ provider }: { provider: Provider }) {
   return (
     <span className={`mark mark-${provider}`} aria-label={provider === 'gitlab' ? 'GitLab' : 'GitHub'} role="img">
       {provider === 'gitlab' ? 'GL' : 'GH'}
+    </span>
+  )
+}
+
+/** The account's monogram on a row of a list that mixes accounts: an outlined tile, quieter than the switcher's. */
+function ForgeTag({ provider }: { provider: Provider }) {
+  return (
+    <span className="forge-tag" role="img" aria-label={provider === 'gitlab' ? 'GitLab' : 'GitHub'}>
+      {provider === 'gitlab' ? 'GL' : 'GH'}
+    </span>
+  )
+}
+
+/** Both accounts' marks overlapped in one square: the head of All accounts. */
+function BothMarks() {
+  return (
+    <span className="mark-both" aria-hidden="true">
+      <ProviderMark provider="gitlab" />
+      <ProviderMark provider="github" />
     </span>
   )
 }

@@ -73,10 +73,15 @@ export type Account = {
   cli: string
 }
 
+/** One request's row in the inbox: the change it leads with, and what else happened on it. */
 export type InboxEvent = {
   id: string
   review: string
   what: string
+  /** The request's other updates, named after its number: "New commits", "2 new threads". */
+  more?: string
+  /** The tab the thing that changed is on, where a click on the row lands. */
+  opens?: 'changes' | 'conversation'
   tone: 'ok' | 'bad' | 'ask'
   when: string
   fresh: boolean
@@ -1376,20 +1381,20 @@ export const reviews: Record<Provider, Review[]> = {
 
 export const inbox: Record<Provider, InboxEvent[]> = {
   github: [
-    { id: 'e13', review: 'gh-1196', what: 'Priya Natarajan pushed new commits', tone: 'ask', when: '25m', fresh: true },
+    { id: 'e13', review: 'gh-1196', what: 'Priya Natarajan replied to you', more: 'New commits', opens: 'conversation', tone: 'ask', when: '25m', fresh: true },
     { id: 'e7', review: 'gh-500', what: 'Ready to merge', tone: 'ok', when: '30m', fresh: true },
     { id: 'e8', review: 'gh-1215', what: 'Pipeline failed · test (3.12)', tone: 'bad', when: '45m', fresh: true },
-    { id: 'e9', review: 'gh-1210', what: 'Jonah Okafor asked for changes', tone: 'bad', when: '2h', fresh: true },
+    { id: 'e9', review: 'gh-1210', what: 'Jonah Okafor asked for changes', more: '2 new threads', opens: 'conversation', tone: 'bad', when: '2h', fresh: true },
     { id: 'e10', review: 'gh-482', what: 'Lena Fischer asked for your review', tone: 'ask', when: '2h', fresh: true },
     { id: 'e11', review: 'gh-490', what: 'Lena Fischer approved', tone: 'ok', when: '5h', fresh: false },
     { id: 'e12', review: 'gh-1207', what: 'Marcus Bell asked again', tone: 'ask', when: '1d', fresh: false },
   ],
   gitlab: [
     { id: 'e1', review: 'gl-231', what: 'Ready to merge', tone: 'ok', when: '12m', fresh: true },
-    { id: 'e14', review: 'gl-93', what: 'Tomás Varga pushed new commits', tone: 'ask', when: '35m', fresh: true },
+    { id: 'e14', review: 'gl-93', what: 'Tomás Varga replied to you', more: 'New commits', opens: 'conversation', tone: 'ask', when: '35m', fresh: true },
     { id: 'e2', review: 'gl-92', what: 'Pipeline failed · test:integration', tone: 'bad', when: '40m', fresh: true },
-    { id: 'e3', review: 'gl-90', what: 'Maya Lindqvist asked for changes', tone: 'bad', when: '2h', fresh: true },
-    { id: 'e4', review: 'gl-214', what: 'Maya Lindqvist asked for your review', tone: 'ask', when: '3h', fresh: true },
+    { id: 'e3', review: 'gl-90', what: 'Maya Lindqvist asked for changes', more: '2 new threads', opens: 'conversation', tone: 'bad', when: '2h', fresh: true },
+    { id: 'e4', review: 'gl-214', what: 'Maya Lindqvist asked for your review', tone: 'ask', when: '3h', fresh: false },
     { id: 'e5', review: 'gl-240', what: 'Samuel Achterberg approved', tone: 'ok', when: '5h', fresh: false },
     { id: 'e6', review: 'gl-88', what: 'Devika Rao asked again', tone: 'ask', when: '1d', fresh: false },
   ],
