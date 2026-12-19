@@ -12,7 +12,7 @@ pub const MAX_CHARS: usize = 2_000;
 pub const EXPLAIN_HUNK: &str = "Explain this hunk: what does the change do, and what should I check before approving it?";
 
 /// What "Check my review" puts in the composer with my held comments attached.
-pub const CHECK_REVIEW: &str = "Check my review. The attachment holds the comments I have drafted but not sent. For each one, tell me whether it is contradicted by another changed file, an existing test, or the author's reply in its thread. Then tell me whether the change has important behaviour that none of my comments cover. Give at most five findings, each citing the file and lines it rests on. If you find nothing, say \"nothing found\".";
+pub const CHECK_REVIEW: &str = "Check my review. The attachment holds the comments pending in my review, not yet sent. For each one, tell me whether it is contradicted by another changed file, an existing test, or the author's reply in its thread. Then tell me whether the change has important behaviour that none of my comments cover. Give at most five findings, each citing the file and lines it rests on. If you find nothing, say \"nothing found\".";
 
 /// One comment held in my review, as the agent reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub fn attachment(held: &[Held]) -> Option<Attachment> {
     }
     let plural = |n: usize| format!("{n} comment{}", if n == 1 { "" } else { "s" });
     let mut excerpt = format!(
-        "These are the {} I have drafted in my pending review. They are private and not yet sent; the diff, the description and the threads of the request are in the conversation.\n",
+        "These are the {} pending in my review. They are private and not yet sent; the diff, the description and the threads of the request are in the conversation.\n",
         plural(held.len())
     );
     let mut cut = 0;
@@ -58,7 +58,7 @@ pub fn attachment(held: &[Held]) -> Option<Attachment> {
         excerpt += &format!("\n{}. {}{reply}\n    {}\n", n + 1, comment.place(), body.replace('\n', "\n    "));
     }
     if held.len() > MAX_COMMENTS {
-        excerpt += &format!("\nNot attached: {} more held comments, past the first {MAX_COMMENTS}.\n", held.len() - MAX_COMMENTS);
+        excerpt += &format!("\nNot attached: {} more pending comments, past the first {MAX_COMMENTS}.\n", held.len() - MAX_COMMENTS);
     }
     if cut > 0 {
         excerpt += &format!("\n{} cut at {MAX_CHARS} characters.\n", plural(cut));

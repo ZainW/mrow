@@ -670,8 +670,8 @@ pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Opt
         return None;
     }
     let last = rows.len() - 1;
-    // On a return visit the summary and the file list scroll together. The All changes button
-    // can land at the file list's toolbar even if many files are listed above it.
+    // On a return visit the summary and the file list scroll together, so All Changes can land
+    // at the file list's toolbar.
     let start = if head == 0 { 1 } else { 0 };
     let files = {
         let (page, rows, keys) = (page.clone(), rows.clone(), lists.keys.clone());

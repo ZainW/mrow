@@ -745,7 +745,7 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 k,
                 "Checkpoints and function analysis",
                 Some(
-                    "Save a review checkpoint, compare two revisions and analyse changed functions, all read from your local clone. Start and Continue review, the reading order and the author’s walkthrough are on for everyone.",
+                    "Save a review checkpoint, compare two revisions and analyse changed functions, all read from your local clone. Start Reading and Continue Reading, the reading order and the author’s walkthrough are on for everyone.",
                 ),
                 prefs.experimental_guided_review,
                 |p| p.experimental_guided_review = !p.experimental_guided_review,
