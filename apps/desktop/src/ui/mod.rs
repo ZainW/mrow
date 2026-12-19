@@ -115,7 +115,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let look = look(dark);
     let (p, k) = (&look.p, &*look.k);
     let reduced = cx.is_reduced_motion();
-    s.compact.set(cx.window_size().0 < COMPACT_BELOW);
+    let compact = cx.window_size().0 < COMPACT_BELOW;
+    if s.compact.replace(compact) != compact {
+        s.compact_sidebar_width.set(None);
+    }
     // Every tip in the window, here and in what floats over it. One a scene holds open is a
     // still, there in its first frame.
     cx.help_look(if s.tip_held.is_some() { look.tips.fade(0.0, 0.0, 1.0) } else { look.tips });

@@ -48,8 +48,9 @@ impl Pane {
     /// The pane at `width`: its range, and the width a fresh install starts at, which a
     /// double-click on the divider goes back to. A drag stops at the narrowest: closing a pane
     /// stays with its button and its shortcut.
-    fn state(self, width: f32) -> PaneState {
+    fn state(self, s: &App, width: f32) -> PaneState {
         let (default, min, max) = match self {
+            Pane::Sidebar if s.compact.get() => (prefs::SIDEBAR_WIDTH, 240.0, crate::ui::COMPACT_SIDEBAR),
             Pane::Sidebar => (prefs::SIDEBAR_WIDTH, 240.0, 520.0),
             Pane::Ask => (prefs::ASK_WIDTH, 320.0, 680.0),
         };
@@ -57,30 +58,46 @@ impl Pane {
     }
 
     /// `width` within the pane's range, on a whole point.
-    fn fit(self, width: f32) -> f32 {
-        self.state(width).width()
+    fn fit(self, s: &App, width: f32) -> f32 {
+        self.state(s, width).width()
     }
 
     fn width(self, s: &App) -> f32 {
         match self {
-            Pane::Sidebar => s.sidebar_width,
+            Pane::Sidebar => s.sidebar_shown(),
             Pane::Ask => s.ask_width,
         }
     }
 
     /// True when the width changed.
     fn set(self, s: &mut App, width: f32) -> bool {
-        let slot = match self {
-            Pane::Sidebar => &mut s.sidebar_width,
-            Pane::Ask => &mut s.ask_width,
-        };
-        let changed = *slot != width;
-        *slot = width;
-        changed
+        match self {
+            Pane::Sidebar if s.compact.get() => {
+                if s.sidebar_shown() == width {
+                    return false;
+                }
+                s.compact_sidebar_width.set(Some(width));
+                true
+            }
+            Pane::Sidebar => {
+                let changed = s.sidebar_width != width;
+                s.sidebar_width = width;
+                changed
+            }
+            Pane::Ask => {
+                let changed = s.ask_width != width;
+                s.ask_width = width;
+                changed
+            }
+        }
     }
 
     /// Keeps the width for the next launch, where it has always been kept.
     fn save(self, s: &App) {
+        // A compact window's drag is its own; the wide width stays what the person chose.
+        if self == Pane::Sidebar && s.compact.get() {
+            return;
+        }
         let width = f64::from(self.width(s));
         let saved = prefs::read(|p| match self {
             Pane::Sidebar => p.sidebar_width,
@@ -109,7 +126,8 @@ impl Pane {
 
     /// A width from the keyboard or a screen reader: there at once, and saved.
     fn resize(self, s: &mut App, width: f32, tx: &mut Tx) {
-        if self.set(s, self.fit(width)) {
+        let width = self.fit(s, width);
+        if self.set(s, width) {
             tx.instant();
             self.save(s);
         } else {
@@ -120,7 +138,8 @@ impl Pane {
     /// Back to the width it came with. From a double-click the edge travels there on the panes'
     /// spring, the card's contents with it; from the keyboard it's there at once.
     fn reset(self, s: &mut App, tx: &mut Tx, glide: bool) {
-        if !self.set(s, self.state(self.width(s)).default_width()) {
+        let default = self.state(s, self.width(s)).default_width();
+        if !self.set(s, default) {
             return tx.live_only();
         }
         if glide {
@@ -135,7 +154,7 @@ impl Pane {
         match d.phase {
             // The view runs after this one, which is what puts `watch` on the root.
             Phase::Down => {
-                let at = self.state(self.width(s));
+                let at = self.state(s, self.width(s));
                 let mut held = SplitDragState::Idle;
                 held.step(SplitDragEvent::press(0.0, self.width(s), at.min_width(), at.max_width()), &SplitDragConfig::points());
                 // A drag still held never heard its release: the width it left is the pane's.
@@ -147,7 +166,10 @@ impl Pane {
                 let cfg = SplitDragConfig::points().threshold(SLOP).direction(self.direction(d.direction()));
                 let live = self.grip(s).moved(d.window_point()).and_then(|held| held.step(SplitDragEvent::Moved { position: d.dx }, &cfg).live());
                 // Against a stop, or within a point, nothing on the page moves.
-                if !live.is_some_and(|width| self.set(s, self.fit(width))) {
+                if !live.is_some_and(|width| {
+                    let width = self.fit(s, width);
+                    self.set(s, width)
+                }) {
                     tx.live_only();
                 }
             }
@@ -172,7 +194,7 @@ impl Pane {
     }
 
     fn key(self, s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        let at = self.state(self.width(s));
+        let at = self.state(s, self.width(s));
         let cfg = SplitKeyConfig::horizontal(self.direction(tx.key_direction()), STEP, COARSE, at.min_width(), at.max_width())
             .home(at.min_width())
             .end(at.max_width());
@@ -203,7 +225,7 @@ fn plain(ev: &KeyEvent) -> bool {
 /// is as a line down the edge; a press on one leaves the keyboard where it was, so a comment
 /// being written keeps its caret through a resize.
 pub fn grip(s: &App, p: &Pal, pane: Pane) -> El {
-    let at = pane.state(pane.width(s));
+    let at = pane.state(s, pane.width(s));
     let (key, label, of) = match pane {
         Pane::Sidebar => ("sidebar-resize", "Resize Sidebar", "sidebar"),
         Pane::Ask => ("ask-resize", "Resize Ask", "ask"),
@@ -296,6 +318,11 @@ mod tests {
         for _ in 0..n {
             rt.frame(1.0 / 60.0);
         }
+    }
+
+    fn resize(rt: &mut Runtime<App>, size: (f32, f32)) {
+        rt.set_viewport(size, 1.0);
+        frames(rt, 30);
     }
 
     fn named(rt: &Runtime<App>, key: &str) -> ElementInfo {
@@ -602,5 +629,68 @@ mod tests {
         frames(&mut rt, 60);
         assert_eq!((named(&rt, "sidebar-slot").rect[2], named(&rt, "ask-column").rect[2]), (0.0, 0.0));
         assert_eq!(widths(&rt), (300.0, 400.0), "closed, a pane keeps its width");
+    }
+
+    #[test]
+    fn a_compact_drag_starts_at_the_drawn_edge_and_keeps_the_chosen_width() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window_with(Prefs { sidebar_width: 420.0, ask_width: 520.0, ..Prefs::default() });
+        resize(&mut rt, (760.0, 820.0));
+        assert!(rt.state.compact.get());
+        assert_eq!((rt.state.sidebar_shown(), named(&rt, "sidebar-slot").rect[2]), (250.0, 250.0), "in a compact window the sidebar holds at its widest");
+        let (x, y) = grab(&mut rt, SIDEBAR);
+        rt.pointer_move(x - 4.0, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!((rt.state.sidebar_shown(), named(&rt, "sidebar-slot").rect[2]), (246.0, 246.0), "the edge follows the pointer from where it was drawn");
+        assert_eq!(rt.state.sidebar_width, 420.0, "the wide width is untouched");
+        rt.pointer_move(x + 100.0, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.sidebar_shown(), 250.0, "a compact drag goes no wider than the compact maximum");
+        rt.pointer_move(x - 200.0, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.sidebar_shown(), 240.0);
+        rt.pointer_up(x - 200.0, y);
+        frames(&mut rt, 4);
+        assert_eq!((rt.state.sidebar_width, saved().0), (420.0, 420.0), "the drag neither changes nor saves the wide width");
+        resize(&mut rt, (1240.0, 820.0));
+        frames(&mut rt, 30);
+        assert!(!rt.state.compact.get());
+        assert_eq!((rt.state.sidebar_shown(), named(&rt, "sidebar-slot").rect[2]), (420.0, 420.0), "wide again, it is the width chosen");
+        resize(&mut rt, (760.0, 820.0));
+        assert_eq!(rt.state.sidebar_shown(), 250.0, "back in a compact window, it starts from the compact maximum");
+    }
+
+    #[test]
+    fn the_arrows_and_reset_in_a_compact_window_follow_the_compact_range_and_keep_the_chosen_width() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window_with(Prefs { sidebar_width: 420.0, ask_width: 520.0, ..Prefs::default() });
+        resize(&mut rt, (760.0, 820.0));
+        focus(&mut rt, SIDEBAR);
+        key(&mut rt, Key::Left, false);
+        assert_eq!(rt.state.sidebar_shown(), 242.0, "stepped from the drawn 250, not the chosen 420");
+        assert_eq!((rt.state.sidebar_width, saved().0), (420.0, 420.0));
+        key(&mut rt, Key::End, false);
+        assert_eq!(rt.state.sidebar_shown(), 250.0, "End stops at the compact maximum");
+        key(&mut rt, Key::Home, false);
+        assert_eq!(rt.state.sidebar_shown(), 240.0);
+        let tree = rt.accessibility_json();
+        let at = node(&tree, SIDEBAR).unwrap_or_else(|| panic!("{SIDEBAR} is in the tree"));
+        let said: Vec<f64> = at["range"].as_array().expect("a range").iter().filter_map(Value::as_f64).collect();
+        assert_eq!(said, vec![240.0, 240.0, 250.0, 8.0], "a screen reader hears the compact range");
+        key(&mut rt, Key::Enter, false);
+        assert_eq!(rt.state.sidebar_shown(), 250.0, "Return goes back to the default, held to the compact maximum");
+        assert_eq!((rt.state.sidebar_width, saved().0), (420.0, 420.0));
+        // A double-click on the divider follows the same rule.
+        key(&mut rt, Key::Home, false);
+        assert_eq!(rt.state.sidebar_shown(), 240.0);
+        let (x, y) = rt.find(SIDEBAR).expect(SIDEBAR);
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        }
+        frames(&mut rt, 60);
+        assert_eq!((rt.state.sidebar_shown(), named(&rt, "sidebar-slot").rect[2]), (250.0, 250.0), "the edge goes back to the compact default");
+        assert_eq!((rt.state.sidebar_width, saved().0), (420.0, 420.0), "and the wide width stays chosen");
     }
 }
