@@ -17,7 +17,7 @@ use crate::data::ask::model::{AgentModel, MAKERS, aliases, featured};
 use crate::data::ask::proposals::{self, Proposal, Segment};
 use crate::data::ask::{Chat, Entry, EntryKind, Phase, Roster, wall};
 use crate::data::models::MergeRequest;
-use crate::ui::components::{ChromeButton, action_button, copy_button, rule};
+use crate::ui::components::{ChromeButton, action_button, copy_button, keys, reach, rule};
 use crate::ui::detail::ReviewAction;
 use crate::ui::icons as I;
 use crate::ui::markdown::{self, Doc};
@@ -121,7 +121,7 @@ fn agent_chip(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let agent = s.ask.agent_for(&item.id);
     let started = s.ask.chat(&item.id).is_some_and(|c| !c.is_empty());
     let id = item.id.clone();
-    row()
+    let chip = row()
         .key("ask-agent")
         .role("button")
         .label(format!("Ask {}", agent.name()))
@@ -134,10 +134,11 @@ fn agent_chip(s: &App, p: &Pal, item: &MergeRequest) -> El {
         .radius(7.0)
         .hover(p.hover)
         .press_scale(0.97)
-        .child(icon(&I::BUBBLE_TEXT, 13.0).color(p.accent))
+        .child(icon(&I::SPARK, 13.0).color(p.accent))
         .child(text(format!("Ask {}", agent.name())).font(ui(13.0, SEMIBOLD)).color(p.text).single_line())
         .child(icon(&I::CHEVRON_DOWN, 8.0).color(p.tertiary))
-        .on_press(move |s: &mut App, tx: &mut Tx| open_agent_menu(s, tx, &id))
+        .on_press(move |s: &mut App, tx: &mut Tx| open_agent_menu(s, tx, &id));
+    reach(p, chip)
 }
 
 pub fn open_agent_menu(s: &mut App, tx: &mut Tx, chat: &str) {
@@ -176,7 +177,7 @@ fn greeting(s: &App, p: &Pal, item: &MergeRequest) -> El {
         .child(
             text(if s.ask.chat(&item.id).is_some_and(Chat::edits) {
                 format!(
-                    "{} reads the description, the diff and the threads, and works in a checkout of {}: it can edit files and run commands there. It commits only when you say so, and leaves pushing to you. It isn't signed in to {}, so the comments it drafts post only when you approve them.",
+                    "{} reads the description, the diff and the threads, and works in a checkout of {}: it can edit files and run commands there. It commits only when you say so, and leaves pushing to you. It isn’t signed in to {}, so the comments it drafts post only when you post them.",
                     s.ask.agent_for(&item.id).name(),
                     item.source_branch,
                     item.kind().name()
@@ -189,7 +190,7 @@ fn greeting(s: &App, p: &Pal, item: &MergeRequest) -> El {
                     String::new()
                 };
                 format!(
-                    "{} reads the description, the diff, the threads and your clone. It can't edit files or run commands, and the comments it drafts post only when you approve them.{only}",
+                    "{} reads the description, the diff, the threads and your clone. It can’t edit files or run commands, and the comments it drafts post only when you post them.{only}",
                     agent.name()
                 )
             })
@@ -205,7 +206,8 @@ fn chips(p: &Pal, item: &MergeRequest, edits: bool) -> El {
     let suggestions: &[(&str, &rune::Icon, &'static str)] = if edits { &EDIT_SUGGESTIONS } else { &SUGGESTIONS };
     for &(label, glyph, prompt) in suggestions {
         let id = item.id.clone();
-        r = r.child(
+        r = r.child(reach(
+            p,
             row()
                 .key(format!("suggest-{label}"))
                 .role("button")
@@ -224,7 +226,7 @@ fn chips(p: &Pal, item: &MergeRequest, edits: bool) -> El {
                 .child(icon(glyph, 11.0).color(p.tertiary).group_color(p.accent))
                 .child(text(label).font(ui(12.0, 400.0)).color(p.secondary).single_line())
                 .on_press(move |s: &mut App, tx: &mut Tx| send(s, tx, &id, prompt)),
-        );
+        ));
     }
     r
 }
@@ -354,7 +356,7 @@ fn transcript(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
         .w_full()
         .px(16.0)
         .pt(16.0)
-        .pb(8.0)
+        .pb(12.0)
         .gap(16.0)
         .growth(GrowthSpec::default())
         .virtual_rows_version(version)
@@ -529,7 +531,11 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
                     },
                 )
             }
-            Segment::Comment(proposal) => proposal_card(s, p, k, item, &proposal.key(&item.id), proposal),
+            Segment::Comment(proposal) => {
+                let key = proposal.key(&item.id);
+                let first = first_unposted(s, chat, &item.id).is_some_and(|first| first == key);
+                proposal_card(s, p, k, item, &key, proposal, first)
+            }
         });
     }
     if live {
@@ -542,7 +548,7 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
             .key(format!("comment-{}", e.id))
             .role("button")
             .label("Comment")
-            .help(format!("Put this answer in the {}'s comment box, to edit and post", item.kind().noun()))
+            .help(format!("Put this answer in the {}’s comment box, to edit and post", item.kind().noun()))
             .h(22.0)
             .px(5.0)
             .gap(4.0)
@@ -552,14 +558,26 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
             .child(icon(&I::BUBBLE_TEXT, 11.0).color(p.tertiary))
             .child(text("Comment").font(ui(12.0, 400.0)).color(p.tertiary))
             .on_press(move |s: &mut App, tx: &mut Tx| draft_comment(s, tx, &id, &body));
-        let buttons = row()
-            .gap(4.0)
+        let comment = reach(p, comment);
+        // The word beside the icon takes the press too. The icon stays the one button the keyboard
+        // and a screen reader meet, so the word is neither.
+        let what = format!("answer-{}", e.id);
+        let said = copy.clone();
+        let word = row()
+            .key(format!("copy-word-{}", e.id))
+            .a11y_hidden()
+            .h(22.0)
+            .pr(5.0)
             .center_y()
-            .ml(-5.0)
-            .child(copy_button(s, p, &format!("answer-{}", e.id), copy, "Copy Answer"))
-            .child(text("Copy").font(ui(12.0, 400.0)).color(p.tertiary));
+            .child(text("Copy").font(ui(12.0, 400.0)).color(p.tertiary))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.copy(said.clone());
+                s.copied = Some((what.clone(), tx.clock() + 1.5));
+                tx.wake_after(std::time::Duration::from_millis(1550));
+            });
+        let buttons = row().gap(4.0).center_y().ml(-5.0).child(copy_button(s, p, &format!("answer-{}", e.id), copy, "Copy Answer")).child(word);
         // An answer with drafted comments posts through their cards instead.
-        let buttons = if proposals::has_comments(&e.text) { buttons } else { buttons.child(comment.ml(6.0)) };
+        let buttons = if proposals::has_comments(&e.text) { buttons } else { buttons.child(comment) };
         c = c.child(if latest { buttons } else { buttons.group_opacity(0.0, 1.0) });
     }
     c
@@ -567,13 +585,14 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
 
 /// A comment the agent drafted, shown whole before anything posts: where it goes, its text
 /// (editable here), and Post. Posting is the user's click, never the agent's.
-fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, proposal: Proposal) -> El {
+fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, proposal: Proposal, first: bool) -> El {
     let state = s.proposal_states.get(key).copied();
     let done = matches!(state, Some(ProposalState::Posted | ProposalState::Held));
     let editing = s.proposal_editing.contains(key) && !done;
     let short = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
     let target = s.proposal_target(&item.id, &proposal);
     let waiting = matches!(target, ProposalTarget::Waiting);
+    let action = card_action(s, item, &target);
     let (place, warning) = match target {
         ProposalTarget::Waiting => (format!("On {} line {}", short(proposal.path.as_deref().unwrap_or("")), proposal.line.unwrap_or(0)), None),
         ProposalTarget::Line(file, line) => {
@@ -583,7 +602,7 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         ProposalTarget::Whole { missed: None } => (format!("On {}", item.reference()), None),
         ProposalTarget::Whole { missed: Some((path, Some(line))) } => (
             format!("On {}", item.reference()),
-            Some(format!("Line {line} of {} isn't in the diff, so this posts on the {} with its place written in.", short(&path), item.kind().noun())),
+            Some(format!("Line {line} of {} isn’t in the diff, so this posts on the {} with its place written in.", short(&path), item.kind().noun())),
         ),
         ProposalTarget::Whole { missed: Some((path, None)) } => (
             format!("On {}", item.reference()),
@@ -597,7 +616,7 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         Some(ProposalState::Posted) => format!("Posted to {}", item.kind().name()),
         Some(ProposalState::Holding) => "Adding to your review…".into(),
         Some(ProposalState::Held) => "In your review".into(),
-        Some(ProposalState::Failed) => "Couldn't post".into(),
+        Some(ProposalState::Failed) => "Couldn’t post".into(),
         None => "Not posted".into(),
     };
     let tint = match state {
@@ -623,22 +642,41 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         let edit_key = key.to_string();
         let empty = rune::TextEdit::new("");
         let edit = s.proposal_edits.get(key).unwrap_or(&empty);
+        let (keys_key, keys_id, keyed) = (key.to_string(), item.id.clone(), proposal.clone());
+        let adds = action == ReviewAction::AddToReview;
+        let hint = if adds { "⌘↩ to add to your review" } else { "⌘↩ to post" };
         // A comment for people to read, so its spelling is checked as theirs is. The question
         // box below isn't: what's asked of an agent is mostly names and paths.
-        crate::ui::spelling::checked(
-            el().w_full().padding(8.0).child(
-                TextArea::new(edit)
-                    .width(None)
-                    .placeholder("The comment, as it will be posted")
-                    .auto_grow(4, 16)
-                    .on_edit(move |s: &mut App| s.proposal_edits.entry(edit_key.clone()).or_insert_with(|| rune::TextEdit::new("")))
-                    .build(k)
-                    .border(1.0, p.line)
-                    .radius(8.0)
-                    .padding(10.0),
-            ),
-            &edit.text,
-        )
+        let field = TextArea::new(edit)
+            .width(None)
+            .placeholder("The comment, as it will be posted")
+            .auto_grow(4, 16)
+            .on_edit(move |s: &mut App| s.proposal_edits.entry(edit_key.clone()).or_insert_with(|| rune::TextEdit::new("")))
+            // As in a comment box: ⌘↩ does what the card's filled button does, and Escape leaves
+            // the field with what was typed kept on the card.
+            .on_key(move |s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| match ev.key {
+                rune::Key::Enter if ev.mods.cmd => {
+                    if adds {
+                        s.hold_proposal(&keys_key, &keys_id, &keyed);
+                    } else {
+                        s.post_proposal(&keys_key, &keys_id, &keyed);
+                    }
+                    true
+                }
+                rune::Key::Escape => {
+                    s.proposal_editing.remove(&keys_key);
+                    tx.focus_when_shown(format!("edit-{keys_key}"), true);
+                    true
+                }
+                _ => false,
+            })
+            .build(k)
+            .key(field_key(key))
+            .border(1.0, p.line)
+            .radius(8.0)
+            .padding(10.0);
+        let hint = text(keys(&format!("{hint} · esc to finish"))).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate().w_full().px(2.0);
+        crate::ui::spelling::checked(col().w_full().padding(8.0).gap(6.0).child(field).child(hint), &edit.text)
     } else {
         let doc_key = format!("proposal-{key}");
         el().w_full().px(12.0).py(10.0).child(markdown::markdown(
@@ -676,16 +714,17 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
     }
     let can_post = !body_text.trim().is_empty() && s.store.busy.is_none() && !waiting;
     let (edit_key, edit_text) = (key.to_string(), body_text.clone());
-    let edit_button =
-        action_button(p, format!("edit-{key}"), Some(&I::PENCIL_SQUARE), if editing { "Done" } else { "Edit" }, false, true).on_press(move |s: &mut App| {
+    let edit_button = action_button(p, format!("edit-{key}"), Some(&I::PENCIL_SQUARE), if editing { "Done" } else { "Edit" }, false, true).on_press(
+        move |s: &mut App, tx: &mut Tx| {
             if !s.proposal_editing.remove(&edit_key) {
                 s.proposal_edits.entry(edit_key.clone()).or_insert_with(|| rune::TextEdit::new(edit_text.clone()));
                 s.proposal_editing.insert(edit_key.clone());
+                tx.focus_when_shown(field_key(&edit_key), false);
             }
-        });
+        },
+    );
     let (post_key, id, posted) = (key.to_string(), item.id.clone(), proposal.clone());
     let retry = state == Some(ProposalState::Failed);
-    let action = card_action(s, item, &s.proposal_target(&item.id, &proposal));
     // With a review under way, adding to it leads and posting is the quieter "Post Now", as in a
     // comment box; with none, posting leads and "Start a Review" sits beside it.
     let post_label = match (retry, &action) {
@@ -693,12 +732,14 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         (_, ReviewAction::AddToReview) => "Post Now",
         _ => "Post",
     };
+    // Of the cards still to post, only the first fills its leading button: the rest say the same
+    // in the neutral face, so a run of drafted comments isn't a column of filled buttons.
     let leads = !matches!(action, ReviewAction::AddToReview);
     let post_help = format!("Post this comment to {} as you", item.kind().name());
     let post_button = {
         let (key, id, posted) = (post_key.clone(), id.clone(), posted.clone());
         let glyph = leads.then_some(&I::BUBBLE_TEXT);
-        action_button(p, format!("post-{key}"), glyph, post_label, leads, can_post)
+        action_button(p, format!("post-{key}"), glyph, post_label, leads && first, can_post)
             .help(post_help)
             .on_press(move |s: &mut App| s.post_proposal(&key, &id, &posted))
     };
@@ -707,8 +748,13 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         ReviewAction::AddToReview | ReviewAction::StartReview => {
             let adding = matches!(action, ReviewAction::AddToReview);
             let label = if adding { "Add to Review" } else { "Start a Review" };
-            let hold = action_button(p, format!("hold-{key}"), adding.then_some(&I::BUBBLE_TEXT), label, adding, can_post)
-                .help(format!("Add this comment to your pending review on {}. It posts when you finish the review.", item.kind().name()))
+            let help = if adding {
+                format!("Add this comment to your pending review on {}. It posts when you finish the review.", item.kind().name())
+            } else {
+                format!("Start a review on {} with this comment. It posts when you finish the review.", item.kind().name())
+            };
+            let hold = action_button(p, format!("hold-{key}"), adding.then_some(&I::BUBBLE_TEXT), label, adding && first, can_post)
+                .help(help)
                 .on_press(move |s: &mut App| s.hold_proposal(&post_key, &id, &posted));
             buttons = if adding { buttons.child(post_button).child(hold) } else { buttons.child(hold).child(post_button) };
         }
@@ -725,10 +771,27 @@ pub(crate) fn card_action(s: &App, item: &MergeRequest, target: &ProposalTarget)
         ProposalTarget::Line(..) | ProposalTarget::Waiting => true,
         ProposalTarget::Whole { .. } => item.kind().drafts_general_comments(),
     };
-    if !holdable || !crate::ui::detail::offers_review(s, item) {
+    // As a comment box does: any open request, my own with nothing pending included.
+    if !holdable || !item.is_open() {
         return ReviewAction::PostOnly(None);
     }
     if s.store.has_pending_review(item) { ReviewAction::AddToReview } else { ReviewAction::StartReview }
+}
+
+/// The key of the first drafted comment in the chat that is still to post: the one card whose
+/// leading button is filled.
+fn first_unposted(s: &App, chat: &Chat, id: &str) -> Option<String> {
+    let drafted = chat.entries.iter().filter(|e| e.kind == EntryKind::Answer && proposals::has_comments(&e.text)).flat_map(|e| proposals::split(&e.text));
+    let mut keys = drafted.filter_map(|segment| match segment {
+        Segment::Comment(proposal) => Some(proposal.key(id)),
+        Segment::Text(_) => None,
+    });
+    keys.find(|key| !matches!(s.proposal_states.get(key), Some(ProposalState::Posting | ProposalState::Posted | ProposalState::Holding | ProposalState::Held)))
+}
+
+/// The key of a drafted comment's field while it's being edited.
+fn field_key(key: &str) -> String {
+    format!("proposal-edit-{key}")
 }
 
 /// Adds an answer to the merge request's comment draft and shows that box, at the end of the
@@ -1131,17 +1194,24 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
     let send_button = if !active {
         send_button.disabled(true)
     } else if stops {
-        send_button.press_scale(0.97).on_press(move |s: &mut App| s.ask.stop(&stop_id))
+        reach(p, send_button.press_scale(0.97).on_press(move |s: &mut App| s.ask.stop(&stop_id)))
     } else {
-        send_button.press_scale(0.97).on_press(move |s: &mut App, tx: &mut Tx| {
-            let draft = s.ask.chat_mut(&send_id).draft.text.clone();
-            send(s, tx, &send_id, &draft);
-        })
+        reach(
+            p,
+            send_button.press_scale(0.97).on_press(move |s: &mut App, tx: &mut Tx| {
+                let draft = s.ask.chat_mut(&send_id).draft.text.clone();
+                send(s, tx, &send_id, &draft);
+            }),
+        )
     };
     let mut attachment = el();
     if let Some(att) = chat.and_then(|chat| chat.attachment.as_ref()) {
         let id = item.id.clone();
-        attachment = row().w_full().px(12.0).pt(10.0).child(
+        // A hunk is named by its file, in the code's face; anything else is a few words.
+        let names_file = att.label.split(" · ").next().is_some_and(|head| !head.contains(' '));
+        let face = if names_file { mono(12.0, 400.0) } else { ui(12.0, MEDIUM) };
+        attachment = row().w_full().px(12.0).pt(10.0).child(reach(
+            p,
             row()
                 .key("ask-attachment")
                 .h(28.0)
@@ -1153,18 +1223,16 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
                 .shrink()
                 .min_w(0.0)
                 .role("button")
-                .focusable(true)
-                .press_on_return()
                 .label(format!("Remove context {}", att.label))
                 .help(format!("Remove {} from this question", att.label))
                 .hover(p.hover)
-                .child(text(att.label.clone()).font(mono(12.0, 400.0)).color(p.text).single_line().truncate_head().shrink().min_w(0.0))
+                .child(text(att.label.clone()).font(face).color(p.text).single_line().truncate_head().shrink().min_w(0.0))
                 .child(icon(&I::CLOSE, 12.0).color(p.secondary))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     s.ask.chat_mut(&id).attachment = None;
                     focus_composer(tx);
                 }),
-        );
+        ));
     }
     col()
         .key(COMPOSER)
@@ -1201,7 +1269,7 @@ fn composer_chip(p: &Pal, key: &str, glyph: Option<&'static rune::Icon>, title: 
     if let Some(t) = trailing {
         r = r.child(text(t).font(ui(12.0, 400.0)).color(p.tertiary).single_line());
     }
-    r.child(icon(&I::CHEVRON_DOWN, 8.0).color(p.tertiary))
+    reach(p, r.child(icon(&I::CHEVRON_DOWN, 8.0).color(p.tertiary)))
 }
 
 /// Which clone the agent reads, or for a chat that edits, the checkout it works in: click it to
@@ -1221,7 +1289,7 @@ fn clone_chip(p: &Pal, item: &MergeRequest, chat: Option<&Chat>, agent: AgentKin
         (None, true) => "No clone".into(),
         (None, false) => "Looking…".into(),
     };
-    let read = format!("{} It doesn't post to {}.", agent.reach(Reach::Read), item.kind().name());
+    let read = format!("{} It doesn’t post to {}.", agent.reach(Reach::Read), item.kind().name());
     let help = match &folder {
         _ if edits => {
             let place = match chat.and_then(|c| c.workspace.as_ref()) {
@@ -1229,12 +1297,12 @@ fn clone_chip(p: &Pal, item: &MergeRequest, chat: Option<&Chat>, agent: AgentKin
                 None => format!("works in a checkout of {}, made when you ask", item.source_branch),
             };
             format!(
-                "{} {place}. {} It isn't signed in to {}, commits only when you ask, and doesn't push: it tells you how.{}\nClick to choose another clone{another}",
+                "{} {place}. {} It isn’t signed in to {}, commits only when you ask, and doesn’t push: it tells you how.{}\nClick to choose another clone{another}",
                 agent.name(),
                 agent.reach(Reach::Edit),
                 item.kind().name(),
                 if agent == AgentKind::Claude && crate::data::ask::claude::edits_in_auto_mode() {
-                    " Claude runs in auto mode, which holds back pushes and deletions you didn't ask for."
+                    " Claude runs in auto mode, which holds back pushes and deletions you didn’t ask for."
                 } else {
                     ""
                 },
@@ -1242,7 +1310,7 @@ fn clone_chip(p: &Pal, item: &MergeRequest, chat: Option<&Chat>, agent: AgentKin
         }
         None => format!("No clone of {} found, so {} sees only the {}. Click to choose one.\n{read}", item.project_path, agent.name(), item.kind().noun()),
         Some(f) => format!(
-            "{} reads {} as it is, whatever branch it's on; the {}'s own changes come from the diff.\nClick to choose another clone{another}\n{read}",
+            "{} reads {} as it is, whatever branch it’s on; the {}’s own changes come from the diff.\nClick to choose another clone{another}\n{read}",
             agent.name(),
             shown(f),
             item.kind().noun(),
@@ -1607,10 +1675,10 @@ mod tests {
             assert!(at_its_end(&rt), "{:?}", scrolled(&rt));
         }
         assert!(scrolled(&rt).1 > before + 300.0, "the answer grew: {before} to {:?}", scrolled(&rt));
-        // Its last words are in the view, over the composer.
+        // Its last words are in the view, over the composer: the list's 12 points of foot at most.
         let view = span(&rt, &chat_key(&rt)).unwrap();
         let answer = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("a-"))).last().unwrap();
-        assert!((answer.rect[1] + answer.rect[3] - view.1).abs() < 12.0, "{:?} in {view:?}", answer.rect);
+        assert!((answer.rect[1] + answer.rect[3] - view.1).abs() <= 12.0, "{:?} in {view:?}", answer.rect);
     }
 
     #[test]
@@ -1771,6 +1839,246 @@ mod tests {
         command(&mut rt, 'c');
         assert!(clipboard.revision() > copies);
         assert_eq!(clipboard.text().map(|text| text.to_string()), Some(whole));
+    }
+
+    // MARK: Tab
+
+    fn press(rt: &mut Runtime<App>, key: Key, shift: bool) {
+        rt.key(KeyEvent { key, mods: rune::Mods { shift, ..Default::default() } });
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// What has the keyboard: its key, and its path.
+    fn at(rt: &Runtime<App>) -> (String, String) {
+        let e = rt.elements().into_iter().find(|e| e.focused && !e.exiting).expect("something has focus");
+        (e.key.unwrap_or_default(), e.path)
+    }
+
+    fn to_composer(rt: &mut Runtime<App>) {
+        rt.update(|_, tx| tx.focus(COMPOSER_INPUT, true));
+        settle(rt);
+    }
+
+    /// Tab (or ⇧Tab) from the question box until the keyboard is back on it or out of the panel:
+    /// each stop's key, in order.
+    fn walk(rt: &mut Runtime<App>, back: bool) -> Vec<String> {
+        to_composer(rt);
+        let mut stops = Vec::new();
+        for _ in 0..600 {
+            press(rt, Key::Tab, back);
+            let (key, path) = at(rt);
+            if key == COMPOSER_INPUT || !path.contains("/ask/") {
+                break;
+            }
+            stops.push(key);
+        }
+        stops
+    }
+
+    #[test]
+    fn every_control_in_the_panel_is_a_tab_stop_that_return_presses() {
+        let _serial = crate::test_support::serial();
+        // An idle chat with nothing typed: the clone and the model. Send has nothing to send.
+        let mut rt = window(crate::scene_ask_comment);
+        assert_eq!(walk(&mut rt, false), ["ask-clone", "ask-model"]);
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.chat_mut(&id).draft = rune::TextEdit::new("And if the job restarts?");
+        });
+        settle(&mut rt);
+        assert_eq!(walk(&mut rt, false), ["ask-clone", "ask-model", "ask-send"]);
+        // While the agent works the same button stops it, and is a stop for that.
+        let mut rt = window(crate::scene_ask_chat);
+        assert_eq!(walk(&mut rt, false), ["ask-clone", "ask-model", "ask-send"]);
+        assert_eq!(keyed(&rt, "ask-send", "").and_then(|e| e.label).as_deref(), Some("Stop"));
+        // Back from the box: the turns' steps, the finished answer's Comment and Copy, and on up
+        // to the panel's head.
+        let up = walk(&mut rt, true);
+        let comment = up.iter().find(|k| k.starts_with("comment-")).expect("Comment under the answer").clone();
+        assert!(up.iter().any(|k| k.starts_with("copy-answer-")), "{up:?}");
+        assert_eq!(up[up.len() - 3..], ["ask-close", "ask-new", "ask-agent"], "{up:?}");
+        for key in ["ask-agent", "ask-clone", "ask-model", "ask-send", comment.as_str()] {
+            let stop = keyed(&rt, key, "").unwrap_or_else(|| panic!("no {key}"));
+            assert_eq!((stop.role, stop.focusable), ("button", true), "{key}");
+        }
+        // Return on Comment puts the answer in the request's comment box.
+        let id = rt.state.store.selected_id.clone().unwrap();
+        assert!(rt.state.draft(&DraftKey::Comment(id.clone())).is_none_or(|d| d.text.is_empty()));
+        key_on(&mut rt, &comment, Key::Enter);
+        assert!(rt.state.draft(&DraftKey::Comment(id)).is_some_and(|d| !d.text.is_empty()));
+    }
+
+    #[test]
+    fn the_greetings_suggestions_and_an_attachment_are_tab_stops() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask);
+        let stops = walk(&mut rt, false);
+        assert_eq!(stops[..2], ["ask-clone", "ask-model"], "{stops:?}");
+        assert_eq!(stops.iter().filter(|k| k.starts_with("suggest-")).count(), SUGGESTIONS.len(), "{stops:?}");
+
+        // What "Check my review" attached: one stop before the box, and Return takes it off.
+        let mut rt = window(crate::scene_ask_review);
+        let id = rt.state.store.selected_id.clone().unwrap();
+        assert!(rt.state.ask.chat(&id).is_some_and(|c| c.attachment.is_some()));
+        assert_eq!(walk(&mut rt, true)[0], "ask-attachment");
+        key_on(&mut rt, "ask-attachment", Key::Enter);
+        assert!(rt.state.ask.chat(&id).is_some_and(|c| c.attachment.is_none()));
+        assert_eq!(at(&rt).0, COMPOSER_INPUT, "and the keyboard is back in the box");
+    }
+
+    #[test]
+    fn tab_walks_a_long_chat_through_the_rows_not_built_yet() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_long);
+        assert!(keyed(&rt, "q-1", "").is_none(), "the chat opens at its end, its first rows unbuilt");
+        // ⇧Tab from the box: every turn's steps and its answer's Copy, up to the first, and only
+        // then the panel's head. Rune's own Tab order does it, each stop scrolled to building the next.
+        let up = walk(&mut rt, true);
+        let steps = up.iter().filter(|k| k.starts_with("act-")).count();
+        let copies = up.iter().filter(|k| k.starts_with("copy-answer-")).count();
+        assert_eq!((steps, copies), (60, 60), "{up:?}");
+        assert_eq!(up[up.len() - 3..], ["ask-close", "ask-new", "ask-agent"]);
+        let first = up.iter().position(|k| k == "ask-close").unwrap();
+        assert!(up[..first].iter().all(|k| !k.starts_with("ask-")), "it never left the chat on the way: {up:?}");
+        // And Tab from its first turn comes back down through the same stops to the box.
+        key_on(&mut rt, "ask-close", Key::Tab);
+        let mut down = vec![at(&rt).0];
+        for _ in 0..600 {
+            press(&mut rt, Key::Tab, false);
+            let (key, _) = at(&rt);
+            if key == COMPOSER_INPUT {
+                break;
+            }
+            down.push(key);
+        }
+        let mut back = up[..first].to_vec();
+        back.reverse();
+        assert_eq!(down, back);
+        assert!(at_its_end(&rt) || scrolled(&rt).1 - scrolled(&rt).0 < 40.0, "{:?}", scrolled(&rt));
+    }
+
+    #[test]
+    fn the_word_copy_copies_as_its_icon_does() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_comment);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        let word = keyed(&rt, "copy-word-", "").expect("the word").rect;
+        let icon = keyed(&rt, "copy-answer-", "").unwrap().rect;
+        assert!(word[0] >= icon[0] + icon[2] && word[3] == icon[3], "beside the icon, as tall: {word:?} {icon:?}");
+        let (x, y) = (word[0] + word[2] / 2.0, word[1] + word[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(clipboard.text().is_some_and(|t| t.to_string().starts_with("One on the cursor")), "{:?}", clipboard.text().map(|t| t.to_string()));
+        assert_eq!(keyed(&rt, "copy-answer-", "").and_then(|e| e.accessible_name).as_deref(), Some("Copied"), "and the icon says so");
+    }
+
+    // MARK: Drafted comments
+
+    /// The labels of the elements whose keys start with `key`.
+    fn labels(rt: &Runtime<App>, key: &str) -> Vec<String> {
+        rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(key))).filter_map(|e| e.label.clone()).collect()
+    }
+
+    /// Nothing pending in the selected request's review.
+    fn nothing_pending(rt: &mut Runtime<App>) {
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let mut threads = s.store.discussions[&id].value().unwrap().as_ref().clone();
+            threads.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
+            s.store.discussions.insert(id, crate::data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
+        });
+        settle(rt);
+    }
+
+    #[test]
+    fn a_drafted_comment_offers_what_a_comment_box_does_on_my_own_request_too() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_comment);
+        nothing_pending(&mut rt);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let out = seen.clone();
+        rt.update(move |s, _| {
+            let theirs = s.store.selected().unwrap().clone();
+            let mine = s.store.mine().iter().find(|m| m.is_open()).unwrap().clone();
+            assert!(s.store.is_mine(&mine) && !s.store.is_mine(&theirs));
+            assert!(!crate::ui::detail::offers_review(s, &mine), "nothing pending on my own: its bar has no Review");
+            for item in [theirs, mine] {
+                let line = card_action(s, &item, &ProposalTarget::Waiting);
+                let box_says = crate::ui::detail::review_action(s, &DraftKey::Line(item.id.clone(), "src/export/job.rs".into(), 3));
+                out.borrow_mut().push((line, box_says));
+            }
+        });
+        for (card, comment_box) in seen.borrow().iter() {
+            assert_eq!((card, comment_box), (&ReviewAction::StartReview, &ReviewAction::StartReview));
+        }
+    }
+
+    #[test]
+    fn only_the_first_card_still_to_post_leads_and_start_a_review_says_what_it_starts() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_comment);
+        let cards: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with("hold-")).map(|k| k[5..].to_string()).collect();
+        assert_eq!(cards.len(), 2);
+        let first = |rt: &Runtime<App>| {
+            let s = &rt.state;
+            let id = s.store.selected_id.clone().unwrap();
+            first_unposted(s, s.ask.chat(&id).unwrap(), &id)
+        };
+        assert_eq!(first(&rt).as_deref(), Some(cards[0].as_str()));
+        let fills = |key: &str| -> Vec<rune::Color> {
+            rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(key))).map(|e| e.fill).collect()
+        };
+        let (add, post) = (fills("hold-"), fills("post-"));
+        assert!(add[0] != add[1] && add[1] == post[1] && post[0] == post[1], "one filled button, the rest neutral: {add:?} {post:?}");
+        // Once the first is in my review, the second is the one that leads.
+        let held = cards[0].clone();
+        rt.update(move |s, _| {
+            s.proposal_states.insert(held.clone(), ProposalState::Held);
+        });
+        settle(&mut rt);
+        assert_eq!(first(&rt).as_deref(), Some(cards[1].as_str()));
+
+        let tip = |rt: &Runtime<App>| keyed(rt, "hold-", "").and_then(|e| e.help).unwrap_or_default();
+        assert_eq!(tip(&rt), "Add this comment to your pending review on GitLab. It posts when you finish the review.");
+        nothing_pending(&mut rt);
+        assert_eq!(labels(&rt, "hold-"), ["Start a Review"]);
+        assert_eq!(tip(&rt), "Start a review on GitLab with this comment. It posts when you finish the review.");
+    }
+
+    #[test]
+    fn a_drafted_comments_field_takes_the_caret_and_escape_keeps_what_was_typed() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask_comment);
+        let card = keyed(&rt, "hold-", "").and_then(|e| e.key).unwrap()[5..].to_string();
+        key_on(&mut rt, &format!("edit-{card}"), Key::Enter);
+        assert!(rt.state.proposal_editing.contains(&card));
+        let (_, path) = at(&rt);
+        assert!(path.contains("/#!proposal-edit-") && path.ends_with("/input"), "the caret is in the field: {path}");
+        assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.ends_with("to add to your review · esc to finish"))));
+        rt.key(KeyEvent::from(Key::Text("!".into())));
+        settle(&mut rt);
+        let typed = rt.state.proposal_edits[&card].text.clone();
+        assert!(typed.contains('!'), "{typed}");
+        rt.key(KeyEvent::from(Key::Escape));
+        settle(&mut rt);
+        assert!(!rt.state.proposal_editing.contains(&card), "Escape ends the editing");
+        assert_eq!(rt.state.proposal_edits[&card].text, typed, "with the text kept");
+        assert_eq!(at(&rt).0, format!("edit-{card}"), "and the keyboard on Edit, where the field was opened");
+        assert!(rt.state.ask_visible, "the panel stays");
+
+        // ⌘↩ in the field does what the card's leading button does: here, adds to my review.
+        key_on(&mut rt, &format!("edit-{card}"), Key::Enter);
+        rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { cmd: true, ..Default::default() } });
+        settle(&mut rt);
+        // It went out; with no forge to hear it here, the card says it couldn't.
+        let sent = rt.state.proposal_states.get(&card).copied();
+        assert!(matches!(sent, Some(ProposalState::Holding | ProposalState::Failed)), "{sent:?}");
+        assert!(!rt.state.proposal_editing.contains(&card));
     }
 
     fn step(kind: &str, text: &str) -> Entry {
