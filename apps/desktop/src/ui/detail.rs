@@ -1110,8 +1110,13 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
     body = body.children(outbox::list(s, p, item, &outbox::entries(threads, head, files)));
     body = body.child(col().key("review-summary").w_full().child(field));
-    let hint = if mine { "⌘↩ Comment" } else { "⌘↩ Comment · ⌥⌘↩ Request Changes · ⇧⌘↩ Approve" };
-    body = body.child(text(keys(hint)).key("review-keys").font(ui(12.0, 400.0)).color(p.tertiary).wrap().a11y_hidden());
+    // Each verdict's keys as keycaps before its name. An item never breaks inside itself: where
+    // the three don't fit a line (their names off macOS), the last goes whole to the next.
+    let hints = Verdict::ALL.into_iter().filter(|v| !mine || *v == Verdict::Comment).filter_map(|verdict| {
+        let caps = crate::ui::tips::keycaps(k, &outbox::keys_of(verdict)?);
+        Some(row().gap(5.0).center_y().child(caps).child(text(verdict.title()).font(ui(12.0, 400.0)).color(p.tertiary).single_line()))
+    });
+    body = body.child(row().key("review-keys").w_full().flex_wrap().gaps(14.0, 4.0).center_y().a11y_hidden().children(hints));
     if mine {
         body = body.child(text(format!("This {} is yours, so you can only comment on it.", item.kind().noun())).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
     }
@@ -3366,7 +3371,7 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
                 .hover(p.hover)
                 .child(icon(&I::UNDO, 11.0).color(p.secondary))
                 .child(text("Reply").font(ui(12.0, MEDIUM)).color(p.secondary));
-            let reply = if here { reply.child(text(keys("R")).font(mono(12.0, 400.0)).color(p.tertiary).single_line()) } else { reply };
+            let reply = if here { reply.children(crate::ui::tips::keys("r").map(|r| crate::ui::tips::keycaps(k, &r))) } else { reply };
             let reply = reach_within(p, reply).on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.replying.insert(open.clone());

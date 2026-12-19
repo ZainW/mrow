@@ -1121,8 +1121,14 @@ fn working_line(s: &App, p: &Pal, label: &str, since: Option<f64>, stoppable: bo
 /// "12s · esc to stop", counting up from the turn's start.
 fn elapsed(p: &Pal, since: f64, stoppable: bool) -> El {
     let seconds = (wall() - since).max(0.0).floor();
-    let label = if seconds < 1.0 { String::new() } else { format!("{}{}", duration(seconds), if stoppable { " · esc to stop" } else { "" }) };
-    text(label).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line()
+    let quiet = |words: String| text(words).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line();
+    if seconds < 1.0 {
+        return quiet(String::new());
+    }
+    let escape = crate::ui::tips::keys("escape").filter(|_| stoppable);
+    let Some(escape) = escape else { return quiet(duration(seconds)) };
+    // The key as a keycap, as keys are shown everywhere else.
+    row().gap(5.0).center_y().child(quiet(format!("{} ·", duration(seconds)))).child(crate::ui::tips::keycaps(&p.kit(), &escape)).child(quiet("to stop".into()))
 }
 
 // MARK: Composer
