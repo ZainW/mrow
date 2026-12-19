@@ -866,7 +866,7 @@ pub fn reviewing(s: &App) -> Option<&MergeRequest> {
 }
 
 /// The panel under the review button: the summary, and the three ways to end the review.
-/// Approve and Request Changes aren't mine to give on my own request.
+/// Approve and Request Changes aren't mine to give on my own request, so they aren't there.
 pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let item = reviewing(s)?;
     let id = &item.id;
@@ -880,10 +880,12 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     // A review needs something in it: a held comment, a summary, or a verdict that says enough.
     let said = pending > 0 || !summary.text.trim().is_empty();
     let edit_key = key.clone();
+    // The window's height under the review button, which is all the panel has to grow into.
+    let room = rune::memo::layout_size("root").zip(rune::memo::window_layout(REVIEW_BUTTON)).map(|(window, [_, y, _, h])| window[1] - (y + h));
     let field = TextArea::new(summary)
         .width(None)
         .placeholder("Sum up your review, if you like. Markdown works.")
-        .auto_grow(4, 10)
+        .auto_grow(3, outbox::summary_lines(room, pending > 0))
         .on_edit(move |s: &mut App| s.draft_mut(&edit_key))
         .on_key({
             let id = id.clone();
@@ -901,22 +903,28 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
         .padding(10.0);
     let field = crate::ui::spelling::checked(field, &summary.text);
     let held = match pending {
-        0 => "Nothing held yet. Your summary and verdict post on their own.".to_string(),
+        0 => "Nothing pending yet. Your summary and verdict post on their own.".to_string(),
         1 => "1 pending comment posts with it.".to_string(),
         n => format!("{n} pending comments post with it."),
     };
     let mut verdicts = row().w_full().gap(8.0).center_y().justify_end();
-    for verdict in Verdict::ALL {
+    // Nobody approves their own or asks themselves for changes: on mine, Comment stands alone.
+    for verdict in Verdict::ALL.into_iter().filter(|v| !mine || *v == Verdict::Comment) {
         let enabled = outbox::allowed(verdict, idle, said, mine);
         let id = id.clone();
-        let button = action_button(p, format!("verdict-{}", verdict.event()), None, verdict.title(), verdict == Verdict::Approve, enabled);
+        // The filled one is the verdict ⌘↩ sends, as everywhere a comment is written.
+        let button = action_button(p, outbox::verdict_key(verdict), None, verdict.title(), verdict == Verdict::Comment, enabled);
         let button = button.on_press(move |s: &mut App| s.submit_review(&id, verdict));
         verdicts = verdicts.child(button.tip(verdict.title(), outbox::keys_of(verdict)));
     }
+    // The panel never outgrows the window: the list of comments gives way and scrolls, and the
+    // heading, the summary and the verdicts stay where they are.
     let mut body = col()
         .w_full()
         .padding(14.0)
         .gap(10.0)
+        .shrink()
+        .min_h(0.0)
         .child(text("Finish your review").font(ui(13.0, SEMIBOLD)).color(p.text).single_line())
         .child(text(held).font(ui(12.0, 400.0)).color(p.secondary).wrap());
     let threads = s.store.discussions.get(id).and_then(Loadable::value).map(|t| t.as_slice()).unwrap_or_default();
@@ -924,17 +932,17 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
     body = body.children(outbox::list(s, p, item, &outbox::entries(threads, head, files)));
     body = body.child(col().key("review-summary").w_full().child(field));
+    let hint = if mine { "⌘↩ Comment" } else { "⌘↩ Comment · ⌥⌘↩ Request Changes · ⇧⌘↩ Approve" };
+    body = body.child(text(keys(hint)).key("review-keys").font(ui(12.0, 400.0)).color(p.tertiary).wrap().a11y_hidden());
     if mine {
         body = body.child(text(format!("This {} is yours, so you can only comment on it.", item.kind().noun())).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
     }
-    // The panel never outgrows the window: what's above the verdicts scrolls inside it.
-    let scroller = col().key("review-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_margin(8.0).child(body);
     let content = col()
         .w(outbox::WIDTH)
         .max_h(outbox::MAX_HEIGHT)
         .min_h(0.0)
         .on_key(move |s: &mut App, ev: &rune::KeyEvent, _: &mut Tx| outbox::on_key(s, &keyed, ev))
-        .child(scroller)
+        .child(body)
         .child(rule(p))
         .child(row().w_full().padding(12.0).child(verdicts));
     let panel =

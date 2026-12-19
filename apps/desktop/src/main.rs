@@ -611,6 +611,88 @@ fn scene_review_outbox(s: &mut App) {
     s.review_panel = Some(id);
 }
 
+/// One more comment pending in the review of the request on the card, cloned from the fixture's
+/// own on a line: `note` is its id, and `path` and `line` are where it's left.
+fn pending_on(pattern: &data::models::Discussion, note: i64, path: &str, line: i64, body: &str) -> data::models::Discussion {
+    let mut thread = pattern.clone();
+    thread.id = format!("draft-{note}");
+    for n in &mut thread.notes {
+        n.id = note;
+        n.body = body.into();
+        if let Some(p) = n.position.as_mut() {
+            (p.new_path, p.old_path, p.new_line) = (Some(path.into()), Some(path.into()), Some(line));
+        }
+    }
+    thread
+}
+
+/// The fixture's pending comment on a line, which the scenes below clone.
+fn pending_pattern(s: &App) -> Option<data::models::Discussion> {
+    let id = s.store.selected_id.clone()?;
+    let threads = s.store.discussions.get(&id).and_then(data::store::Loadable::value)?;
+    threads.iter().find(|t| t.id == "draft-22").cloned()
+}
+
+/// The review panel with fifteen comments pending: the list scrolls, and the heading, the
+/// summary and the verdicts stay put around it.
+fn scene_review_outbox_many(s: &mut App) {
+    fixture(s);
+    let (Some(id), Some(pattern)) = (s.store.selected_id.clone(), pending_pattern(s)) else { return };
+    s.pending_jump = Some(Jump::Tab(Tab::Changes));
+    const MORE: [(&str, i64, &str); 12] = [
+        ("src/export/job.rs", 15, "Worth a word on why the cursor is its own type now."),
+        ("src/export/job.rs", 16, "Is `Batch` ever zero? The loop below wouldn't end."),
+        ("src/export/job.rs", 20, "Nit: `batch` first reads better at the call sites."),
+        ("src/export/job.rs", 24, "Good comment."),
+        ("src/export/job.rs", 26, "`usize` here, but the API returns a `u64`.\nOne of them should give."),
+        ("src/export/job.rs", 27, "Could `written` start from the cursor, for a job that resumes?"),
+        ("web/src/exports.ts", 3, "This import is unused once the poll below goes."),
+        ("web/src/exports.ts", 7, "Ten seconds feels long for the first poll."),
+        ("web/src/exports.ts", 9, "What does the dashboard show while this waits?"),
+        ("docs/exports.md", 1, "The title could say **batches**, since that's the change."),
+        ("docs/exports.md", 3, "Link the job id to the API reference."),
+        ("docs/exports.md", 5, "This paragraph repeats the one above it."),
+    ];
+    if let Some(data::store::Loadable::Loaded(threads)) = s.store.discussions.get(&id) {
+        let mut threads = threads.as_ref().clone();
+        threads.extend(MORE.iter().enumerate().map(|(i, (path, line, body))| pending_on(&pattern, 30 + i as i64, path, *line, body)));
+        s.store.discussions.insert(id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
+    }
+    s.drafts.insert(app::DraftKey::Summary(id.clone()), rune::TextEdit::new("Nice work overall. The inline notes are small."));
+    s.review_panel = Some(id);
+}
+
+/// The review panel with a single comment pending, and no summary yet.
+fn scene_review_outbox_one(s: &mut App) {
+    fixture(s);
+    let Some(id) = s.store.selected_id.clone() else { return };
+    s.pending_jump = Some(Jump::Tab(Tab::Changes));
+    if let Some(data::store::Loadable::Loaded(threads)) = s.store.discussions.get(&id) {
+        let mut threads = threads.as_ref().clone();
+        threads.retain(|t| t.id == "draft-22" || t.notes.iter().all(|n| !n.pending));
+        s.store.discussions.insert(id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
+    }
+    s.review_panel = Some(id);
+}
+
+/// The review panel on a request of my own, two comments pending: Comment is all there is to
+/// give, so it's the only verdict and the filled one.
+fn scene_review_outbox_mine(s: &mut App) {
+    fixture(s);
+    let pattern = pending_pattern(s);
+    s.store.set_mode(QueueMode::Mine);
+    let Some(item) = s.store.mine().iter().find(|m| m.iid == "90").cloned() else { return };
+    s.store.select(Some(item.id.clone()));
+    s.pending_jump = Some(Jump::Tab(Tab::Changes));
+    if let (Some(pattern), Some(data::store::Loadable::Loaded(threads))) = (pattern, s.store.discussions.get(&item.id)) {
+        let mut threads = threads.as_ref().clone();
+        threads.push(pending_on(&pattern, 41, "src/hooks/receive.rs", 22, "Note to self: the header's name should be a constant."));
+        threads.push(pending_on(&pattern, 42, "tests/hooks.rs", 45, "Add the case of a missing header before this merges."));
+        s.store.discussions.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
+    }
+    s.review_panel = Some(item.id);
+}
+
 /// A pending comment open for editing, in the conversation.
 fn scene_edit_draft(s: &mut App) {
     scene_discussion(s);
@@ -1895,6 +1977,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("file-keys", scene_file_keys),
     ("submit-review", scene_submit_review),
     ("review-outbox", scene_review_outbox),
+    ("review-outbox-many", scene_review_outbox_many),
+    ("review-outbox-one", scene_review_outbox_one),
+    ("review-outbox-mine", scene_review_outbox_mine),
     ("edit-draft", scene_edit_draft),
     ("edit-comment", scene_edit_comment),
     ("delete-comment", scene_delete_comment),
