@@ -8,7 +8,7 @@ use std::rc::Rc;
 use rune::color::hex;
 use rune::tok::{Family, TextStyle};
 use rune::{Color, Shadow};
-use rune_kit::{BadgeMetrics, DialogMetrics, FindHighlightColors, Kit, PaletteSeed, PopoverMetrics, ProgressMetrics, Radius, StateColors};
+use rune_kit::{BadgeMetrics, DialogMetrics, FindHighlightColors, Kit, PaletteSeed, PopoverMetrics, ProgressMetrics, Radius, SegmentedLook, StateColors};
 
 use super::rex_themes::{self, RexTheme, Rgba};
 
@@ -187,6 +187,12 @@ impl Pal {
         k.elevation.md = drop(8.0, 28.0, if self.dark { 0.45 } else { 0.14 });
         k.metrics.dialog = Some(DialogMetrics { radius: SHEET_RADIUS, fill: Some(self.elevated), border_width: 1.0, ..DialogMetrics::kit(&k) });
         k.metrics.popover = Some(PopoverMetrics { border_color: Some(self.line), ..PopoverMetrics::kit(&k) });
+        // The kit's chosen segment is the paper, which on a dark theme is darker than its
+        // track: a hole where light's is a raised tile. There the track is the well and the
+        // chosen segment the raised surface.
+        if self.dark {
+            k.metrics.segmented_look = Some(SegmentedLook { track_fill: self.well, indicator_fill: self.elevated, ..SegmentedLook::kit(&k) });
+        }
         k.ty.ui = ui(13.0, 400.0);
         k.ty.ui_medium = ui(13.0, 500.0);
         k.ty.body = ui(13.0, 400.0);
