@@ -94,8 +94,8 @@ function Reviewing() {
         </p>
         <p>
           The bar holds the way out to GitHub or GitLab, Review and Approve on every tab, so a quick approval never
-          takes a scroll. Approve sends the commit you read. If new commits arrived while you were reading, Mrow says
-          so and loads them instead of approving what you haven’t seen. Each tab keeps its place when you leave it.
+          takes a scroll. Approve names the commit you read. Once Mrow has seen new commits arrive, at a refresh, it
+          says so and loads them instead of approving what you haven’t seen. Each tab keeps its place when you leave it.
         </p>
         <p>
           The keys walk you through it. <Keys keys={['J']} /> and <Keys keys={['K']} /> go from file to file,{' '}
