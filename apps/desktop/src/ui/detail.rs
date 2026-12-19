@@ -2445,9 +2445,17 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
         .hover(p.hover)
         .child(el().w(14.0).center().child(icon(glyph, 12.0).color(tint)))
         .child(label);
-    let row = if let Some(hint) = hint { row.child(text(hint).font(ui(11.5, MEDIUM)).color(p.secondary).single_line()) } else { row };
+    // What's said of a file stands in one column, ending where the counts begin: what it exports,
+    // then where it is in the reading order.
+    let mut notes = rune::row().gap(6.0).center_y().opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }).children(exports::mark(p, file, exported));
+    if let Some(hint) = hint {
+        if !exported.is_empty() {
+            notes = notes.child(text("·").font(ui(11.5, 400.0)).color(p.tertiary).single_line().a11y_hidden());
+        }
+        notes = notes.child(entry_note(p, hint));
+    }
     let row = row
-        .children(exports::mark(p, file, exported))
+        .child(notes)
         .child(count_columns(p, file.added, file.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
         .child(viewed_mark(p, state, p.well))
         .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -2455,6 +2463,11 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
             go(s, tx, Jump::File(Some(f)));
         });
     list_edge(p, false).child(files::item(row, p, seat, depth, None))
+}
+
+/// A note on a file's row in the list (its step, that it changed, what it exports): quiet words.
+fn entry_note(p: &Pal, says: String) -> El {
+    text(says).font(ui(11.5, 400.0).features("'tnum' 1")).color(p.secondary).single_line()
 }
 
 /// A list row's whole path, as the tip of the `name` it shows. On the name and not on the row,
