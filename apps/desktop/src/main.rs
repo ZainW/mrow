@@ -428,6 +428,16 @@ fn scene_diff_split(s: &mut App) {
     scene_diff_mode(s, data::diff::DiffMode::Split);
 }
 
+fn scene_hunk_mark(s: &mut App) {
+    scene_diff_mode(s, data::diff::DiffMode::Unified);
+    s.pending_jump = Some(Jump::Hunk(0, 0));
+}
+
+fn scene_hunk_mark_split(s: &mut App) {
+    scene_diff_mode(s, data::diff::DiffMode::Split);
+    s.pending_jump = Some(Jump::Hunk(0, 0));
+}
+
 fn scene_discussion(s: &mut App) {
     fixture(s);
     s.pending_jump = Some(Jump::Tab(Tab::Conversation));
@@ -1794,6 +1804,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("impact", scene_impact),
     ("diff-inline", scene_diff_inline),
     ("diff-split", scene_diff_split),
+    ("hunk-mark", scene_hunk_mark),
+    ("hunk-mark-split", scene_hunk_mark_split),
     ("discussion", scene_discussion),
     ("load-failed", scene_load_failed),
     ("head-moved", scene_head_moved),

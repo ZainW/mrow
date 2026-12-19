@@ -26,6 +26,10 @@ fn open_key(item: &MergeRequest, commit: &Commit) -> String {
     format!("{}|{}", item.id, commit.sha)
 }
 
+pub(super) fn key_for_file(item: &MergeRequest, set: &CommitSet, f: usize) -> String {
+    open_key(item, &set.commits[set.owner[f]])
+}
+
 /// Whether commit `c` shows only its header: I've viewed or skipped it, and haven't asked for its files.
 fn folded(s: &App, item: &MergeRequest, set: &CommitSet, c: usize) -> bool {
     let commit = &set.commits[c];
@@ -122,6 +126,7 @@ pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
             }
             prefs::update(|p| p.commits_mode = commits);
             if let Some(item) = s.store.selected().cloned() {
+                s.spies.remove(&item.id);
                 if commits && matches!(s.store.commits.get(&item.id), Some(Loadable::Failed(_))) {
                     // Switching to it again is the way to try again.
                     s.store.reload_commits(&item);
@@ -416,7 +421,8 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
 /// went to while the tab's end keeps it off the top.
 fn here(s: &App, id: &str) -> Option<usize> {
     let spy = s.spies.get(id)?;
-    spy.commit_aimed.or(spy.commit)
+    let hunk_commit = spy.hunks.aimed().and_then(|(f, _)| s.store.commits.get(id)?.value()?.owner.get(f).copied());
+    hunk_commit.or(spy.commit_aimed).or(spy.commit)
 }
 
 /// `[` and `]`, and J and K: the previous or next commit's header at the top, stopping at either

@@ -49,6 +49,8 @@ pub mod files;
 mod filter;
 pub(crate) mod find;
 pub(crate) mod guide;
+pub(crate) mod history;
+pub(crate) mod hunks;
 pub(crate) mod image_diff;
 pub(crate) mod kit_diff;
 mod moved;
@@ -120,6 +122,8 @@ pub enum Jump {
     File(Option<usize>),
     /// A commit's header at the top of the Changes tab in commit mode; none is the tab's own top.
     Commit(Option<usize>),
+    /// A hunk header, indexed in the files and lines of the current Changes view.
+    Hunk(usize, usize),
     /// The diff line a thread (by its id) is on, in the Changes tab.
     Line(String),
     /// A thread, by its id, in the Conversation tab.
@@ -132,16 +136,17 @@ impl Jump {
     fn tab(&self) -> Tab {
         match self {
             Jump::Tab(tab) => *tab,
-            Jump::File(_) | Jump::Commit(_) | Jump::Line(_) => Tab::Changes,
+            Jump::File(_) | Jump::Commit(_) | Jump::Hunk(..) | Jump::Line(_) => Tab::Changes,
             Jump::Thread(_) | Jump::Composer => Tab::Conversation,
         }
     }
 }
 
 /// Where the reader is in a merge request, from what its Changes and Conversation tabs show, for
-/// the keys that move through it: J and K by file, N and P by thread, V on the file they're on.
+/// the keys that move through it: J and K by file, H and L by hunk, N and P by thread.
 #[derive(Clone, Debug, Default)]
 pub struct Spy {
+    hunks: hunks::Cursor,
     /// The file the first row on screen belongs to; none above the first file.
     top: Option<usize>,
     /// The tab shows its end.
@@ -414,6 +419,7 @@ struct Page {
 /// Shared measurements and text for drawing and copying the code rows.
 #[derive(Clone)]
 struct CodeRows {
+    hunks: Rc<Vec<(usize, hunks::Place)>>,
     /// Changes whenever the lines the rows show do, which lets go of a selection over them.
     revision: u64,
     /// The texts of the files with lines shown from their gaps, by file.
@@ -621,6 +627,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     if tab != Tab::Overview {
         let seen = id.clone();
         let commits = page.commits.clone();
+        let hunks = page.code.hunks.clone();
         list = list.on_visible_rows(move |s: &mut App, range: Range<usize>| {
             let spy = s.spies.entry(seen.clone()).or_default();
             let on_screen = rows.get(range.clone()).unwrap_or_default();
@@ -638,6 +645,8 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
             }
             spy.first[0] = diff_place(&rows, range.start);
             spy.top = rows.get(range.start).and_then(Row::file);
+            let top_hunk = hunks::at_row(&hunks, range.start, spy.top);
+            unmarked |= spy.hunks.observe(top_hunk, s.review_history.user_turn(&seen, false));
             if let Some(set) = &commits {
                 spy.commit = rows.get(range.start).and_then(|r| r.commit(set));
                 if let Some(aim) = spy.commit_aimed {
@@ -681,7 +690,8 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
             false
         });
     }
-    if s.bench.is_some() { view.on_scroll_offset(crate::bench::note_scroll) } else { view }
+    view = view.on_scroll_offset(s.review_history.watch(&page.item.id, tab, false));
+    if s.bench.is_some() { view.chain_scroll_offset(crate::bench::note_scroll) } else { view }
 }
 
 /// The bar over the page: the tabs, then what's under way, the way out to the forge and Approve.
@@ -1243,18 +1253,26 @@ fn code_rows(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: 
             }
         }
     }
-    CodeRows { revision: revision.finish(), shown: Rc::new(shown), digits: Rc::new(digits) }
+    let hunks = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| match *row {
+            Row::Line(f, l) if files[f].lines[l].kind == LineKind::Hunk => Some((i, (f, l))),
+            _ => None,
+        })
+        .collect();
+    CodeRows { hunks: Rc::new(hunks), revision: revision.finish(), shown: Rc::new(shown), digits: Rc::new(digits) }
 }
 
 /// A file's lines with the gaps around its hunks: the lines shown from each gap's ends, the
-/// gap's row while some of it is hidden, and a hunk's header until the gap above it is all shown.
+/// gap's row while some of it is hidden, and the hunk headers the keyboard can land on.
 fn context_rows(s: &App, item: &MergeRequest, f: usize, file: &FileDiff, mode: DiffMode, rows: &mut Vec<Row>) {
     let gaps = s.store.gaps(item, file);
     let has_text = s.store.file_text(item, file).is_some_and(|t| t.value().is_some());
-    let push_gap = |gap: &Gap, rows: &mut Vec<Row>| -> bool {
+    let push_gap = |gap: &Gap, rows: &mut Vec<Row>| {
         if !has_text {
             rows.push(Row::Gap(f, *gap));
-            return false;
+            return;
         }
         let (top, hidden, bottom) = s.store.shown(item, file, gap).split(gap);
         rows.extend(top.map(|n| Row::Shown(f, n, gap.old_number(n))));
@@ -1262,18 +1280,14 @@ fn context_rows(s: &App, item: &MergeRequest, f: usize, file: &FileDiff, mode: D
             rows.push(Row::Gap(f, *gap));
         }
         rows.extend(bottom.map(|n| Row::Shown(f, n, gap.old_number(n))));
-        hidden == Some(0)
     };
     let mut gaps = gaps.iter().peekable();
     for item in diff::items(file, mode).iter() {
         let l = item.first();
-        let mut whole = false;
         while let Some(gap) = gaps.next_if(|g| g.at == l) {
-            whole = push_gap(gap, rows);
+            push_gap(gap, rows);
         }
-        if !(whole && file.lines[l].kind == LineKind::Hunk) {
-            rows.push(row_of(f, *item, file, mode));
-        }
+        rows.push(row_of(f, *item, file, mode));
     }
     for gap in gaps {
         push_gap(gap, rows);
@@ -1353,6 +1367,7 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
                 filter::reveal(s, &id, &files, f);
             }
             let spy = s.spies.entry(id.clone()).or_default();
+            spy.hunks.clear();
             spy.aimed = f;
             spy.file = f.filter(|&f| f < files.len()).map(|f| Picked::new(f, Row::FileHeader(f)));
             match f.and_then(|f| Some((f, files.get(f)?))) {
@@ -1369,12 +1384,15 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
             }
         }
         Jump::Commit(c) => {
-            s.spies.entry(id.clone()).or_default().commit_aimed = c;
+            let spy = s.spies.entry(id.clone()).or_default();
+            spy.hunks.clear();
+            spy.commit_aimed = c;
             match c {
                 Some(c) => land(tx, Tab::Changes, format!("commit:{c}"), 0.0),
                 None => tx.scroll_to_instant(scroll_key(&id, Tab::Changes), 0.0, 0.0),
             }
         }
+        Jump::Hunk(f, l) => hunks::land_hunk(s, tx, &id, f, l),
         Jump::Line(thread) => {
             let threads = s.store.discussions.get(&id).and_then(Loadable::value).cloned().unwrap_or_default();
             let head = s.store.diff_refs.get(&id).map(|r| r.head_sha.as_str());
@@ -1383,6 +1401,7 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
             filter::reveal(s, &id, &files, f);
             let (row, anchor) = row_for(&files, f, l);
             s.spies.entry(id.clone()).or_default().file = Some(Picked::new(f, row));
+            hunks::aim_at_line(s, &id, &files, f, l);
             let key = format!("{id}|{}", files[f].id());
             s.collapsed.remove(&key);
             if waits_for_click(&files[f]) {
@@ -1422,6 +1441,7 @@ fn open_diff_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>,
     filter::reveal(s, id, files, f);
     let (row, anchor) = row_for(files, f, l);
     s.spies.entry(id.to_owned()).or_default().file = Some(Picked::new(f, row));
+    hunks::aim_at_line(s, id, files, f, l);
     let key = s.fold_key(id, &file.id());
     s.collapsed.remove(&key);
     if waits_for_click(file) {
@@ -1464,7 +1484,7 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
         return true;
     }
     let files = s.store.review_files(&id).and_then(Loadable::value).cloned();
-    let from = s.spies.get(&id).and_then(|spy| spy.aimed.or(spy.top));
+    let from = s.spies.get(&id).and_then(|spy| spy.hunks.aimed().map(|(f, _)| f).or(spy.aimed).or(spy.top));
     if let (Some(files), Some(item)) = (&files, s.store.item(&id))
         && guide::enabled(s, item)
     {
@@ -1611,7 +1631,15 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     let filter = filter::current(s, &item, &files);
     let shown = filter.shown();
     let every = if filter.hidden_count() > 0 { "You’ve viewed every file shown." } else { "You’ve viewed every file." };
-    let on = spy.file.map(|p| p.what).or(spy.aimed).or(spy.top).map(|f| f.min(files.len() - 1)).and_then(|f| shown.iter().position(|&o| o == f));
+    let on = spy
+        .hunks
+        .aimed()
+        .map(|(f, _)| f)
+        .or(spy.file.map(|p| p.what))
+        .or(spy.aimed)
+        .or(spy.top)
+        .map(|f| f.min(files.len() - 1))
+        .and_then(|f| shown.iter().position(|&o| o == f));
     let Some(at) = on else {
         match first_unviewed(s, &item) {
             Some(f) => go(s, tx, Jump::File(Some(f))),
@@ -2628,21 +2656,18 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     let commentable =
         item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id) && matches!(line.kind, LineKind::Context | LineKind::Added | LineKind::Removed);
     let styled = diff::line_spans(p, k, file, l);
-    if line.kind == LineKind::Hunk && page.commits.is_none() && guide::asks(item) {
+    if line.kind == LineKind::Hunk {
+        let picked = hunks::is_current(s, &item.id, f, l);
+        let header = diff::hunk(p, &line.text);
         return row()
             .w_full()
             .fill(p.paper)
             .h(diff::HUNK_HEIGHT)
             .center_y()
             .border_sides([1.0, 1.0, 0.0, 1.0], p.strong_line)
-            .child(el().grow(1.0).shrink().min_w(0.0).clip_rounded(0.0).child(find::marked(
-                s,
-                page,
-                f,
-                &[find::Site::Line(l)],
-                diff::line_view(p, line, styled, digits, None),
-            )))
-            .child(guide::ask(s, p, page, f, l).mr(6.0));
+            .children(hunks::header_mark(p, picked))
+            .child(el().grow(1.0).shrink().min_w(0.0).clip_rounded(0.0).child(find::marked(s, page, f, &[find::Site::Line(l)], header)))
+            .children((page.commits.is_none() && guide::asks(item)).then(|| guide::ask(s, p, page, f, l).mr(6.0)));
     }
     let comment = commentable.then(|| DraftKey::Line(item.id.clone(), file.id(), l));
     let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view(p, line, styled, digits, comment.clone()));

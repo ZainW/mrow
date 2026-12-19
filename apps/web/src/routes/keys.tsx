@@ -35,6 +35,7 @@ const GROUPS: { title: string; keys: [string[], string][] }[] = [
     keys: [
       [['⌥⌘1', '⌥⌘2', '⌥⌘3'], 'Overview, Changes, Conversation'],
       [['J', 'K'], 'Next or previous file, in Changes'],
+      [['L', 'H'], 'Next or previous hunk, in Changes'],
       [[']', '['], 'Next or previous commit, when Changes lists commits'],
       [['N', 'P'], 'Next or previous open thread'],
       [['⇧N', '⇧P'], 'Next or previous thread, resolved ones too'],

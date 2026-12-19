@@ -21,6 +21,7 @@ Start site, pnpm).
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
     include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `start-file` and `thread-line`
     (jumps into the Changes tab), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-review` (my held comments attached to Ask, "Check my review" typed and unsent), `hunk-ask` (a hunk's Ask and Explain, with Ask open beside it; they shrink to icons there, and `changes` at 1500 wide shows them written out), `ask-comment` (drafted comments with Add to Review, since the fixture's review holds comments), `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four held comments, one on a line that has changed, and how much was viewed), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
+    `hunk-mark` and `hunk-mark-split` (the hunk H and L are on),
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the quick filter in Changes), `changes-exports`
     (export counts, the Exported changes chip and an open disclosure),

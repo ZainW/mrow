@@ -580,8 +580,8 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
                 row.push_str(&format!("@{f}"));
             }
             let line = match cell.site {
-                Site::Line(l) => Some(l),
-                _ => None,
+                Site::Line(l) | Site::Merged(_, l) => Some(l),
+                Site::Shown(_) => None,
             };
             Target::Code { f, row, files, by_commit: code.hay.commits, line }
         }
@@ -608,6 +608,9 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
                         s.expanded_large.insert(fold);
                     }
                 }
+                if reveal && let Some(l) = line {
+                    super::hunks::aim_at_line(s, &id, &files, f, l);
+                }
                 // Experimental: Rune's diff view scrolls itself to the line.
                 if let Some(l) = line
                     && super::kit_diff::to_found(s, tx, &id, f, l)
@@ -617,6 +620,8 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
                     }
                     return;
                 }
+            } else if reveal && let Some(l) = line {
+                super::hunks::aim_at_line(s, &id, &files, f, l);
             }
             (Tab::Changes, row)
         }

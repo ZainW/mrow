@@ -8,6 +8,7 @@ use rune::{MenuItem, Tx};
 use crate::app::App;
 use crate::data::prefs;
 use crate::data::store::QueueMode;
+use crate::ui::detail::hunks::Command as DiffCommand;
 use crate::ui::detail::{Jump, Tab};
 
 pub fn refresh(s: &mut App, _: &mut Tx) {
@@ -454,6 +455,8 @@ const COMMANDS: &[Command] = &[
     cmd(V, "reply", "Reply to Thread", None, reply),
     cmd(V, "resolve-thread", "Resolve Thread", None, resolve_thread),
     cmd(V, "comment", "Write a Comment", None, comment),
+    cmd(V, "next-hunk", "Next Hunk", None, |s, tx| DiffCommand::Step(true).run(s, tx)),
+    cmd(V, "previous-hunk", "Previous Hunk", None, |s, tx| DiffCommand::Step(false).run(s, tx)),
     cmd(V, "ask-hunk", "Ask About This Hunk", None, |s, tx| crate::ui::detail::guide::ask_hunk(s, tx, false)),
     cmd(V, "explain-hunk", "Explain This Hunk", None, |s, tx| crate::ui::detail::guide::ask_hunk(s, tx, true)),
     sep("View"),
@@ -576,6 +579,8 @@ fn letter_keys(id: &str) -> Option<&'static str> {
         "undo" => Some("mod+z"),
         "next-file" => Some("j"),
         "previous-file" => Some("k"),
+        "next-hunk" => Some("l"),
+        "previous-hunk" => Some("h"),
         "next-commit" => Some("bracketright"),
         "previous-commit" => Some("bracketleft"),
         "next-open-thread" => Some("n"),
@@ -655,6 +660,8 @@ fn not_now(s: &App, id: &str) -> Option<String> {
     }
     // Commands that need nothing selected.
     match id {
+        "next-hunk" => return DiffCommand::Step(true).unavailable(s),
+        "previous-hunk" => return DiffCommand::Step(false).unavailable(s),
         "find-next" | "find-previous" => {
             return (!crate::ui::detail::find::is_open(s)).then(|| "Open Find in a review first.".into());
         }
@@ -960,6 +967,14 @@ type Letter = (rune::Chord, fn(&mut App, &mut Tx) -> bool);
 const LETTERS: &[Letter] = &[
     (NEXT_FILE, |s, tx| crate::ui::detail::step(s, tx, 1)),
     (PREVIOUS_FILE, |s, tx| crate::ui::detail::step(s, tx, -1)),
+    (letter('l'), |s, tx| {
+        DiffCommand::Step(true).run(s, tx);
+        true
+    }),
+    (letter('h'), |s, tx| {
+        DiffCommand::Step(false).run(s, tx);
+        true
+    }),
     (NEXT_COMMIT, |s, tx| crate::ui::detail::step_commit(s, tx, 1)),
     (PREVIOUS_COMMIT, |s, tx| crate::ui::detail::step_commit(s, tx, -1)),
     (letter('n'), |s, tx| crate::ui::detail::step_thread(s, tx, true, true)),
@@ -1337,7 +1352,7 @@ mod tests {
         let ctrl = rune::Mods { ctrl: true, ..Default::default() };
         let taking = |ev: &rune::KeyEvent, platform| LETTERS.iter().filter(|(chord, _)| chord.matches_on(ev, platform)).count();
         for platform in [rune::KeyPlatform::Mac, rune::KeyPlatform::Linux] {
-            for c in ["j", "k", "[", "]", "n", "p", "v", "r", "e", "c"] {
+            for c in ["j", "k", "l", "h", "[", "]", "n", "p", "v", "r", "e", "c"] {
                 assert_eq!(taking(&key(c, rune::Mods::default()), platform), 1, "{c} is one command's key");
                 assert_eq!(taking(&key(c, cmd), platform), 0, "⌘{c} belongs to the menu, not the review");
                 assert_eq!(taking(&key(c, ctrl), platform), 0, "Ctrl+{c} belongs to the menu, not the review");
@@ -1345,7 +1360,7 @@ mod tests {
             for c in ["N", "P"] {
                 assert_eq!(taking(&key(c, shift), platform), 1, "⇧{c} goes through every thread");
             }
-            for c in ["J", "K", "V", "R", "E", "C"] {
+            for c in ["J", "K", "L", "H", "V", "R", "E", "C"] {
                 assert_eq!(taking(&key(c, shift), platform), 0, "Shift+{c} is typing, not a command");
             }
         }

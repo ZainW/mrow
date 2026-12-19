@@ -167,6 +167,7 @@ fn change(s: &mut App, tx: &mut Tx, f: impl FnOnce(Hide) -> Hide) {
     if let Some(spy) = s.spies.get_mut(&item.id) {
         spy.file = None;
         spy.aimed = None;
+        spy.hunks.clear();
     }
     let files = s.store.review_files(&item.id).and_then(crate::data::store::Loadable::value).cloned().unwrap_or_default();
     let n = current(s, &item, &files).hidden_count();

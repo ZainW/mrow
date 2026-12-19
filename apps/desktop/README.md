@@ -209,6 +209,7 @@ On Linux, Ctrl stands in for ⌘, and the account switch is Alt+1 / Alt+2 / Alt+
 | ⌥⌘1 ⌥⌘2 ⌥⌘3 | The Overview, Changes and Conversation tabs |
 | ⇧⌘P | Command palette |
 | J K | Next / previous file in Changes |
+| L H | Next / previous hunk in Changes |
 | N P, ⇧N ⇧P | Next / previous open thread, all threads |
 | V | Mark the file viewed (and advance in Guided review) |
 | R C E | Reply to the thread, comment, resolve or reopen the thread |
