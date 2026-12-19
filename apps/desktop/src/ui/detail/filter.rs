@@ -1,4 +1,5 @@
-//! The Changes tab's quick filter. A row of chips under the Files and Commits switch hides tests,
+//! The Changes tab's quick filter. Chips beside the Files and Commits switch, or in a row under
+//! it where the toolbar has no room, hide tests,
 //! stories and generated files, in the file list and in the diffs under it, until a chip is
 //! pressed again or Show All is.
 //!
@@ -201,9 +202,39 @@ pub(super) fn shows_bar(page: &Page) -> bool {
     page.filter.offers() && hide().is_some()
 }
 
-/// The row under the file list's toolbar: the chips. None when the diff has nothing the filter
-/// could hide.
+/// How wide `chips` is on one line, measured from its words: what the list's toolbar needs free
+/// to take it.
+pub(super) fn chips_width(page: &Page) -> f32 {
+    let filter = &page.filter;
+    let measure = |words: &str, font: rune::TextStyle| rune::text::measure(words, &[], font, None).0;
+    let chip = |title: &str, n: usize| CHIP_INSIDE + measure(title, ui(12.0, MEDIUM)) + measure(&n.to_string(), ui(12.0, 400.0).features("'tnum' 1"));
+    let mut parts: Vec<f32> = Vec::new();
+    if Category::ALL.into_iter().any(|c| filter.count(c) > 0) {
+        parts.push(measure("Hide", ui(12.0, 400.0)));
+    }
+    parts.extend(Category::ALL.into_iter().filter(|&c| filter.count(c) > 0).map(|c| chip(c.name(), filter.count(c))));
+    if filter.offers_exports() {
+        parts.push(measure("Only", ui(12.0, 400.0)) + CHIP_GAP + chip(EXPORTS_TITLE, filter.exported));
+    }
+    parts.iter().sum::<f32>() + CHIP_GAP * parts.len().saturating_sub(1) as f32
+}
+
+/// Between two chips, and a chip's own box around its two texts: its padding, its mark and the
+/// gaps either side of its title.
+const CHIP_GAP: f32 = 6.0;
+const CHIP_INSIDE: f32 = 7.0 + 16.0 + 6.0 + 6.0 + 9.0;
+const EXPORTS_TITLE: &str = "Exported changes";
+
+/// The row under the file list's toolbar: the chips, where the toolbar has no room for them.
+/// None when the diff has nothing the filter could hide.
 pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
+    let chips_row = row().w_full().flex_wrap().min_h(38.0).px(12.0).py(6.0).gaps(6.0, 12.0).center_y().child(chips(p, page)?);
+    Some(col().w_full().child(el().w_full().px(12.0).pt(4.0).child(rule(p))).child(chips_row))
+}
+
+/// The chips: one for each kind of file the diff has that the filter can hide, and Only for
+/// exported changes. None when the diff has nothing the filter could hide.
+pub(super) fn chips(p: &Pal, page: &Page) -> Option<El> {
     let filter = &page.filter;
     if !shows_bar(page) {
         return None;
@@ -218,7 +249,7 @@ pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
         .flex_wrap()
         .shrink()
         .min_w(0.0)
-        .gaps(6.0, 6.0)
+        .gaps(CHIP_GAP, CHIP_GAP)
         .center_y();
     if Category::ALL.into_iter().any(|c| filter.count(c) > 0) {
         chips = chips.child(text("Hide").font(ui(12.0, 400.0)).color(p.tertiary).single_line().a11y_hidden());
@@ -227,16 +258,16 @@ pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
         chips = chips.child(chip(p, &page.look.k, Choice::Hide(c), filter.count(c), hide.hides(c)));
     }
     if filter.offers_exports() {
-        chips = chips.child(row().center_y().gap(6.0).child(text("Only").font(ui(12.0, 400.0)).color(p.tertiary).single_line().a11y_hidden()).child(chip(
-            p,
-            &page.look.k,
-            Choice::Exports,
-            filter.exported,
-            hide.only_exports,
-        )));
+        chips =
+            chips.child(row().center_y().gap(CHIP_GAP).child(text("Only").font(ui(12.0, 400.0)).color(p.tertiary).single_line().a11y_hidden()).child(chip(
+                p,
+                &page.look.k,
+                Choice::Exports,
+                filter.exported,
+                hide.only_exports,
+            )));
     }
-    let chips_row = row().w_full().flex_wrap().min_h(38.0).px(12.0).py(6.0).gaps(6.0, 12.0).center_y().child(chips);
-    Some(col().w_full().child(el().w_full().px(12.0).pt(4.0).child(rule(p))).child(chips_row))
+    Some(chips)
 }
 
 /// The line under the review's tabs while the filter hides files: what's hidden, the open
@@ -289,7 +320,7 @@ fn chip(p: &Pal, k: &rune_kit::Kit, choice: Choice, n: usize, on: bool) -> El {
         Choice::Hide(c) => (c.key(), c.name(), format!("Hide {}", c.name().to_lowercase()), describes(c)),
         Choice::Exports => (
             EXPORTED_CHANGES,
-            "Exported changes",
+            EXPORTS_TITLE,
             "Show only files with exported changes".into(),
             "Show only files with changed Rust, JavaScript or TypeScript export declarations",
         ),

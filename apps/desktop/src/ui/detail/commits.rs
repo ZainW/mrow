@@ -317,7 +317,7 @@ pub(super) fn entry(s: &App, p: &Pal, page: &Page, c: usize) -> El {
 
 /// A commit's header: its sha, title and message, who wrote it, when, and how much it touches,
 /// with the checkbox that marks it viewed and the button that skips it. A commit I've dealt with
-/// says so, and has its files behind "Show files".
+/// says so, and has its files behind "Show Files".
 pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
     let set = set_of(page);
     let item = &page.item;
@@ -371,7 +371,7 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
         if n > 0 {
             // A commit's files are rows of the list under this card, so this says whether they're
             // there rather than holding them.
-            let files = Link::new(if fold { "Show files" } else { "Hide files" }).font(ui(12.0, MEDIUM)).on_press(move |s: &mut App, tx: &mut Tx| {
+            let files = Link::new(if fold { "Show Files" } else { "Hide Files" }).font(ui(12.0, MEDIUM)).on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 if !s.commits_open.remove(&open_key) {
                     s.commits_open.insert(open_key.clone());

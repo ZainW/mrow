@@ -1,7 +1,6 @@
 //! The header's tabs: the requests kept open, then the one being previewed.
 
-use rune::text::Span;
-use rune::{Color, Cx, El, PointerPress, ScrollFade, Transition, Tx, el, icon, rich, row};
+use rune::{Color, Cx, El, PointerPress, ScrollFade, Transition, Tx, el, icon, row, text};
 use rune_kit::Kit;
 use rune_kit::headless::tab_strip::{aria_tab, aria_tab_list};
 use rune_kit::shell::{TabBreak, TabDragPhase, TabItem, TabItemStatus, TabOrientation, TabOverflow, TabReorder, TabStrip};
@@ -10,7 +9,7 @@ use crate::app::App;
 use crate::data::models::MergeRequest;
 use crate::data::prefs;
 use crate::ui::icons as I;
-use crate::ui::theme::{MEDIUM, Pal, ui};
+use crate::ui::theme::{LineHeight as _, MEDIUM, Pal, mono, ui};
 use crate::ui::tips::{Tip, Tipped};
 use crate::ui::{actions, menus};
 
@@ -159,8 +158,12 @@ fn movable_tab<'a>(p: &Pal, tab: &Tab) -> TabItem<'a, App> {
     let dot = unread && !active;
     let glyph = icon(&I::PULL, 12.0).color(if active { p.secondary } else { p.tertiary }).group_opacity(1.0, 0.0);
     // Past the glyph, up to the tab's padding, or the dot before it.
-    let text =
-        row().key("words").pin(Some(28.0), Some(0.0), Some(if dot { 21.0 } else { 10.0 }), Some(0.0)).center_y().a11y_hidden().child(label(&p, item, active));
+    let text = row().key("words").pin(Some(28.0), Some(0.0), Some(if dot { 21.0 } else { 10.0 }), Some(0.0)).center_y().a11y_hidden().child(label(
+        &p,
+        item,
+        active,
+        Title::Faded,
+    ));
     let close = close_button(&p, &item.id, preview).absolute(6.0, 6.0);
     let (name, id, id2) = (name(item), item.id.clone(), item.id.clone());
     let hint = tip(item, preview);
@@ -202,16 +205,36 @@ fn movable_tab<'a>(p: &Pal, tab: &Tab) -> TabItem<'a, App> {
         })
 }
 
-/// A tab's label: its reference, then its title a step quieter.
-fn label(p: &Pal, item: &MergeRequest, active: bool) -> El {
-    let reference = format!("{}{}", item.kind().reference_mark(), item.iid);
-    let label = format!("{reference}  {}", item.title);
-    let spans = vec![
-        Span::new(0, reference.len()).mono().size(12.0).weight(MEDIUM).color(if active { p.text } else { p.secondary }),
-        Span::new(reference.len(), label.len()).color(if active { p.secondary } else { p.tertiary }),
-    ];
-    rich(label, spans).font(ui(13.0, 400.0)).single_line().truncate()
+/// How a tab's label ends when the tab is short of room.
+#[derive(Clone, Copy, PartialEq)]
+enum Title {
+    /// No title: a strip that scrolls has every tab down to its glyph and reference.
+    Dropped,
+    /// Cut with "…", as the squeezing row cuts it.
+    Cut,
+    /// Faded at its end, on Rune's strip, which sizes a tab itself and fades its own titles.
+    Faded,
 }
+
+/// A tab's label: its reference, then its title a step quieter. The reference is never cut:
+/// a tab short of room gives up its title's end, and then the title.
+fn label(p: &Pal, item: &MergeRequest, active: bool, title: Title) -> El {
+    let reference = format!("{}{}", item.kind().reference_mark(), item.iid);
+    let font = mono(12.0, MEDIUM).lines(LABEL_LINE / 12.0);
+    let reference_width = rune::text::measure(&reference, &[], font, None).0.ceil();
+    let reference = text(reference).font(font).color(if active { p.text } else { p.secondary }).single_line();
+    let label = row().h(LABEL_LINE).gap(7.0).child(reference);
+    if title == Title::Dropped {
+        return label;
+    }
+    let words = text(item.title.clone()).font(ui(13.0, 400.0).lines(LABEL_LINE / 13.0)).color(if active { p.secondary } else { p.tertiary }).single_line();
+    let words = if title == Title::Faded { words.truncate_fade() } else { words.truncate() };
+    // The label never shrinks past its reference, so nothing after it runs under it.
+    label.shrink().min_w(reference_width).child(words.shrink().min_w(0.0))
+}
+
+/// A label's line, which its two faces share so they stand on one baseline.
+const LABEL_LINE: f32 = 17.0;
 
 /// The button that takes the glyph's place while the pointer is on its tab.
 fn close_button(p: &Pal, id: &str, preview: bool) -> El {
@@ -286,7 +309,7 @@ fn chip(p: &Pal, tab: &Tab, squeezed: bool) -> El {
         .focus_ring(2.0, -2.0, p.accent)
         .child(tip(item, preview).cover())
         .child(glyph)
-        .child(label(p, item, active).max_w(200.0));
+        .child(label(p, item, active, if squeezed { Title::Dropped } else { Title::Cut }).max_w(200.0).grow(1.0));
     if unread && !active {
         chip = chip.description("Unread").child(el().size(5.0, 5.0).radius(2.5).fill(p.accent));
     }

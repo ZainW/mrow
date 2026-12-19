@@ -363,7 +363,7 @@ mod tests {
             ]
         );
         // It writes two and counts the rest; that a file was never marked is the mark's to say.
-        for written in ["Unseen reply", "Changed again", "+1", "New in the diff"] {
+        for written in ["Unseen reply", "Changed again", "1 more", "New in the diff"] {
             assert!(said(&rt, written), "{written} is on a row");
         }
         assert!(!said(&rt, "Thread on older lines") && !said(&rt, "Not marked viewed") && !said(&rt, "Changed"));

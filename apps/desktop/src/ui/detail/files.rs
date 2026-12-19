@@ -69,7 +69,7 @@ pub(super) struct Narrowing {
 }
 
 /// Whether the experiment is on where it has a say: Commits mode lists no files.
-fn on() -> bool {
+pub(super) fn on() -> bool {
     !commits::on() && prefs::read(|p| p.experimental_file_filter)
 }
 
@@ -438,6 +438,9 @@ fn into_list(s: &mut App, tx: &mut Tx, id: &str) {
     }
 }
 
+/// How wide the filter's field is on the list's toolbar.
+pub(super) const FIELD_WIDTH: f32 = 190.0;
+
 /// The filter's field in the list's head, with the experiment on: what's typed narrows the list
 /// to the paths that have it. Escape empties it, Down and Return go on into the list.
 pub(super) fn field(s: &App, p: &Pal, k: &Kit, page: &Page) -> Option<El> {
@@ -453,7 +456,7 @@ pub(super) fn field(s: &App, p: &Pal, k: &Kit, page: &Page) -> Option<El> {
         .leading_icon(&I::FILTER)
         .clear_button()
         .clear_button_label("Clear the filter")
-        .width(Some(190.0))
+        .width(Some(FIELD_WIDTH))
         .height(26.0)
         .text_style(ui(12.0, 400.0))
         .on_edit(move |s: &mut App| s.file_list.find.entry(edits.clone()).or_default())

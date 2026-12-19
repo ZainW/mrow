@@ -175,7 +175,7 @@ fn check_button(p: &Pal, id: &str, count: usize) -> El {
         n => format!("Attach your {n} pending comments to Ask. Nothing is sent."),
     };
     // Its icon stands on the panel's text edge: the button's own padding hangs in the margin.
-    ChromeButton::new("check-review", "Check my review")
+    ChromeButton::new("check-review", "Check My Review")
         .style(crate::ui::components::Chrome::Text)
         .icon(&I::SPARK, 13.0)
         .build(p)

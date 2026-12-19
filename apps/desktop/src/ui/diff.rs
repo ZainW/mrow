@@ -308,6 +308,33 @@ fn code_cell(code: El) -> El {
     code.font(mono(12.0, 400.0).lines(CODE_LEADING / 12.0)).wrap_anywhere().hanging_indent(14.0).grow(1.0).shrink().min_w(0.0)
 }
 
+/// Where `code` writes an operator of two characters or more (`->`, `!=`, `||`, `/*`). Rune
+/// wraps at a space before it cuts a word, but it also takes the break Unicode allows after a
+/// hyphen, a bar or a bang, which put `-` at one line's end and `>` at the next's start.
+fn operators(code: &str) -> Vec<std::ops::Range<usize>> {
+    let bytes = code.as_bytes();
+    let mut runs = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let from = at;
+        while at < bytes.len() && b"-=!<>|&+*/%^~?:.".contains(&bytes[at]) {
+            at += 1;
+        }
+        if at - from > 1 {
+            runs.push(from..at);
+        }
+        at = at.max(from + 1);
+    }
+    runs
+}
+
+/// A line of `code` that wraps without cutting an operator in two. The scan is a pass over the
+/// line's bytes as its row is built, and a line with no such operator allocates nothing.
+fn whole_operators(line: El, code: &str) -> El {
+    let runs = operators(code);
+    if runs.is_empty() { line } else { line.no_wrap_ranges(runs) }
+}
+
 /// A line's text, which selects with the lines around it.
 fn selectable_code(code: El, key: &'static str) -> El {
     code_cell(code).key(key).selectable(true)
@@ -572,7 +599,7 @@ pub fn line_view_with(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize,
     let code = match line.kind {
         LineKind::Hunk | LineKind::Note => selectable_code(text(line.text.clone()).color(p.tertiary), key),
         _ if line.text.is_empty() => selectable_code(blank(p), key),
-        _ => selectable_code(rich(line.text.clone(), spans).color(p.text), key),
+        _ => selectable_code(whole_operators(rich(line.text.clone(), spans).color(p.text), &line.text), key),
     };
     let fill = match line.kind {
         LineKind::Added => Some(p.added_line),
@@ -646,7 +673,8 @@ pub fn merged_view_with(
     let code = if merge.text.is_empty() {
         blank(p)
     } else {
-        let code = rich(merge.text.clone(), spans).color(p.text).strikes(merge.removed.iter().map(|r| (r.start, r.end, Some(p.red))));
+        let code =
+            whole_operators(rich(merge.text.clone(), spans).color(p.text), &merge.text).strikes(merge.removed.iter().map(|r| (r.start, r.end, Some(p.red))));
         // The struck words are drawn but not copied: what copies is the new line.
         merge.removed.iter().fold(code, |code, r| code.uncopied(r.clone()))
     };
@@ -676,7 +704,7 @@ fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>)>, digits: usize, old_side: 
         LineKind::Removed => (Some(("−", p.red)), Some((p.removed_line, p.red))),
         _ => (None, None),
     };
-    let mut code = if line.text.is_empty() { blank(p) } else { rich(line.text.clone(), spans).color(p.text) };
+    let mut code = if line.text.is_empty() { blank(p) } else { whole_operators(rich(line.text.clone(), spans).color(p.text), &line.text) };
     if unlit {
         code = code.selection_color(Color::TRANSPARENT);
     }
@@ -780,6 +808,16 @@ mod tests {
     /// window too short for most of them), under a bar.
     fn view(s: &App, split: bool, mode: DiffMode) -> El {
         view_of(s, job(), split, mode)
+    }
+
+    #[test]
+    fn a_wrapped_line_keeps_its_operators_whole() {
+        let line = "pub async fn run(&mut self, out: &mut Writer) -> Result<()> {";
+        let arrow = line.find("->").unwrap();
+        assert_eq!(operators(line), vec![arrow..arrow + 2], "the arrow is one word; a lone & or < is nothing to keep together");
+        assert_eq!(operators("if a != b || c <= d { x /* y */ }").len(), 5);
+        assert!(operators("let rows = replica.rows(self.ledger);").is_empty(), "most lines have none, and allocate nothing");
+        assert!(operators("naïve — é").is_empty(), "bytes past ASCII are no operator's");
     }
 
     #[test]

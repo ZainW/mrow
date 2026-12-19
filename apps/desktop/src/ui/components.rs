@@ -205,7 +205,14 @@ impl ChromeButton {
                 let hint = keys.as_ref().map(|keys| keys.menu_display());
                 // Its keys at its end, as keycaps: the one way keys are shown to the eye.
                 if let Some(keys) = &keys {
-                    face = face.grow(1.0).child(el().grow(1.0).min_w(14.0)).child(crate::ui::tips::keycaps(&k, keys));
+                    // On light's field a cap's own fill is the field's, a shade apart: there a
+                    // hairline gives the caps their edge. Dark's stand out as they are.
+                    let mut caps = (*k).clone();
+                    if field && !p.dark {
+                        let metrics = caps.metrics.keybind.unwrap_or_else(|| rune_kit::KeybindMetrics::kit(&caps));
+                        caps.metrics.keybind = Some(rune_kit::KeybindMetrics { border_width: 1.0, border_color: p.strong_line, ..metrics });
+                    }
+                    face = face.grow(1.0).child(el().grow(1.0).min_w(14.0)).child(crate::ui::tips::keycaps(&caps, keys));
                 }
                 let mut b = Button::new(self.title).label_with(move |_, _| face).skin(skin).disabled(!self.enabled).press_on_return(true);
                 if let Some(glyph) = glyph {
@@ -417,6 +424,14 @@ pub fn forge_mark(p: &Pal, forge: Forge, size: f32) -> El {
         None => tile,
     };
     tile.child(text(forge.monogram()).font(ui((size * 0.42).round(), BOLD).tracking(-0.2)).color(ink).single_line())
+}
+
+/// The forge's monogram on a row of a list that mixes accounts: an outlined tile in the
+/// tertiary ink for either forge. A coloured tile on every row was the loudest thing in the
+/// list, beside an unread dot of nearly its hue; which account a row is from is a quiet fact.
+pub fn forge_mark_quiet(p: &Pal, forge: Forge, size: f32) -> El {
+    let monogram = text(forge.monogram()).font(ui((size * 0.5).round(), BOLD).tracking(-0.2)).color(p.tertiary).single_line();
+    el().size(size, size).radius(size * 0.28).border(1.0, p.tertiary.alpha(0.55)).center().a11y_hidden().child(monogram)
 }
 
 pub fn pipeline_color(p: &Pal, status: PipelineStatus) -> rune::Color {

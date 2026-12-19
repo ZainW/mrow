@@ -232,7 +232,7 @@ impl Command {
                     return Err("This review is closed.");
                 }
                 if changes.commits.is_some() || s.store.scoped(&item.id) {
-                    return Err("Show All changes in Files to comment on a line.");
+                    return Err("Show All Changes in Files to comment on a line.");
                 }
                 let (f, l) = changes.hunk()?;
                 let changed = changes.files[f].lines[l + 1..]
@@ -249,7 +249,7 @@ impl Command {
     fn context(self, s: &App, changes: Changes<'_>) -> Result<Action, &'static str> {
         let item = changes.item;
         if changes.commits.is_some() || s.store.scoped(&item.id) {
-            return Err("Show All changes in Files to reveal unchanged lines.");
+            return Err("Show All Changes in Files to reveal unchanged lines.");
         }
         let (f, file) = changes.file()?;
         if !s.store.expandable(item, file) {
@@ -462,8 +462,8 @@ mod tests {
         }
         assert_eq!(Command::Step(true).unavailable(&rt.state).as_deref(), Some("No hunks further down."));
         assert_eq!(Command::Fold(true).unavailable(&rt.state).as_deref(), Some("Switch the Changes tab to Files to fold individual files."));
-        assert_eq!(Command::ContextAll.unavailable(&rt.state).as_deref(), Some("Show All changes in Files to reveal unchanged lines."));
-        assert_eq!(Command::Comment.unavailable(&rt.state).as_deref(), Some("Show All changes in Files to comment on a line."));
+        assert_eq!(Command::ContextAll.unavailable(&rt.state).as_deref(), Some("Show All Changes in Files to reveal unchanged lines."));
+        assert_eq!(Command::Comment.unavailable(&rt.state).as_deref(), Some("Show All Changes in Files to comment on a line."));
     }
 
     #[test]

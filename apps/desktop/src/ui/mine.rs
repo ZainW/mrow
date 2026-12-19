@@ -10,7 +10,7 @@ use crate::app::{App, Confirm};
 use crate::data::mine::{self, Standing, Status};
 use crate::data::models::{MergeRequest, PipelineStatus, ReviewState};
 use crate::data::store::{MineLine, Rail, Store};
-use crate::ui::components::{action_button, filled_mark, forge_mark, reach, short_time, state_icon};
+use crate::ui::components::{action_button, filled_mark, forge_mark_quiet, reach, short_time, state_icon};
 use crate::ui::icons as I;
 use crate::ui::menus;
 use crate::ui::sidebar::{Folds, HEAD, Head, Stop};
@@ -291,7 +291,7 @@ fn item_row(
     let mut meta = row().h(16.0).gap(GAP).center_y();
     // With both accounts in one list, each row opens its meta line with its forge's mark.
     if mark {
-        meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
+        meta = meta.child(forge_mark_quiet(p, item.kind(), 12.0).help(item.kind().name()));
     }
     let mut meta = meta
         // Cut from the start, so the number that identifies the request stays.

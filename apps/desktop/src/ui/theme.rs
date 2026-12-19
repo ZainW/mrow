@@ -8,7 +8,7 @@ use std::rc::Rc;
 use rune::color::hex;
 use rune::tok::{Family, TextStyle};
 use rune::{Color, Shadow};
-use rune_kit::{BadgeMetrics, DialogMetrics, FindHighlightColors, Kit, PaletteSeed, PopoverMetrics, ProgressMetrics, Radius, StateColors};
+use rune_kit::{BadgeMetrics, DialogMetrics, FindHighlightColors, Kit, PaletteSeed, PopoverMetrics, ProgressMetrics, Radius, SegmentedLook, StateColors};
 
 use super::rex_themes::{self, RexTheme, Rgba};
 
@@ -108,7 +108,7 @@ impl Pal {
             line: if dark { glow(0.08) } else { ink(0.1) },
             strong_line: if dark { glow(0.14) } else { ink(0.16) },
             hover: if dark { glow(0.05) } else { ink(0.05) },
-            selected: if dark { glow(0.12) } else { ink(0.085) },
+            selected: if dark { glow(0.12) } else { ink(0.12) },
             accent: pick("#A64B26", "#E08A66"),
             accent_soft: if dark { c("#E08A66").alpha(0.16) } else { c("#B95A33").alpha(0.12) },
             green: pick("#3F7D4E", "#7BC48D"),
@@ -171,6 +171,12 @@ impl Pal {
         for (role, ink) in [(&mut k.c.success, self.green), (&mut k.c.danger, self.red), (&mut k.c.warning, self.amber), (&mut k.c.info, self.blue)] {
             *role = StateColors { fg: ink, bg: self.paper.mix(ink, 0.12), border: self.paper.mix(ink, 0.35), ..*role };
         }
+        // On dark paper that wash of red is a saturated slab, the heaviest thing on the screen
+        // where light's is a whisper: an error card there is the paper barely warmed, inside the
+        // same red line.
+        if self.dark {
+            k.c.danger.bg = self.paper.mix(self.red, 0.02);
+        }
         k.c.border_focus = self.accent.alpha(0.55);
         // What floats over the window (`ui::overlay`): a sheet's surface, scrim and shadow, and
         // those of a panel hanging from a button.
@@ -181,6 +187,12 @@ impl Pal {
         k.elevation.md = drop(8.0, 28.0, if self.dark { 0.45 } else { 0.14 });
         k.metrics.dialog = Some(DialogMetrics { radius: SHEET_RADIUS, fill: Some(self.elevated), border_width: 1.0, ..DialogMetrics::kit(&k) });
         k.metrics.popover = Some(PopoverMetrics { border_color: Some(self.line), ..PopoverMetrics::kit(&k) });
+        // The kit's chosen segment is the paper, which on a dark theme is darker than its
+        // track: a hole where light's is a raised tile. There the track is the well and the
+        // chosen segment the raised surface.
+        if self.dark {
+            k.metrics.segmented_look = Some(SegmentedLook { track_fill: self.well, indicator_fill: self.elevated, ..SegmentedLook::kit(&k) });
+        }
         k.ty.ui = ui(13.0, 400.0);
         k.ty.ui_medium = ui(13.0, 500.0);
         k.ty.body = ui(13.0, 400.0);

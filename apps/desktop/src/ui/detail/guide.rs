@@ -293,6 +293,7 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
         let target = s.store.selected().and_then(|m| first_unviewed(s, m));
         go(s, tx, Jump::File(target));
     });
+    let offers_actions = (first.is_none() && hidden > 0) || newer || local;
     let mut actions = row().gap(8.0).center_y().flex_wrap();
     if first.is_none() && hidden > 0 {
         actions = actions.child(filter::show_all_button(p, "overview-show-all"));
@@ -300,7 +301,7 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
     if newer {
         let id = item.id.clone();
         actions = actions.child(
-            ChromeButton::new("compare-checkpoint", "Since checkpoint")
+            ChromeButton::new("compare-checkpoint", "Since Checkpoint")
                 .style(Chrome::Text)
                 .build(p)
                 .focusable(true)
@@ -341,7 +342,9 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
                     .child(text(status).font(ui(14.0, MEDIUM)).color(p.text).wrap())
                     .child(text(progress).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.secondary).wrap()),
             )
-            .child(actions)
+            // With nothing in it the row of actions is left out: its gap alone was what sent
+            // the sentence's last word to a second line.
+            .children(offers_actions.then_some(actions))
             .child(button),
     )
 }
@@ -349,6 +352,19 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
 /// Whether the file list offers a choice of order: a request with a reading order, in file mode.
 fn orders(s: &App, page: &Page) -> bool {
     page.commits.is_none() && offers(s, &page.item, &page.files)
+}
+
+/// How wide `order_menu` is, for a toolbar working out what else fits on it: its words, with
+/// its chevron and padding.
+pub(super) fn order_menu_width(s: &App, page: &Page, short: bool) -> Option<f32> {
+    let now = if short {
+        "Order"
+    } else if prefs::read(|p| p.reading_order) {
+        "Reading Order"
+    } else {
+        "As the Forge Lists Them"
+    };
+    orders(s, page).then(|| rune::text::measure(now, &[], ui(13.0, MEDIUM).features("'tnum' 1"), None).0 + 37.0)
 }
 
 /// The menu that chooses the files' order, the reading order or the forge's. None when there's
@@ -359,7 +375,7 @@ pub(super) fn order_menu(s: &App, p: &Pal, page: &Page, short: bool) -> Option<E
         return None;
     }
     let on = prefs::read(|p| p.reading_order);
-    let now = if on { "Reading order" } else { "As the forge lists them" };
+    let now = if on { "Reading Order" } else { "As the Forge Lists Them" };
     let choose = ChromeButton::new("reading-order-menu", if short { "Order" } else { now }).icon(&I::CHEVRON_DOWN, 10.0).style(Chrome::Text).build(p);
     // The one word doesn't say which order shows, so its name and its tip do.
     let choose = if short {
@@ -368,7 +384,7 @@ pub(super) fn order_menu(s: &App, p: &Pal, page: &Page, short: bool) -> Option<E
         choose.help("The order the files are listed in")
     };
     let choose = choose.focusable(true).press_on_return().on_press(move |_: &mut App, tx: &mut Tx| {
-        let menu = PopupMenu::new().item(PopupItem::new("reading", "Reading order")).item(PopupItem::new("forge", "As the forge lists them"));
+        let menu = PopupMenu::new().item(PopupItem::new("reading", "Reading Order")).item(PopupItem::new("forge", "As the Forge Lists Them"));
         crate::ui::popup::menu(tx, menu, "reading-order-menu", |_: &mut App, pick, tx| {
             if let Some(pick) = pick {
                 tx.instant();
@@ -421,17 +437,17 @@ pub(super) fn order_line(s: &App, p: &Pal, page: &Page) -> Option<El> {
 /// ⋯: save a checkpoint of this device's, or clear it. Experimental.
 fn checkpoint_menu(p: &Pal, id: &str, saved: bool) -> El {
     let id = id.to_owned();
-    ChromeButton::new("checkpoint-menu", "Review checkpoint")
+    ChromeButton::new("checkpoint-menu", "Review Checkpoint")
         .style(Chrome::Icon)
         .icon(&I::ELLIPSIS, 16.0)
         .build(p)
         .focusable(true)
         .press_on_return()
-        .help("Review checkpoint")
+        .help("Review Checkpoint")
         .on_press(move |_: &mut App, tx: &mut Tx| {
-            let mut menu = PopupMenu::new().item(PopupItem::new("save", "Save checkpoint now"));
+            let mut menu = PopupMenu::new().item(PopupItem::new("save", "Save Checkpoint Now"));
             if saved {
-                menu = menu.item(PopupItem::new("clear", "Clear checkpoint"));
+                menu = menu.item(PopupItem::new("clear", "Clear Checkpoint"));
             }
             let id = id.clone();
             crate::ui::popup::menu(tx, menu, "checkpoint-menu", move |s: &mut App, pick, _| {
@@ -474,7 +490,7 @@ pub(super) fn toolbar(s: &App, p: &Pal, page: &Page) -> El {
     let mut bar = row().w_full().px(12.0).py(4.0).center_y().flex_wrap().gap(8.0);
     if newer {
         let key = id.clone();
-        let switch = SegmentedControl::new(&["All changes", "Since checkpoint"], Some(scoped as usize))
+        let switch = SegmentedControl::new(&["All Changes", "Since Checkpoint"], Some(scoped as usize))
             .fit()
             .label("Changes to review")
             .on_pick(move |s: &mut App, i, tx: &mut Tx| {
@@ -488,7 +504,7 @@ pub(super) fn toolbar(s: &App, p: &Pal, page: &Page) -> El {
                 tx.scroll_to_instant(scroll_key(&key, Tab::Changes), 0.0, 0.0);
             })
             .build(&page.look.k);
-        bar = bar.child(switch.help(format!("{} · Switch to All changes to comment on lines.", range.label())));
+        bar = bar.child(switch.help(format!("{} · Switch to All Changes to comment on lines.", range.label())));
     }
     if busy {
         bar = bar.child(Spinner::new().size(12.0).build(&page.look.k).help("Comparing revisions…"));
@@ -497,7 +513,7 @@ pub(super) fn toolbar(s: &App, p: &Pal, page: &Page) -> El {
         }
     } else if !newer && !saved && !matches!(state, Some(Loadable::Loaded(_))) {
         bar = bar.child(
-            ChromeButton::new("analyze-files", "Analyze functions")
+            ChromeButton::new("analyze-files", "Analyze Functions")
                 .style(Chrome::Text)
                 .build(p)
                 .focusable(true)

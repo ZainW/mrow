@@ -79,6 +79,10 @@ const BAR_ROOM: f32 = 760.0;
 /// Approve written out. A narrower one (the window at its minimum, or the Ask panel open in a
 /// small window) leaves the way out to the window's toolbar and shows Approve as its icon.
 const TIGHT_ROOM: f32 = 520.0;
+/// The narrowest card whose bar still fits the three tabs beside More, Review and Approve as
+/// icons. A narrower one (Ask open in a 900-point window) is a sliver: its tabs stand closer
+/// still and More's items move to the window's own More menu, before any tab is cut.
+const SLIVER_ROOM: f32 = 400.0;
 
 /// The tabs of a merge request's card, in the bar's order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -490,6 +494,17 @@ pub fn room([_, _, w, _]: [f32; 4]) -> Room {
     }
 }
 
+/// Whether the card is a sliver: narrower than `SLIVER_ROOM`.
+fn sliver(s: &App) -> bool {
+    s.card_width.get() < SLIVER_ROOM
+}
+
+/// Whether the bar of `item`'s card leaves its More to the window's More menu: on a sliver of a
+/// card, for a request that isn't mine (mine has no Approve, so its More has the room).
+pub fn more_in_overflow(s: &App, item: &MergeRequest) -> bool {
+    sliver(s) && !s.store.is_mine(item) && crate::ui::menus::snoozes(s, item)
+}
+
 /// The card of `item`: the bar, drawn for the `room` it has, and the open tab's page under it.
 pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El {
     let look = look(p.dark);
@@ -596,9 +611,18 @@ const LIST_ROW: f32 = 26.0;
 /// A file's header over its diff, and the space under one that's folded or under a file's foot.
 const FILE_HEAD: f32 = 36.0;
 const CARD_GAP: f32 = 14.0;
-/// The file list's toolbar, and the row of chips under it with its hairline.
+/// The file list's toolbar, and the row of chips under it with its hairline: the chips have
+/// that row only where the toolbar has no room for them (`chips_on_toolbar`).
 const LIST_TOOLBAR: f32 = 34.0;
 const LIST_CHIPS: f32 = 43.0;
+/// The toolbar's two switches as the kit draws them, Files and Commits and the diff's three
+/// views, rounded up; and between the toolbar's things in the Wide room.
+const MODE_SWITCH: f32 = 157.0;
+const DIFF_SWITCH: f32 = 205.0;
+const TOOLBAR_GAP: f32 = 12.0;
+/// The viewed count's bar in the Wide room, and the gap before it.
+const PROGRESS_BAR: f32 = 54.0;
+const PROGRESS_GAP: f32 = 8.0;
 
 /// How tall row `i` of the changes is taken to be before it's built, so a long page is as long
 /// as it will turn out and the scroller doesn't jump as rows are measured. None where a row's
@@ -638,10 +662,57 @@ fn list_head_height(s: &App, page: &Page) -> f32 {
     if guide::shows_order_line(s, page) {
         height += guide::ORDER_LINE_HEIGHT;
     }
-    if filter::shows_bar(page) {
+    if filter::shows_bar(page) && chips_on_toolbar(s, page).is_none() {
         height += LIST_CHIPS;
     }
     height
+}
+
+/// "1 of 4 viewed", and the count itself.
+fn viewed_status(s: &App, page: &Page, compact: bool) -> (usize, String) {
+    let files = &page.files;
+    let viewed = if s.store.scoped(&page.item.id) { s.store.scoped_marks.len() } else { s.store.viewed_count(files, &page.item) };
+    (viewed, if compact { format!("{viewed}/{} viewed", files.len()) } else { format!("{viewed} of {} viewed", files.len()) })
+}
+
+fn status_font() -> rune::TextStyle {
+    ui(12.0, MEDIUM).features("'tnum' 1")
+}
+
+/// Where the quick filter's chips go when they aren't in a row of their own.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum OnToolbar {
+    /// Beside everything the toolbar holds.
+    Whole,
+    /// With the toolbar drawn as a narrow card's is: the viewed count without its bar, and the
+    /// reading order's menu as the one word.
+    Tight,
+}
+
+/// Whether the quick filter's chips go on the file list's toolbar, and how: in the Wide room,
+/// while what the toolbar holds leaves them the width they measure, drawn whole or, failing
+/// that, tight. Then the list starts a row higher, and so does the code. `list_head` draws by
+/// it and `list_head_height` counts by it.
+fn chips_on_toolbar(s: &App, page: &Page) -> Option<OnToolbar> {
+    if page.room != Room::Wide || !filter::shows_bar(page) {
+        return None;
+    }
+    // The toolbar inside the list's card: the page's column, its two edges, its padding.
+    let room = (s.card_width.get() - 2.0 * CHANGES_INSET).min(PAGE_WIDTH) - 2.0 - 2.0 * 12.0;
+    let measure = |words: &str, font: rune::TextStyle| rune::text::measure(words, &[], font, None).0;
+    let mut held = MODE_SWITCH + TOOLBAR_GAP + measure(&viewed_status(s, page, false).1, status_font()) + TOOLBAR_GAP + DIFF_SWITCH;
+    if files::on() && !page.files.is_empty() {
+        held += files::FIELD_WIDTH + TOOLBAR_GAP;
+    }
+    held += filter::chips_width(page) + TOOLBAR_GAP;
+    let menu = |short| guide::order_menu_width(s, page, short).filter(|_| since::marks_files(page.since.as_deref())).map_or(0.0, |menu| menu + 4.0);
+    if held + PROGRESS_GAP + PROGRESS_BAR + menu(false) <= room {
+        Some(OnToolbar::Whole)
+    } else if held + menu(true) <= room {
+        Some(OnToolbar::Tight)
+    } else {
+        None
+    }
 }
 
 /// A file's header as `file_header` builds it: folded it stands apart from the next; open, an
@@ -699,6 +770,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         if let Some(version) = version {
             let (page, rows) = (page.clone(), rows.clone());
             let room = page.room as u8;
+            let chips = chips_on_toolbar(s, &page);
             let estimate = move |s: &App, i: usize| {
                 // The page's margins are part of its first and last rows (`frame`).
                 let margins = if i == 0 { top } else { 0.0 } + if i + 1 == count { PAGE_BOTTOM } else { 0.0 };
@@ -712,7 +784,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
             if tab == open {
                 tests::ESTIMATED.with(|e| *e.borrow_mut() = (0..count.min(400)).map(|i| (named[i].clone(), estimate(s, i))).collect());
             }
-            list = list.virtual_row_estimates(estimate).virtual_row_estimates_version((version, room, s.thread_folds_version));
+            list = list.virtual_row_estimates(estimate).virtual_row_estimates_version((version, room, s.thread_folds_version, chips));
         }
         list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
     }
@@ -795,8 +867,10 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
     let p = &page.look.p;
     let item = &page.item;
     let narrow = room < Room::Wide;
-    // The tabs give way before the buttons do: on a sliver of a card they're cut short (their
-    // keys still switch them) and Approve stays in reach.
+    let sliver = sliver(s);
+    // The tabs give way before the buttons do: their counts go, then they stand closer, then
+    // More's items go to the window's menu, and only then are they cut short (their keys still
+    // switch them) so Approve stays in reach.
     // Rune's headless tabs make them a tab list: each tab says which it is of how many, whether
     // it's the open one and which page it shows, and the arrows, Home and End move among them,
     // opening the one they land on.
@@ -814,11 +888,15 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         };
         let fresh = tab == Tab::Conversation && page.fresh;
         let mut label = tab.title().to_string();
-        let mut button = ChromeButton::new(format!("tab-{index}"), tab.title()).style(Chrome::Text).on(tab == open).strong(true).dot(fresh).pad(if narrow {
+        // Where the tabs can be cut, the dot is drawn outside what cuts them (`TAB_FRESH`).
+        let pad = if sliver {
+            4.0
+        } else if narrow {
             6.0
         } else {
             10.0
-        });
+        };
+        let mut button = ChromeButton::new(format!("tab-{index}"), tab.title()).style(Chrome::Text).on(tab == open).strong(true).dot(fresh && !narrow).pad(pad);
         if count > 0 {
             // On a sliver of a card the counts go first; a screen reader still hears them.
             if room > Room::Tight {
@@ -848,7 +926,7 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         let reveal = el().key(format!("reveal-{shown}")).a11y_hidden().transition(rune::Transition::none()).on_mount(move |_: &mut App, tx: &mut Tx| {
             tx.scroll_into_view_in(TAB_SCROLL, shown.clone());
         });
-        row()
+        let scroller = row()
             .key(TAB_SCROLL)
             .h(48.0)
             .center_y()
@@ -859,13 +937,18 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
             .scroll_fade(rune::ScrollFade::feather(TAB_FADE))
             .scroll_margin(TAB_FADE)
             .child(tabs)
-            .child(reveal)
+            .child(reveal);
+        // The unread dot hangs off the last tab's words. Drawn inside the scroller it was cut
+        // with them; here it's at the end of what shows of the tabs, which is the last tab's
+        // own end whenever that tab fits.
+        let dot = page.fresh.then(|| el().key(TAB_FRESH).pin(None, Some(16.0), Some(1.0), None).size(5.0, 5.0).radius(2.5).fill(p.accent).inert());
+        row().h(48.0).shrink().min_w(0.0).child(scroller).children(dot)
     } else {
         tabs
     };
     let r = row().key("bar").w_full().h(48.0).px(12.0).gap(8.0).center_y();
     // The scroller takes what the buttons leave, so no spacer's second gap is lost beside it.
-    let mut r = if narrow { r.child(tabs.grow(1.0)) } else { r.child(tabs).child(el().grow(1.0)) };
+    let mut r = if narrow { r.child(row().grow(1.0).shrink().min_w(0.0).child(tabs)) } else { r.child(tabs).child(el().grow(1.0)) };
     if let Some(busy) = &s.store.busy {
         r = r.child(Spinner::new().size(14.0).build(&page.look.k).help(busy.clone()));
         if !narrow {
@@ -875,7 +958,7 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
     if room > Room::Tight {
         r = r.child(forge_button(p, item));
     }
-    if page.mine || crate::ui::menus::snoozes(s, item) {
+    if (page.mine || crate::ui::menus::snoozes(s, item)) && !more_in_overflow(s, item) {
         r = r.child(crate::ui::manage::more_button(s, p, item));
     }
     let pending = s.store.pending_count(item);
@@ -909,6 +992,8 @@ pub fn offers_review(s: &App, item: &MergeRequest) -> bool {
 /// it has scrolled past.
 const TAB_SCROLL: &str = "tabs-scroll";
 const TAB_FADE: f32 = 16.0;
+/// The unread dot of a bar whose tabs scroll.
+const TAB_FRESH: &str = "tabs-fresh";
 /// What the tab row keeps past its last tab, so the unread dot hanging off it isn't cut.
 const TAB_DOT_ROOM: f32 = 3.0;
 
@@ -1025,8 +1110,13 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
     body = body.children(outbox::list(s, p, item, &outbox::entries(threads, head, files)));
     body = body.child(col().key("review-summary").w_full().child(field));
-    let hint = if mine { "⌘↩ Comment" } else { "⌘↩ Comment · ⌥⌘↩ Request Changes · ⇧⌘↩ Approve" };
-    body = body.child(text(keys(hint)).key("review-keys").font(ui(12.0, 400.0)).color(p.tertiary).wrap().a11y_hidden());
+    // Each verdict's keys as keycaps before its name. An item never breaks inside itself: where
+    // the three don't fit a line (their names off macOS), the last goes whole to the next.
+    let hints = Verdict::ALL.into_iter().filter(|v| !mine || *v == Verdict::Comment).filter_map(|verdict| {
+        let caps = crate::ui::tips::keycaps(k, &outbox::keys_of(verdict)?);
+        Some(row().gap(5.0).center_y().child(caps).child(text(verdict.title()).font(ui(12.0, 400.0)).color(p.tertiary).single_line()))
+    });
+    body = body.child(row().key("review-keys").w_full().flex_wrap().gaps(14.0, 4.0).center_y().a11y_hidden().children(hints));
     if mine {
         body = body.child(text(format!("This {} is yours, so you can only comment on it.", item.kind().noun())).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
     }
@@ -2062,7 +2152,7 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
 /// the whole page has once, so the keyboard stays on it while the load runs and fails again.
 fn load_failed(p: &Pal, k: &Kit, item: &MergeRequest, tab: Tab, what: &str, message: &str) -> El {
     let it = item.clone();
-    let again = action_button(p, "load-again", Some(&I::REFRESH), "Try again", false, true).label(format!("Try loading the {what} again")).on_press(
+    let again = action_button(p, "load-again", Some(&I::REFRESH), "Try Again", false, true).label(format!("Try loading the {what} again")).on_press(
         move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             match tab {
@@ -2285,12 +2375,18 @@ fn request_line(s: &App, p: &Pal, item: &MergeRequest) -> El {
     };
     let line = format!("{name}{rest}");
     let spans = vec![Span::new(0, name.len()).weight(SEMIBOLD).color(p.text)];
-    let mut r = row()
+    // The picture and the sentence keep to one row, the sentence wrapping in what the picture
+    // leaves; only what's said after it goes to a line of its own on a narrow card.
+    let asked = row()
         .gap(8.0)
-        .center_y()
-        .flex_wrap()
+        .items_start()
+        .shrink()
+        .min_w(0.0)
         .child(crate::ui::hover::person_stop(avatar(s, p, &asker, 22.0), p, "asker", asker.name.clone(), &asker, item))
-        .child(rich(line, spans).font(ui(13.0, 400.0)).color(p.secondary).help(long_date(item.requested_at)));
+        .child(
+            rich(line, spans).font(ui(13.0, 400.0).lines(18.0 / 13.0)).color(p.secondary).wrap().shrink().min_w(0.0).pt(2.0).help(long_date(item.requested_at)),
+        );
+    let mut r = row().w_full().gap(8.0).center_y().flex_wrap().child(asked);
     if item.requested_by.as_ref().map(|r| &r.username) != Some(&item.author.username) {
         r = r.child(text(format!("· by {}", item.author.name)).font(ui(13.0, 400.0)).color(p.tertiary));
     }
@@ -2394,32 +2490,33 @@ fn i_approved(s: &App, item: &MergeRequest) -> bool {
 /// the quick filter's chips when it's on. The count is of every file, hidden or not.
 fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     let files = &page.files;
-    let viewed = if s.store.scoped(&page.item.id) { s.store.scoped_marks.len() } else { s.store.viewed_count(files, &page.item) };
-    let done = viewed == files.len() && viewed > 0;
     let narrow = page.room != Room::Wide;
     // Below the Wide room the diff's layout is a menu, so the toolbar stays one line; the count
     // shortens too where the reading order or the checkpoint's tools want the room.
     let compact = narrow && (guide::offers(s, &page.item, files) || guide::local_tools(s, &page.item));
-    let status = if compact { format!("{viewed}/{} viewed", files.len()) } else { format!("{viewed} of {} viewed", files.len()) };
+    let (viewed, status) = viewed_status(s, page, compact);
+    let done = viewed == files.len() && viewed > 0;
+    // The chips take what the toolbar has free, and a row of their own only when that's too little.
+    let inline = chips_on_toolbar(s, page);
+    let tight = inline == Some(OnToolbar::Tight);
     // On a return visit the rows say why their files come first, so the reading order keeps
     // only its menu, in this toolbar, and no line of its own.
-    let order = since::marks_files(page.since.as_deref()).then(|| guide::order_menu(s, p, page, narrow)).flatten();
+    let order = since::marks_files(page.since.as_deref()).then(|| guide::order_menu(s, p, page, narrow || tight)).flatten();
     // Below the Wide room the count's bar gives its place to that menu: the two don't both fit.
-    let bar = (!narrow || order.is_none()).then(|| progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
-    let progress = row()
-        .gap(8.0)
-        .center_y()
-        .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
-        .children(bar);
+    let bar = (!tight && (!narrow || order.is_none()))
+        .then(|| progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { PROGRESS_BAR }).a11y_hidden());
+    let progress =
+        row().gap(PROGRESS_GAP).center_y().child(text(status).font(status_font()).color(if done { p.green } else { p.secondary }).single_line()).children(bar);
     let toolbar = row()
         .min_h(34.0)
         .px(12.0)
-        .gap(if narrow { 8.0 } else { 12.0 })
+        .gap(if narrow { 8.0 } else { TOOLBAR_GAP })
         .center_y()
         .flex_wrap()
         .child(commits::mode_switch(&page.look.k, false))
         .child(progress)
-        .children(files::field(s, p, &page.look.k, page));
+        .children(files::field(s, p, &page.look.k, page))
+        .children(inline.and_then(|_| filter::chips(p, page)));
     let mode = if narrow { diff_menu(p) } else { diff_switch(&page.look.k) };
     let toolbar = toolbar.child(row().grow(1.0).gap(4.0).center_y().justify_end().children(order).child(mode));
     let mut head = list_edge(p, true).child(toolbar);
@@ -2429,7 +2526,7 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     if let Some(line) = guide::order_line(s, p, page) {
         head = head.child(line);
     }
-    match filter::bar(p, page) {
+    match filter::bar(p, page).filter(|_| inline.is_none()) {
         Some(bar) => head.child(bar),
         None => head,
     }
@@ -2739,7 +2836,7 @@ fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&
                     tx,
                     {
                         let menu = PopupMenu::new().item(PopupItem::new("copy", "Copy Path"));
-                        if full { menu.item(PopupItem::new("all", "Show in All changes")) } else { menu }
+                        if full { menu.item(PopupItem::new("all", "Show in All Changes")) } else { menu }
                     },
                     PopupAnchor::Point(at.x, at.y),
                     move |s: &mut App, picked, tx| {
@@ -2820,7 +2917,13 @@ fn top_row(s: &App, p: &Pal, page: &Page, rows: &[Row], i: usize) -> El {
         _ => false,
     };
     if !banded {
-        return top.fill(p.paper);
+        // Under the header J, K or V put the reader on they wear its tint, as they wear a
+        // band's: paper there was a seam between the header and its first hunk's rule.
+        let picked = match (&rows[i], s.spies.get(&page.item.id).and_then(|spy| spy.file.as_ref())) {
+            (Row::Top(f), Some(picked)) => picked.what == *f,
+            _ => false,
+        };
+        return top.fill(if picked { p.selected } else { p.paper });
     }
     let rule = matches!(rows.get(i + 1), Some(Row::Gap(..))).then(|| band_rule(p).pin(Some(0.0), None, Some(0.0), Some(0.0)));
     top.fill(p.well).children(rule)
@@ -3052,7 +3155,7 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
         }
         Some(Loadable::Failed(e)) => {
             // Said whole, however long, with the way to try again in it; the row grows to hold it.
-            let again = reveal(Reveal::Down, &I::REFRESH, "Try again".into(), "Load the file again").focusable(true).press_on_return();
+            let again = reveal(Reveal::Down, &I::REFRESH, "Try Again".into(), "Load the file again").focusable(true).press_on_return();
             let said = Callout::danger().role("alert").description(format!("Couldn’t load the file: {e}")).trailing(again).build(k);
             return row()
                 .w_full()
@@ -3268,7 +3371,7 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
                 .hover(p.hover)
                 .child(icon(&I::UNDO, 11.0).color(p.secondary))
                 .child(text("Reply").font(ui(12.0, MEDIUM)).color(p.secondary));
-            let reply = if here { reply.child(text(keys("R")).font(mono(12.0, 400.0)).color(p.tertiary).single_line()) } else { reply };
+            let reply = if here { reply.children(crate::ui::tips::keys("r").map(|r| crate::ui::tips::keycaps(k, &r))) } else { reply };
             let reply = reach_within(p, reply).on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.replying.insert(open.clone());
@@ -3740,8 +3843,9 @@ mod tests {
             let Some((_, row)) = e.path.rsplit_once("/changes-rows/") else { continue };
             let Some((key, Some(estimate))) = estimated.iter().find(|(key, _)| !row.contains('/') && e.key.as_deref() == Some(key)) else { continue };
             // A line with a thread under it is estimated from its words, and only roughly; and in
-            // a narrow card a long line wraps, which nothing knows before it's laid out.
-            if key.starts_with("line:") && (size.0 < 1000.0 || (*estimate != CODE_LINE && *estimate != diff::HUNK_HEIGHT)) {
+            // a card narrower than the widest tried a long line wraps, which nothing knows
+            // before it's laid out.
+            if key.starts_with("line:") && (size.0 < 1240.0 || (*estimate != CODE_LINE && *estimate != diff::HUNK_HEIGHT)) {
                 continue;
             }
             assert!((e.rect[3] - estimate).abs() < 0.75, "{key} at {size:?}: estimated {estimate}, drawn {}", e.rect[3]);
@@ -3772,6 +3876,20 @@ mod tests {
         for size in [(1240.0, 820.0), (760.0, 820.0)] {
             has(&rows_are_as_tall_as_estimated(crate::scene_commits, size), &["commits", "commit-entry", "files-end"]);
         }
+        // The list's head has two heights: with the quick filter's chips on its toolbar, where
+        // they measure to fit, and with their row under it. Window by window across the widths
+        // where that changes, what's drawn is what was told, so the chips never wrap a toolbar
+        // that was counted as one line.
+        let head = |scene: fn(&mut App), width: f32| {
+            has(&rows_are_as_tall_as_estimated(scene, (width, 820.0)), &["files"]);
+            ESTIMATED.with(|e| e.borrow().iter().find(|(key, _)| key == "files").and_then(|(_, height)| *height)).expect("the head's height")
+        };
+        for scene in [crate::scene_changes_stacked as fn(&mut App), crate::scene_changes_filtered, crate::scene_changes] {
+            let heights: Vec<f32> = (0..=14).map(|step| head(scene, 1060.0 + 30.0 * step as f32)).collect();
+            assert!(heights.windows(2).all(|pair| pair[1] <= pair[0]), "a wider card never has the taller head: {heights:?}");
+            assert_eq!(heights[0] - heights[14], LIST_CHIPS, "the chips' row is what a wide card saves: {heights:?}");
+        }
+        assert_eq!(head(crate::scene_changes_stacked, 760.0) - head(crate::scene_changes_stacked, 1240.0), LIST_CHIPS, "a narrow card keeps the row");
         // Split halves the room a line has, so its long lines wrap like a narrow card's.
         has(&rows_are_as_tall_as_estimated(crate::scene_diff_inline, (1240.0, 820.0)), &["line"]);
     }
@@ -4342,13 +4460,13 @@ mod tests {
         assert!(says(&rt, "2 walkthrough steps  ·  2 other files"));
         // The order is mine to switch: the control is a Tab stop, and the choice is kept.
         let choose = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("reading-order-menu")).expect("the control is in the list's head");
-        assert_eq!((choose.role, choose.focusable, choose.label.as_deref()), ("button", true, Some("Reading order")));
+        assert_eq!((choose.role, choose.focusable, choose.label.as_deref()), ("button", true, Some("Reading Order")));
         rt.update(|_, _| prefs::update(|p| p.reading_order = false));
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);
         }
         assert_eq!(reading(&rt), ["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"]);
-        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("reading-order-menu") && e.label.as_deref() == Some("As the forge lists them")));
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("reading-order-menu") && e.label.as_deref() == Some("As the Forge Lists Them")));
     }
 
     #[test]
@@ -4856,10 +4974,10 @@ mod tests {
         }
         let fold = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("fold")).expect("a viewed commit folds its files");
         let shut = fold(&rt);
-        assert_eq!((shut.role, shut.expanded, shut.focusable, shut.label.as_deref()), ("button", Some(false), true, Some("Show files")));
+        assert_eq!((shut.role, shut.expanded, shut.focusable, shut.label.as_deref()), ("button", Some(false), true, Some("Show Files")));
         press(&mut rt, "fold");
         let open = fold(&rt);
-        assert_eq!((open.expanded, open.label.as_deref()), (Some(true), Some("Hide files")));
+        assert_eq!((open.expanded, open.label.as_deref()), (Some(true), Some("Hide Files")));
         assert_eq!(rt.state.commits_open.len(), 1);
     }
 
