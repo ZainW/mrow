@@ -457,6 +457,13 @@ const COMMANDS: &[Command] = &[
     cmd(V, "comment", "Write a Comment", None, comment),
     cmd(V, "next-hunk", "Next Hunk", None, |s, tx| DiffCommand::Step(true).run(s, tx)),
     cmd(V, "previous-hunk", "Previous Hunk", None, |s, tx| DiffCommand::Step(false).run(s, tx)),
+    cmd(V, "fold-file", "Fold File", None, |s, tx| DiffCommand::Fold(true).run(s, tx)),
+    cmd(V, "unfold-file", "Unfold File", None, |s, tx| DiffCommand::Fold(false).run(s, tx)),
+    cmd(V, "context-above", "Show Context Above", None, |s, tx| DiffCommand::ContextAbove.run(s, tx)),
+    cmd(V, "context-below", "Show Context Below", None, |s, tx| DiffCommand::ContextBelow.run(s, tx)),
+    cmd(V, "context-all", "Show All Context in File", None, |s, tx| DiffCommand::ContextAll.run(s, tx)),
+    cmd(V, "comment-hunk", "Comment on This Hunk’s First Changed Line", None, |s, tx| DiffCommand::Comment.run(s, tx)),
+    cmd(V, "copy-file-path", "Copy File Path", None, |s, tx| DiffCommand::CopyPath.run(s, tx)),
     cmd(V, "ask-hunk", "Ask About This Hunk", None, |s, tx| crate::ui::detail::guide::ask_hunk(s, tx, false)),
     cmd(V, "explain-hunk", "Explain This Hunk", None, |s, tx| crate::ui::detail::guide::ask_hunk(s, tx, true)),
     sep("View"),
@@ -662,6 +669,13 @@ fn not_now(s: &App, id: &str) -> Option<String> {
     match id {
         "next-hunk" => return DiffCommand::Step(true).unavailable(s),
         "previous-hunk" => return DiffCommand::Step(false).unavailable(s),
+        "fold-file" => return DiffCommand::Fold(true).unavailable(s),
+        "unfold-file" => return DiffCommand::Fold(false).unavailable(s),
+        "context-above" => return DiffCommand::ContextAbove.unavailable(s),
+        "context-below" => return DiffCommand::ContextBelow.unavailable(s),
+        "context-all" => return DiffCommand::ContextAll.unavailable(s),
+        "comment-hunk" => return DiffCommand::Comment.unavailable(s),
+        "copy-file-path" => return DiffCommand::CopyPath.unavailable(s),
         "find-next" | "find-previous" => {
             return (!crate::ui::detail::find::is_open(s)).then(|| "Open Find in a review first.".into());
         }

@@ -115,7 +115,7 @@ use super::{
     thread_card, unshown,
 };
 use crate::app::{App, DraftKey};
-use crate::data::diff::{DiffMode, LineKind};
+use crate::data::diff::{DiffMode, Gap, LineKind, Reveal};
 use crate::data::kit_diff as model;
 use crate::data::models::{Discussion, FileDiff, MergeRequest, fnv1a};
 use crate::data::prefs;
@@ -484,6 +484,27 @@ pub(super) fn to_hunk(s: &mut App, tx: &mut Tx, id: &str, f: usize, l: usize) ->
 fn first_line(shown: &Shown, f: usize, h: usize) -> Option<LineRef> {
     let line = shown.diff.files().get(f)?.hunks.get(h)?.lines.first()?;
     line.new.map(|n| LineRef::new(Side::New, n)).or(line.old.map(|n| LineRef::new(Side::Old, n)))
+}
+
+pub(super) fn hidden(s: &App, id: &str, f: usize, gap: usize) -> Option<i64> {
+    s.kit_diff.shown.get(id)?.diff.hidden(f, gap).map(i64::from)
+}
+
+pub(super) fn reveal_context(s: &mut App, tx: &mut Tx, id: &str, f: usize, gaps: &[(usize, Gap, Reveal)]) -> bool {
+    let Some(shown) = ready(s, tx, id) else { return false };
+    let mut needs_text = false;
+    for &(gap, _, how) in gaps {
+        let how = match how {
+            Reveal::Down => kit::Expand::Down,
+            Reveal::Up => kit::Expand::Up,
+            Reveal::All => kit::Expand::All,
+        };
+        needs_text |= shown.diff.request_expand(f, gap, how);
+    }
+    if needs_text {
+        fetch(s, id, f);
+    }
+    true
 }
 
 /// Find's current match, on line `l` of file `f`: scrolled to unless it's on screen already.

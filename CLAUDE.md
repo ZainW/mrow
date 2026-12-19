@@ -192,8 +192,7 @@ Start site, pnpm).
   held-comments attachment). Every hunk header of an open request has Ask (attaches the hunk, asks
   nothing) and Explain (attaches it and sends `EXPLAIN_HUNK`; mid-answer it only fills the box).
   They're for the pointer, not Tab stops (a hunk repeats down the page); the commands "Ask About
-  This Hunk" and "Explain This Hunk" (no default keys) act on the first hunk of the file the reader
-  is on, the first file when none is tracked yet.
+   This Hunk" and "Explain This Hunk" (no default keys) act on the current hunk.
   The Finish Review panel's "Check my review" attaches my held comments (40 at most, 2,000
   characters each) and types `CHECK_REVIEW` into the box without sending: they're private drafts,
   so they leave only when I press Return, with the attachment shown and removable. A drafted
@@ -216,6 +215,9 @@ Start site, pnpm).
   between checkpoints, the guided review and the quick filter keep Mrow's renderer (`kit_diff::shows`).
   A comment box there is found through `kit_diff::holds` (`detail::focus_draft`), and the page's
   Tab walk (`detail::walk`) isn't on it: Tab stops at what the kit's view has built.
+- `src/ui/detail/hunks.rs` tracks the hunk keyed by the first visible diff row, or the one a jump
+  aimed at until the reader scrolls. L and H move between hunks, within a single commit in
+  Commits mode. Commands reach the current file, its context, and the hunk's first changed line.
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.
