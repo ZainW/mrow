@@ -1265,10 +1265,28 @@ impl Inputs {
 }
 
 thread_local! {
-    /// The last card's rows, kept while what they're made of stays the same: a big diff has tens
-    /// of thousands of rows, too many to list again every frame, or on every switch of tab.
-    static PAGE_ROWS: RefCell<Option<(Inputs, PageRows)>> = const { RefCell::new(None) };
+    /// The rows of each request on screen, kept while what they're made of stays the same: a
+    /// big diff has tens of thousands of rows, too many to list again every frame, or on every
+    /// switch of tab. One entry per request, the one drawn last first: with a request in a
+    /// window of its own, each window's keys read its own rows whatever the other drew since.
+    /// It holds no more than the requests on screen (`windows::on_screen`), so one, usually.
+    static PAGE_ROWS: RefCell<Vec<(Inputs, PageRows)>> = const { RefCell::new(Vec::new()) };
     static VERSION: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Reads the rows kept for the request `id`, as its page last drew them; none before it has.
+fn kept_page<T>(id: &str, read: impl FnOnce(&Inputs, &PageRows) -> Option<T>) -> Option<T> {
+    PAGE_ROWS.with(|cache| {
+        let cache = cache.borrow();
+        let (inputs, page) = cache.iter().find(|(inputs, _)| inputs.item == id)?;
+        read(inputs, page)
+    })
+}
+
+/// How many requests' rows are kept, for the self-tests.
+#[cfg(test)]
+fn kept_pages() -> usize {
+    PAGE_ROWS.with(|cache| cache.borrow().len())
 }
 
 fn page_rows(
@@ -1347,7 +1365,8 @@ fn page_rows(
         pictures: image_diff::enabled(),
         kit: commits.is_none() && kit_diff::shows(s, item),
     };
-    let cached = PAGE_ROWS.with(|c| c.borrow().as_ref().and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
+    // With one window the request drawn last is the one drawn now, so the first is the hit.
+    let cached = PAGE_ROWS.with(|c| c.borrow().iter().find(|(was, _)| was.item == inputs.item).and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
     if let Some(rows) = cached {
         return rows;
     }
@@ -1482,7 +1501,14 @@ fn page_rows(
         filter,
         kept,
     };
-    PAGE_ROWS.with(|c| *c.borrow_mut() = Some((inputs, made.clone())));
+    // These take the place of the request's last, and go first. What's kept for a request no
+    // longer on screen goes, so the rows held never outnumber the windows showing one.
+    let on_screen = crate::ui::windows::on_screen(s);
+    PAGE_ROWS.with(|c| {
+        let mut kept = c.borrow_mut();
+        kept.retain(|(was, _)| was.item != inputs.item && on_screen.contains(&was.item.as_str()));
+        kept.insert(0, (inputs, made.clone()));
+    });
     made
 }
 

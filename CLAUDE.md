@@ -287,7 +287,9 @@ Start site, pnpm).
   shared. Commands run through `actions::dispatch` whatever keys they have, which hands the
   queue's, Ask's and the sheets' (Settings, Insights) to the main window (`windows::place`);
   what the store says goes on the stack of the window in front (`Windows::hears`);
-  `store.windowed` keeps a windowed request's changes and threads across a refresh, and
+  `store.windowed` keeps a windowed request's changes and threads across a refresh,
+  the page's rows are kept for each request on screen and read by request (`detail::kept_page`), so
+  one window's keys never find another's rows, and
   `windows::on_screen` is every request some window shows, for anything that lets go of what's
   off screen (`ui::rest`). The saved window frame is the main window's alone.
 - The header's tabs are `src/ui/tabs.rs`: a hand-drawn row made a tab list by Rune's headless

@@ -20,7 +20,7 @@ use rune_kit::headless::tree::{TreeItemAria, TreeNavAction, TreeNodeState, decod
 use rune_kit::search::Fold;
 use rune_kit::{Kit, TextInput};
 
-use super::{Jump, PAGE_ROWS, Page, Row, Tab, commits, filter, folder_key, folder_open, go, guide, list_edge, set_viewed};
+use super::{Jump, Page, Row, Tab, commits, filter, folder_key, folder_open, go, guide, kept_page, list_edge, set_viewed};
 use crate::app::App;
 use crate::data::file_tree::{FileTree, Node};
 use crate::data::models::{FileDiff, MergeRequest};
@@ -255,9 +255,7 @@ impl Listing {
     /// Request `id`'s list, read from the rows the page keeps; none in Commits mode, before the
     /// changes arrive, or with no file to list.
     fn now(id: &str) -> Option<Listing> {
-        PAGE_ROWS.with(|cache| {
-            let cache = cache.borrow();
-            let (inputs, page) = cache.as_ref().filter(|(inputs, _)| inputs.item == id)?;
+        kept_page(id, |inputs, page| {
             let files = inputs.diffs.as_ref().and_then(Loadable::value)?.clone();
             let nodes: Vec<Node> = page
                 .rows
@@ -492,6 +490,7 @@ pub(super) fn no_match(s: &App, p: &Pal, page: &Page) -> El {
 mod tests {
     use rune::Runtime;
 
+    use super::super::kept_pages;
     use super::*;
 
     /// The window on the first review's changes: forty files in folders, short enough to draw fast.
@@ -707,6 +706,62 @@ mod tests {
         assert_eq!(rt.state.file_list.cursor.get(&id).map(String::as_str), Some("migrations/"));
     }
 
+    /// With a second request in a window of its own, each window's keys walk its own rows:
+    /// what the other window drew last is not in their way.
+    #[test]
+    fn the_arrows_walk_the_list_whatever_another_window_has_drawn() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = window(prefs::Prefs { experimental_windows: true, ..Default::default() }, big());
+        // Another request's changes in a window of its own, drawn after the main window's.
+        let other = rt.state.store.visible_items().iter().map(|m| m.id.clone()).find(|other| *other != id).expect("a second request");
+        rt.update(|s, tx| {
+            s.store.diffs.insert(other.clone(), Loadable::Loaded(Rc::new(crate::fixtures::filter_files(&["src/a.rs", "src/b.rs"]))));
+            s.detail_tabs.insert(other.clone(), Tab::Changes);
+            crate::ui::windows::open(s, tx, &other);
+        });
+        let both = |rt: &mut Runtime<App>| {
+            for _ in 0..12 {
+                rt.frame(1.0 / 60.0);
+                rt.with_window(&crate::ui::windows::key_of(&other), |w| w.frame(1.0 / 60.0)).expect("the review window is open");
+            }
+        };
+        both(&mut rt);
+        assert_eq!(listed(&id), AT_REST, "the main window's list is still its own");
+        assert_eq!(listed(&other), ["src/a.rs", "src/b.rs"], "and the review window's is the other request's");
+        // The keyboard on a row of the main window's list, then an arrow, with the other
+        // window drawing between every key.
+        rt.update(|s, tx| {
+            s.file_list.show(&id, "Cargo.toml");
+            assert!(settle(s, tx), "the list is drawn");
+        });
+        both(&mut rt);
+        rt.key(KeyEvent::from(Key::Down));
+        both(&mut rt);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("docs/exports.md"), "Down moved in the main window");
+        rt.key(KeyEvent::from(Key::End));
+        both(&mut rt);
+        assert_eq!(focused(&rt, &id).as_deref(), Some("web/"));
+    }
+
+    /// The rows kept are those of the requests on screen, and no others.
+    #[test]
+    fn rows_are_kept_only_for_the_requests_on_screen() {
+        let _serial = crate::test_support::serial();
+        let (mut rt, id) = window(prefs::Prefs::default(), big());
+        let others: Vec<String> = rt.state.store.visible_items().iter().map(|m| m.id.clone()).filter(|other| *other != id).collect();
+        for other in &others {
+            rt.update(|s, _| {
+                s.store.diffs.insert(other.clone(), Loadable::Loaded(Rc::new(crate::fixtures::filter_files(&["src/a.rs", "src/b.rs"]))));
+                s.detail_tabs.insert(other.clone(), Tab::Changes);
+                s.store.select(Some(other.clone()));
+            });
+            frames(&mut rt);
+            assert_eq!(listed(other), ["src/a.rs", "src/b.rs"]);
+            assert_eq!(kept_pages(), 1, "one window, one request's rows");
+        }
+        assert!(listed(&id).is_empty(), "the first request's went when it left the screen");
+    }
+
     #[test]
     fn a_short_flat_list_walks_file_by_file() {
         let _serial = crate::test_support::serial();
@@ -793,14 +848,13 @@ mod tests {
             "the matches, whatever their case, under the folders that lead to them, open"
         );
         assert!(rt.state.folders.is_empty(), "nothing is remembered as opened by hand");
-        let headers = PAGE_ROWS.with(|cache| cache.borrow().as_ref().map(|(_, page)| page.rows.iter().filter(|r| matches!(r, Row::FileHeader(_))).count()));
+        let headers = kept_page(&id, |_, page| Some(page.rows.iter().filter(|r| matches!(r, Row::FileHeader(_))).count()));
         assert_eq!(headers, Some(40), "every file's diff is still under the list");
         let says = |rt: &Runtime<App>, said: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(said));
         assert!(says(&rt, "0 of 40 viewed"), "and the count is of every file");
         // The head says how many files the words keep, and a folder counts those alone.
         assert!(says(&rt, "6 of 40"), "of the forty listed");
-        let src =
-            PAGE_ROWS.with(|cache| cache.borrow().as_ref().and_then(|(_, page)| page.tree.folders.iter().position(|folder| folder.path == "src/"))).unwrap();
+        let src = kept_page(&id, |_, page| page.tree.folders.iter().position(|folder| folder.path == "src/")).unwrap();
         assert!(rt.a11y_json().contains("src/, 4 files"), "folder {src} counts the four it lists, not the twenty-two it holds");
         assert!(says(&rt, "4 files") && !says(&rt, "22 files"));
         // Down from the field goes into the list; Escape there empties the field.

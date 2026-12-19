@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use rune::{El, Key, KeyEvent, Tx};
 
-use super::{LINE_ROOM, PAGE_ROWS, Placed, Row, Tab, commits, land, resolved, since, takes_replies, threads};
+use super::{LINE_ROOM, Placed, Row, Tab, commits, kept_page, land, resolved, since, takes_replies, threads};
 use crate::app::{App, DraftKey};
 use crate::data::models::{Discussion, FileDiff};
 use crate::data::store::Loadable;
@@ -73,9 +73,7 @@ impl Drawn {
             Some(item) if threaded && tab == Tab::Changes => threads.iter().filter(|t| !threads::shows_open(s, item, t)).map(|t| t.id.clone()).collect(),
             _ => HashSet::new(),
         };
-        PAGE_ROWS.with(|cache| {
-            let cache = cache.borrow();
-            let (_, page) = cache.as_ref().filter(|(inputs, _)| inputs.item == id)?;
+        kept_page(id, |_, page| {
             let (rows, keys, placed, since) = match tab {
                 Tab::Changes => (page.rows.clone(), page.keys.clone(), threaded.then(|| page.placed.clone()), page.since.clone()),
                 Tab::Conversation => (page.talk_rows.clone(), page.talk_keys.clone(), None, None),
