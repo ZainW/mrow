@@ -544,7 +544,7 @@ pub fn known(person: &Person, item: &MergeRequest) -> Vec<Known> {
 }
 
 fn person_card(s: &App, p: &Pal, person: &Person, item: &MergeRequest) -> El {
-    let me = s.store.me().is_some_and(|m| m.username.eq_ignore_ascii_case(&person.username));
+    let me = s.store.me_of(item.kind()).is_some_and(|m| m.username.eq_ignore_ascii_case(&person.username));
     let noun = item.kind().noun();
     let name = if me { format!("{} (you)", person.name) } else { person.name.clone() };
     let head = row().w_full().gap(10.0).center_y().child(avatar(s, p, person, 36.0).help("")).child(

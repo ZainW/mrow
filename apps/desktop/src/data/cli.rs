@@ -30,6 +30,11 @@ pub struct Cli {
 /// Found once per CLI; the first fetches run at the same time, hence the lock.
 static RESOLVED: LazyLock<Mutex<HashMap<&'static str, String>>> = LazyLock::new(Default::default);
 
+/// While a self-test holds one, no CLI runs: each call is written here instead, by the CLI's
+/// name, so the test can say which forge an action reached. Hold `test_support::serial()`.
+#[cfg(test)]
+pub(crate) static TAPE: Mutex<Option<Vec<(&'static str, String)>>> = Mutex::new(None);
+
 /// Longer than any sane request; a stuck CLI (network, keychain prompt) is stopped after this.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -169,6 +174,11 @@ impl Cli {
 
     /// `run`, with none for an output longer than `cap` bytes.
     fn run_up_to(&self, args: &[String], input: Option<&[u8]>, cap: usize) -> Result<Option<Vec<u8>>, String> {
+        #[cfg(test)]
+        if let Some(tape) = TAPE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            tape.push((self.name, args.join(" ")));
+            return Err(format!("{} was not run: a self-test is listening.", self.name));
+        }
         let path = self.executable()?;
         let mut cmd = Command::new(&path);
         cmd.args(args);

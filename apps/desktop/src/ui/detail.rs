@@ -2139,7 +2139,7 @@ fn chips(p: &Pal, item: &MergeRequest, mine: bool) -> El {
 }
 
 fn reviewers(s: &App, p: &Pal, item: &MergeRequest) -> El {
-    let me = s.store.me().map(|m| m.username.clone());
+    let me = s.store.me_of(item.kind()).map(|m| m.username.clone());
     let mut r = row().gap(14.0).center_y().flex_wrap().child(text("Reviewers").font(ui(12.0, MEDIUM)).color(p.tertiary));
     for reviewer in &item.reviewers {
         let name = if Some(&reviewer.person.username) == me.as_ref() { "You".to_string() } else { reviewer.person.name.clone() };
@@ -2164,7 +2164,7 @@ fn reviewers(s: &App, p: &Pal, item: &MergeRequest) -> El {
 }
 
 fn i_approved(s: &App, item: &MergeRequest) -> bool {
-    let Some(me) = s.store.me() else { return false };
+    let Some(me) = s.store.me_of(item.kind()) else { return false };
     item.approved_by.iter().any(|a| a.eq_ignore_ascii_case(&me.username))
 }
 

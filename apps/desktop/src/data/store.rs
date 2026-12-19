@@ -309,6 +309,8 @@ pub struct Store {
     pub accounts: BTreeMap<Forge, Account>,
     /// The account the sidebar shows.
     pub forge: Forge,
+    /// Every enabled account's requests in one list, instead of the account on show's.
+    pub all_accounts: bool,
     pub is_loading: bool,
     pub mode: QueueMode,
     pub filter: String,
@@ -434,6 +436,7 @@ impl Default for Store {
         Store {
             accounts: BTreeMap::new(),
             forge: p.active_forge,
+            all_accounts: p.all_accounts,
             is_loading: false,
             mode: QueueMode::ToReview,
             filter: String::new(),
@@ -507,6 +510,8 @@ impl Default for Store {
 impl Store {
     // MARK: Accounts
 
+    /// The account on show's lists. What a list shows, with every account in it while All
+    /// accounts is on, is `open_view`, `done_view` and `mine_view`.
     pub fn open(&self) -> &[MergeRequest] {
         self.accounts.get(&self.forge).map_or(&[], |a| &a.open)
     }
@@ -515,19 +520,62 @@ impl Store {
         self.accounts.get(&self.forge).map_or(&[], |a| &a.done)
     }
 
+    /// What a request is called: its forge's word, or the plain one while both are in the list.
+    pub fn noun(&self) -> &'static str {
+        if self.combined() { "request" } else { self.forge.noun() }
+    }
+
+    /// Whether the lists hold every enabled account's requests in one: All accounts is chosen,
+    /// and there's more than one account to put in them.
+    pub fn combined(&self) -> bool {
+        self.all_accounts && self.forges().len() > 1
+    }
+
+    /// The accounts the lists draw from: all of them while combined, otherwise the one on show.
+    pub fn viewed_forges(&self) -> Vec<Forge> {
+        if self.combined() { self.forges() } else { vec![self.forge] }
+    }
+
+    pub fn open_view(&self) -> Vec<&MergeRequest> {
+        self.viewed_forges().iter().filter_map(|f| self.accounts.get(f)).flat_map(|a| &a.open).collect()
+    }
+
+    pub fn done_view(&self) -> Vec<&MergeRequest> {
+        self.viewed_forges().iter().filter_map(|f| self.accounts.get(f)).flat_map(|a| &a.done).collect()
+    }
+
+    pub fn mine_view(&self) -> Vec<&MergeRequest> {
+        self.viewed_forges().iter().filter_map(|f| self.accounts.get(f)).flat_map(|a| &a.mine).collect()
+    }
+
+    /// Who I am on the account on show.
     pub fn me(&self) -> Option<&Person> {
-        self.accounts.get(&self.forge).and_then(|a| a.me.as_ref())
+        self.me_of(self.forge)
     }
 
+    /// Who I am on one account: what a request's own account says I am, whichever is on show.
+    pub fn me_of(&self, forge: Forge) -> Option<&Person> {
+        self.accounts.get(&forge).and_then(|a| a.me.as_ref())
+    }
+
+    /// When the lists on show were last fetched; combined, the oldest of the accounts that have
+    /// been, since the footer must not say fresher than the stalest rows.
     pub fn last_refreshed(&self) -> Option<Date> {
-        self.accounts.get(&self.forge).and_then(|a| a.last_refreshed)
+        self.viewed_forges().iter().filter_map(|f| self.accounts.get(f).and_then(|a| a.last_refreshed)).min()
     }
 
+    /// Why the lists on show can't be had: combined, only when no account answers.
     pub fn error(&self) -> Option<String> {
         if prefs::read(|p| p.enabled_forges().is_empty()) {
             return Some("Turn on GitLab or GitHub in Settings.".into());
         }
-        self.accounts.get(&self.forge).and_then(|a| a.error.clone())
+        let errors: Vec<String> = self.viewed_forges().iter().filter_map(|f| self.accounts.get(f).and_then(|a| a.error.clone())).collect();
+        (errors.len() == self.viewed_forges().len()).then(|| errors.into_iter().next()).flatten()
+    }
+
+    /// Whether an account on show couldn't be reached: its rows are from the last good fetch.
+    pub fn is_offline(&self, forge: Forge) -> bool {
+        self.accounts.get(&forge).is_some_and(|a| a.error.is_some())
     }
 
     /// The accounts the switcher offers.
@@ -544,15 +592,44 @@ impl Store {
     /// Shows another account's queue, keeping the selection if it's from there, otherwise moving
     /// to that account's first tab or first item.
     pub fn switch_forge(&mut self, forge: Forge) {
-        if forge == self.forge {
+        let was_combined = std::mem::replace(&mut self.all_accounts, false);
+        if was_combined {
+            self.save_all_accounts();
+        }
+        if forge == self.forge && !was_combined {
             return;
         }
-        self.set_forge(forge);
+        if forge != self.forge {
+            self.set_forge(forge);
+        }
         if self.selected().is_some_and(|s| s.kind() == forge) {
             return;
         }
         let next = self.tab_items().into_iter().find(|m| m.kind() == forge).map(|m| m.id).or_else(|| self.visible_items().first().map(|m| m.id.clone()));
         self.select(next);
+    }
+
+    /// Puts every account's requests in the one list, or goes back to the account on show. The
+    /// selection stays where it is, since every request it could be is still in the lists.
+    pub fn set_all_accounts(&mut self, on: bool) {
+        if on == self.all_accounts || (on && self.forges().len() < 2) {
+            return;
+        }
+        self.all_accounts = on;
+        self.author_filter = None;
+        self.save_all_accounts();
+        if !on && self.selected().is_some_and(|s| s.kind() != self.forge) {
+            let forge = self.forge;
+            let next = self.tab_items().into_iter().find(|m| m.kind() == forge).map(|m| m.id).or_else(|| self.visible_items().first().map(|m| m.id.clone()));
+            self.select(next);
+        }
+    }
+
+    fn save_all_accounts(&self) {
+        if !self.offline {
+            let on = self.all_accounts;
+            prefs::update(|p| p.all_accounts = on);
+        }
     }
 
     fn set_forge(&mut self, forge: Forge) {
@@ -581,6 +658,12 @@ impl Store {
 
     pub fn item(&self, id: &str) -> Option<&MergeRequest> {
         self.every_item().find(|m| m.id == id)
+    }
+
+    /// The request an account lists under this number, for the self-tests.
+    #[cfg(test)]
+    pub fn item_by_iid(&self, forge: Forge, iid: &str) -> Option<MergeRequest> {
+        self.every_item().find(|m| m.kind() == forge && m.iid == iid).cloned()
     }
 
     pub fn selected(&self) -> Option<&MergeRequest> {
@@ -646,10 +729,12 @@ impl Store {
     pub fn items(&self, mode: QueueMode) -> Vec<MergeRequest> {
         let (drafts, oldest) = prefs::read(|p| (p.show_drafts, p.oldest_first));
         let mut items: Vec<MergeRequest> = match mode {
-            QueueMode::ToReview => self.open().iter().filter(|m| self.turn_of(m).to_review() && (drafts || !m.draft) && !self.is_held(m)).cloned().collect(),
-            QueueMode::Reviewed => self.open().iter().filter(|m| self.turn_of(m) == Turn::Done).cloned().collect(),
+            QueueMode::ToReview => {
+                self.open_view().into_iter().filter(|m| self.turn_of(m).to_review() && (drafts || !m.draft) && !self.is_held(m)).cloned().collect()
+            }
+            QueueMode::Reviewed => self.open_view().into_iter().filter(|m| self.turn_of(m) == Turn::Done).cloned().collect(),
             QueueMode::Mine => self.mine_listed().cloned().collect(),
-            QueueMode::Done => self.done().to_vec(),
+            QueueMode::Done => self.done_view().into_iter().cloned().collect(),
         };
         // What came back is ordered by when it did.
         let key = |m: &MergeRequest| match mode {
@@ -739,11 +824,12 @@ impl Store {
     /// Mine as the list shows it. One merged from here leaves the list at once, but stays on
     /// hand (and on screen, if selected) until the queue confirms it.
     fn mine_listed(&self) -> impl Iterator<Item = &MergeRequest> {
-        self.mine().iter().filter(|m| m.is_open() && !self.is_held(m))
+        self.mine_view().into_iter().filter(|m| m.is_open() && !self.is_held(m))
     }
 
+    /// Why Mine couldn't be fetched, for the first account on show that says.
     pub fn mine_error(&self) -> Option<&str> {
-        self.accounts.get(&self.forge).and_then(|a| a.mine_error.as_deref())
+        self.viewed_forges().iter().find_map(|f| self.accounts.get(f).and_then(|a| a.mine_error.as_deref()))
     }
 
     pub fn is_mine(&self, item: &MergeRequest) -> bool {
@@ -784,7 +870,7 @@ impl Store {
     /// selected it does the same to all of them, so a stack folded to one row can be opened
     /// from the keyboard.
     pub fn unfold_stacks(&mut self, open: bool) {
-        let refs: Vec<&MergeRequest> = self.mine().iter().collect();
+        let refs = self.mine_view();
         let stacks = mine::stacks(&refs);
         let selected = self.selected_id.as_deref();
         let keys: Vec<String> = match stacks.iter().find(|s| selected.is_some_and(|id| s.ids.iter().any(|i| i == id))) {
@@ -942,8 +1028,9 @@ impl Store {
         let Some(item) = self.selected().cloned() else { return };
         self.mark_seen(&item);
         self.mark_request_done(&item.id);
-        // A tab from the other account brings its account along, so the sidebar matches.
-        if item.kind() != self.forge {
+        // A tab from the other account brings its account along, so the sidebar matches. With
+        // every account in the list there's nothing to match.
+        if !self.combined() && item.kind() != self.forge {
             self.set_forge(item.kind());
         }
         if self.fetched_ahead.remove(&item.id).is_some_and(|at| stale_ahead(at, Utc::now())) {
@@ -989,6 +1076,59 @@ impl Store {
             Some(&at) => self.seen_before.insert(id.to_string(), at),
             None => self.seen_before.remove(id),
         };
+    }
+
+    /// Every loaded request of every enabled account once, with the list it's in: Mine for my
+    /// own open ones, Reviewed for those I've finished with, Done for what's ended, otherwise To
+    /// review (its folds too). What the command palette searches, whichever account is on show.
+    pub fn listed_everywhere(&self) -> Vec<(&MergeRequest, QueueMode)> {
+        let drafts = prefs::read(|p| p.show_drafts);
+        let mut found: Vec<(&MergeRequest, QueueMode)> = Vec::new();
+        for account in self.forges().iter().filter_map(|f| self.accounts.get(f)) {
+            let known = |found: &Vec<(&MergeRequest, QueueMode)>, m: &MergeRequest| found.iter().any(|(f, _)| f.id == m.id);
+            for m in account.mine.iter().filter(|m| m.is_open()) {
+                found.push((m, QueueMode::Mine));
+            }
+            for m in &account.open {
+                if known(&found, m) {
+                    continue;
+                }
+                if self.turn_of(m) == Turn::Done {
+                    found.push((m, QueueMode::Reviewed));
+                } else if drafts || !m.draft {
+                    found.push((m, QueueMode::ToReview));
+                }
+            }
+            for m in &account.done {
+                if !known(&found, m) {
+                    found.push((m, QueueMode::Done));
+                }
+            }
+        }
+        found
+    }
+
+    /// Shows a request in the list it belongs to, as the palette does: its account too, unless
+    /// every account is in the list, and whatever filter or closed fold would hide its row gives
+    /// way, so the row it's selected on is there.
+    pub fn go_to(&mut self, id: &str, mode: QueueMode) {
+        let Some(item) = self.item(id).cloned() else { return };
+        if !self.combined() && item.kind() != self.forge {
+            self.set_forge(item.kind());
+        }
+        self.mode = mode;
+        if !self.visible_items().iter().any(|m| m.id == id) {
+            self.filter.clear();
+            self.author_filter = None;
+            self.mine_filter = None;
+            if self.is_held(&item) {
+                self.snoozed_open = true;
+            }
+            if self.waits(&item) {
+                self.waiting_open = true;
+            }
+        }
+        self.select(Some(id.to_string()));
     }
 
     /// Opens or closes the folds at the end of the list. Closing them over a request inside
@@ -1128,7 +1268,7 @@ impl Store {
 
     pub fn mark_all_seen(&mut self) {
         let now = Utc::now().timestamp() as f64;
-        for item in self.open().to_vec() {
+        for item in self.open_view().into_iter().cloned().collect::<Vec<_>>() {
             self.last_seen.insert(item.id.clone(), now.max(item.updated_at.timestamp() as f64));
         }
         if !self.offline {
@@ -2564,8 +2704,8 @@ impl Store {
         let drafts = prefs::read(|p| p.show_drafts);
         let query = self.filter.trim().to_lowercase();
         let mut waiting: Vec<MergeRequest> = self
-            .open()
-            .iter()
+            .open_view()
+            .into_iter()
             .filter(|m| self.waits(m) && (drafts || !m.draft) && (query.is_empty() || matches(m, &query)))
             .filter(|m| self.author_filter.as_ref().is_none_or(|a| *a == m.author.username))
             .cloned()
@@ -2614,8 +2754,8 @@ impl Store {
     pub fn held_items(&self) -> Vec<(MergeRequest, Snooze)> {
         let drafts = prefs::read(|p| p.show_drafts);
         let items: Vec<&MergeRequest> = match self.mode {
-            QueueMode::ToReview => self.open().iter().filter(|m| self.turn_of(m).to_review() && (drafts || !m.draft)).collect(),
-            QueueMode::Mine => self.mine().iter().filter(|m| m.is_open()).collect(),
+            QueueMode::ToReview => self.open_view().into_iter().filter(|m| self.turn_of(m).to_review() && (drafts || !m.draft)).collect(),
+            QueueMode::Mine => self.mine_view().into_iter().filter(|m| m.is_open()).collect(),
             _ => return vec![],
         };
         // The list's filters hold for the fold too.
@@ -2894,7 +3034,7 @@ impl Store {
         }
     }
 
-    fn load_jobs(&mut self, item: &MergeRequest) {
+    pub(crate) fn load_jobs(&mut self, item: &MergeRequest) {
         if self.offline {
             return;
         }
@@ -3340,7 +3480,7 @@ impl Store {
             .or_else(|| self.tab_items().into_iter().find(|m| m.kind() == forge).map(|m| m.id))
             .or_else(|| self.visible_items().first().map(|m| m.id.clone()));
         let Some(item) = next.and_then(|id| self.item(&id).cloned()) else { return };
-        if item.kind() != self.forge {
+        if !self.combined() && item.kind() != self.forge {
             self.set_forge(item.kind());
         }
         // As a launch's first refresh opens one: what's new on it since last time stays new.
@@ -3360,7 +3500,7 @@ impl Store {
 
     /// Whether the account on show is still showing lists from disk.
     pub fn from_cache(&self) -> bool {
-        self.saved.restored.contains(&self.forge)
+        self.viewed_forges().iter().any(|f| self.saved.restored.contains(f))
     }
 
     /// Every account as it stands, for the next launch.
