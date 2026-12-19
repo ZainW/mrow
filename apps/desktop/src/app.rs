@@ -28,6 +28,10 @@ pub enum Confirm {
     Ready,
 }
 
+/// Said when a box's send landed and the box had been typed in since: what went is what it held
+/// when it was sent, and the rest is still there.
+pub const TYPED_SINCE: &str = "What you typed after sending is still in the box.";
+
 /// Where a comment being written goes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DraftKey {
@@ -142,6 +146,9 @@ pub struct App {
     pub review_panel: Option<String>,
     /// What was posted and is waiting on its ticket, so the draft clears only when it lands.
     pub posting: HashMap<u64, DraftKey>,
+    /// What each of those boxes held when it was sent. A box stays editable while its send is
+    /// on its way, so by the time the send lands it may hold more: `take_sent`.
+    sent: HashMap<u64, String>,
     /// A copy button's "copied" check, and when it goes back.
     pub copied: Option<(String, f64)>,
     /// `--bench`'s driver, which changes something every frame.
@@ -344,6 +351,7 @@ impl Default for App {
             confirm_delete: None,
             review_panel: None,
             posting: HashMap::new(),
+            sent: HashMap::new(),
             copied: None,
             bench: None,
             next_refresh: 0.0,
@@ -550,6 +558,7 @@ impl App {
         if body.is_empty() || self.store.busy.is_some() {
             return;
         }
+        let sent = body.clone();
         let ticket = match &key {
             DraftKey::Comment(id) => {
                 let Some(item) = self.store.item(id).cloned() else { return };
@@ -607,7 +616,38 @@ impl App {
                 self.store.edit_note(&item, thread, *note, body)
             }
         };
+        self.sent.insert(ticket, sent);
         self.posting.insert(ticket, key);
+    }
+
+    /// Takes what was sent out of the box under `key`, once the forge has it. The box could be
+    /// typed in while the send was on its way, and what was typed then was never sent, so it's
+    /// never thrown away. With nothing typed since, the box empties. With more typed after what
+    /// was sent, the sent words go (they're posted: left in, the next send would post them
+    /// again) and the rest stays as typed. Where the sent words themselves were changed there's
+    /// no telling new from old, so everything stays; and an edit's box is its comment's whole
+    /// text, which saving again only replaces. True when words are left in the box, which then
+    /// stays open, and the person is told (`TYPED_SINCE`).
+    fn take_sent(&mut self, key: &DraftKey, sent: Option<&str>) -> bool {
+        let now = self.draft_text(key);
+        let Some(sent) = sent.filter(|sent| *sent != now && !now.is_empty()) else {
+            self.drafts.remove(key);
+            return false;
+        };
+        let whole = matches!(key, DraftKey::Edit(..) | DraftKey::Revise(..));
+        // "Not yet" sent and "Not yeti" in the box is another word, not more words.
+        let more = now.strip_prefix(sent).filter(|rest| !whole && rest.starts_with(char::is_whitespace)).map(|rest| rest.trim_start().len());
+        if let (Some(more), Some(edit)) = (more, self.drafts.get_mut(key)) {
+            // Up to where the words typed since begin, in the box as it is. The caret stays in
+            // the words it was in.
+            let cut = edit.text.trim_end().len() - more;
+            let caret = edit.focus.saturating_sub(cut);
+            let kept = edit.text[cut..].to_string();
+            edit.replace_text(kept);
+            edit.set_caret(caret);
+        }
+        self.store.show(TYPED_SINCE);
+        true
     }
 
     /// One of my pending comments on `id`, as last loaded.
@@ -665,7 +705,9 @@ impl App {
             return;
         }
         let key = DraftKey::Summary(id.to_string());
-        let ticket = self.store.submit_review(&item, verdict, self.draft_text(&key));
+        let summary = self.draft_text(&key);
+        let ticket = self.store.submit_review(&item, verdict, summary.clone());
+        self.sent.insert(ticket, summary);
         self.posting.insert(ticket, key);
     }
 
@@ -780,11 +822,12 @@ impl App {
         let done: Vec<u64> = self.posting.keys().copied().filter(|t| self.store.finished.contains_key(t)).collect();
         for ticket in &done {
             let ok = self.store.finished.remove(ticket).unwrap_or(false);
+            let sent = self.sent.remove(ticket);
             let Some(key) = self.posting.remove(ticket) else { continue };
             // A review that stopped partway may have posted its summary all the same: it comes
             // out of its box, or sending the review again would post it a second time.
             if !ok && matches!(key, DraftKey::Summary(_)) && self.store.summaries_sent.remove(ticket) {
-                self.drafts.remove(&key);
+                self.take_sent(&key, sent.as_deref());
             }
             if !ok {
                 // An edit closed its box at once; it opens again with the text, to try again.
@@ -793,7 +836,10 @@ impl App {
                 }
                 continue;
             }
-            self.drafts.remove(&key);
+            // What was typed in the box since it was sent is still there, in a box still open.
+            if self.take_sent(&key, sent.as_deref()) {
+                continue;
+            }
             match &key {
                 DraftKey::Line(..) | DraftKey::Context(..) => {
                     if self.line_comment.as_ref() == Some(&key) {

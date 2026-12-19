@@ -4410,7 +4410,7 @@ mod slowing_down {
 mod finishing_a_review {
     use std::rc::Rc;
 
-    use crate::app::{App, DraftKey};
+    use crate::app::{App, DraftKey, TYPED_SINCE};
     use crate::data::cli::{REPLIES, TAPE};
     use crate::data::forge::Forge;
     use crate::data::models::{DiffRefs, FileDiff, MergeRequest, ReviewState, Verdict};
@@ -4633,6 +4633,120 @@ mod finishing_a_review {
         assert!(!posts(&calls, SUMMARY) && !posts(&calls, "bulk_publish"), "nothing is posted a second time: {calls:#?}");
         assert_eq!(app.store.item(&item.id).unwrap().my_state, ReviewState::RequestedChanges);
         assert!(app.review_panel.is_none() && !app.store.verdict_owed(&item));
+    }
+
+    /// A box can be typed in while what it held is on its way. Sends `key`'s box as `send`
+    /// does, types `more` into it before the forge (here, the test) answers, and lands it.
+    fn typed_while_sending(app: &mut App, key: &DraftKey, more: &str, send: impl FnOnce(&mut App)) {
+        app.store.answer = Some(Ok(()));
+        send(app);
+        assert!(app.store.busy.is_some(), "it's on its way");
+        app.draft_mut(key).text.push_str(more);
+        for _ in 0..400 {
+            app.store.poll(0.0);
+            if app.store.busy.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.settle_posts();
+    }
+
+    /// I go on typing in the summary while it's being posted, and then the verdict fails. The
+    /// summary that went out leaves the box, and what I typed after sending is still in it:
+    /// the forge never had those words.
+    #[test]
+    fn words_typed_in_the_summary_while_it_was_sent_stay_when_the_verdict_then_fails() {
+        let _serial = crate::test_support::serial();
+        let old = ("mergeRequestRequestChanges", Err("Field 'mergeRequestRequestChanges' doesn't exist on type 'Mutation'"));
+        let replies = [A_DRAFT, ("bulk_publish", Ok("{}")), (SUMMARY, Ok("{}")), old];
+        // More, typed after what was sent: the sent part goes, the rest stays.
+        let (mut app, item) = reviewing("Not yet.");
+        let key = DraftKey::Summary(item.id.clone());
+        scripted_on(
+            &mut app,
+            |app| &mut app.store,
+            &replies,
+            |app| {
+                app.submit_review(&item.id, Verdict::RequestChanges);
+                app.draft_mut(&key).text.push_str("\n\nAnd the retry path?");
+            },
+        );
+        app.settle_posts();
+        assert_eq!(app.draft_text(&key), "And the retry path?", "what was typed after sending is still there, and only that");
+        assert_eq!(app.store.toast.as_deref(), Some(TYPED_SINCE));
+        assert!(app.review_panel.is_some());
+        // The sent words themselves changed: there's no telling new from old, so all of it stays.
+        let (mut app, item) = reviewing("Not yet.");
+        let key = DraftKey::Summary(item.id.clone());
+        scripted_on(
+            &mut app,
+            |app| &mut app.store,
+            &replies,
+            |app| {
+                app.submit_review(&item.id, Verdict::RequestChanges);
+                app.draft_mut(&key).text = "Not quite yet: see the retry path.".into();
+            },
+        );
+        app.settle_posts();
+        assert_eq!(app.draft_text(&key), "Not quite yet: see the retry path.");
+        assert_eq!(app.store.toast.as_deref(), Some(TYPED_SINCE), "and it's said, so sending it again is no accident");
+        // A word that only begins the same is not the sent words with more after them.
+        let (mut app, item) = reviewing("Not yet");
+        let key = DraftKey::Summary(item.id.clone());
+        scripted_on(
+            &mut app,
+            |app| &mut app.store,
+            &replies,
+            |app| {
+                app.submit_review(&item.id, Verdict::RequestChanges);
+                app.draft_mut(&key).text.push_str("i again");
+            },
+        );
+        app.settle_posts();
+        assert_eq!(app.draft_text(&key), "Not yeti again");
+    }
+
+    /// The same for every box that's cleared once its send lands: the comment box, a reply, a
+    /// comment on a line and an edit of a pending comment all stay editable while they're sent.
+    #[test]
+    fn words_typed_in_any_box_while_it_was_sent_are_still_there_when_it_lands() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = reviewing("");
+        let id = item.id.clone();
+        // The comment on the request.
+        let key = DraftKey::Comment(id.clone());
+        app.drafts.insert(key.clone(), rune::TextEdit::new("First thought."));
+        typed_while_sending(&mut app, &key, " And a second.", |app| app.post(key.clone()));
+        assert_eq!(app.draft_text(&key), "And a second.");
+        assert_eq!(app.store.toast.as_deref(), Some(TYPED_SINCE));
+        // Sent with nothing typed since, it empties, as it always has.
+        typed_while_sending(&mut app, &key, "", |app| app.post(key.clone()));
+        assert_eq!(app.draft_text(&key), "");
+        // A reply: its box stays open on what's left.
+        let thread = app.store.discussions[&id].value().unwrap()[0].id.clone();
+        let key = DraftKey::Reply(id.clone(), thread.clone());
+        app.replying.insert(format!("{id}|{thread}"));
+        app.drafts.insert(key.clone(), rune::TextEdit::new("Yes."));
+        typed_while_sending(&mut app, &key, "\nThough not for exports.", |app| app.post(key.clone()));
+        assert_eq!(app.draft_text(&key), "Though not for exports.");
+        assert!(app.replying.contains(&format!("{id}|{thread}")), "the box is still open");
+        // A comment on a line.
+        let file = app.store.diffs[&id].value().unwrap()[0].id();
+        let key = DraftKey::Line(id.clone(), file, 8);
+        app.line_comment = Some(key.clone());
+        app.drafts.insert(key.clone(), rune::TextEdit::new("Why a new type?"));
+        typed_while_sending(&mut app, &key, " It reads well, mind.", |app| app.post(key.clone()));
+        assert_eq!(app.draft_text(&key), "It reads well, mind.");
+        assert_eq!(app.line_comment.as_ref(), Some(&key));
+        // An edit of a pending comment: its box is the comment's whole text, so all of it stays.
+        let note = app.store.discussions[&id].value().unwrap().iter().flat_map(|t| &t.notes).find(|n| n.pending).cloned().expect("a pending comment");
+        app.edit_pending(&id, &note);
+        let key = DraftKey::Edit(id.clone(), note.id);
+        app.draft_mut(&key).text = "Reworded.".into();
+        typed_while_sending(&mut app, &key, " And once more.", |app| app.post(key.clone()));
+        assert_eq!(app.draft_text(&key), "Reworded. And once more.");
+        assert_eq!(app.editing.as_ref(), Some(&key), "still open, to save again");
     }
 
     /// With the comments out and the summary refused, the summary is still in its box to send.
