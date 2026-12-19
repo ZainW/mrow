@@ -1,6 +1,6 @@
 use rune::{El, Tx, col, el, row, text};
 
-use super::{I, Jump, Page, Room, Row, Tab, commits, go, icon, land, pick_thread};
+use super::{I, Jump, Page, Room, Row, Tab, commits, icon, land, pick_thread};
 use crate::app::App;
 use crate::data::since::{File, Patch, Since, Update};
 use crate::ui::components::{action_button, reach_within};
@@ -68,12 +68,13 @@ fn show_files(s: &mut App, tx: &mut Tx, id: &str, top: bool) {
     if s.store.selected_id.as_deref() != Some(id) {
         return;
     }
+    super::history::remember(s);
     if commits::on() {
         crate::data::prefs::update(|p| p.commits_mode = false);
     }
     s.store.scope = None;
     s.spies.remove(id);
-    go(s, tx, Jump::File(None));
+    super::go_untracked(s, tx, Jump::File(None));
     if !top {
         let key = if s.store.diffs.get(id).and_then(crate::data::store::Loadable::value).is_some_and(|files| !files.is_empty()) { "files" } else { "empty" };
         land(tx, Tab::Changes, key.into(), 0.0);
@@ -191,6 +192,7 @@ pub(super) fn file(p: &Pal, page: &Page, path: &str, file: &File, last: bool) ->
                 if s.store.selected_id.as_deref() != Some(&id) {
                     return;
                 }
+                super::history::remember(s);
                 if commits::on() {
                     crate::data::prefs::update(|p| p.commits_mode = false);
                 }
@@ -200,7 +202,7 @@ pub(super) fn file(p: &Pal, page: &Page, path: &str, file: &File, last: bool) ->
                     .and_then(|thread| pick_thread(s, Tab::Changes, thread).or_else(|| pick_thread(s, Tab::Conversation, thread)))
                     .or_else(|| current.map(|f| Jump::File(Some(f))));
                 if let Some(jump) = jump {
-                    go(s, tx, jump);
+                    super::go_untracked(s, tx, jump);
                 }
             }),
         )

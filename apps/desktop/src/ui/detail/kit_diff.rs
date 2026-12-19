@@ -608,6 +608,10 @@ fn view_key(id: &str) -> String {
     format!("kit-diff-{:x}", fnv1a(id))
 }
 
+pub(super) fn scroll_key(id: &str) -> String {
+    format!("{}/scroll-scroll-area/scroll", view_key(id))
+}
+
 /// A translucent `tint` over `under`, as the renderer blends one: in sRGB's own encoding. The
 /// kit flattens a tint itself, but in linear light, which comes out brighter than the same tint
 /// painted by Mrow's rows; flattened here first, a line is the colour it is in Mrow's.

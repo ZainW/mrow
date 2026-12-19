@@ -328,6 +328,9 @@ pub fn step(s: &mut App, tx: &mut Tx, forward: bool) -> bool {
     if find.landed || find.current.is_none() {
         find.current = find::step(find.current, find.found.total(), forward);
     }
+    if find.current.is_some() {
+        super::history::remember(s);
+    }
     aim(s, tx, true);
     true
 }

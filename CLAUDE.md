@@ -218,6 +218,7 @@ Start site, pnpm).
 - `src/ui/detail/hunks.rs` tracks the hunk keyed by the first visible diff row, or the one a jump
   aimed at until the reader scrolls. L and H move between hunks, within a single commit in
   Commits mode. Commands reach the current file, its context, and the hunk's first changed line.
+  Go Back keeps 16 places per request in memory (`detail::history`).
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.

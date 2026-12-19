@@ -464,6 +464,7 @@ const COMMANDS: &[Command] = &[
     cmd(V, "context-all", "Show All Context in File", None, |s, tx| DiffCommand::ContextAll.run(s, tx)),
     cmd(V, "comment-hunk", "Comment on This Hunk’s First Changed Line", None, |s, tx| DiffCommand::Comment.run(s, tx)),
     cmd(V, "copy-file-path", "Copy File Path", None, |s, tx| DiffCommand::CopyPath.run(s, tx)),
+    cmd(V, "go-back", "Go Back", Some("cmd+bracketleft"), crate::ui::detail::history::back),
     cmd(V, "ask-hunk", "Ask About This Hunk", None, |s, tx| crate::ui::detail::guide::ask_hunk(s, tx, false)),
     cmd(V, "explain-hunk", "Explain This Hunk", None, |s, tx| crate::ui::detail::guide::ask_hunk(s, tx, true)),
     sep("View"),
@@ -676,6 +677,7 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         "context-all" => return DiffCommand::ContextAll.unavailable(s),
         "comment-hunk" => return DiffCommand::Comment.unavailable(s),
         "copy-file-path" => return DiffCommand::CopyPath.unavailable(s),
+        "go-back" => return crate::ui::detail::history::unavailable(s),
         "find-next" | "find-previous" => {
             return (!crate::ui::detail::find::is_open(s)).then(|| "Open Find in a review first.".into());
         }

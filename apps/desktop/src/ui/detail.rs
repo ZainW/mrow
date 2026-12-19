@@ -1348,6 +1348,13 @@ fn conversation_rows(talk: Option<&Loadable<Rc<Vec<Discussion>>>>, threads: usiz
 /// Shows the tab `jump` is on, and scrolls to the place it names there: a file unfolds first,
 /// and a line's file shows all its lines.
 pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
+    if !matches!(jump, Jump::Tab(_)) {
+        history::remember(s);
+    }
+    go_untracked(s, tx, jump);
+}
+
+fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
     let Some(id) = s.store.selected_id.clone() else { return };
     s.detail_destination = None;
     tx.instant();
@@ -1432,6 +1439,7 @@ pub fn open_source(s: &mut App, tx: &mut Tx, f: usize, line: Option<i64>) {
 }
 
 fn open_diff_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>, f: usize, l: usize) {
+    history::remember(s);
     let file = &files[f];
     tx.instant();
     if commits::on() {
@@ -1479,6 +1487,7 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
     let Some(id) = s.store.selected_id.clone() else { return false };
     if s.tab(&id) != Tab::Changes {
         if by > 0 {
+            history::remember(s);
             go(s, tx, Jump::Tab(Tab::Changes));
         }
         return true;
