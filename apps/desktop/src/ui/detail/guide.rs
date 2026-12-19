@@ -551,21 +551,30 @@ fn attach_hunk(s: &mut App, tx: &mut Tx, id: &str, files: &[FileDiff], f: usize,
 /// me; Explain attaches it and sends a fixed one. Neither is a Tab stop, since a hunk repeats
 /// down the page; the commands "Ask About This Hunk" and "Explain This Hunk" reach them by keys.
 /// Where the bar is short of room both shrink to icons, so the range text keeps its width.
-pub(super) fn ask(_: &App, p: &Pal, page: &Page, f: usize, l: usize) -> El {
+/// They repeat down a diff, so they rest as quiet as the range beside them, and take their full
+/// ink under the pointer on the header's row (its hover group) and on the hunk the keys are on.
+/// Ask wears Ask's own spark and Explain a lightbulb: neither a comment's bubble nor Find's glass.
+pub(super) fn ask(s: &App, p: &Pal, page: &Page, f: usize, l: usize) -> El {
     let id = page.item.id.clone();
     let wide = page.room == Room::Wide;
-    let button = |key: String, title: &str, glyph: &'static rune::Icon, tip: &str, send: bool| {
+    let ink = if super::hunks::is_current(s, &id, f, l) { p.secondary } else { p.tertiary };
+    let button = |key: String, title: &str, glyph: El, tip: &str, send: bool| {
         let (id, files) = (id.clone(), page.files.clone());
-        let b = ChromeButton::new(key, if wide { title } else { "" }).style(Chrome::Text);
-        let b = if wide { b.icon(glyph, 12.0) } else { b.icon(glyph, 14.0).pad(7.0) };
-        let b = b.build(p).label(title).focusable(false);
-        let b = if wide { b } else { b.gap(0.0) };
+        let mut b =
+            row().key(key).role("button").label(title).h(22.0).px(if wide { 6.0 } else { 7.0 }).gap(4.0).center_y().radius(6.0).hover(p.hover).child(glyph);
+        if wide {
+            b = b.child(text(title).font(ui(12.0, 400.0)).color(ink).group_color(p.secondary).single_line());
+        }
         crate::ui::tips::Tip::new(tip).for_pointer(b).on_press(move |s: &mut App, tx: &mut Tx| attach_hunk(s, tx, &id, &files, f, l, send))
     };
-    row().gap(2.0).center_y().child(button(format!("ask-hunk-{f}-{l}"), "Ask", &I::BUBBLE_TEXT, "Attach this hunk to Ask", false)).child(button(
+    let size = if wide { 11.0 } else { 13.0 };
+    // The spark is a letter of the interface's face, as it is beside “Ask about” in the panel.
+    let spark = el().size(size + 2.0, size + 2.0).center().a11y_hidden().child(text("✻").font(ui(size, MEDIUM)).color(ink).group_color(p.secondary));
+    let bulb = icon(&I::LIGHTBULB, size + 1.0).color(ink).group_color(p.secondary);
+    row().gap(2.0).center_y().child(button(format!("ask-hunk-{f}-{l}"), "Ask", spark, "Attach this hunk to Ask", false)).child(button(
         format!("explain-hunk-{f}-{l}"),
         "Explain",
-        &I::SEARCH,
+        bulb,
         "Attach this hunk to Ask and ask what it does and what to check",
         true,
     ))
