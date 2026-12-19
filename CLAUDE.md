@@ -25,7 +25,7 @@ Start site, pnpm).
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the quick filter in Changes), `overview-first` and `overview-return` (the one card that opens a review: a first visit with the author's walkthrough, and back after a push), `changes-reading` (the walkthrough's order and the line over the list; `guide`, `comparison`, `functions`, `guide-ask` and `impact` are the experimental checkpoints and analysis), `changes-exports`
     (export counts, the Exported changes chip and an open disclosure),
-    `settings-experimental`, `settings-shortcuts` (the experimental custom shortcuts), `snooze-date` and
+    `settings` (its Accounts tab), `settings-queue`, `settings-notifications`, `settings-ask`, `settings-appearance`, `settings-updates`, `settings-accounts-long` (a host, a path and a sign-in error too long for their rows), `settings-experimental`, `settings-experimental-on` (some experiments ticked), `settings-shortcuts` (the experimental custom shortcuts), `snooze-date` and
     `snooze-date-command` (the experimental calendar of the snooze menus' Pick a Date…, hung from a
     row and centred as the menu bar opens it), `pipeline` and
     `pipeline-mine` (a request's jobs, a failed job's log open in its colours), `pipeline-log-search`
@@ -33,7 +33,7 @@ Start site, pnpm).
     `--size 1240x2300`), `composer-spellcheck` (the
     experimental spelling check in a comment box; its marks need the system's dictionaries, so draw it
     with `--at 2 --settle` and, on Linux, Hunspell dictionaries installed or `DICPATH` set), `whats-new-latest` (the
-    sheet as an update shows it, hero or not), `lightbox-thread` (a thread with screenshots and a
+    sheet as an update shows it, hero or not), `whats-new-long` (a made-up entry with a long headline, a demo and five features), `lightbox-thread` (a thread with screenshots and a
     diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
     `toast-stack` (one toast; three stacked, two offering Undo), `toast-over-sheet` and `toast-over-panel` (the stack over Settings and over the inbox), `hover-reference` and
     `hover-person` (the experimental hover cards: a request named in a comment, a reviewer), `queue-loading` (the queue's outline on a first load), `slowed-down` (the footer once a forge has asked Mrow to slow down), `first-run` and `first-run-one` (the card before any account works: neither tool signed in; one missing and one signed out; draw them at `--size 1240x820` and `760x820`), `all-accounts`, `all-accounts-mine`, `all-accounts-palette` and `all-accounts-offline` (both accounts in one list, Mine with a stack on each forge, the palette finding a request in any list of either, and one account down)). `MROW_SCENE_THEME=<rex theme id>` draws one in

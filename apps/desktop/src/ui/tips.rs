@@ -15,7 +15,7 @@
 //! layer that never takes focus.
 
 use rune::{El, HelpLook, KeyPlatform, Shadow, Shortcut, el};
-use rune_kit::{KeybindMetrics, Kit, TooltipAppearance, TooltipStyle};
+use rune_kit::{Keybind, KeybindMetrics, Kit, TooltipAppearance, TooltipStyle};
 
 use crate::ui::theme::{MEDIUM, ui};
 
@@ -52,6 +52,18 @@ pub fn keys(accelerator: &str) -> Option<Shortcut> {
 /// post", the palette's own keys).
 fn caps(keys: &Shortcut) -> Vec<String> {
     keys.menu_keycaps().into_iter().map(|cap| if cap == "Return" { "Enter".to_string() } else { cap }).collect()
+}
+
+/// A shortcut drawn as keycaps, for a hint on a control's own face (a field's keys at its end, a
+/// palette row's, a footer button's): the one way keys are shown to the eye. A screen reader
+/// passes them by, so say the keys on the control with `shortcut_hint` or its label.
+pub fn keycaps(k: &Kit, keys: &Shortcut) -> El {
+    Keybind::new(&caps(keys)).build(k).a11y_hidden()
+}
+
+/// Keycaps for keys that are no `Shortcut` (the arrows as a pair, "Esc"), each cap as given.
+pub fn keycaps_of(k: &Kit, caps: &[&str]) -> El {
+    Keybind::new(caps).build(k).a11y_hidden()
 }
 
 /// The same keys in a line, as a menu writes them ("⇧⌘A", "Ctrl+Shift+A"), for a screen reader.

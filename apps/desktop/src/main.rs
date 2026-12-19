@@ -1530,6 +1530,37 @@ fn scene_settings_updates(s: &mut App) {
     scene_settings_tab(s, ui::settings::Tab::Updates);
 }
 
+/// Accounts with values too long for their fields: a self-hosted forge under a long name, a CLI
+/// in a deep folder, and an account that couldn't sign in, saying why at length.
+fn scene_settings_accounts_long(s: &mut App) {
+    scene_settings(s);
+    s.settings.hostname = rune::TextEdit::new("gitlab.platform-engineering.internal.fieldnotes.example.com:8443");
+    s.settings.glab_path = rune::TextEdit::new("/home/robin/.local/share/toolchains/forge-clis/2026.11/bin/glab");
+    if let Some(account) = s.store.accounts.get_mut(&data::forge::Forge::Github) {
+        account.me = None;
+        account.error = Some(
+            "gh couldn\u{2019}t reach github.com: the token in the keyring has expired and the device flow timed out. Run \u{201c}gh auth login\u{201d} in a terminal.".into(),
+        );
+    }
+}
+
+/// The experiments with a few switched on, so ticked boxes stand beside unticked ones.
+fn scene_settings_experimental_on(s: &mut App) {
+    let mut p = prefs::get();
+    p.experimental_guided_review = true;
+    p.experimental_snooze_date = true;
+    p.experimental_insights = true;
+    prefs::set_ephemeral(Some(p));
+    scene_settings_tab(s, ui::settings::Tab::Experimental);
+}
+
+/// What's New on a made-up entry that asks the most of the sheet: a headline of three lines, a
+/// demo, five features and a long list under them.
+fn scene_whats_new_long(s: &mut App) {
+    fixture(s);
+    s.whats_new = Some(ui::whats_new::Tour::new(fixtures::long_release(), 0.0));
+}
+
 fn scene_update(s: &mut App) {
     fixture(s);
     s.updater.insert_fixture("0.2.0");
@@ -1953,6 +1984,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("settings-ask", scene_settings_ask),
     ("settings-appearance", scene_settings_appearance),
     ("settings-updates", scene_settings_updates),
+    ("settings-accounts-long", scene_settings_accounts_long),
+    ("settings-experimental-on", scene_settings_experimental_on),
+    ("whats-new-long", scene_whats_new_long),
     ("toast", scene_toast),
     ("toast-stack", scene_toast_stack),
     ("toast-over-sheet", scene_toast_over_sheet),

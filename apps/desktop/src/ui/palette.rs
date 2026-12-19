@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::{Keybind, KeybindMetrics, Kit, TextInput};
+use rune_kit::{KeybindMetrics, Kit, TextInput};
 
 use crate::app::App;
 use crate::data::forge::Forge;
@@ -15,7 +15,8 @@ use crate::ui::actions::{self, Listed};
 use crate::ui::components::{forge_mark, rule};
 use crate::ui::icons as I;
 use crate::ui::listnav;
-use crate::ui::theme::{HEADER_HEIGHT, MEDIUM, Pal, mono, ui};
+use crate::ui::theme::{MEDIUM, Pal, mono, ui};
+use crate::ui::tips;
 
 /// The query's field, focused when the palette opens.
 const FIELD: &str = "palette-query/input";
@@ -31,12 +32,31 @@ const LIST_HEIGHT: f32 = 374.0;
 /// The most requests it lists: enough to find one by a word, few enough to read.
 const MOST_REQUESTS: usize = 20;
 
-/// The keys the palette itself answers to, under its list, as this platform names them.
-const FOOTER: &[(&[&str], &str)] = if cfg!(target_os = "macos") {
-    &[(&["↑", "↓"], "to choose"), (&["↩"], "to run"), (&["esc"], "to close")]
-} else {
-    &[(&["↑", "↓"], "to choose"), (&["Enter"], "to run"), (&["Esc"], "to close")]
-};
+/// The keys the palette itself answers to, under its list, as this platform names them. What
+/// Return does is said of the row the keyboard is on: it runs a command and opens a request.
+fn footer(on_request: bool) -> [(&'static [&'static str], &'static str); 3] {
+    let does = if on_request { "to open" } else { "to run" };
+    if cfg!(target_os = "macos") {
+        [(&["↑", "↓"], "to choose"), (&["↩"], does), (&["esc"], "to close")]
+    } else {
+        [(&["↑", "↓"], "to choose"), (&["Enter"], does), (&["Esc"], "to close")]
+    }
+}
+
+/// From the window's top to the palette's: under the header and clear of a review's own bar of
+/// tabs and buttons, which the panel's edge would otherwise cut through.
+const TOP: f32 = 96.0;
+/// What a digit of a request's reference is wide, in the 12-point mono it's set in, and the
+/// most characters the column for references grows to.
+const REFERENCE_CHAR: f32 = 7.2;
+const REFERENCE_MOST: usize = 12;
+
+/// How wide the column of references is: as wide as the longest among the requests showing, so
+/// every title starts at one edge.
+fn reference_width(list: &[Entry]) -> f32 {
+    let longest = list.iter().filter_map(|e| if let Entry::Request { reference, .. } = e { Some(reference.chars().count()) } else { None }).max().unwrap_or(0);
+    (longest.min(REFERENCE_MOST) as f32 * REFERENCE_CHAR).ceil()
+}
 
 /// What's typed, and the row the keyboard is on.
 pub struct Palette {
@@ -271,7 +291,7 @@ pub fn picked_kit(k: &Kit) -> Kit {
 
 /// A row, filled while the keyboard is on it; the pointer's hover is the lighter fill. A
 /// command's keys are drawn as keycaps; the row's label says them.
-fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool) -> El {
+fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool, reference_width: f32) -> El {
     let look = crate::ui::look(p.dark);
     let (label, body) = match entry {
         Entry::Command(c) => {
@@ -283,7 +303,7 @@ fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool) -> El {
                 .min_w(0.0)
                 .child(text(c.title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
             if let Some(keys) = &c.keys {
-                r = r.child(Keybind::new(&keys.menu_keycaps()).build(if on { &look.picked } else { k }).a11y_hidden());
+                r = r.child(tips::keycaps(if on { &look.picked } else { k }, keys));
             }
             let label = match &c.keys {
                 Some(keys) => format!("{}, {}", c.title, keys.menu_display()),
@@ -297,7 +317,7 @@ fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool) -> El {
                 r = r.child(forge_mark(p, *forge, 14.0));
             }
             let r = r
-                .child(text(reference.clone()).font(mono(12.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line())
+                .child(text(reference.clone()).font(mono(12.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line().truncate().w(reference_width))
                 .child(text(title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
                 .child(text(mode.title()).font(ui(12.0, 400.0)).color(p.tertiary).single_line());
             // A long title truncates: its tip has the rest.
@@ -398,18 +418,18 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
             })
             .collect();
         let option: Vec<bool> = lines.iter().map(|line| matches!(line, Line::Entry(_))).collect();
-        let (pal, kit, list) = (*p, p.kit(), list.clone());
+        let (pal, kit, list, reference_width) = (*p, p.kit(), list.clone(), reference_width(&list));
         listnav::rows(listbox, ROW, keys, &option, move |_: &App, i| match lines[i] {
             Line::Caption(title) => caption(&pal, title),
-            Line::Entry(n) => entry_row(&pal, &kit, &list[n], n == on),
+            Line::Entry(n) => entry_row(&pal, &kit, &list[n], n == on, reference_width),
         })
     };
     let scroller =
         col().key(SCROLL).w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_edge_fade(12.0).scroll_margin(12.0).child(rows);
     let mut hint = row().gap(14.0).center_y();
-    for (caps, does) in FOOTER {
-        let does = text(*does).font(ui(12.0, 400.0)).color(p.tertiary).single_line();
-        hint = hint.child(row().gap(6.0).center_y().child(Keybind::new(caps).build(k)).child(does));
+    for (caps, does) in footer(matches!(list.get(on), Some(Entry::Request { .. }))) {
+        let does = text(does).font(ui(12.0, 400.0)).color(p.tertiary).single_line();
+        hint = hint.child(row().gap(6.0).center_y().child(tips::keycaps_of(k, caps)).child(does));
     }
     let panel = col()
         .key("palette")
@@ -443,7 +463,7 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
             .w_full()
             .h_full()
             .items_center()
-            .pt(HEADER_HEIGHT + 32.0)
+            .pt(TOP)
             .px(16.0)
             .pb(16.0)
             .transition(rune::Transition::none())
@@ -459,6 +479,33 @@ mod tests {
 
     fn order<'a>(query: &str, titles: &[&'a str]) -> Vec<&'a str> {
         ranked(titles.to_vec(), |t| fit(query, t))
+    }
+
+    #[test]
+    fn return_is_said_to_open_a_request_and_to_run_a_command() {
+        assert_eq!(footer(true)[1].1, "to open");
+        assert_eq!(footer(false)[1].1, "to run");
+        assert_eq!((footer(true)[0].1, footer(true)[2].1), ("to choose", "to close"), "the rest is said the same of both");
+    }
+
+    #[test]
+    fn the_references_column_is_as_wide_as_the_longest_showing() {
+        let request = |reference: &str| Entry::Request {
+            id: reference.into(),
+            reference: reference.into(),
+            title: "A title".into(),
+            forge: Forge::Gitlab,
+            mode: QueueMode::Mine,
+            mark: false,
+        };
+        assert_eq!(reference_width(&[]), 0.0);
+        let short = reference_width(&[request("!61")]);
+        let mixed = reference_width(&[request("!61"), request("!214"), request("#39")]);
+        assert!(mixed > short, "{mixed} against {short}");
+        assert_eq!(mixed, reference_width(&[request("!214")]), "the longest sets it");
+        assert_eq!(mixed, (4.0 * REFERENCE_CHAR).ceil());
+        // One long reference doesn't take the titles' room.
+        assert_eq!(reference_width(&[request("platform/fieldnotes-ledger!21400")]), (REFERENCE_MOST as f32 * REFERENCE_CHAR).ceil());
     }
 
     #[test]
