@@ -1681,6 +1681,7 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
                         serif: true,
                         streaming: false,
                         in_thread: true,
+                        secondary: false,
                     },
                 )
             };
@@ -2863,8 +2864,7 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
             c = c.child(foot);
         }
     }
-    // A resolved thread recedes, unless it's the one the keys are on.
-    if resolved && !here { c.opacity(0.7) } else { c }
+    c
 }
 
 /// The outline of the thread the keys are on: the colour of rune-kit's focus ring in Mrow's
@@ -2994,6 +2994,7 @@ fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion
                 serif: false,
                 streaming: false,
                 in_thread: true,
+                secondary: resolved(thread) == Some(true),
             },
         )
     };
