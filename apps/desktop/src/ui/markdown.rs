@@ -33,6 +33,8 @@ pub struct Doc<'a> {
     /// Part of the selected review's thread (its description or a comment): its pictures and
     /// diagrams open in the lightbox with the thread's others. Otherwise each opens alone.
     pub in_thread: bool,
+    /// A finished thread's comment: its words in the secondary ink, at full strength.
+    pub secondary: bool,
 }
 
 /// The text's colour, the muted one, a link's and a rule's are the kit's own, which `Pal::kit`
@@ -149,8 +151,10 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
         let (key, in_thread, showing) = frames.diagram_key();
         (key.to_string(), in_thread, showing.map(str::to_string), pal.dark)
     };
+    let style = style(p, k, doc.size, doc.serif);
+    let style = if doc.secondary { style.text(p.secondary).muted(p.secondary) } else { style };
     let markdown = Markdown::new(source)
-        .style(style(p, k, doc.size, doc.serif))
+        .style(style)
         .highlights(found)
         .selectable(true)
         .scroll_wide(true)
@@ -251,7 +255,7 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
     let size = doc.size;
     let face = if doc.serif { serif(size, MEDIUM) } else { ui(size, MEDIUM) };
     let toggle_key = key.clone();
-    let (words, ink) = (summary.to_string(), p.text);
+    let (words, ink) = (summary.to_string(), if doc.secondary { p.secondary } else { p.text });
     let found = crate::ui::detail::find::in_summary(s, k, &key);
     let mut fold = Collapsible::new(summary, expanded)
         .key(format!("details-{key}"))
@@ -271,8 +275,17 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
     // Built only while open: folded, it has no scroll or field of its own to keep, and Rune keeps
     // the parse by content, so opening it again costs a layout rather than a parse.
     if expanded {
-        let inner =
-            Doc { key: &key, source: body, base: doc.base.clone(), forge: doc.forge, size, serif: doc.serif, streaming: false, in_thread: doc.in_thread };
+        let inner = Doc {
+            key: &key,
+            source: body,
+            base: doc.base.clone(),
+            forge: doc.forge,
+            size,
+            serif: doc.serif,
+            streaming: false,
+            in_thread: doc.in_thread,
+            secondary: doc.secondary,
+        };
         // The rule hangs under the chevron and the text under the summary's: the header's chevron
         // box is 16 points and its gap 6.
         fold = fold.child(

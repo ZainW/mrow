@@ -524,6 +524,7 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
                         serif: true,
                         streaming: live,
                         in_thread: false,
+                        secondary: false,
                     },
                 )
             }
@@ -649,6 +650,7 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
                 serif: false,
                 streaming: false,
                 in_thread: false,
+                secondary: false,
             },
         ))
     };
