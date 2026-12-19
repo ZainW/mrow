@@ -5,198 +5,144 @@ roughly by value.
 
 ## Shipped
 
-- **v0.1.0**: the review queue from GitLab and GitHub on macOS and Linux; Ask (Claude, opencode
-  or pi) drafting comments you approve before they post; Mine, stacks, merging, the inbox and
-  notifications; one Mrow per user on Linux; a review as one page with a contents rail; Charis
-  SIL as the reading face and type on whole points; the site at mrow.wania.app.
-- **v0.1.1**: a disk image beside the archive, and the macOS release signed with a Developer ID
-  and notarized.
-- **On main, not released**: a review in three tabs (Overview, Changes, Conversation) under a
-  fixed bar holding Approve and "Open in <forge>", with ⌥⌘1/2/3 between tabs and J and K file by
-  file. The site deploys from main and after every release.
-- **In this branch**: Changes marks files that touch Rust, JavaScript or TypeScript export
-  declarations. Filter to those files, or jump from a declaration under its file header to
-  the changed line.
-- **On main, not released**: finishing a review in the app. Threads resolve and reopen; comments
-  can be held in a pending review on the forge (edited, deleted, shown in place) and submitted
-  with Comment, Request Changes or Approve and a summary (⇧⌘R).
-- **On main, not released**: fewer trips to the forge. A request's pipeline jobs (checks on GitHub) on
-  its Overview, grouped by stage, each retried on its own or run when manual, with its log
-  inline; the unchanged lines around a diff's hunks, twenty at a time or all; editing and
-  deleting my own posted comments; on my own requests, adding, removing and asking reviewers
-  again, rebasing (updating the branch on GitHub), closing and reopening, and editing the title
-  and description; and the next request's changes and threads loaded ahead.
-- **In this branch**: a command palette (⇧⌘P) built from `COMMANDS`, which also jumps to a
-  request by title or number and says why a command it hides can't run; N and P through open
-  threads (⇧N and ⇧P through all of them), V to mark a file viewed and go on to the next, R to
-  reply and C to comment, with the thread or file you're on marked; the Changes tab's file list
-  grouped by folder and folded to fit the first screen, built only where it's in sight; snoozing
-  a request until tomorrow morning or until it changes, and muting it, out of the list, the
-  counts and the banners; opening filled with the last queue and recently opened requests from
-  disk; and a polish pass (quiet text that reads, the request number kept whole in a narrow
-  sidebar, the other account's count with its forge's mark, a narrower reading column).
+- **v0.1.0**: the review queue from GitLab and GitHub on macOS and Linux; Ask with Claude,
+  opencode or pi drafting comments you approve; Mine, stacks, merging, the inbox and
+  notifications; one Mrow per user on Linux; a review as one page with a contents rail.
+- **v0.1.1**: a macOS disk image beside the archive, with the release signed with a Developer
+  ID and notarized.
+- **v0.2.0**: a review in three tabs (Overview, Changes, Conversation); finishing a review in
+  the app with resolved threads, pending reviews and Request Changes; pipeline jobs with
+  per-job retry, diff context, editing your own comments, managing your own requests, loading
+  ahead and Mermaid diagrams.
+- **v0.3.0**: open threads no longer block merging and actions show as done once confirmed;
+  steering Ask mid-answer; the command palette, review keys, file folders, snoozing and opening
+  filled from disk; requests you asked changes on wait in a fold until the author pushes.
+- **v0.3.1**: open threads no longer hold the merge of an approved request.
+- **v0.4.0**: 41 Rex themes from a redesigned Settings sheet; Ask can edit and run commands on
+  your own requests in a checkout; review commit by commit with unified, inline or split
+  diffs; a What's New sheet after updates with a demo.
+- **v0.4.1**: readable small and muted text and controls in every theme, with fixes to
+  messages, the inbox, the reviewer picker, Ask and Settings; What's New entries and demos live
+  in `releases.json` and on the site.
+- **v0.5.0**: favourite and default reviewers; hiding tests, stories and generated files in
+  Changes and a Shape tab (since retired); reference links, streamed answers and notifications
+  on Linux.
+- **v0.6.0**: panes, sheets and popovers move instead of snapping, with Reduce Motion
+  respected; a changed account refreshes the queue however Settings closes.
 
-Loose ends from these:
+## On main, not released
 
-- This branch's keys, the palette's focus hand-off, folder clicks and the open snoozed fold
-  were tested in logic but never driven through the window: headless renders hung on the GPU
-  partway. The disk cache hasn't been run against a forge, and nothing ran on macOS.
-- The clay accent and the red are close in dark mode, so an unread dot and a failed-pipeline
-  dot read alike. Settling it is a palette decision.
+### Reviewing
 
-- The site describes the tabs and finishing a review ahead of the release that ships them.
-- Resolving, pending reviews and submitting haven't been run against either forge. GitLab's
-  Request Changes needs 17.x; GitHub can't hold a comment on the whole pull request in a
-  review, so there the summary stands in. Replies still post at once.
+- Approving sends the commit you read, and says so when new changes have arrived instead of approving them.
+- A notice under a review's bar reloads the changes when new ones arrive.
+- **Finish Review** (⇧⌘R) opens a panel listing the comments held in your review, in Changes order, with Edit and Delete, how much was viewed, and keys for Comment, Approve and Request Changes.
+- A reply to a thread is held in your pending review until you send the review; on GitHub, replies to conversation comments post straight away.
+- A review's Overview shows where it sits in its stack, with context parts you weren't asked to review, and jumps between its parts.
+- A resolved thread reads as finished, not switched off.
+- A failed load of the changes or the conversation offers **Try Again** in one error card.
+- A job's log shows in its colours and draws only the lines in view.
+
+### Coming back to a review
+
+- **Since your review** in Overview and Changes lists files to revisit after a push: changed patches, new or gone files, unseen replies, threads on older lines and unviewed files; it says when it can't compare.
+- A comment you were writing is still there after Mrow quits.
+- Mrow reopens where it was closed, at the size it had.
+
+### The queue
+
+- **All accounts** puts both accounts in every list, marks each row with its forge, and lets the command palette find a request in any list of either account.
+- Before any account works, a first-run card says for each forge whether its tool is missing, at the wrong path, switched off or signed out, with the next step and **Check Again**.
+- A forge that asks Mrow to slow down pauses its automatic refreshes and says so in the sidebar's footer.
+- The queue and the conversation show an outline while they load for the first time.
+- The inbox groups updates into one row per request and opens the thing that changed (the thread, the failed job, the new commits); it hears replies to you and mentions too.
+- Messages stack and wait while you read them, and ⌘Z takes back a snooze or mute while its message is up; an Undo that came too late says so.
+- A banner clicked while Mrow was starting opens its request in the app.
+- Queue rows show one meta line, with a reason line when there is news; the four lists stay on one line in a narrow window, and narrow cards keep 22-point margins.
+- Dark-theme marks and controls are easier to tell apart: selected rows, failed-pipeline marks, label chips and checkboxes.
+
+### Your own requests
+
+- Mine's section titles sit a step above its date headings, and its rows are tighter.
+
+### Reading diffs and pictures
+
+- Pictures and diagrams in comments open in a zoomable viewer with ← and → between them, and a button or ⌘C copies the picture.
+- The quick filter in Changes hides tests, stories and generated files without an experiment; it counts each kind, keeps a line above Changes saying what is hidden and how many open threads are in it, and **Show all** clears it.
+- **Exported changes** marks files whose `pub` or `export` declarations changed, expands under a file header to jump to those lines, and filters Changes to those files.
+- Changes gives code more room, sets hunk ranges and their context apart, makes changed words and file names easier to read, and puts the viewed progress beside its count.
+- Wrapped code is indented with a continuation mark in the gutter, gutters fit the line numbers, and long lines fade at the side they scroll past.
+
+### Keyboard and accessibility
+
+- Tab reaches every action button, the header, sidebar and tab buttons, a file's fold and Viewed, a thread's Reply and Resolve, and a long diff's rows that haven't been drawn yet.
+- E resolves or reopens the thread the keys are on; C, R, Reply and Edit put the caret in the comment box on the tab that's open.
+- The queue and inbox move with Home, End and the paging keys; folds and stacks open from the keyboard, and Delete after Delete clears what's new in the inbox.
+- A review's tabs move with the arrow keys, Home and End, and a screen reader hears which is open; the header's tabs move with the arrows, close with a middle click and scroll when they don't fit.
+- The sidebar and Ask pane resize with the arrow keys, and a double click on a divider restores its default width.
+- The command palette and reviewer picker page through their lists, arrows go round the ends, and a held arrow stops at the end.
+- Settings tabs and theme swatches move with the arrow keys, and the days Done looks back can be typed.
+- Fields show a focus ring while edited; a message at the foot of the window is announced once, progress bars read out their value, and an Ask answer can be copied from the keyboard.
+- Tips share one look in every theme and draw a command's keys as keycaps.
+
+### Experiments
+
+- Guided review (experimental): the author's `## Review guide` walkthrough sets the reading order, V marks the current file viewed and advances, and Changes compares a local checkpoint against the clone, with **Analyze functions** for changed functions and callers.
+- Reorder tabs by dragging (experimental): move header tabs by drag or ⌥← and ⌥→, and keep the order.
+- Snooze until a date (experimental): **Pick a Date…** opens a calendar for the morning a request should come back.
+- Find in job logs (experimental): a Find bar on a job's open log marks matches and steps between them.
+- Custom shortcuts (experimental): choose your own keys for commands in Settings → Shortcuts; tips and menus follow them.
+- Insights (experimental): charts how long reviews have waited, who is waiting, where your own requests stand and how many reviews you did each day.
+- Check spelling in comments (experimental): marks misspelled words in comments, review summaries, titles and descriptions.
+- Find in a review (experimental): ⌘F searches the open review's changes, comments or description instead of filtering the list.
+- Previews on hover (experimental): rest the pointer on a request reference or a person's picture for a card of what Mrow knows.
+- Filter changed files (experimental): a field over the Changes file list narrows it to the paths typed.
+- Review windows (experimental): open a request in a window of its own.
+- Comment on several lines (experimental): drag down line numbers or Shift-click one to leave one comment on the lines between.
+- Compare changed pictures (experimental): see a picture's old and new versions side by side, under a divider, or one over the other.
+- Rune's diff view (experimental): draw the Changes tab's unified or split diffs with Rune's own diff view, beside Mrow's.
+
+## Not verified against a live forge
+
+- Resolving threads, holding comments in a pending review and submitting a review haven't been
+  run against either forge; GitLab's Request Changes needs 17.x, and GitHub can't hold a
+  comment on the whole pull request in a review, so there the summary stands in.
+- Approvals that send the commit that was read haven't been run against either forge.
+- Replies held in a pending review haven't been run against either forge (GitHub can't hold a
+  reply to a conversation comment in a review, so those post at once).
+- The lookups that find the other parts of a stack haven't been run against either forge.
+- The rate-limit messages Mrow recognizes are taken from what `gh` and `glab` document and
+  print, not yet seen from a live forge.
+- Reply and mention events in the inbox haven't been seen from a live forge.
+- GitLab reviewer changes use `mergeRequestSetReviewers` with `operationMode`; after a rebase,
+  a `merge_error` left over from an earlier merge could read as the rebase failing.
+- GitHub only re-runs Actions jobs, names a check's stage after its app, can't take a comment
+  on a line outside the diff, and merges the base in rather than rebasing; a closed request
+  leaves Mine at the next refresh.
+- The GitLab side of Mine is written but hasn't been run against a GitLab host yet, and none of
+  the merge actions have been run against a real request on either forge.
 - The tabs haven't been run on macOS (menu bar included), against live forge data, or through
   the frame-time benchmark.
-- None of this branch's forge calls have been run live. GitLab reviewer changes use
-  `mergeRequestSetReviewers` with `operationMode`; after a rebase, a `merge_error` left over
-  from an earlier merge could read as the rebase failing. GitHub only re-runs Actions jobs,
-  names a check's stage after its app, can't take a comment on a line outside the diff, and
-  merges the base in rather than rebasing. A closed request leaves Mine at the next refresh.
+- Banners on Linux have been posted to a real daemon, but a click on one hasn't been tried.
+- The disk cache hasn't been run against a forge, and nothing has run on macOS.
 
-## In progress: your own requests, stacks, an inbox, notifications
+## Next
 
-Mrow shows the reviews waiting on you. These add the other half: the requests you opened, how
-they stack, and one place that says what changed.
-
-Built so far: the Mine list with its sections, status marks and filters; the next step and
-"Before it merges" on a request of yours; stacks among your own requests, folded to what's on
-you; a reason line on review rows; merging (with a second press to confirm), "Merge When Ready"
-(the forge's own auto-merge), marking a draft ready, and merging a stack from the bottom up.
-
-The inbox behind the bell: a review asked of you or asked again, and on your own requests an
-approval, changes asked for, a failed pipeline, new threads, ready to merge (a held part too,
-once the one below merges), and merged or closed. It is worked out by comparing each refresh
-with the one before, so it only knows what the queue shows, and it can't tell a merge from a
-close unless the Done list or a lagging search says which. One row per event, kept 14 days (100
-at most); opening one goes to its request, and each can be marked done. Unread dots on Mine
-come from it, so your own pushes don't light them. Notifications come from the same events, one
-banner per request, with a Notify, Inbox or Off setting for each kind.
-
-Merging a stack: the bottom merges, then each part above it is moved onto the branch the stack
-lands on and merged once it's approved and green. It stops at the first part that needs a
-person, when a step fails, or after 45 minutes of waiting on one part. It runs only while Mrow
-is open and isn't remembered across launches.
-
-Still to build, in this order:
-
-1. Re-requesting a review after a push. (A nudge for quiet reviewers is parked: what it should
-   do isn't settled.)
-2. Inbox events the queue can't show: a reply in your thread and a mention. Opening an event
-   on the thing that changed (the thread, the job), snoozing, and one row per request.
-3. Actions on the banner (Open threads, Merge, Open job), and a waiting count on Linux.
-4. Stacks in the review lists, including parts you weren't asked to review (they aren't
-   fetched today, so a stack only shows the parts Mrow already knows).
-5. Reason lines that need more than the queue has: "pushed 3 commits and asked again".
-
-Banners on Linux have been posted to a real daemon, but a click on one hasn't been tried.
-The GitLab side of Mine is written but hasn't been run against a GitLab host yet, and none of
-the merge actions have been run against a real request on either forge.
-
-### Mine
-
-A list of the merge and pull requests you opened, sorted by whose move it is.
-
-- **Sections**: *Your move* (changes requested, a failed pipeline, conflicts, replies waiting on
-  you, or approved and ready to merge), *Waiting on reviewers*, *Drafts*, and recently landed.
-- **One next step per request**, in the row and at the top of the request: "Maya asked for
-  changes · 2 threads open", "Pipeline failed · test:integration", "Approved by 2 · ready to
-  merge", "Waiting on Tomás · 3 days".
-- **What blocks the merge**, as a short checklist: approvals, pipeline, unresolved threads,
-  conflicts. Each line jumps to the thing it names.
-- **Actions that fit an author**: merge, merge when ready, re-request a review after pushing,
-  nudge a reviewer who has been quiet for days, mark a draft ready, open the failed job.
-- A request leaves *Your move* as soon as you act on it, and comes back when the answer arrives.
-- **A status mark on every row** (ready to merge, needs you, waiting, gone quiet, held, draft),
-  and the same marks as filters above the list, each with its count. Requests that are ready to
-  merge sort to the top of *Your move*: they are the ones that can certainly be acted on.
-
-Needs from the forge layer: a queue of authored requests, failed job names, thread counts,
-merge, re-request, and draft/ready.
-
-### Stacks
-
-A stack is a chain of requests where each one targets the branch of the one below it. Both
-`source_branch` and `target_branch` are already on the model, so stacks within one project can be
-found without new calls.
-
-- **In Mine**, a stack is one group joined by a rail, bottom first, placed where its most
-  actionable request belongs. Under a filter the list is flat and each row says "2 of 3".
-- **Stacks fold to what is on you.** A stack shows the parts that need you and the one you have
-  open. The rest (drafts, parts you weren't asked to review, parts waiting on someone else) fold
-  into one line that counts them: "3 more · 1 held, 1 waiting, 1 draft". A stack with nothing on
-  you folds to a single row. Either unfolds with a click.
-- **In a request**, a stack section lists every part with its status and jumps between them.
-- **Stack-aware next steps**: only the bottom can merge; an approved request above it is *held*
-  and says which one it waits for. "Merge, then the next when it is green" walks the stack down.
-- **For reviews**, the same section shows where the request you were asked about sits, including
-  parts you weren't asked to review, and Changes shows only that part.
-- **Notifications**: "the request below yours merged, and yours is next".
-
-Not covered by branch matching: stacks across forks or projects.
-
-### Inbox
-
-A list of what changed, across both accounts and both roles, where the lists above say what
-state things are in.
-
-- One row per request, holding its latest events: a review request, a reply in your thread, a
-  mention, an approval, changes requested, a failed pipeline, a merge.
-- Opening a row lands on the thing that changed (the thread, the job, the new commits).
-- Mark done, or snooze until tomorrow or until the request changes again.
-- It replaces unread dots as the record of what you haven't looked at, and every notification
-  has a row here, so a missed banner is never lost.
-
-Decided: Mine is a fourth list beside To review, Reviewed and Done. The inbox is a popover behind
-a bell at the top of the sidebar, not the home screen. Every row in every list carries a reason
-line ("Ines pushed 3 commits and asked again"), including reviews.
-
-### Notifications
-
-- Notify when the turn changes, and stay quiet otherwise: a review request or re-request,
-  changes requested on yours, yours ready to merge, a failed pipeline on yours, a reply in a
-  thread you are in, a mention.
-- Inbox only: an approval that doesn't complete the set, yours merged or closed by someone else.
-- Silent: pipelines passing or running, comments in threads you are not in.
-- Per-event settings (notify, inbox only, off), one banner for several updates to the same
-  request, and actions on the banner (Open threads, Merge, Open job).
-- Linux: banners go to the desktop's notification daemon over D-Bus (rune-notify has no Linux
-  side). A waiting count is still macOS-only.
-
-## Later
-
-### Finish a review inside the app
-
-- Replies held in a pending review, not only new threads.
-- Multi-line comments and suggestion blocks.
-- Merge, for requests that are ready.
-
-### Re-reviews
-
-- Changes since your last review, and a list of commits.
-- On a re-request, show the threads you opened that got a reply or whose lines changed.
-
-### Reading diffs
-
-- Mark the changed words within a changed line.
-- Expand the context around a hunk; a side-by-side mode for wide windows.
-- Find in the diff (⌘F filters the list today).
+- Actions on the banner (Open threads, Merge, Open job), and a waiting count on Linux.
+- Reason lines that need more than the queue has: "pushed 3 commits and asked again".
 - A comment on a whole file (C comments on the request today).
-- Image diffs.
-
-### Queue
-
-- Filter by project or label, group by repository, one list across both accounts.
+- Suggestion blocks.
+- Filter by project or label, and group by repository.
 - Failed jobs by name, with links, behind the pipeline chip.
 - A setting for whether team review requests and mentions count as your turn.
-
-### Platform
-
 - More than one account per forge (github.com and an Enterprise host, two GitLab hosts).
+- "Review this" in Ask: a summary, the risky parts and drafted line comments, as a pending
+  review.
+- A text-size setting.
+- Stacks across forks or projects.
 
-### Ask
+## Unsure
 
-- "Review this": a summary, the risky parts and drafted line comments, as a pending review.
-- "Explain this hunk", from a button on the hunk.
+- "Explain this hunk", from a button on the hunk: I searched `apps/desktop/src/ui/ask.rs` and
+  `apps/desktop/src/ui/detail` and found no such action, but each hunk has an **Ask** button
+  that attaches its excerpt to the chat, which may be what this item meant.
