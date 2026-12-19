@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 
 use super::{filter, ranges};
 use crate::app::App;
@@ -16,8 +16,23 @@ use crate::ui::icons as I;
 use crate::ui::theme::{Pal, mono, ui};
 
 /// The panel's width, and the tallest it grows before its list scrolls.
-pub const WIDTH: f32 = 440.0;
+pub const WIDTH: f32 = 492.0;
 pub const MAX_HEIGHT: f32 = 600.0;
+/// The least of the list a short window leaves showing: a comment of one line.
+const LIST_MIN: f32 = 56.0;
+/// What the panel is made of besides its list and the lines of its summary, and a line of the
+/// summary: what a short window has to leave room for.
+const PANEL_REST: f32 = 280.0;
+const SUMMARY_LINE: f32 = 17.0;
+
+/// The most lines the summary grows to before it scrolls: eight where there's `room` under the
+/// review button, fewer in a short window, so the panel's parts never run into one another, and
+/// three at least. `listed` is whether comments are listed over it.
+pub fn summary_lines(room: Option<f32>, listed: bool) -> usize {
+    let Some(room) = room else { return 8 };
+    let spare = room - PANEL_REST - if listed { LIST_MIN } else { 0.0 };
+    ((spare / SUMMARY_LINE).floor().max(0.0) as usize).clamp(3, 8)
+}
 
 /// The keys that give `verdict`, for its button's tip.
 pub fn keys_of(verdict: Verdict) -> Option<rune::Shortcut> {
@@ -28,7 +43,12 @@ pub fn keys_of(verdict: Verdict) -> Option<rune::Shortcut> {
     })
 }
 
-/// One comment held in my review, as the panel lists it.
+/// The key of `verdict`'s button in the panel.
+pub fn verdict_key(verdict: Verdict) -> String {
+    format!("verdict-{}", verdict.event())
+}
+
+/// One comment pending in my review, as the panel lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub thread: String,
@@ -150,14 +170,16 @@ pub(crate) fn attach_review(s: &mut App, id: &str) -> bool {
 
 fn check_button(p: &Pal, id: &str, count: usize) -> El {
     let id = id.to_string();
-    let tip = format!(
-        "Attaches your {count} held {} to Ask, with a question about them, and sends nothing: read it there, then press Return. Your drafts stay private until you do.",
-        if count == 1 { "comment" } else { "comments" }
-    );
+    let tip = match count {
+        1 => "Attach your pending comment to Ask. Nothing is sent.".to_string(),
+        n => format!("Attach your {n} pending comments to Ask. Nothing is sent."),
+    };
+    // Its icon stands on the panel's text edge: the button's own padding hangs in the margin.
     ChromeButton::new("check-review", "Check my review")
         .style(crate::ui::components::Chrome::Text)
         .icon(&I::BUBBLE_TEXT, 13.0)
         .build(p)
+        .ml(-10.0)
         .help(tip)
         .on_press(move |s: &mut App, tx: &mut Tx| check(s, tx, &id))
 }
@@ -165,9 +187,60 @@ fn check_button(p: &Pal, id: &str, count: usize) -> El {
 /// The first two lines of a comment's text that say something, run together: the row shows them
 /// as far as it has room for.
 pub fn excerpt(body: &str) -> String {
-    let words: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.is_empty()).take(2).collect();
+    let words: Vec<String> = body.lines().map(plain).filter(|l| !l.is_empty()).take(2).collect();
     let joined = words.join(" ");
     if joined.chars().count() > 240 { format!("{}…", joined.chars().take(239).collect::<String>().trim_end()) } else { joined }
+}
+
+/// A line of Markdown as its words alone: no backticks, emphasis marks, link targets, or the
+/// mark a heading, quote or list item starts with. What's inside backticks is kept as written.
+fn plain(line: &str) -> String {
+    let mut rest = line.trim();
+    loop {
+        let cut = rest.trim_start_matches('#');
+        let cut = if cut.len() < rest.len() && cut.starts_with(' ') { cut } else { rest };
+        let cut = ["> ", "- ", "* ", "+ "].iter().find_map(|m| cut.strip_prefix(m)).unwrap_or(cut).trim_start();
+        if cut.len() == rest.len() {
+            break;
+        }
+        rest = cut;
+    }
+    let chars: Vec<char> = rest.chars().collect();
+    let mut out = String::new();
+    let (mut i, mut code) = (0, false);
+    while i < chars.len() {
+        let c = chars[i];
+        let spaced = |j: Option<usize>| j.and_then(|j| chars.get(j)).is_none_or(|c| c.is_whitespace());
+        match c {
+            '`' => code = !code,
+            _ if code => out.push(c),
+            // A star or two against a word is emphasis; one with space either side is a star.
+            '*' if !(spaced(i.checked_sub(1)) && spaced(Some(i + 1))) => {}
+            '~' if chars.get(i + 1) == Some(&'~') => i += 1,
+            '_' if chars.get(i + 1) == Some(&'_') => i += 1,
+            '!' if chars.get(i + 1) == Some(&'[') => {}
+            '[' => match link(&chars[i..]) {
+                Some((words, len)) => {
+                    out.push_str(&plain(&words));
+                    i += len - 1;
+                }
+                None => out.push(c),
+            },
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The words of a link that starts `from` ("[words](target)"), and how many characters it takes.
+fn link(from: &[char]) -> Option<(String, usize)> {
+    let close = from.iter().position(|c| *c == ']')?;
+    if from.get(close + 1) != Some(&'(') || from[1..close].contains(&'[') {
+        return None;
+    }
+    let end = close + 1 + from[close + 1..].iter().position(|c| *c == ')')?;
+    Some((from[1..close].iter().collect(), end + 1))
 }
 
 /// How much of the change the review has been over, in plain words: "12 of 16 files viewed ·
@@ -197,6 +270,9 @@ fn coverage_of(s: &App, item: &MergeRequest) -> Option<String> {
     let hidden = filter::current(s, item, &files).hidden_count();
     coverage(files.len(), s.store.viewed_count(&files, item), hidden, files.iter().filter(|f| unshown(f)).count())
 }
+
+/// The height of a row's first line, where the comment is: the "Line changed" mark fits in it.
+const PLACE_HEIGHT: f32 = 18.0;
 
 /// The key of a row's own control, which Return on it opens.
 fn row_key(note: i64) -> String {
@@ -263,7 +339,7 @@ pub fn list(s: &App, p: &Pal, item: &MergeRequest, entries: &[Entry]) -> Option<
         return None;
     }
     let idle = s.store.busy.is_none();
-    let mut rows = col().key("review-outbox").role("list").label("Comments in your review").w_full().radius(8.0).border(1.0, p.line).clip_rounded(8.0);
+    let mut rows = col().key("review-outbox").role("list").label("Comments in your review").w_full();
     for (i, entry) in entries.iter().enumerate() {
         if i > 0 {
             rows = rows.child(rule(p));
@@ -272,7 +348,12 @@ pub fn list(s: &App, p: &Pal, item: &MergeRequest, entries: &[Entry]) -> Option<
         let after = entries.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| entries.get(j))).map_or_else(|| SUMMARY.to_string(), |e| row_key(e.note));
         rows = rows.child(entry_row(s, p, item, entry, idle, after));
     }
-    let mut c = col().w_full().gap(6.0).child(rows);
+    // Only the comments scroll: past what the panel has room for, the list gives way, down to a
+    // row and a little of the next, and the rest of the panel stays put around it.
+    let scroller = col().key("review-outbox-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_margin(8.0).child(rows);
+    let boxed = col().w_full().shrink().min_h(LIST_MIN).radius(8.0).border(1.0, p.line).clip_rounded(8.0).child(scroller);
+    // It gives way long before the summary under it does.
+    let mut c = col().w_full().gap(6.0).shrink_by(1000.0).min_h(0.0).child(boxed);
     if let Some(words) = coverage_of(s, item) {
         c = c.child(text(words).key("review-coverage").font(ui(12.0, 400.0)).color(p.secondary).wrap());
     }
@@ -288,16 +369,18 @@ fn entry_row(s: &App, p: &Pal, item: &MergeRequest, entry: &Entry, idle: bool, a
             let at = entry.line.clone().unwrap_or_default();
             place = place
                 .child(icon(&I::DOC_ARROW, 11.0).color(p.secondary))
-                .child(text(format!("{path}{at}")).font(mono(12.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0));
+                .child(text(format!("{path}{at}")).font(mono(12.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0));
         }
-        None => place = place.child(text("On the request").font(ui(12.0, 500.0)).color(p.text).single_line()),
+        None => place = place.child(text("On the request").font(ui(12.0, 500.0)).color(p.secondary).single_line()),
     }
     if entry.stale {
-        place = place
-            .child(el().grow(1.0))
-            .child(chip(p, None, "Line changed", p.secondary, None, false).help("The line this was left on is no longer in the diff"));
+        // As tall as the line it's on, so its row is no taller than the others.
+        let mark = chip(p, None, "Line changed", p.secondary, None, false).h(PLACE_HEIGHT).px(6.0).radius(5.0);
+        place = place.child(el().grow(1.0)).child(mark.help("The line this was left on is no longer in the diff"));
     }
-    let face = col().w_full().gap(3.0).child(place).child(text(entry.excerpt.clone()).font(ui(13.0, 400.0)).color(p.secondary).wrap().max_lines(2).w_full());
+    // What I wrote is what I'm rereading, so it has the ink; where it goes is the quieter line.
+    let words = text(entry.excerpt.clone()).font(ui(13.0, 400.0)).color(p.text).wrap().max_lines(2).w_full();
+    let face = col().w_full().gap(3.0).child(place.h(PLACE_HEIGHT)).child(words);
     let go = {
         let entry = entry.clone();
         move |s: &mut App, tx: &mut Tx| open(s, tx, &entry)
@@ -333,7 +416,7 @@ fn entry_row(s: &App, p: &Pal, item: &MergeRequest, entry: &Entry, idle: bool, a
             },
         )
     };
-    row().w_full().center_y().pr(6.0).gap(2.0).child(main).child(edit).child(delete)
+    row().w_full().center_y().pr(6.0).gap(2.0).child(main).child(row().gap(8.0).child(edit).child(delete))
 }
 
 #[cfg(test)]
@@ -439,6 +522,26 @@ mod tests {
     }
 
     #[test]
+    fn an_excerpt_is_words_without_their_markdown() {
+        assert_eq!(excerpt("`written` counts rows, so rename it `rows_written`?"), "written counts rows, so rename it rows_written?");
+        assert_eq!(excerpt("**Must** fix: see [the docs](https://example.com/a_b) and ~~not~~ *this*"), "Must fix: see the docs and not this");
+        assert_eq!(excerpt("> quoted\n- an item\n"), "quoted an item");
+        assert_eq!(excerpt("## A heading\n#42 is not one"), "A heading #42 is not one");
+        assert_eq!(excerpt("2 * 3 stays, `*ptr` and `a__b` too, snake_case too"), "2 * 3 stays, *ptr and a__b too, snake_case too");
+        assert_eq!(excerpt("an [unclosed bracket and a ![picture](x.png)"), "an [unclosed bracket and a picture");
+    }
+
+    #[test]
+    fn the_summary_grows_to_fewer_lines_in_a_short_window() {
+        assert_eq!(summary_lines(None, true), 8);
+        assert_eq!(summary_lines(Some(700.0), true), 8);
+        assert_eq!(summary_lines(Some(380.0), true), 3, "a window 480 points tall");
+        assert_eq!(summary_lines(Some(440.0), true), 6);
+        assert_eq!(summary_lines(Some(380.0), false), 5, "with no list over it there's more room");
+        assert_eq!(summary_lines(Some(100.0), true), 3);
+    }
+
+    #[test]
     fn coverage_says_what_was_viewed_hidden_and_unshown() {
         assert_eq!(coverage(16, 12, 3, 0).as_deref(), Some("12 of 16 files viewed · 3 hidden"));
         assert_eq!(coverage(1, 0, 0, 0).as_deref(), Some("0 of 1 file viewed"));
@@ -463,6 +566,96 @@ mod tests {
         assert_eq!(key(false, false, false), None, "a Return in the summary is a new line");
         assert_eq!(key(true, false, false), None);
         assert_eq!(verdict_of(&KeyEvent::from(Key::Text("a".into()))), None);
+    }
+
+    /// The panel in a window, as `main` builds it, on a made-up scene.
+    mod in_a_window {
+        use std::sync::atomic::Ordering;
+
+        use rune::{Env, Runtime};
+
+        use crate::app::App;
+        use crate::data::prefs::{self, Prefs};
+
+        fn frames(rt: &mut Runtime<App>) {
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+
+        fn window(scene: fn(&mut App), size: (f32, f32)) -> Runtime<App> {
+            crate::HEADLESS.store(true, Ordering::Relaxed);
+            prefs::set_ephemeral(Some(Prefs::default()));
+            let mut rt = crate::window_app().headless_runtime(size, Env::new(true, 1.0));
+            rt.update(|s, _| scene(s));
+            frames(&mut rt);
+            rt
+        }
+
+        /// Where the element keyed `key` is: its top and its bottom.
+        fn span(rt: &Runtime<App>, key: &str) -> (f32, f32) {
+            let found = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no element {key}"));
+            (found.rect[1], found.rect[1] + found.rect[3])
+        }
+
+        /// However many comments are pending and however short the window, only the list gives
+        /// way: the summary, the keys under it and the verdicts are whole and in the window.
+        #[test]
+        fn only_the_list_gives_way_in_a_short_window() {
+            let _serial = crate::test_support::serial();
+            let scenes: [(&str, fn(&mut App)); 3] =
+                [("one", crate::scene_review_outbox_one), ("four", crate::scene_review_outbox), ("fifteen", crate::scene_review_outbox_many)];
+            for (name, scene) in scenes {
+                for size in [(1240.0, 820.0), (1000.0, 480.0), (760.0, 820.0)] {
+                    let rt = window(scene, size);
+                    let at = format!("{name} pending, in {size:?}");
+                    let (panel, list, check) = (span(&rt, "review-panel"), span(&rt, "review-outbox-scroll"), span(&rt, "check-review"));
+                    let (summary, keys, comment) = (span(&rt, "review-summary"), span(&rt, "review-keys"), span(&rt, "verdict-COMMENT"));
+                    assert!(panel.1 <= size.1, "the panel is in the window: {at}");
+                    assert!(list.1 - list.0 >= 50.0, "a comment shows: {at}");
+                    assert!(list.1 <= check.0 && check.1 <= summary.0, "the list ends over its foot, and that over the summary: {at}");
+                    assert!(summary.1 - summary.0 >= 60.0, "the summary has its three lines: {at}");
+                    assert!(summary.1 <= keys.0 && keys.1 <= comment.0 && comment.1 <= panel.1, "the keys and the verdicts follow, whole: {at}");
+                }
+            }
+        }
+
+        /// Approve on the bar with comments pending opens the panel; pressed again with the panel
+        /// open it isn't swallowed: the keyboard goes to the panel's own Approve.
+        #[test]
+        fn approve_with_the_panel_open_goes_to_the_panels_approve() {
+            let _serial = crate::test_support::serial();
+            let mut rt = window(crate::scene_to_review, (1240.0, 820.0));
+            assert!(rt.state.review_panel.is_none());
+            rt.update(|s, tx| crate::ui::actions::approve(s, tx));
+            frames(&mut rt);
+            assert!(rt.state.review_panel.is_some() && rt.find("review-panel").is_some(), "nothing is approved over pending comments: the panel opens");
+            rt.update(|s, tx| crate::ui::actions::approve(s, tx));
+            frames(&mut rt);
+            assert!(rt.state.review_panel.is_some(), "the panel stays");
+            let on = |rt: &Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+            assert_eq!(on(&rt).as_deref(), Some("verdict-APPROVE"));
+            // The pointer on the bar's button would be a press outside the panel: with the
+            // keyboard back in the summary, it does the same.
+            rt.update(|_, tx| tx.focus_when_shown("review-summary", false));
+            frames(&mut rt);
+            assert_ne!(on(&rt).as_deref(), Some("verdict-APPROVE"));
+            let at = rt.find("approve").expect("the bar's Approve");
+            rt.pointer_down(at.0, at.1);
+            rt.pointer_up(at.0, at.1);
+            frames(&mut rt);
+            assert!(rt.state.review_panel.is_some() && rt.state.store.busy.is_none(), "it neither closes the panel nor approves");
+            assert_eq!(on(&rt).as_deref(), Some("verdict-APPROVE"));
+        }
+
+        /// On my own request there's nothing to approve or ask for: Comment is the only verdict.
+        #[test]
+        fn my_own_request_offers_only_comment() {
+            let _serial = crate::test_support::serial();
+            let rt = window(crate::scene_review_outbox_mine, (1240.0, 820.0));
+            assert!(rt.find("review-panel").is_some() && rt.find("verdict-COMMENT").is_some());
+            assert!(rt.find("verdict-APPROVE").is_none() && rt.find("verdict-REQUEST_CHANGES").is_none());
+        }
     }
 
     #[test]

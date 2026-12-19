@@ -225,6 +225,9 @@ mod tests {
     const FRAME: f64 = 1.0 / 60.0;
 
     /// The window as `main` builds it, on a made-up scene, with `settings` that are never saved.
+    /// What Approve's tip says while comments are pending in the review.
+    const APPROVE_OPENS: &str = "Opens your review, to send your pending comments with the approval";
+
     fn window_with(scene: fn(&mut App), settings: Prefs) -> Runtime<App> {
         crate::HEADLESS.store(true, Ordering::Relaxed);
         prefs::set_ephemeral(Some(settings));
@@ -365,7 +368,8 @@ mod tests {
         assert_eq!(heard(&rt, "refresh").1, None);
         assert_eq!(element(&rt, "mode-0").help, Some(reads("To review", "mode-0")), "its face says To review; its tip adds the keys");
         assert_eq!(element(&rt, "mode-1").help, None, "Reviewed is written on it, and there are no keys to add");
-        assert_eq!(element(&rt, "approve").help, None);
+        // The fixture's review has comments pending, so Approve opens it: its tip says that, keys or none.
+        assert_eq!(element(&rt, "approve").help.as_deref(), Some(APPROVE_OPENS));
         point_at(&mut rt, "refresh");
         wait(&mut rt, 0.7);
         assert_eq!(showing(&rt).as_deref(), Some("Refresh"));
@@ -649,8 +653,10 @@ mod tests {
         // Written out, with their keys on their face or in their tip.
         assert_eq!(heard(&rt, "find"), (None, keys("filter")));
         assert_eq!(heard(&rt, "mode-0"), (None, keys("mode-0")));
-        assert_eq!(heard(&rt, "approve"), (None, keys("approve")));
+        assert_eq!(heard(&rt, "review-button"), (None, keys("review")));
         assert_eq!(heard(&rt, "tab-1"), (None, keys("go-changes")));
+        // With comments pending, Approve's tip says more than its name: that stays its description.
+        assert_eq!(heard(&rt, "approve"), (Some(APPROVE_OPENS.to_string()), keys("approve")));
         // No keys: nothing claims any.
         assert_eq!(heard(&rt, "more").1, None);
 

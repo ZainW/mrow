@@ -710,9 +710,11 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
     // Rune's headless tabs make them a tab list: each tab says which it is of how many, whether
     // it's the open one and which page it shows, and the arrows, Home and End move among them,
     // opening the one they land on.
-    let mut tabs = Tabs::new("tabs")
-        .label(format!("Parts of the {}", item.kind().noun()))
-        .tablist(row().key("tabs").gap(2.0).center_y().shrink().min_w(0.0).clip_rounded(0.0));
+    let mut tabs = Tabs::new("tabs").label(format!("Parts of the {}", item.kind().noun())).tablist(if narrow {
+        row().key("tabs").gap(2.0).center_y().pr(TAB_DOT_ROOM)
+    } else {
+        row().key("tabs").gap(2.0).center_y().shrink().min_w(0.0).clip_rounded(0.0)
+    });
     for (index, tab) in Tab::ALL.into_iter().enumerate() {
         let count = match tab {
             Tab::Overview => 0,
@@ -728,7 +730,10 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
             10.0
         });
         if count > 0 {
-            button = button.count(count);
+            // On a sliver of a card the counts go first; a screen reader still hears them.
+            if room > Room::Tight {
+                button = button.count(count);
+            }
             label = format!("{label} {count}");
         }
         if fresh {
@@ -746,7 +751,31 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         tabs = tabs.tab(TabItem::new(tab.title(), label).controls(scroll_key(&item.id, tab)).trigger(button));
     }
     let tabs = tabs.on_select_tx(move |s: &mut App, index: usize, _: &str, tx: &mut Tx| go(s, tx, Jump::Tab(Tab::ALL[index]))).build_tablist();
-    let mut r = row().key("bar").w_full().h(48.0).px(12.0).gap(8.0).center_y().child(tabs).child(el().grow(1.0));
+    // Short of room, the tabs scroll under faded edges, as the header's strip does, instead of
+    // stopping mid-word; the open one is brought into view.
+    let tabs = if narrow {
+        let shown = format!("tab-{}", Tab::ALL.iter().position(|t| *t == open).unwrap_or(0));
+        let reveal = el().key(format!("reveal-{shown}")).a11y_hidden().transition(rune::Transition::none()).on_mount(move |_: &mut App, tx: &mut Tx| {
+            tx.scroll_into_view_in(TAB_SCROLL, shown.clone());
+        });
+        row()
+            .key(TAB_SCROLL)
+            .h(48.0)
+            .center_y()
+            .shrink()
+            .min_w(0.0)
+            .scroll_x()
+            .scroll_x_wheel(true)
+            .scroll_fade(rune::ScrollFade::feather(TAB_FADE))
+            .scroll_margin(TAB_FADE)
+            .child(tabs)
+            .child(reveal)
+    } else {
+        tabs
+    };
+    let r = row().key("bar").w_full().h(48.0).px(12.0).gap(8.0).center_y();
+    // The scroller takes what the buttons leave, so no spacer's second gap is lost beside it.
+    let mut r = if narrow { r.child(tabs.grow(1.0)) } else { r.child(tabs).child(el().grow(1.0)) };
     if let Some(busy) = &s.store.busy {
         r = r.child(Spinner::new().size(14.0).build(&page.look.k).help(busy.clone()));
         if !narrow {
@@ -785,6 +814,16 @@ fn reviews(item: &MergeRequest, mine: bool, pending: usize) -> bool {
 pub fn offers_review(s: &App, item: &MergeRequest) -> bool {
     reviews(item, s.store.is_mine(item), s.store.pending_count(item))
 }
+
+/// The scroller the tabs are in on a card too narrow for them, and how far it fades at an edge
+/// it has scrolled past.
+const TAB_SCROLL: &str = "tabs-scroll";
+const TAB_FADE: f32 = 16.0;
+/// What the tab row keeps past its last tab, so the unread dot hanging off it isn't cut.
+const TAB_DOT_ROOM: f32 = 3.0;
+
+/// The key of the bar's Approve.
+const APPROVE_BUTTON: &str = "approve";
 
 /// The key of the review button, which the review panel hangs from and hands focus back to.
 const REVIEW_BUTTON: &str = "review-button";
@@ -830,7 +869,7 @@ pub fn reviewing(s: &App) -> Option<&MergeRequest> {
 }
 
 /// The panel under the review button: the summary, and the three ways to end the review.
-/// Approve and Request Changes aren't mine to give on my own request.
+/// Approve and Request Changes aren't mine to give on my own request, so they aren't there.
 pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let item = reviewing(s)?;
     let id = &item.id;
@@ -844,10 +883,12 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     // A review needs something in it: a held comment, a summary, or a verdict that says enough.
     let said = pending > 0 || !summary.text.trim().is_empty();
     let edit_key = key.clone();
+    // The window's height under the review button, which is all the panel has to grow into.
+    let room = rune::memo::layout_size("root").zip(rune::memo::window_layout(REVIEW_BUTTON)).map(|(window, [_, y, _, h])| window[1] - (y + h));
     let field = TextArea::new(summary)
         .width(None)
         .placeholder("Sum up your review, if you like. Markdown works.")
-        .auto_grow(4, 10)
+        .auto_grow(3, outbox::summary_lines(room, pending > 0))
         .on_edit(move |s: &mut App| s.draft_mut(&edit_key))
         .on_key({
             let id = id.clone();
@@ -865,22 +906,28 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
         .padding(10.0);
     let field = crate::ui::spelling::checked(field, &summary.text);
     let held = match pending {
-        0 => "Nothing held yet. Your summary and verdict post on their own.".to_string(),
+        0 => "Nothing pending yet. Your summary and verdict post on their own.".to_string(),
         1 => "1 pending comment posts with it.".to_string(),
         n => format!("{n} pending comments post with it."),
     };
     let mut verdicts = row().w_full().gap(8.0).center_y().justify_end();
-    for verdict in Verdict::ALL {
+    // Nobody approves their own or asks themselves for changes: on mine, Comment stands alone.
+    for verdict in Verdict::ALL.into_iter().filter(|v| !mine || *v == Verdict::Comment) {
         let enabled = outbox::allowed(verdict, idle, said, mine);
         let id = id.clone();
-        let button = action_button(p, format!("verdict-{}", verdict.event()), None, verdict.title(), verdict == Verdict::Approve, enabled);
+        // The filled one is the verdict ⌘↩ sends, as everywhere a comment is written.
+        let button = action_button(p, outbox::verdict_key(verdict), None, verdict.title(), verdict == Verdict::Comment, enabled);
         let button = button.on_press(move |s: &mut App| s.submit_review(&id, verdict));
         verdicts = verdicts.child(button.tip(verdict.title(), outbox::keys_of(verdict)));
     }
+    // The panel never outgrows the window: the list of comments gives way and scrolls, and the
+    // heading, the summary and the verdicts stay where they are.
     let mut body = col()
         .w_full()
         .padding(14.0)
         .gap(10.0)
+        .shrink()
+        .min_h(0.0)
         .child(text("Finish your review").font(ui(13.0, SEMIBOLD)).color(p.text).single_line())
         .child(text(held).font(ui(12.0, 400.0)).color(p.secondary).wrap());
     let threads = s.store.discussions.get(id).and_then(Loadable::value).map(|t| t.as_slice()).unwrap_or_default();
@@ -888,29 +935,37 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
     body = body.children(outbox::list(s, p, item, &outbox::entries(threads, head, files)));
     body = body.child(col().key("review-summary").w_full().child(field));
+    let hint = if mine { "⌘↩ Comment" } else { "⌘↩ Comment · ⌥⌘↩ Request Changes · ⇧⌘↩ Approve" };
+    body = body.child(text(keys(hint)).key("review-keys").font(ui(12.0, 400.0)).color(p.tertiary).wrap().a11y_hidden());
     if mine {
         body = body.child(text(format!("This {} is yours, so you can only comment on it.", item.kind().noun())).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
     }
-    // The panel never outgrows the window: what's above the verdicts scrolls inside it.
-    let scroller = col().key("review-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_margin(8.0).child(body);
     let content = col()
         .w(outbox::WIDTH)
         .max_h(outbox::MAX_HEIGHT)
         .min_h(0.0)
         .on_key(move |s: &mut App, ev: &rune::KeyEvent, _: &mut Tx| outbox::on_key(s, &keyed, ev))
-        .child(scroller)
+        .child(body)
         .child(rule(p))
         .child(row().w_full().padding(12.0).child(verdicts));
     let panel =
         Panel { key: "review-panel", label: "Finish your review", anchor: REVIEW_BUTTON, placement: Placement::BottomEnd, gap: 6.0, arrival: Arrival::Grows };
-    Some(panel.layers(k, content, |s: &mut App, _: &mut Tx| s.review_panel = None))
+    let mut layers = panel.layers(k, content, |s: &mut App, _: &mut Tx| s.review_panel = None);
+    // A press on the bar's Approve is a press outside the panel, which would only close it: a
+    // layer over the button takes the press instead, and the keyboard goes to the panel's Approve.
+    if let Some([x, y, w, h]) = rune::memo::window_layout(APPROVE_BUTTON).filter(|_| approves(item, mine)) {
+        // The panel is a modal, so the layer is placed as part of it, where it hears the press.
+        let over = el().key("approve-over-panel").size(w, h).a11y_hidden().on_press(actions::approve);
+        layers.push(over.anchored_rect([x, y, w, 0.0], rune::Side::Bottom, rune::Align::Start, 0.0).anchored_margin(0.0).anchored_scope("review-panel"));
+    }
+    Some(layers)
 }
 
-/// The way out to the forge, as its icon alone: the window's toolbar has the same button, and
-/// this one is named in its label and tip, with ⌘O.
+/// The way out to the forge, as its icon alone, bare like More beside it: the window's toolbar
+/// has the same button, and this one is named in its label and tip, with ⌘O.
 fn forge_button(p: &Pal, item: &MergeRequest) -> El {
     let title = format!("Open in {}", item.kind().name());
-    action_icon_button(p, "open-forge", &I::ARROW_UP_RIGHT, &title, false, true).tip_for(title, "open").on_press(actions::open_in_browser)
+    ChromeButton::new("open-forge", title.clone()).icon(&I::ARROW_UP_RIGHT, 14.0).build(p).tip_for(title, "open").on_press(actions::open_in_browser)
 }
 
 /// The rows of the Changes tab and of the Conversation tab with their keys, where the threads
@@ -2032,8 +2087,9 @@ fn is_open(thread: &Discussion) -> bool {
 /// Approve, or Revoke Approval once approved, as the `room` allows: written out, then Revoke
 /// for short, then their icons alone, named in full in their labels and tips.
 fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
-    // With comments held the filled button is Review's; Approve waits as a neutral one.
-    let prominent = s.store.pending_count(item) == 0;
+    // With comments pending the filled button is Review's; Approve waits as a neutral one.
+    let pending = s.store.pending_count(item);
+    let prominent = pending == 0;
     let idle = s.store.busy.is_none();
     if i_approved(s, item) {
         let it = item.clone();
@@ -2048,12 +2104,23 @@ fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
             }
         })
     } else {
+        // With comments pending it opens the review panel, where they go out with the approval,
+        // and its face says it opens something: "Approve…", as the command is "Finish Review…".
+        let title = if pending > 0 { "Approve…" } else { "Approve" };
         let approve = match room {
-            Room::Tight => action_icon_button(p, "approve", &I::CHECK, "Approve", prominent, idle),
-            _ => action_button(p, "approve", Some(&I::CHECK), "Approve", prominent, idle),
+            // Its icon alone is a seal: a bare tick in a bordered square reads as a checkbox.
+            Room::Tight => action_icon_button(p, APPROVE_BUTTON, &I::SEAL_CHECK, title, prominent, idle),
+            // Written out with its three dots it's a word longer than the tabs beside Ask have
+            // room for, so there it goes without its tick.
+            Room::Narrow if pending > 0 => action_button(p, APPROVE_BUTTON, None, title, prominent, idle),
+            _ => action_button(p, APPROVE_BUTTON, Some(&I::CHECK), title, prominent, idle),
         };
-        // With comments held, it opens the review panel, where they go out with the approval.
-        approve.tip_if_keys("Approve", "approve").on_press(actions::approve)
+        let approve = match pending {
+            0 => approve.tip_if_keys("Approve", "approve"),
+            1 => approve.tip_for("Opens your review, to send your pending comment with the approval", "approve"),
+            _ => approve.tip_for("Opens your review, to send your pending comments with the approval", "approve"),
+        };
+        approve.on_press(actions::approve)
     }
 }
 
@@ -3070,7 +3137,8 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
     }
     for (index, note) in notes.iter().enumerate() {
         if index > 0 {
-            c = c.child(el().w_full().pl(46.0).child(rule(p)));
+            // A pending note's tint runs from the card's edge, so the rule over it does too.
+            c = c.child(el().w_full().pl(if note.pending { 0.0 } else { 46.0 }).child(rule(p)));
         }
         c = c.child(note_view(s, p, k, item, thread, note, live));
     }
@@ -3330,11 +3398,14 @@ fn delete_confirmation(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussio
 
 /// "Pending": a comment held in my review, which nobody else sees until it's submitted.
 fn pending_mark(p: &Pal) -> El {
+    // On paper the pill is two thirds of the soft accent: at the whole of it, over the note's own
+    // tint, the accent's ink falls a hair under 4.5 to 1 at this size.
+    let fill = if p.dark { p.accent_soft } else { p.accent_soft.alpha(p.accent_soft.a * 2.0 / 3.0) };
     el().h(18.0)
         .px(6.0)
         .radius(5.0)
         .center()
-        .fill(p.accent_soft)
+        .fill(fill)
         .help("Only you can see this until you submit your review")
         .child(text("Pending").font(ui(11.0, SEMIBOLD)).color(p.accent).single_line())
 }

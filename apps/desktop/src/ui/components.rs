@@ -183,16 +183,25 @@ impl ChromeButton {
             }
             (Chrome::Text | Chrome::Field, _) => {
                 let shown = self.shown.clone().unwrap_or_else(|| self.title.clone());
-                let mut face = row()
-                    .gap(7.0)
-                    .center_y()
-                    .child(text(shown).font(ui(13.0, if field { 400.0 } else { weight }).features("'tnum' 1")).color(rest).group_color(hovered).single_line());
-                if let Some(n) = self.count {
-                    face = face.child(text(n.to_string()).font(ui(13.0, MEDIUM).features("'tnum' 1")).color(p.tertiary).single_line());
-                }
-                if self.dot {
-                    face = face.child(el().size(5.0, 5.0).radius(2.5).fill(p.accent));
-                }
+                // The dot hangs off the top right of the last thing written, out of the flow: a row
+                // that runs short of room cuts into the words before it loses the dot.
+                let dotted = |words: El| {
+                    if self.dot {
+                        el().child(words).child(el().pin(None, Some(0.0), Some(-8.0), None).size(5.0, 5.0).radius(2.5).fill(p.accent).inert())
+                    } else {
+                        words
+                    }
+                };
+                let words = text(shown).font(ui(13.0, if field { 400.0 } else { weight }).features("'tnum' 1")).color(rest).group_color(hovered).single_line();
+                let mut face = row().gap(7.0).center_y();
+                face = match self.count {
+                    // On the open tab the count sits on the stronger surface, where the tertiary ink is too faint.
+                    Some(n) => {
+                        let ink = if on { p.secondary } else { p.tertiary };
+                        face.child(words).child(dotted(text(n.to_string()).font(ui(13.0, MEDIUM).features("'tnum' 1")).color(ink).single_line()))
+                    }
+                    None => face.child(dotted(words)),
+                };
                 let hint = keys.map(|keys| keys.menu_display());
                 if let Some(h) = &hint {
                     face = face.grow(1.0).child(el().grow(1.0).min_w(14.0)).child(text(h.clone()).font(mono(12.0, 400.0)).color(p.tertiary));
