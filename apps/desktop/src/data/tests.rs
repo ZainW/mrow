@@ -312,6 +312,10 @@ fn one_changed_word_on_each_side() {
     assert_eq!(&"let total = price * count;"[marks.0[0].clone()], "count");
     assert_eq!(&"let total = price * quantity;"[marks.1[0].clone()], "quantity");
     assert!(super::styler::changed_ranges("abc", "xyz completely different").is_none());
+    // An indent, a word and a mark in common aren't a line edited: a statement and the comment
+    // that took its place are two lines, and none of the comment is marked.
+    assert!(super::styler::changed_ranges("    return file.url;", "    // The export runs in the background now; poll until the file is there.").is_none());
+    assert!(super::styler::changed_ranges("    cursor: Option<RowId>,", "    cursor: Cursor,").is_some(), "half its words kept is still an edit");
 }
 
 #[test]
