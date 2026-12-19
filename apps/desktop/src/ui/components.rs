@@ -392,18 +392,21 @@ fn avatar_url(person: &Person) -> Option<String> {
     Some(format!("https://{}{raw}", if host.is_empty() { "gitlab.com" } else { &host }))
 }
 
-/// The forge's monogram on its colour: GitLab's orange, GitHub's ink.
+/// The forge's monogram on its colour: GitLab's orange, GitHub's ink. On a dark ground GitHub's
+/// ink would be a white tile, the brightest thing on every row, so there it's a raised tile with
+/// a hairline and the monogram in the page's ink.
 pub fn forge_mark(p: &Pal, forge: Forge, size: f32) -> El {
-    let (fill, ink) = match forge {
-        Forge::Gitlab => (rune::color::hex("#E24329").unwrap(), rune::color::hex("#FFFFFF").unwrap()),
-        Forge::Github => (p.text, p.paper),
+    let (fill, ink, edge) = match forge {
+        Forge::Gitlab => (rune::color::hex("#E24329").unwrap(), rune::color::hex("#FFFFFF").unwrap(), None),
+        Forge::Github if p.dark => (p.elevated, p.text, Some(p.strong_line)),
+        Forge::Github => (p.text, p.paper, None),
     };
-    el().size(size, size)
-        .radius(size * 0.28)
-        .fill(fill)
-        .center()
-        .a11y_hidden()
-        .child(text(forge.monogram()).font(ui((size * 0.42).round(), BOLD).tracking(-0.2)).color(ink).single_line())
+    let tile = el().size(size, size).radius(size * 0.28).fill(fill).center().a11y_hidden();
+    let tile = match edge {
+        Some(edge) => tile.border(1.0, edge),
+        None => tile,
+    };
+    tile.child(text(forge.monogram()).font(ui((size * 0.42).round(), BOLD).tracking(-0.2)).color(ink).single_line())
 }
 
 pub fn pipeline_color(p: &Pal, status: PipelineStatus) -> rune::Color {
