@@ -453,7 +453,8 @@ fn place(s: &App, id: &str) -> Place {
         "find" if !detail::find::offered(s) => Place::Main { about: false },
         // Settings holds the Shortcuts tab too; Insights reads the whole queue.
         "settings" | "whats-new" | "filter" | "close-others" | "mode-0" | "mode-1" | "mode-2" | "mode-3" | "account-0" | "account-1" | "account-all"
-        | "sidebar" | "inbox" | "insights" | "next" | "previous" | "next-tab" | "previous-tab" => Place::Main { about: false },
+        | "sidebar" | "inbox" | "insights" | "next" | "previous" | "next-tab" | "previous-tab" | "mine-all" | "mine-ready" | "mine-needs-you"
+        | "mine-waiting" | "mine-draft" => Place::Main { about: false },
         "ask" | "new-chat" | "choose-model" => Place::Main { about: true },
         _ => Place::Here,
     }
@@ -1533,7 +1534,7 @@ mod tests {
         ] {
             assert_eq!(place(s, id), Place::Here, "{id}");
         }
-        for id in ["settings", "filter", "find", "mode-0", "account-1", "sidebar", "inbox", "insights", "next", "previous-tab"] {
+        for id in ["settings", "filter", "find", "mode-0", "account-1", "sidebar", "inbox", "insights", "next", "previous-tab", "mine-all", "mine-draft"] {
             assert_eq!(place(s, id), Place::Main { about: false }, "{id}");
         }
         for id in ["ask", "new-chat", "choose-model"] {

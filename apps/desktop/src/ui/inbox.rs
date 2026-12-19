@@ -26,6 +26,9 @@ const LIST: &str = "inbox-rows";
 /// How far the list fades at an edge it runs on past: two lines of a row, so the row the panel's
 /// end cuts through goes out over its last lines instead of stopping mid-letter.
 const INBOX_FADE: f32 = 28.0;
+/// How the fade runs from the edge in: its first third (some 10 points) is the panel's colour
+/// alone, so no ghost of a half-cut line shows at the very edge, then it eases up to the row.
+const INBOX_FADE_STOPS: [(f32, f32); 3] = [(0.35, 0.0), (0.65, 0.5), (0.85, 0.9)];
 /// How tall the list takes a request's row to be before it's measured: its three lines.
 const ROW_HEIGHT: f32 = 70.0;
 
@@ -182,7 +185,7 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
             .shrink()
             .min_h(0.0)
             .scroll(ScrollSpec { stick_bottom: false })
-            .scroll_edge_fade(INBOX_FADE)
+            .scroll_fade(rune::ScrollFade::strength(INBOX_FADE).stops(&INBOX_FADE_STOPS))
             .scroll_margin(INBOX_FADE)
             .child(list)
     };

@@ -88,13 +88,11 @@ fn account(s: &App, p: &Pal, forge: Forge, setup: &Setup) -> El {
             }
         }
         Setup::SignedOut => {
-            c = c.child(said(format!("{} is installed, but not signed in. Run this in a terminal, then Check Again.", cli.name))).child(command_line(
-                s,
-                p,
-                format!("sign-in-{key}"),
-                cli.sign_in_command(),
-                format!("Copy the {name} sign-in command"),
-            ));
+            // The button's name is kept whole with the word before it, so a narrow card never
+            // leaves "Again." alone on a last line.
+            c = c
+                .child(said(format!("{} is installed, but not signed in. Run this in a terminal, then\u{a0}Check\u{a0}Again.", cli.name)))
+                .child(command_line(s, p, format!("sign-in-{key}"), cli.sign_in_command(), format!("Copy the {name} sign-in command")));
         }
         Setup::SignedIn { username, host } => {
             c = c.child(
