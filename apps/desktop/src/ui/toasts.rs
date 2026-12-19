@@ -1022,10 +1022,19 @@ mod tests {
     #[test]
     fn a_press_beside_a_short_message_lands_on_the_page() {
         let _serial = crate::test_support::serial();
-        let mut rt = sized((1240.0, 470.0));
         // A sidebar wide enough to run under the foot of the window, where the messages are.
-        rt.update(|s, _| s.sidebar_width = 560.0);
-        pass(&mut rt, 0.5);
+        let wide = |height: f32| {
+            let mut rt = sized((1240.0, height));
+            rt.update(|s, _| s.sidebar_width = 560.0);
+            pass(&mut rt, 0.5);
+            rt
+        };
+        // The window is as tall as puts the messages' region over the queue's last row. Where
+        // that row is goes by the day's headings over it, and those by the hour the test runs
+        // at: just after midnight "3 hours ago" was yesterday, and a fixed height found no row.
+        let rt = wide(470.0);
+        let last = rt.state.store.visible_items().iter().filter_map(|m| rt.presented(&format!("rows/{}", m.id))).map(|(row, _)| row).last().expect("a row");
+        let mut rt = wide((last[1] + last[3] / 2.0).round() + 52.0);
         say(&mut rt, &["Copied"]);
         let (region, toast) = (rt.presented("toast-region").expect("the region").0, rect(&rt, 1));
         // Above the sidebar's own foot, which lies over its rows.
