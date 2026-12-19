@@ -238,19 +238,26 @@ pub fn file_digits(file: &FileDiff) -> usize {
 }
 
 /// The room at a gutter's right end for a thread's mark, between its sign and the code.
-pub const MARK_ROOM: f32 = 12.0;
+pub const MARK_ROOM: f32 = 20.0;
+
+/// The side of the square a thread's mark is pressed in, centred in `MARK_ROOM`: its glyph
+/// stands 4 points clear of the sign before it and of the code after.
+pub const MARK_TARGET: f32 = 18.0;
+
+/// Between a gutter's two line numbers: more than a digit, so they read as two.
+const NUMBER_GAP: f32 = 12.0;
 
 /// How far a gutter reaches, which is where its line's code starts: the gutter holds `columns`
 /// line numbers of `digits` each, then the sign and the room for a thread's mark.
 pub fn gutter_width(columns: usize, digits: usize) -> f32 {
-    8.0 + (7.0 * digits as f32) * columns as f32 + 6.0 * columns.saturating_sub(1) as f32 + 8.0 + 8.0 + MARK_ROOM
+    8.0 + (7.0 * digits as f32) * columns as f32 + NUMBER_GAP * columns.saturating_sub(1) as f32 + 8.0 + 8.0 + MARK_ROOM
 }
 
 /// A gutter: its numbers and sign, the comment button over it on a line that takes one, and the
 /// mark of a thread on the line (`mark`, drawn by the thread's own code) at its right end.
 fn gutter(p: &Pal, numbers: &[Option<i64>], digits: usize, sign: Option<(&str, Color)>, comment: Option<DraftKey>, mark: Option<El>) -> El {
     let color = if sign.is_some() { p.secondary } else { p.tertiary };
-    let columns = row().gap(6.0).children(numbers.iter().map(|n| {
+    let columns = row().gap(NUMBER_GAP).children(numbers.iter().map(|n| {
         row()
             .w(7.0 * digits as f32)
             .justify_end()
@@ -284,7 +291,7 @@ fn gutter(p: &Pal, numbers: &[Option<i64>], digits: usize, sign: Option<(&str, C
         gutter = ranges::presses(gutter);
     }
     if let Some(mark) = mark {
-        gutter = gutter.child(mark.absolute(gutter_width(numbers.len(), digits) - MARK_ROOM, 0.0));
+        gutter = gutter.child(mark.absolute(gutter_width(numbers.len(), digits) - (MARK_ROOM + MARK_TARGET) / 2.0, 0.0));
     }
     gutter
 }
