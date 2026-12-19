@@ -31,7 +31,7 @@
     ],
     "also": [
       "Overview has a Start Reading or Continue Reading card for every review.",
-      "Approve names the commit you read, and stops once Mrow has seen newer changes.",
+      "Approve names the commit you read, and stops if Mrow saw newer ones.",
       "A review’s Overview shows where it sits in its stack.",
       "Changes hides tests, stories and generated files without an experiment.",
       "New experiments in Settings → Experimental, like Find in a review."
