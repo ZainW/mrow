@@ -202,9 +202,10 @@ impl ChromeButton {
                     }
                     None => face.child(dotted(words)),
                 };
-                let hint = keys.map(|keys| keys.menu_display());
-                if let Some(h) = &hint {
-                    face = face.grow(1.0).child(el().grow(1.0).min_w(14.0)).child(text(h.clone()).font(mono(12.0, 400.0)).color(p.tertiary));
+                let hint = keys.as_ref().map(|keys| keys.menu_display());
+                // Its keys at its end, as keycaps: the one way keys are shown to the eye.
+                if let Some(keys) = &keys {
+                    face = face.grow(1.0).child(el().grow(1.0).min_w(14.0)).child(crate::ui::tips::keycaps(&k, keys));
                 }
                 let mut b = Button::new(self.title).label_with(move |_, _| face).skin(skin).disabled(!self.enabled).press_on_return(true);
                 if let Some(glyph) = glyph {
