@@ -2812,8 +2812,10 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
             .center_y()
             .radius(6.0)
             .hover(p.hover)
-            .child(icon(glyph, 12.0).color(p.accent))
-            .child(text(title).font(ui(12.0, MEDIUM)).color(p.accent).single_line())
+            // Quiet between every hunk; the accent, which says “act”, only under the pointer.
+            .hover_group_pointer()
+            .child(icon(glyph, 12.0).color(p.secondary).group_color(p.accent))
+            .child(text(title).font(ui(12.0, MEDIUM)).color(p.secondary).group_color(p.accent).single_line())
             .on_press(move |s: &mut App| {
                 let Some(file) = s.store.diffs.get(&mr).and_then(Loadable::value).and_then(|f| f.iter().find(|d| d.id() == fid)).cloned() else { return };
                 let Some(item) = s.store.item(&mr).cloned() else { return };
@@ -2840,7 +2842,7 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
                 .pr(14.0)
                 .fill(p.well)
                 .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
-                .child(el().w(90.0))
+                .child(el().w(inset))
                 .child(el().grow(1.0).shrink().min_w(0.0).child(said));
         }
         _ => match hidden {
@@ -2861,7 +2863,11 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
             }
         },
     }
-    row().w_full().h(30.0).center_y().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(el().w(90.0)).child(controls)
+    // Its first glyph stands where the lines' code starts: the gutter, less a control's own inset
+    // and the 3 points of air its glyph has in its box.
+    let columns = if prefs::read(|p| p.diff_mode) == DiffMode::Split { 1 } else { 2 };
+    let inset = diff::gutter_width(columns, page.code.digits[f]) - 9.0;
+    row().w_full().h(30.0).center_y().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(el().w(inset)).child(controls)
 }
 
 /// A line from a gap, shown: a context line with both its numbers, coloured with the whole file.
