@@ -468,6 +468,31 @@ fn scene_submit_review(s: &mut App) {
     s.review_panel = Some(id);
 }
 
+/// The review panel over Changes with four comments held, one on a line that has since changed,
+/// and a summary under way: what's about to go out, read before it does.
+fn scene_review_outbox(s: &mut App) {
+    fixture(s);
+    let Some(id) = s.store.selected_id.clone() else { return };
+    s.pending_jump = Some(Jump::Tab(Tab::Changes));
+    if let Some(data::store::Loadable::Loaded(threads)) = s.store.discussions.get(&id) {
+        let mut threads = threads.as_ref().clone();
+        // Held against an earlier version of the file: its line isn't in the diff now.
+        let note = |note: &mut data::models::Note| {
+            note.position.as_mut().map(|p| p.new_line = Some(212));
+            note.id = 24;
+        };
+        if let Some(mut gone) = threads.iter().find(|t| t.id == "draft-22").cloned() {
+            gone.id = "draft-24".into();
+            gone.notes.iter_mut().for_each(note);
+            gone.notes[0].body = "This loop is quadratic in the batch size.\nCan it collect first?".into();
+            threads.push(gone);
+        }
+        s.store.discussions.insert(id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
+    }
+    s.drafts.insert(app::DraftKey::Summary(id.clone()), rune::TextEdit::new("Nice work overall. The inline notes are small."));
+    s.review_panel = Some(id);
+}
+
 /// A pending comment open for editing, in the conversation.
 fn scene_edit_draft(s: &mut App) {
     scene_discussion(s);
@@ -1633,6 +1658,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("talk-keys", scene_talk_keys),
     ("file-keys", scene_file_keys),
     ("submit-review", scene_submit_review),
+    ("review-outbox", scene_review_outbox),
     ("edit-draft", scene_edit_draft),
     ("edit-comment", scene_edit_comment),
     ("delete-comment", scene_delete_comment),

@@ -50,6 +50,7 @@ pub(crate) mod guide;
 pub(crate) mod image_diff;
 pub(crate) mod kit_diff;
 mod moved;
+mod outbox;
 pub(crate) mod ranges;
 mod walk;
 
@@ -781,6 +782,7 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let pending = s.store.pending_count(item);
     let mine = s.store.is_mine(item);
     let key = DraftKey::Summary(id.clone());
+    let keyed = id.clone();
     let empty = TextEditHolder::empty();
     let summary = s.draft(&key).unwrap_or(&empty.0);
     let idle = s.store.busy.is_none();
@@ -799,11 +801,7 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
                     s.review_panel = None;
                     true
                 }
-                rune::Key::Enter if ev.mods.cmd => {
-                    s.submit_review(&id, Verdict::Comment);
-                    true
-                }
-                _ => false,
+                _ => outbox::on_key(s, &id, ev),
             }
         })
         .build(k)
@@ -818,27 +816,36 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     };
     let mut verdicts = row().w_full().gap(8.0).center_y().justify_end();
     for verdict in Verdict::ALL {
-        let enabled = idle
-            && match verdict {
-                Verdict::Comment => said,
-                Verdict::RequestChanges => said && !mine,
-                Verdict::Approve => !mine,
-            };
+        let enabled = outbox::allowed(verdict, idle, said, mine);
         let id = id.clone();
         let button = action_button(p, format!("verdict-{}", verdict.event()), None, verdict.title(), verdict == Verdict::Approve, enabled);
-        verdicts = verdicts.child(button.on_press(move |s: &mut App| s.submit_review(&id, verdict)));
+        let button = button.on_press(move |s: &mut App| s.submit_review(&id, verdict));
+        verdicts = verdicts.child(button.tip(verdict.title(), outbox::keys_of(verdict)));
     }
     let mut body = col()
         .w_full()
         .padding(14.0)
         .gap(10.0)
         .child(text("Finish your review").font(ui(13.0, SEMIBOLD)).color(p.text).single_line())
-        .child(text(held).font(ui(12.0, 400.0)).color(p.secondary).wrap())
-        .child(col().key("review-summary").w_full().child(field));
+        .child(text(held).font(ui(12.0, 400.0)).color(p.secondary).wrap());
+    let threads = s.store.discussions.get(id).and_then(Loadable::value).map(|t| t.as_slice()).unwrap_or_default();
+    let files = s.store.diffs.get(id).and_then(Loadable::value).map(|f| f.as_slice()).unwrap_or_default();
+    let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
+    body = body.children(outbox::list(s, p, item, &outbox::entries(threads, head, files)));
+    body = body.child(col().key("review-summary").w_full().child(field));
     if mine {
         body = body.child(text(format!("This {} is yours, so you can only comment on it.", item.kind().noun())).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
     }
-    let content = col().w(400.0).child(body).child(rule(p)).child(row().w_full().padding(12.0).child(verdicts));
+    // The panel never outgrows the window: what's above the verdicts scrolls inside it.
+    let scroller = col().key("review-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_margin(8.0).child(body);
+    let content = col()
+        .w(outbox::WIDTH)
+        .max_h(outbox::MAX_HEIGHT)
+        .min_h(0.0)
+        .on_key(move |s: &mut App, ev: &rune::KeyEvent, _: &mut Tx| outbox::on_key(s, &keyed, ev))
+        .child(scroller)
+        .child(rule(p))
+        .child(row().w_full().padding(12.0).child(verdicts));
     let panel =
         Panel { key: "review-panel", label: "Finish your review", anchor: REVIEW_BUTTON, placement: Placement::BottomEnd, gap: 6.0, arrival: Arrival::Grows };
     Some(panel.layers(k, content, |s: &mut App, _: &mut Tx| s.review_panel = None))
