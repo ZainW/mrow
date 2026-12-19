@@ -326,8 +326,8 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
             },
             move |s: &App, i| match &lines[i] {
                 Line::Header(t) => section_header(&pal, t),
-                Line::Item(m, selected, unread, came) => sidebar_row(&pal, m, *selected, *unread, *came, s.sidebar_shown()),
-                Line::Fold(f) => fold_row(&pal, f),
+                Line::Item(m, selected, unread, came) => sidebar_row(s, &pal, m, *selected, *unread, *came),
+                Line::Fold(f) => fold_row(&s.store, &pal, f),
             },
         )
         .virtual_row_set_pos(places);
@@ -666,7 +666,11 @@ fn spoken(item: &MergeRequest, reason: Option<&str>, unread: bool) -> String {
     said.join(", ")
 }
 
-fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came: Option<(Date, bool)>, sidebar_width: f32) -> El {
+fn stack_place(store: &Store, item: &MergeRequest) -> Option<(usize, usize)> {
+    if matches!(store.mode, QueueMode::ToReview | QueueMode::Reviewed) { store.review_stack(item).place(&item.iid) } else { None }
+}
+
+fn sidebar_row(s: &App, p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came: Option<(Date, bool)>) -> El {
     let stale = item.is_open() && item.my_state.needs_review() && !item.draft && (chrono::Utc::now() - item.requested_at).num_seconds() > 2 * 86_400;
     let when = match came {
         Some((at, _)) => at,
@@ -719,15 +723,19 @@ fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came:
     let reference = item.short_reference();
     let reference_font = mono(12.0, 400.0);
     let whole = rune::text::measure(&reference, &[], reference_font, None).0;
-    let room = (sidebar_width - 52.0) * 0.6;
-    let meta = row()
+    let room = (s.sidebar_shown() - 52.0) * 0.6;
+    let place = stack_place(&s.store, item);
+    let mut meta = row()
         .gap(6.0)
         .center_y()
         .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(whole.min(room).ceil()))
         .child(text("·").font(ui(12.0, 400.0)).color(quiet))
         .child(text(item.author.name.clone()).font(ui(12.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
-        .child(el().grow(1.0).min_w(4.0))
-        .child(badges(p, item));
+        .child(el().grow(1.0).min_w(4.0));
+    if let Some((at, of)) = place {
+        meta = meta.child(crate::ui::stack::place_chip(p, at, of));
+    }
+    meta = meta.child(badges(p, item));
     let mut body = col().gap(3.0).grow(1.0).shrink().min_w(0.0).child(title_row);
     // Why it's here, under the title, only when that's news: asked again, new commits, moved
     // back. The ordinary case is the author on the meta line. A reader hears the whole reason.
@@ -753,7 +761,11 @@ fn sidebar_row(p: &Pal, item: &MergeRequest, selected: bool, unread: bool, came:
     let id = item.id.clone();
     let id2 = item.id.clone();
     let id3 = item.id.clone();
-    option(el().key(item.id.clone()), &spoken(item, reason.as_deref(), unread), selected)
+    let mut name = spoken(item, reason.as_deref(), unread);
+    if let Some((at, of)) = place {
+        name.push_str(&format!(", part {at} of {of} in its stack"));
+    }
+    option(el().key(item.id.clone()), &name, selected)
         .w_full()
         .px(8.0)
         .pb(1.0)
@@ -884,16 +896,17 @@ pub fn fold_lines(store: &Store, alone: bool) -> Vec<Fold> {
     lines
 }
 
-pub fn fold_row(p: &Pal, line: &Fold) -> El {
+pub fn fold_row(store: &Store, p: &Pal, line: &Fold) -> El {
     match line {
         Fold::Note(note) => el().key("snoozed-note").w_full().px(18.0).pt(14.0).child(text(*note).font(ui(13.0, 400.0)).color(p.secondary).wrap()),
         Fold::Head { snoozed, muted, open } => fold_head(p, "snoozed", &snooze::fold_label(*snoozed, *muted), *open, |s| s.snoozed_open = !s.snoozed_open),
         Fold::Held { item, back, muted, selected } => {
             let verb = if *muted { "Unmute" } else { "Unsnooze" };
-            quiet_row(p, item, back, *selected, QuietAction { key: "unsnooze", verb, icon: &I::UNDO, run: Store::unsnooze })
+            quiet_row(store, p, item, back, *selected, QuietAction { key: "unsnooze", verb, icon: &I::UNDO, run: Store::unsnooze })
         }
         Fold::WaitingHead { count, open } => fold_head(p, "waiting", &format!("Waiting on authors {count}"), *open, |s| s.waiting_open = !s.waiting_open),
         Fold::Waiting { item, selected } => quiet_row(
+            store,
             p,
             item,
             &crate::data::mine::waiting_line(item),
@@ -942,7 +955,7 @@ struct QuietAction {
 /// A request in an open fold: quieter than the list's rows, with a line saying what happened
 /// since or when it comes back. The action shows on hover and while it's selected; the row's
 /// menu and the Review menu carry it too, so it's never only a hover away.
-fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: QuietAction) -> El {
+fn quiet_row(store: &Store, p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: QuietAction) -> El {
     let back = line;
     let verb = action.verb;
     let run = action.run;
@@ -978,12 +991,17 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
     let reference = item.short_reference();
     let reference_font = mono(12.0, 400.0);
     let whole = rune::text::measure(&reference, &[], reference_font, None).0;
-    let meta = row()
+    let mut meta = row()
         .gap(6.0)
         .center_y()
         .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(whole.min(150.0).ceil()))
         .child(text("·").font(ui(12.0, 400.0)).color(quiet))
         .child(text(back.to_string()).font(ui(12.0, 400.0)).color(quiet).single_line().truncate().shrink().min_w(0.0));
+    let mut name = format!("{}, {}, {back}", item.title, item.short_reference());
+    if let Some((at, of)) = stack_place(store, item) {
+        meta = meta.child(el().grow(1.0)).child(crate::ui::stack::place_chip(p, at, of));
+        name.push_str(&format!(", part {at} of {of} in its stack"));
+    }
     let body = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(title_row).child(meta);
     // Its text lines up with the list's titles, past the unread dot's column.
     let card = row()
@@ -1003,7 +1021,7 @@ fn quiet_row(p: &Pal, item: &MergeRequest, line: &str, selected: bool, action: Q
     let card = if selected { card.fill(p.selected) } else { card.hover(p.hover) };
     let act = id;
     let (id, id2) = (item.id.clone(), item.id.clone());
-    option(el().key(item.id.clone()), &format!("{}, {}, {back}", item.title, item.short_reference()), selected)
+    option(el().key(item.id.clone()), &name, selected)
         .a11y_action(action.key, verb, move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             run(&mut s.store, &act);

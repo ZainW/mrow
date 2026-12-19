@@ -141,8 +141,8 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
                 keys.len(),
                 ROW_HEIGHT,
                 move |_: &App, i| std::borrow::Cow::Owned(list_keys[i].clone()),
-                move |_: &App, i| match lines.get(i) {
-                    None => crate::ui::sidebar::fold_row(&pal, &folds[i - lines.len()]),
+                move |s: &App, i| match lines.get(i) {
+                    None => crate::ui::sidebar::fold_row(&s.store, &pal, &folds[i - lines.len()]),
                     Some(line) => match line {
                         MineLine::Header(t) => heading(&pal, t),
                         MineLine::Item { item, status, rail, place } => item_row(&pal, item, status, *rail, *place, flags[i].0, flags[i].1),
@@ -239,16 +239,7 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
         )
         .child(el().grow(1.0).min_w(4.0));
     if let Some((at, of)) = place {
-        meta = meta.child(
-            el().h(16.0)
-                .px(5.0)
-                .radius(4.0)
-                .fill(p.hover)
-                .center()
-                .help("Its place in a stack, from the bottom")
-                .child(text(format!("{at} of {of}")).font(ui(11.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line())
-                .a11y_hidden(),
-        );
+        meta = meta.child(crate::ui::stack::place_chip(p, at, of));
     }
     if let Some(again) = crate::ui::manage::ask_again_chip(p, item, status) {
         meta = meta.child(again);

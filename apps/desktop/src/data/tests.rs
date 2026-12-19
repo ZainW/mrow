@@ -7,6 +7,81 @@ use super::forge::Forge;
 use super::gitlab::{ActivityNote, request_notes};
 use super::models::*;
 
+mod review_stacks {
+    use super::super::stack::Direction;
+    use super::*;
+    use crate::data::{github, gitlab};
+
+    fn request() -> MergeRequest {
+        let (accounts, _, _) = crate::fixtures::load();
+        accounts[&Forge::Gitlab].open[0].clone()
+    }
+
+    #[test]
+    fn gitlab_filters_open_project_merge_requests_by_either_branch() {
+        let item = request();
+        assert_eq!(
+            gitlab::stack_path(&item, Direction::Below, "exports/v2+csv"),
+            "projects/fieldnotes%2Fledger/merge_requests?scope=all&state=opened&per_page=100&source_branch=exports%2Fv2%2Bcsv",
+        );
+        assert_eq!(
+            gitlab::stack_path(&item, Direction::Above, "exports/v2+csv"),
+            "projects/fieldnotes%2Fledger/merge_requests?scope=all&state=opened&per_page=100&target_branch=exports%2Fv2%2Bcsv",
+        );
+        let items = gitlab::stack_parts_from_json(
+            br#"[{"iid":7,"title":"Export rows","web_url":"https://gitlab.example/fieldnotes/ledger/-/merge_requests/7",
+            "state":"opened","draft":true,"work_in_progress":true,"source_branch":"exports/v2+csv","target_branch":"main",
+            "source_project_id":8,"target_project_id":3}]"#,
+        )
+        .unwrap();
+        assert_eq!(items[0].iid, "7");
+        assert_eq!(items[0].source, "exports/v2+csv");
+        assert_eq!(items[0].target, "main");
+        assert_eq!(items[0].source_in_project, Some(false));
+        assert_eq!(items[0].state_label(), "Draft");
+    }
+
+    #[test]
+    fn github_filters_open_pulls_by_owner_qualified_head_or_base() {
+        let item = request();
+        assert_eq!(
+            github::stack_path(&item, Direction::Below, "exports/v2+csv"),
+            "repos/fieldnotes/ledger/pulls?state=open&per_page=100&head=fieldnotes%3Aexports%2Fv2%2Bcsv",
+        );
+        assert_eq!(
+            github::stack_path(&item, Direction::Above, "exports/v2+csv"),
+            "repos/fieldnotes/ledger/pulls?state=open&per_page=100&base=exports%2Fv2%2Bcsv",
+        );
+        let items = github::stack_parts_from_json(
+            br#"[{"number":7,"title":"Export rows","html_url":"https://github.com/fieldnotes/ledger/pull/7",
+            "state":"open","draft":false,"head":{"ref":"exports/v2+csv","repo":{"id":3}},
+            "base":{"ref":"main","repo":{"id":3}}}]"#,
+        )
+        .unwrap();
+        assert_eq!(items[0].iid, "7");
+        assert_eq!(items[0].source, "exports/v2+csv");
+        assert_eq!(items[0].target, "main");
+        assert_eq!(items[0].source_in_project, Some(true));
+        assert_eq!(items[0].state_label(), "Open");
+    }
+
+    #[test]
+    fn opening_one_review_fills_places_for_other_loaded_parts_until_its_version_changes() {
+        let _serial = crate::test_support::serial();
+        let mut app = crate::app::App::default();
+        crate::scene_review_stack(&mut app);
+        let store = &mut app.store;
+        let current = store.selected().unwrap().clone();
+        let next = store.open().iter().find(|m| m.iid == "215").unwrap().clone();
+        assert_eq!(store.review_stack(&current).place(&current.iid), Some((2, 4)));
+        assert_eq!(store.review_stack(&next).place(&next.iid), Some((3, 4)));
+        assert_eq!(store.review_stack(&next).parts.iter().filter(|p| store.loaded_stack_part(&next, p).is_some()).count(), 2);
+
+        store.accounts.get_mut(&current.forge).unwrap().open.iter_mut().find(|m| m.id == current.id).unwrap().updated_at += chrono::Duration::seconds(1);
+        assert_eq!(store.review_stack(&next).place(&next.iid), Some((2, 2)));
+    }
+}
+
 #[test]
 fn crlf_diff_splits_into_lines() {
     let crlf = DiffLine::parse("@@ -1,2 +1,2 @@\r\n-a\r\n+b\r\n c\r\n");
@@ -351,6 +426,7 @@ mod mine {
             pushed_since_review: None,
             head_sha: None,
             source_project: None,
+            default_branch: None,
             host: None,
         }
     }
@@ -810,6 +886,7 @@ mod inbox {
             pushed_since_review: None,
             head_sha: None,
             source_project: None,
+            default_branch: None,
             host: None,
         }
     }
@@ -2427,6 +2504,7 @@ mod snooze {
             pushed_since_review: None,
             head_sha: None,
             source_project: None,
+            default_branch: None,
             host: None,
         }
     }

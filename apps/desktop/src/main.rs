@@ -325,6 +325,11 @@ fn scene_to_review(s: &mut App) {
     fixture(s);
 }
 
+fn scene_review_stack(s: &mut App) {
+    scene_to_review(s);
+    fixtures::review_stack(&mut s.store);
+}
+
 fn scene_changes(s: &mut App) {
     fixture(s);
     s.pending_jump = Some(Jump::Tab(Tab::Changes));
@@ -1717,6 +1722,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("done", scene_done),
     ("mine", scene_mine),
     ("mine-stack", scene_mine_stack),
+    ("review-stack", scene_review_stack),
     ("snoozed", scene_snoozed),
     ("snoozed-folded", scene_snoozed_folded),
     ("snooze-date", scene_snooze_date),

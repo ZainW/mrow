@@ -212,6 +212,7 @@ pub enum Viewed {
 /// What comes back from the background.
 pub enum Msg {
     Comparison(analysis::Range, Result<analysis::Comparison, String>),
+    ReviewStack(RequestKey, Date, Vec<super::stack::Part>),
     /// Every account's queue, from the fetch numbered so (see `Store::refresh_gen`).
     Queue(u64, Vec<(Forge, Result<QueueResult, String>)>),
     Diffs {
@@ -317,6 +318,8 @@ pub struct Store {
     pub mine_filter: Option<Standing>,
     /// Mine: the stacks showing every part, by `Stack::key`. The rest fold what isn't on me.
     pub open_stacks: HashSet<String>,
+    /// Branch evidence from opening a review, by request and the version it was read for.
+    pub(crate) review_stacks: HashMap<RequestKey, (Date, Vec<super::stack::Part>)>,
     /// Stacks being merged part by part.
     pub walks: Vec<Walk>,
     pub selected_id: Option<String>,
@@ -437,6 +440,7 @@ impl Default for Store {
             author_filter: None,
             mine_filter: None,
             open_stacks: HashSet::new(),
+            review_stacks: HashMap::new(),
             walks: Vec::new(),
             selected_id: None,
             windowed: Vec::new(),
@@ -946,6 +950,7 @@ impl Store {
             self.load_discussions(&item);
         }
         self.load_details_if_needed(&item);
+        self.load_review_stack(&item);
         self.keep_detail(&item.id);
         self.fetch_ahead();
     }
@@ -963,6 +968,7 @@ impl Store {
         self.mark_seen(&item);
         self.mark_request_done(&item.id);
         self.load_details_if_needed(&item);
+        self.load_review_stack(&item);
     }
 
     /// Its window closed: a refresh keeps its details only while it's selected.
@@ -1337,6 +1343,9 @@ impl Store {
                 self.start_visit(id);
             }
             self.selected_id = next;
+            if let Some(item) = self.selected().cloned() {
+                self.load_review_stack(&item);
+            }
         }
         // Changes and threads may have moved on; fetch them again when next shown.
         let selected = self.selected_id.clone();
@@ -2125,6 +2134,13 @@ impl Store {
         for msg in self.bg.drain() {
             changed = true;
             match msg {
+                Msg::ReviewStack(key, at, parts) => {
+                    if let Some((version, saved)) = self.review_stacks.get_mut(&key)
+                        && *version == at
+                    {
+                        *saved = parts;
+                    }
+                }
                 Msg::Comparison(range, result) => {
                     if let Some((wanted, state)) = &mut self.comparison
                         && *wanted == range
@@ -2741,6 +2757,7 @@ impl Store {
     pub fn load_fixture(&mut self, accounts: BTreeMap<Forge, Account>, diffs: HashMap<String, Vec<FileDiff>>, threads: HashMap<String, Vec<Discussion>>) {
         self.offline = true;
         self.accounts = accounts;
+        self.review_stacks.clear();
         self.pending_reviews.clear();
         self.diffs = diffs.into_iter().map(|(k, v)| (k, Loadable::Loaded(Rc::new(v)))).collect();
         self.discussions = threads.into_iter().map(|(k, v)| (k, Loadable::Loaded(Rc::new(v)))).collect();
@@ -3329,6 +3346,7 @@ impl Store {
         // As a launch's first refresh opens one: what's new on it since last time stays new.
         self.start_visit(&item.id);
         self.selected_id = Some(item.id.clone());
+        self.load_review_stack(&item);
         // Read now, so the first frame has it. When it's there, the refresh's landing reloads it.
         let kept = self.saved.disk.as_ref().and_then(|d| d.read_detail(&item.id, item.updated_at));
         match kept {
