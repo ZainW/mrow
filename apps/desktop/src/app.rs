@@ -625,9 +625,10 @@ impl App {
     /// never thrown away. With nothing typed since, the box empties. With more typed after what
     /// was sent, the sent words go (they're posted: left in, the next send would post them
     /// again) and the rest stays as typed. Where the sent words themselves were changed there's
-    /// no telling new from old, so everything stays; and an edit's box is its comment's whole
-    /// text, which saving again only replaces. True when words are left in the box, which then
-    /// stays open, and the person is told (`TYPED_SINCE`).
+    /// no telling new from old, so everything stays, as it does while an input method is
+    /// composing in the box; and an edit's box is its comment's whole text, which saving again
+    /// only replaces. True when words are left in the box, which then stays open, and the
+    /// person is told (`TYPED_SINCE`).
     fn take_sent(&mut self, key: &DraftKey, sent: Option<&str>) -> bool {
         let now = self.draft_text(key);
         let Some(sent) = sent.filter(|sent| *sent != now && !now.is_empty()) else {
@@ -637,14 +638,15 @@ impl App {
         let whole = matches!(key, DraftKey::Edit(..) | DraftKey::Revise(..));
         // "Not yet" sent and "Not yeti" in the box is another word, not more words.
         let more = now.strip_prefix(sent).filter(|rest| !whole && rest.starts_with(char::is_whitespace)).map(|rest| rest.trim_start().len());
-        if let (Some(more), Some(edit)) = (more, self.drafts.get_mut(key)) {
-            // Up to where the words typed since begin, in the box as it is. The caret stays in
-            // the words it was in.
+        // A box an input method is composing in is left whole: rewriting the text under a
+        // composition risks the characters being composed. The message says what it holds.
+        if let (Some(more), Some(edit)) = (more, self.drafts.get_mut(key).filter(|edit| !edit.is_composing())) {
+            // Up to where the words typed since begin, in the box as it is. Taken out as part
+            // of the last edit made there, so the caret keeps its place in what's left and what
+            // was typed since can still be undone.
             let cut = edit.text.trim_end().len() - more;
-            let caret = edit.focus.saturating_sub(cut);
             let kept = edit.text[cut..].to_string();
-            edit.replace_text(kept);
-            edit.set_caret(caret);
+            edit.amend_text(kept);
         }
         self.store.show(TYPED_SINCE);
         true

@@ -4672,6 +4672,11 @@ mod finishing_a_review {
         send(app);
         assert!(app.store.busy.is_some(), "it's on its way");
         app.draft_mut(key).text.push_str(more);
+        land(app);
+    }
+
+    /// Waits for the send that's on its way, and settles the box it came from.
+    fn land(app: &mut App) {
         for _ in 0..400 {
             app.store.poll(0.0);
             if app.store.busy.is_none() {
@@ -4735,6 +4740,61 @@ mod finishing_a_review {
         );
         app.settle_posts();
         assert_eq!(app.draft_text(&key), "Not yeti again");
+    }
+
+    /// A send that lands while an input method is composing in its box (Japanese, Chinese)
+    /// leaves the box alone: rewriting it would throw away the characters being composed.
+    #[test]
+    fn a_send_landing_never_rewrites_a_box_an_input_method_is_composing_in() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = reviewing("");
+        let key = DraftKey::Comment(item.id.clone());
+        app.drafts.insert(key.clone(), rune::TextEdit::new("First thought."));
+        app.store.answer = Some(Ok(()));
+        app.post(key.clone());
+        // More is typed while it's sent, and then a word is being composed as it lands.
+        let edit = app.draft_mut(&key);
+        edit.set_caret(edit.text.len());
+        for word in [" ", "And", " "] {
+            edit.key(&rune::KeyEvent::from(rune::Key::Text(word.into())), None);
+        }
+        edit.ime(&rune::Ime::Preedit("にほ".into(), None, Vec::new()));
+        land(&mut app);
+        let edit = &app.drafts[&key];
+        assert!(edit.is_composing(), "the composition goes on");
+        assert_eq!(edit.preedit().map(|(composing, _)| composing), Some("にほ"));
+        assert_eq!(edit.text, "First thought. And ", "and nothing under it moved");
+        assert_eq!(app.store.toast.as_deref(), Some(TYPED_SINCE), "the box says it still has what was sent");
+        // The word is finished: all of it is in the box, the composed word where it was typed.
+        app.draft_mut(&key).ime(&rune::Ime::Commit("日本".into()));
+        assert_eq!(app.drafts[&key].text, "First thought. And 日本");
+    }
+
+    /// Taking the sent words out of a box is an edit like any other: what was typed since can
+    /// still be undone, and redone.
+    #[test]
+    fn a_send_landing_keeps_the_undo_of_what_was_typed_since() {
+        let _serial = crate::test_support::serial();
+        let (mut app, item) = reviewing("");
+        let key = DraftKey::Comment(item.id.clone());
+        app.drafts.insert(key.clone(), rune::TextEdit::new("First thought."));
+        app.store.answer = Some(Ok(()));
+        app.post(key.clone());
+        let edit = app.draft_mut(&key);
+        edit.set_caret(edit.text.len());
+        for word in [" ", "And", " ", "a", " ", "second."] {
+            edit.key(&rune::KeyEvent::from(rune::Key::Text(word.into())), None);
+        }
+        land(&mut app);
+        let edit = app.draft_mut(&key);
+        assert_eq!((edit.text.as_str(), edit.focus), ("And a second.", "And a second.".len()), "the sent words are out, the caret where it was");
+        assert!(edit.history_len().0 > 0, "what was typed since is still there to undo");
+        // The removal is part of the typing it followed: undoing that typing is the box as it
+        // was before it, which is the words as they were sent.
+        edit.undo();
+        assert_eq!(edit.text, "First thought.");
+        edit.redo();
+        assert_eq!(edit.text, "And a second.");
     }
 
     /// The same for every box that's cleared once its send lands: the comment box, a reply, a
