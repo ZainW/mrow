@@ -443,6 +443,26 @@ mod tests {
         }
     }
 
+    /// "Pending" and "New" on a thread folded to its row are the accent at 12 points on the
+    /// paper, and on the paper under the pointer.
+    #[test]
+    fn the_accent_reads_as_small_text_on_the_paper_in_both_of_mrows_themes() {
+        let contrast = |a: Color, b: Color| {
+            let (a, b) = (a.luminance(), b.luminance());
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        // A wash over a surface, as the window lays it: mixed in sRGB.
+        let washed = |wash: Color, under: Color| {
+            let mix = |w: f32, u: f32| rune::theme::srgb_decode(rune::theme::srgb_encode(w) * wash.a + rune::theme::srgb_encode(u) * (1.0 - wash.a));
+            Color { r: mix(wash.r, under.r), g: mix(wash.g, under.g), b: mix(wash.b, under.b), a: 1.0 }
+        };
+        for t in [Pal::new(false), Pal::new(true)] {
+            for under in [t.paper, washed(t.hover, t.paper)] {
+                assert!(contrast(t.accent, under) >= 4.5, "dark {}: {}", t.dark, contrast(t.accent, under));
+            }
+        }
+    }
+
     #[test]
     fn unknown_or_wrong_appearance_theme_is_mrow() {
         let m = Pal::new(true);
