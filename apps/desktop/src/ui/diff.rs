@@ -659,16 +659,16 @@ pub fn merged_view_with(
 /// One side of a split row: its number and sign, and its code. `None` is the recessed cell where
 /// the other side has a line this one doesn't. A selection keeps to one column, so with `unlit`
 /// the highlight of one that runs through this side isn't drawn.
-fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, digits: usize, old_side: bool, unlit: bool, comment: Option<DraftKey>, mark: Option<El>) -> El {
+fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>)>, digits: usize, old_side: bool, unlit: bool, comment: Option<DraftKey>, mark: Option<El>) -> El {
     let cell = row().grow(1.0).flex_basis(0.0).min_w(0.0).pr(12.0);
-    let Some((line, spans, tinted)) = line else {
+    let Some((line, spans)) = line else {
         return cell.fill(p.well);
     };
     let commentable = comment.is_some();
     let number = if old_side { line.old_number } else { line.new_number };
     let (sign, wash) = match line.kind {
         LineKind::Added => (Some(("+", p.green)), Some((p.added_line, p.green))),
-        LineKind::Removed if tinted => (Some(("−", p.red)), Some((p.removed_line, p.red))),
+        LineKind::Removed => (Some(("−", p.red)), Some((p.removed_line, p.red))),
         _ => (None, None),
     };
     let mut code = if line.text.is_empty() { blank(p) } else { rich(line.text.clone(), spans).color(p.text) };
@@ -715,12 +715,8 @@ pub fn split_view_with(
     old_column: Option<bool>,
     (left_mark, right_mark): (Option<El>, Option<El>),
 ) -> El {
-    let styled = styles(file);
-    let marked = |l: usize| styled.get(l).is_some_and(|s| !s.marks.is_empty());
-    // An insertion has only new words: its old line is shown as it was, not as removed.
-    let pure = matches!((&left, &right), (Some((o, _)), Some((n, _))) if o != n && !marked(*o) && marked(*n));
     let side = |at: Option<(usize, Option<DraftKey>)>, old_side: bool, mark: Option<El>| {
-        let line = at.as_ref().map(|(l, _)| (&file.lines[*l], line_spans(p, k, file, *l), !(old_side && pure)));
+        let line = at.as_ref().map(|(l, _)| (&file.lines[*l], line_spans(p, k, file, *l)));
         half(p, line, digits, old_side, old_column.is_some_and(|old| old != old_side), at.and_then(|(_, key)| key), mark)
     };
     row().w_full().items_stretch().child(side(left, true, left_mark).key(OLD)).child(el().w(1.0).fill(p.line)).child(side(right, false, right_mark).key(NEW))
@@ -728,8 +724,8 @@ pub fn split_view_with(
 
 /// Split, for a line both sides share (context, or a line shown from a gap).
 pub fn split_context(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize, comment: Option<DraftKey>, old_column: Option<bool>) -> El {
-    let left = half(p, Some((line, spans.clone(), true)), digits, true, old_column == Some(false), comment.clone(), None);
-    let right = half(p, Some((line, spans, true)), digits, false, old_column == Some(true), comment, None);
+    let left = half(p, Some((line, spans.clone())), digits, true, old_column == Some(false), comment.clone(), None);
+    let right = half(p, Some((line, spans)), digits, false, old_column == Some(true), comment, None);
     row().w_full().items_stretch().child(left.key(OLD)).child(el().w(1.0).fill(p.line)).child(right.key(NEW))
 }
 
