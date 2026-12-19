@@ -3945,7 +3945,7 @@ button.thread-where {
   font-weight: 500;
 }
 
-/* Rows of a list in small: Since your review's files, the Finish Review panel, one queue for both accounts. */
+/* Rows in small: two hunks and their keys, a hunk with Ask, the inbox, a comment being written. */
 .rel-rows {
   display: grid;
   gap: 5px;
@@ -3956,9 +3956,7 @@ button.thread-where {
   list-style: none;
   font-size: 12px;
 }
-.rel-rows li,
-.rel-thread-line,
-.rel-thread-card {
+.rel-rows li {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -3979,17 +3977,9 @@ button.thread-where {
 .rel-row-mono.quiet {
   color: var(--text-3);
 }
-.rel-row-why {
-  color: var(--text-2);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.rel-row-why.on {
-  color: var(--accent);
-}
 .rel-row-note {
   color: var(--text-2);
+  white-space: nowrap;
 }
 .rel-verdict {
   padding: 1px 6px;
@@ -3998,62 +3988,77 @@ button.thread-where {
   background: var(--paper);
   font-size: 10px;
   font-weight: 500;
+  white-space: nowrap;
 }
 .rel-verdict.on {
   border-color: var(--accent);
   background: var(--accent);
-  color: var(--paper);
+  color: var(--on-accent);
 }
-.rel-forge {
-  display: grid;
-  place-items: center;
-  width: 14px;
-  height: 14px;
-  border: 1px solid var(--text-3);
-  border-radius: 4px;
-  color: var(--text-3);
-  font-size: 7px;
-  font-weight: 700;
-  line-height: 1;
-}
-
-/* A thread hanging from the mark in its line's gutter, over a resolved one folded to a row. */
-.rel-thread {
-  display: grid;
-  gap: 3px;
-  width: 100%;
-  max-width: 300px;
-  font-size: 11px;
-}
-.rel-thread-mark {
-  width: 7px;
-  height: 7px;
-  border: 1.5px solid var(--accent);
-  border-radius: 2px;
-}
-.rel-thread .rel-thread-hung {
-  display: grid;
-  gap: 3px;
-  margin-left: 21px;
+/* A hunk's header: the one the reader is on has the accent's bar before it, as in Changes. */
+.rel-rows li.rel-hunk {
   padding-left: 8px;
-  border-left: 1px solid var(--accent);
-}
-.rel-thread p.rel-thread-card {
-  padding: 2px 6px;
-  font-size: 11px;
-  line-height: 1.4;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--paper);
-}
-.rel-thread p.rel-thread-card.folded {
+  border-left: 3px solid transparent;
   color: var(--text-2);
 }
-.rel-thread-done {
-  color: var(--green);
+.rel-rows li.rel-hunk.on {
+  border-left-color: var(--accent);
+  color: var(--text);
+}
+.rel-rows kbd {
+  height: 1.6em;
   font-size: 10px;
+}
+.rel-act {
+  color: var(--text-2);
+  font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
+}
+/* An added line of a diff, its number before it. */
+.rel-rows li.rel-code {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--added-line);
+}
+/* What happened to a request, as the inbox's glyph for it. */
+.rel-event {
+  width: 12px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+}
+.rel-event.ready {
+  color: color-mix(in srgb, var(--green) 80%, var(--text));
+}
+.rel-event.failed {
+  color: var(--red);
+}
+.rel-event.reply {
+  color: var(--accent);
+}
+/* The comment box, the caret after its last word. */
+.rel-rows li.rel-draft {
+  padding: 2px 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 4px;
+  background: var(--paper);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.rel-draft span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.rel-draft::after {
+  content: '';
+  flex: none;
+  width: 1px;
+  height: 12px;
+  margin-left: -6px;
+  background: var(--accent);
 }
 
 /* The Shape tab's ledger: a projection open on a file, another below it. */
@@ -4187,6 +4192,26 @@ button.thread-where {
   }
   .led-row {
     grid-template-columns: 120px minmax(0, 1fr);
+  }
+  /* A thumb this narrow keeps the first thing on each row of its picture, set a little smaller. */
+  .led-thumb .rel-wide {
+    display: none;
+  }
+  .led-thumb .feat-art:has(.rel-rows) {
+    padding-inline: 8px;
+  }
+  .led-thumb .rel-rows {
+    font-size: 10.5px;
+  }
+  .led-thumb .rel-rows li {
+    gap: 5px;
+  }
+  .led-thumb .rel-rows li.rel-hunk {
+    gap: 4px;
+    padding-left: 5px;
+  }
+  .led-thumb .rel-event {
+    width: 10px;
   }
 }
 

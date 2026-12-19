@@ -392,10 +392,10 @@ fn visual(p: &Pal, v: Visual) -> El {
         Visual::Reviewers => reviewer_picks(p),
         Visual::Shape => shape_rows(p),
         Visual::Panes => panes(p),
-        Visual::SinceReview => since_rows(p),
-        Visual::FinishReview => held_comments(p),
-        Visual::Threads => hung_thread(p),
-        Visual::AllAccounts => both_accounts(p),
+        Visual::HunkKeys => hunk_keys(p),
+        Visual::HunkAsk => hunk_ask(p),
+        Visual::Inbox => inbox_rows(p),
+        Visual::KeptComment => kept_comment(p),
     }
 }
 
@@ -537,124 +537,159 @@ fn panes(p: &Pal) -> El {
     row().w_full().h_full().padding(10.0).gap(6.0).fill(p.chrome).child(sidebar).child(card).child(slot)
 }
 
-/// The Changes file list on a return visit: each file's row says why it wants another look, in
-/// the words the list uses.
-fn since_rows(p: &Pal) -> El {
-    let files: [(&str, &str, bool); 3] =
-        [("src/export/job.rs", "Changed again", true), ("web/src/exports.ts", "Unseen reply", true), ("tests/export_retry.rs", "New in the diff", false)];
-    let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
-    for (path, why, mine) in files {
-        list = list.child(
-            row()
-                .w_full()
-                .h(15.0)
-                .gap(8.0)
-                .center_y()
-                .child(text(path).font(mono(11.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0))
-                .child(el().grow(1.0))
-                .child(text(why).font(ui(11.0, MEDIUM)).color(if mine { p.accent } else { p.secondary }).single_line()),
-        );
-    }
-    list
+/// A mark as small as a card's words: a key, or a button of the comment box.
+fn tab(p: &Pal, says: &str, filled: bool) -> El {
+    let (fill, ink, edge) = if filled { (p.accent, p.paper, p.accent) } else { (p.paper, p.secondary, p.line) };
+    row()
+        .min_w(15.0)
+        .h(15.0)
+        .px(5.0)
+        .radius(4.0)
+        .center()
+        .fill(fill)
+        .border(1.0, edge)
+        .child(text(says.to_string()).font(ui(10.0, MEDIUM)).color(ink).single_line())
 }
 
-/// The Finish Review panel in small: the comments held in the review, each under its line, then
-/// how many there are beside the verdicts.
-fn held_comments(p: &Pal) -> El {
-    let held: [(&str, &str); 2] = [("job.rs:28", "A one-line comment here would settle it."), ("job.rs:31", "The docs call this a byte count.")];
-    let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
-    for (place, words) in held {
-        list = list.child(
-            row()
-                .w_full()
-                .h(15.0)
-                .gap(8.0)
-                .center_y()
-                .child(text(place).font(mono(11.0, 400.0)).color(p.tertiary).single_line())
-                .child(text(words).font(ui(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0)),
-        );
-    }
-    let verdict = |name: &'static str, filled: bool| {
-        let (fill, ink) = if filled { (p.accent, p.paper) } else { (p.paper, p.text) };
-        row()
-            .h(15.0)
-            .px(6.0)
-            .radius(4.0)
-            .center_y()
-            .fill(fill)
-            .border(1.0, if filled { p.accent } else { p.line })
-            .child(text(name).font(ui(10.0, MEDIUM)).color(ink).single_line())
-    };
-    list.child(
+/// A line of code as a card has room for it: its number, its sign, and what it says.
+fn code_line(p: &Pal, number: &str, code: &str) -> El {
+    row()
+        .w_full()
+        .h(15.0)
+        .px(4.0)
+        .gap(5.0)
+        .center_y()
+        .radius(3.0)
+        .fill(p.added_line)
+        .child(text(number.to_string()).font(mono(10.0, 400.0)).color(p.secondary).single_line())
+        .child(text("+").font(mono(10.0, 400.0)).color(p.green).single_line())
+        .child(text(code.to_string()).font(mono(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+}
+
+/// Two hunks of a diff with the keys that move between them, the reader on the second, and the
+/// key that goes back to where a jump left from.
+fn hunk_keys(p: &Pal) -> El {
+    let hunk = |range: &'static str, inside: &'static str, on: bool, key: &'static str| {
         row()
             .w_full()
             .h(15.0)
-            .gap(5.0)
+            .gap(6.0)
             .center_y()
-            .child(text("2 pending comments").font(ui(11.0, 400.0)).color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
-            .child(verdict("Comment", true))
-            .child(verdict("Approve", false)),
-    )
-}
-
-/// A changed line with a thread hanging from the mark in its gutter, and under it a resolved
-/// thread folded to its row.
-fn hung_thread(p: &Pal) -> El {
-    const GUTTER: f32 = 30.0;
-    let line = row()
-        .w_full()
-        .h(15.0)
-        .center_y()
-        .child(
-            row()
-                .w(GUTTER)
-                .gap(4.0)
-                .center_y()
-                .child(text("28").font(mono(10.0, 400.0)).color(p.tertiary).single_line())
-                .child(icon(&I::BUBBLE_LINE_12, 9.0).color(p.accent)),
-        )
-        .child(text("while let Some(rows) = self.next_batch()").font(mono(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
-    let card = |child: El| row().grow(1.0).min_w(0.0).h(17.0).px(6.0).gap(6.0).radius(4.0).center_y().fill(p.paper).border(1.0, p.line).child(child);
-    let open = card(text("Should the flush be optional?").font(ui(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0));
-    let folded = card(icon(&I::CHEVRON_RIGHT, 8.0).color(p.tertiary))
-        .child(text("Every two seconds feels eager").font(ui(11.0, 400.0)).color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
-        .child(icon(&I::SMALL_CHECK, 9.0).color(p.green))
-        .child(text("Resolved").font(ui(10.0, MEDIUM)).color(p.green).single_line());
-    // The rule down from the mark, in the gutter beside both cards.
-    let rule = el().w(GUTTER).self_stretch().child(el().w(1.0).h_full().ml(21.0).fill(p.accent.alpha(0.5)));
+            .child(el().w(3.0).h(11.0).radius(1.5).fill(if on { p.accent } else { p.accent.alpha(0.0) }))
+            .child(text(range).font(mono(11.0, 400.0)).color(if on { p.text } else { p.tertiary }).single_line())
+            .child(text(inside).font(mono(11.0, 400.0)).color(if on { p.secondary } else { p.tertiary }).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+            .child(tab(p, key, false))
+    };
+    let back =
+        row().w_full().h(15.0).pl(9.0).gap(6.0).center_y().child(text("Go Back").font(ui(11.0, 400.0)).color(p.secondary).single_line().grow(1.0)).child(tab(
+            p,
+            &keys("⌘["),
+            false,
+        ));
     col()
         .w_full()
         .h_full()
-        .px(12.0)
-        .py(7.0)
+        .pl(8.0)
+        .pr(14.0)
+        .py(9.0)
         .justify_center()
-        .gap(3.0)
-        .child(line)
-        .child(row().w_full().child(rule).child(col().grow(1.0).min_w(0.0).gap(3.0).child(open).child(folded)))
+        .gap(5.0)
+        .child(hunk("@@ −12,8 +12,9 @@", "struct ExportJob", false, "H"))
+        .child(hunk("@@ −27,6 +28,9 @@", "async fn run", true, "L"))
+        .child(back)
 }
 
-/// One queue holding both accounts: each row opens with its forge's mark, as the list draws it.
-fn both_accounts(p: &Pal) -> El {
-    use crate::data::forge::Forge;
-    let rows: [(Forge, &str, &str); 3] = [
-        (Forge::Github, "cli#47", "Retry flaky registry pulls"),
-        (Forge::Gitlab, "ledger!214", "Stream ledger exports in batches"),
-        (Forge::Github, "cli#42", "Add a --dry-run flag"),
+/// A hunk's header with Ask and Explain at its end, a line of the hunk, and Check My Review as
+/// the Finish Review panel offers it.
+fn hunk_ask(p: &Pal) -> El {
+    let act = |glyph: &'static rune::Icon, name: &'static str, ink| {
+        row().gap(4.0).center_y().child(icon(glyph, 11.0).color(ink)).child(text(name).font(ui(11.0, MEDIUM)).color(ink).single_line())
+    };
+    let head = row()
+        .w_full()
+        .h(15.0)
+        .gap(10.0)
+        .center_y()
+        .child(text("@@ −27,6 +28,9 @@").font(mono(11.0, 400.0)).color(p.tertiary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+        .child(act(&I::SPARK, "Ask", p.secondary))
+        .child(act(&I::LIGHTBULB, "Explain", p.secondary));
+    let check = row()
+        .w_full()
+        .h(15.0)
+        .gap(8.0)
+        .center_y()
+        .child(act(&I::SPARK, "Check My Review", p.text))
+        .child(el().grow(1.0))
+        .child(text("2 pending").font(ui(11.0, 400.0)).color(p.tertiary).single_line());
+    col()
+        .w_full()
+        .h_full()
+        .px(14.0)
+        .py(9.0)
+        .justify_center()
+        .gap(5.0)
+        .child(head)
+        .child(code_line(p, "28", "while let Some(rows) = self.next_batch()"))
+        .child(check)
+}
+
+/// Three rows of the inbox, a request each: what happened to it, with the glyph of its kind,
+/// and which request it is.
+fn inbox_rows(p: &Pal) -> El {
+    let rows: [(El, &str, &str); 3] = [
+        (filled_mark(&I::DISC, &I::SMALL_CHECK, p.green, p.well, 11.0), "Ready to merge", "ledger!231"),
+        (filled_mark(&I::DISC, &I::CLOSE, p.red, p.well, 11.0), "Pipeline failed · test:integration", "hooks!92"),
+        (icon(&I::UNDO, 11.0).color(p.accent), "Ines replied to you", "cli#42"),
     ];
     let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
-    for (forge, reference, title) in rows {
+    for (glyph, what, reference) in rows {
         list = list.child(
             row()
                 .w_full()
                 .h(15.0)
                 .gap(7.0)
                 .center_y()
-                .child(crate::ui::components::forge_mark_quiet(p, forge, 13.0))
-                .child(text(reference).font(mono(11.0, 400.0)).color(p.tertiary).single_line())
-                .child(text(title).font(ui(12.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0)),
+                .child(el().size(5.0, 5.0).radius(2.5).fill(p.accent))
+                .child(glyph)
+                .child(text(what).font(ui(12.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(reference).font(mono(11.0, 400.0)).color(p.tertiary).single_line()),
         );
     }
     list
+}
+
+/// A line of a diff with the comment that was being written on it in its box, the caret after
+/// its last word, over the box's two ways to keep it.
+fn kept_comment(p: &Pal) -> El {
+    let words = row()
+        .w_full()
+        .h(19.0)
+        .px(6.0)
+        .gap(1.0)
+        .center_y()
+        .radius(4.0)
+        .fill(p.paper)
+        .border(1.0, p.accent.alpha(0.55))
+        .child(text("Should the flush be optional, or").font(ui(11.0, 400.0)).color(p.text).single_line().truncate().shrink().min_w(0.0))
+        .child(el().w(1.0).h(12.0).fill(p.accent));
+    let buttons = row()
+        .w_full()
+        .h(15.0)
+        .gap(5.0)
+        .center_y()
+        .child(text("job.rs:28").font(mono(11.0, 400.0)).color(p.tertiary).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+        .child(tab(p, "Start a Review", false))
+        .child(tab(p, "Comment", true));
+    col()
+        .w_full()
+        .h_full()
+        .px(14.0)
+        .py(7.0)
+        .justify_center()
+        .gap(4.0)
+        .child(code_line(p, "28", "while let Some(rows) = self.next_batch()"))
+        .child(words)
+        .child(buttons)
 }
 
 // MARK: Footer

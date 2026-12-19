@@ -2006,7 +2006,7 @@ pub fn long_release() -> &'static crate::data::releases::Release {
     static LONG: std::sync::LazyLock<crate::data::releases::Release> = std::sync::LazyLock::new(|| {
         serde_json::from_value(serde_json::json!({
             "version": "9.9.0",
-            "headline": "Start a review where the author would, and pick it up where you left it",
+            "headline": "Every list, every pane and every sheet now answers to the keyboard alone",
             "hero": {
                 "title": "Read a change one commit at a time",
                 "body": "Changes steps through a request\u{2019}s commits with [ and ], in any of its three diff views, and remembers which you\u{2019}ve read.",
