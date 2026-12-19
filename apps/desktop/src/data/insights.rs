@@ -403,6 +403,7 @@ mod tests {
             merge_method: None,
             my_review_at: None,
             pushed_since_review: None,
+            head_sha: None,
             source_project: None,
             host: None,
         }

@@ -1347,14 +1347,19 @@ impl Store {
         if let Some(item) = self.selected().cloned() {
             // What's on screen has been seen, including the update my own approval made.
             self.mark_seen(&item);
-            self.load_diffs(&item);
+            // New commits aren't swapped in under a reader: the page says so and offers them.
+            if !self.changes_moved(&item) {
+                self.load_diffs(&item);
+            }
             self.load_discussions(&item);
         }
         // A window of its own is on screen too.
         for id in windowed.iter().filter(|id| Some(*id) != selected.as_ref()) {
             if let Some(item) = self.item(id).cloned() {
                 self.mark_seen(&item);
-                self.load_diffs(&item);
+                if !self.changes_moved(&item) {
+                    self.load_diffs(&item);
+                }
                 self.load_discussions(&item);
             }
         }
@@ -1452,11 +1457,52 @@ impl Store {
         shown
     }
 
+    /// What the reviewer has read of a request: the head its changes were loaded at.
+    pub fn read_head(&self, item: &MergeRequest) -> Option<String> {
+        self.diff_refs.get(&item.id).map(|r| r.head_sha.clone())
+    }
+
+    /// Whether the last refresh found the request past the head its changes on screen were
+    /// loaded at. False while either is unknown.
+    pub fn changes_moved(&self, item: &MergeRequest) -> bool {
+        let now = self.item(&item.id).and_then(|m| m.head_sha.as_deref());
+        matches!((self.diff_refs.get(&item.id), now), (Some(read), Some(now)) if read.head_sha != now)
+    }
+
+    /// Scenes: the head the last refresh found for a request.
+    pub fn set_head(&mut self, id: &str, sha: String) {
+        for account in self.accounts.values_mut() {
+            for m in account.open.iter_mut().chain(&mut account.done).chain(&mut account.mine) {
+                if m.id == id {
+                    m.head_sha = Some(sha.clone());
+                }
+            }
+        }
+    }
+
+    /// Loads the request's changes again, at the head it has now.
+    pub fn reload_changes(&mut self, item: &MergeRequest) {
+        let item = self.item(&item.id).cloned().unwrap_or_else(|| item.clone());
+        self.load_diffs(&item);
+        self.load_discussions(&item);
+    }
+
+    /// Stops an approval of changes the reviewer hasn't read: says so, and loads them.
+    fn refuse_unread(&mut self, item: &MergeRequest) {
+        self.show(HEAD_MOVED);
+        self.reload_changes(item);
+    }
+
     pub fn approve(&mut self, item: &MergeRequest) {
+        if self.changes_moved(item) {
+            self.refuse_unread(item);
+            return;
+        }
         let it = item.clone();
+        let sha = self.read_head(item);
         let shown = Outcome::item(item, reviewed(self.me_on(item.forge), ReviewState::Approved));
-        self.perform("Approving…", format!("Approved {}", item.short_reference()), true, None, self.checkpoint_after(item, shown), move || {
-            it.kind().approve(&it)
+        self.perform("Approving…", format!("Approved {}", item.short_reference()), true, Some(item.clone()), self.checkpoint_after(item, shown), move || {
+            it.kind().approve(&it, sha.as_deref()).map_err(|e| head_moved_or(it.kind(), e))
         });
     }
 
@@ -1792,6 +1838,13 @@ impl Store {
     /// Submits my review with a verdict and an optional summary, then reloads its threads and
     /// the queue, as approving does.
     pub fn submit_review(&mut self, item: &MergeRequest, verdict: Verdict, body: String) -> u64 {
+        if verdict == Verdict::Approve && self.changes_moved(item) {
+            self.refuse_unread(item);
+            let ticket = self.ticket();
+            self.finished.insert(ticket, false);
+            return ticket;
+        }
+        let sha = self.read_head(item);
         let done = match verdict {
             Verdict::Comment => format!("Reviewed {}", item.short_reference()),
             Verdict::Approve => format!("Approved {}", item.short_reference()),
@@ -1809,7 +1862,7 @@ impl Store {
         });
         let it = item.clone();
         self.perform("Submitting your review…", done, true, Some(item.clone()), self.checkpoint_after(item, shown), move || {
-            it.kind().submit_review(&it, verdict, &body)
+            it.kind().submit_review(&it, verdict, &body, sha.as_deref()).map_err(|e| head_moved_or(it.kind(), e))
         })
     }
 
@@ -2120,6 +2173,12 @@ impl Store {
                             }
                         }
                         Err(e) => {
+                            // The forge refused an approval of a head that's moved on: read it.
+                            if e == HEAD_MOVED
+                                && let Some(item) = &reload
+                            {
+                                self.reload_changes(item);
+                            }
                             // A failed step ends a stack's merge: nothing goes on without a look.
                             if self.walks.is_empty() {
                                 self.show(&e);
@@ -2586,6 +2645,14 @@ impl Store {
         self.diffs = diffs.into_iter().map(|(k, v)| (k, Loadable::Loaded(Rc::new(v)))).collect();
         self.discussions = threads.into_iter().map(|(k, v)| (k, Loadable::Loaded(Rc::new(v)))).collect();
     }
+}
+
+/// Said when an approval is stopped because the request has commits the reviewer hasn't read.
+pub const HEAD_MOVED: &str = "New changes arrived, so your approval wasn't sent. Read them, then approve again.";
+
+/// A forge's refusal of an approval as `HEAD_MOVED` when it's because the head moved.
+fn head_moved_or(forge: Forge, error: String) -> String {
+    if forge.head_moved(&error) { HEAD_MOVED.into() } else { error }
 }
 
 /// A review of mine as it stands now: my state, my place among the reviewers and approvers.

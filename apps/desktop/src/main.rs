@@ -395,6 +395,15 @@ fn scene_discussion(s: &mut App) {
     s.pending_jump = Some(Jump::Tab(Tab::Conversation));
 }
 
+/// A refresh found commits past the ones whose changes are on screen: the notice under the bar.
+fn scene_head_moved(s: &mut App) {
+    fixture(s);
+    let Some(item) = s.store.selected().cloned() else { return };
+    s.store.diff_refs.insert(item.id.clone(), data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) });
+    s.store.set_head(&item.id, "b".repeat(40));
+    s.pending_jump = Some(Jump::Tab(Tab::Changes));
+}
+
 /// What a load that failed says: the conversation that didn't come, and an answer that stopped.
 fn scene_load_failed(s: &mut App) {
     use ask::EntryKind as K;
@@ -1616,6 +1625,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("diff-split", scene_diff_split),
     ("discussion", scene_discussion),
     ("load-failed", scene_load_failed),
+    ("head-moved", scene_head_moved),
     ("start-file", scene_start_file),
     ("thread-line", scene_thread_line),
     ("thread-keys", scene_thread_keys),
