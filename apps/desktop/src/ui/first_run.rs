@@ -13,10 +13,12 @@ use crate::ui::components::{action_button, copy_button, rule};
 use crate::ui::icons as I;
 use crate::ui::settings;
 use crate::ui::theme::LineHeight as _;
-use crate::ui::theme::{Pal, SEMIBOLD, mono, serif, ui};
+use crate::ui::theme::{Pal, READING_WIDTH, SEMIBOLD, mono, serif, ui};
 
-/// The width of the column: a reading line, not the card's.
-const WIDTH: f32 = 520.0;
+/// The column's padding each side, and its width: the measure a review's Overview reads at, on
+/// the same left edge, so the first screen and the one after it line up.
+const PAD: f32 = 32.0;
+const WIDTH: f32 = READING_WIDTH + 2.0 * PAD;
 
 pub fn card(s: &App, p: &Pal, rows: &[(Forge, Setup)]) -> El {
     let tools = |f: fn(&Forge) -> String| Forge::ALL.iter().map(f).collect::<Vec<_>>().join(" and ");
@@ -29,7 +31,7 @@ pub fn card(s: &App, p: &Pal, rows: &[(Forge, Setup)]) -> El {
     let mut body = col()
         .w_full()
         .max_w(WIDTH)
-        .px(32.0)
+        .px(PAD)
         .pt(72.0)
         .pb(48.0)
         .gap(16.0)
@@ -39,16 +41,18 @@ pub fn card(s: &App, p: &Pal, rows: &[(Forge, Setup)]) -> El {
         body = body.child(rule(p)).child(account(s, p, *forge, setup));
     }
     let loading = s.store.is_loading;
+    // The one button on the screen, with what it never touches on a line of its own under it.
     body = body.child(rule(p)).child(
-        row()
-            .gap(14.0)
-            .center_y()
+        col()
+            .gap(12.0)
             .pt(4.0)
             .child(
-                action_button(p, "check-again", Some(&I::REFRESH), if loading { "Checking…" } else { "Check Again" }, true, !loading)
-                    .on_press(actions::refresh),
+                row().child(
+                    action_button(p, "check-again", Some(&I::REFRESH), if loading { "Checking…" } else { "Check Again" }, true, !loading)
+                        .on_press(actions::refresh),
+                ),
             )
-            .child(text(privacy).font(ui(12.0, 400.0)).color(p.tertiary).wrap().shrink().min_w(0.0)),
+            .child(text(privacy).font(ui(12.0, 400.0)).color(p.tertiary).wrap()),
     );
     col().key("first-run").w_full().h_full().items_center().scroll(ScrollSpec { stick_bottom: false }).child(body)
 }
