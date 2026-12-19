@@ -64,15 +64,14 @@ const PAGE_TOP: f32 = 34.0;
 /// How far under the top of the Changes tab a jump to a thread's line puts it, so the lines
 /// before it show too.
 const LINE_ROOM: f32 = 96.0;
-/// The narrowest card whose bar has room for "Open in GitLab" written out beside the tabs,
-/// Revoke Approval and a busy line. A narrower one shows that button's icon alone, its tabs
-/// closer together, Revoke for Revoke Approval, and the busy spinner without its line (which
-/// becomes its tip).
+/// The narrowest card whose bar has room for Approve written out beside the tabs, the forge's
+/// icon and a busy line. A narrower one has its tabs closer together, Revoke for Revoke
+/// Approval, and the busy spinner without its line (which becomes its tip).
 const BAR_ROOM: f32 = 760.0;
 /// The narrowest card whose bar still fits that: the tabs, the busy spinner, the forge's icon and
-/// Approve written out. A narrower one (the Ask panel open in a small window) leaves the way out
-/// to the window's toolbar and shows Approve as its icon.
-const TIGHT_ROOM: f32 = 480.0;
+/// Approve written out. A narrower one (the window at its minimum, or the Ask panel open in a
+/// small window) leaves the way out to the window's toolbar and shows Approve as its icon.
+const TIGHT_ROOM: f32 = 520.0;
 
 /// The tabs of a merge request's card, in the bar's order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -677,8 +676,11 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         };
         let fresh = tab == Tab::Conversation && page.fresh;
         let mut label = tab.title().to_string();
-        let mut button =
-            ChromeButton::new(format!("tab-{index}"), tab.title()).style(Chrome::Text).on(tab == open).dot(fresh).pad(if narrow { 6.0 } else { 10.0 });
+        let mut button = ChromeButton::new(format!("tab-{index}"), tab.title()).style(Chrome::Text).on(tab == open).strong(true).dot(fresh).pad(if narrow {
+            6.0
+        } else {
+            10.0
+        });
         if count > 0 {
             if !shape || room != Room::Tight {
                 button = button.count(count);
@@ -709,7 +711,7 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         }
     }
     if room > Room::Tight {
-        r = r.child(forge_button(p, item, narrow));
+        r = r.child(forge_button(p, item));
     }
     if page.mine || crate::ui::menus::snoozes(s, item) {
         r = r.child(crate::ui::manage::more_button(s, p, item));
@@ -754,15 +756,24 @@ fn review_button(s: &App, p: &Pal, item: &MergeRequest, room: Room, pending: usi
         n => format!("Review, {n} pending comments"),
     };
     let count = |size: f32| crate::ui::components::count_pill(p, &pending.to_string(), size);
+    // With comments held, finishing the review is the next step, so Review is the filled one
+    // (and Approve goes neutral). On my own request it's the only button, so it stays quiet.
+    let prominent = pending > 0 && !s.store.is_mine(item);
     let mut b = if room == Room::Wide {
-        let b = action_button(p, REVIEW_BUTTON, Some(&I::BUBBLE_TEXT), "Review", false, true);
-        if pending > 0 { b.child(count(17.0)) } else { b }
+        let b = action_button(p, REVIEW_BUTTON, Some(&I::BUBBLE_TEXT), "Review", prominent, true);
+        // The count's pill is the accent's on paper; on the filled button it's paper on the accent.
+        if pending > 0 { b.child(if prominent { crate::ui::components::count_pill_on_accent(p, &pending.to_string(), 17.0) } else { count(17.0) }) } else { b }
     } else {
-        let b = action_icon_button(p, REVIEW_BUTTON, &I::BUBBLE_TEXT, "Review", false, true);
+        let b = action_icon_button(p, REVIEW_BUTTON, &I::BUBBLE_TEXT, "Review", prominent, true);
         // A ring of the bar's colour keeps the count off the button's outline.
-        if pending > 0 { b.child(el().pin(None, Some(-6.0), Some(-6.0), None).padding(1.5).radius(9.0).fill(p.paper).inert().child(count(15.0))) } else { b }
+        // The pill hangs 6 points past the button's edge: a margin keeps 10 between it and the next.
+        if pending > 0 {
+            b.mr(8.0).child(el().pin(None, Some(-6.0), Some(-6.0), None).padding(1.5).radius(9.0).fill(p.paper).inert().child(count(15.0)))
+        } else {
+            b
+        }
     };
-    if open {
+    if open && !prominent {
         b = b.fill(p.hover);
     }
     b.label(label).expanded(open).tip_if_keys("Review", "review").on_press(actions::review)
@@ -852,15 +863,11 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     Some(panel.layers(k, content, |s: &mut App, _: &mut Tx| s.review_panel = None))
 }
 
-/// The way out to the forge; on a narrow card its icon alone, named in its label and tip.
-fn forge_button(p: &Pal, item: &MergeRequest, narrow: bool) -> El {
+/// The way out to the forge, as its icon alone: the window's toolbar has the same button, and
+/// this one is named in its label and tip, with ⌘O.
+fn forge_button(p: &Pal, item: &MergeRequest) -> El {
     let title = format!("Open in {}", item.kind().name());
-    let button = if narrow {
-        action_icon_button(p, "open-forge", &I::ARROW_UP_RIGHT, &title, false, true)
-    } else {
-        action_button(p, "open-forge", Some(&I::ARROW_UP_RIGHT), &title, false, true)
-    };
-    button.on_press(actions::open_in_browser)
+    action_icon_button(p, "open-forge", &I::ARROW_UP_RIGHT, &title, false, true).tip_for(title, "open").on_press(actions::open_in_browser)
 }
 
 /// The rows of the Changes tab and of the Conversation tab with their keys, where the threads
@@ -1651,9 +1658,10 @@ fn threads_loading(p: &Pal, k: &Kit) -> El {
 
 /// Centres a row's content in its tab's column, the reading measure or the changes' wider one,
 /// with the page's margins.
-fn frame(tab: Tab, count: usize, i: usize, content: El) -> El {
+fn frame(tab: Tab, room: Room, count: usize, i: usize, content: El) -> El {
     let width = if tab == Tab::Changes { PAGE_WIDTH } else { READING_WIDTH };
-    let mut outer = row().w_full().px(44.0).justify_center();
+    // A card with no room for the bar written out has none to spare for wide margins either.
+    let mut outer = row().w_full().px(if room == Room::Wide { 44.0 } else { 22.0 }).justify_center();
     if i == 0 {
         outer = outer.pt(PAGE_TOP);
     }
@@ -1664,7 +1672,7 @@ fn frame(tab: Tab, count: usize, i: usize, content: El) -> El {
 }
 
 fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
-    frame(tab, rows.len(), i, row_content(s, page, tab, rows, i))
+    frame(tab, page.room, rows.len(), i, row_content(s, page, tab, rows, i))
 }
 
 /// Row `i` of a tab's page, before the page's margins go round it.
@@ -1874,6 +1882,8 @@ fn is_open(thread: &Discussion) -> bool {
 /// Approve, or Revoke Approval once approved, as the `room` allows: written out, then Revoke
 /// for short, then their icons alone, named in full in their labels and tips.
 fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
+    // With comments held the filled button is Review's; Approve waits as a neutral one.
+    let prominent = s.store.pending_count(item) == 0;
     let idle = s.store.busy.is_none();
     if i_approved(s, item) {
         let it = item.clone();
@@ -1889,8 +1899,8 @@ fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
         })
     } else {
         let approve = match room {
-            Room::Tight => action_icon_button(p, "approve", &I::CHECK, "Approve", true, idle),
-            _ => action_button(p, "approve", Some(&I::CHECK), "Approve", true, idle),
+            Room::Tight => action_icon_button(p, "approve", &I::CHECK, "Approve", prominent, idle),
+            _ => action_button(p, "approve", Some(&I::CHECK), "Approve", prominent, idle),
         };
         // With comments held, it opens the review panel, where they go out with the approval.
         approve.tip_if_keys("Approve", "approve").on_press(actions::approve)

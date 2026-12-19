@@ -84,6 +84,10 @@ pub struct App {
     pub pending_jump: Option<crate::ui::detail::Jump>,
     pub detail_destination: Option<crate::ui::detail::destination::Pending>,
     pub sidebar_width: f32,
+    /// Whether the window is narrower than `ui::COMPACT_BELOW`, set each time its view is built:
+    /// the sidebar then shows at no more than `ui::COMPACT_SIDEBAR` (`App::sidebar_shown`), and
+    /// `sidebar_width` stays the width chosen for wide windows.
+    pub compact: std::cell::Cell<bool>,
     /// The drags on the sidebar's divider and Ask's.
     pub grips: crate::ui::panes::Grips,
     /// Files folded away, as "merge request id|file id".
@@ -291,6 +295,7 @@ impl Default for App {
             pending_jump: None,
             detail_destination: None,
             sidebar_width: p.sidebar_width as f32,
+            compact: std::cell::Cell::new(false),
             grips: Default::default(),
             collapsed: HashSet::new(),
             folders: HashMap::new(),
@@ -362,6 +367,11 @@ impl Default for App {
 }
 
 impl App {
+    /// The sidebar's width on screen: the one chosen, held to `COMPACT_SIDEBAR` in a narrow window.
+    pub fn sidebar_shown(&self) -> f32 {
+        if self.compact.get() { self.sidebar_width.min(crate::ui::COMPACT_SIDEBAR) } else { self.sidebar_width }
+    }
+
     /// The tab the merge request `id` shows.
     pub fn tab(&self, id: &str) -> crate::ui::detail::Tab {
         self.detail_tabs.get(id).copied().unwrap_or_default()
