@@ -580,9 +580,14 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
         let revision = page.copying.revision;
         if let Some(version) = version {
-            let list_head = matches!(rows.first(), Some(Row::ListHead));
+            let (page, rows) = (page.clone(), rows.clone());
             list = list
-                .virtual_row_estimates(move |_: &App, i| (i == 0).then_some(top + if list_head { 40.0 } else { 22.0 }))
+                .virtual_row_estimates(move |_: &App, i| match rows[i] {
+                    Row::ListHead if i == 0 => Some(top + 40.0),
+                    Row::Line(f, l) if page.files[f].lines[l].kind == LineKind::Hunk => Some(diff::HUNK_HEIGHT),
+                    _ if i == 0 => Some(top + 22.0),
+                    _ => None,
+                })
                 .virtual_row_estimates_version((version, finding));
         }
         list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
@@ -2520,9 +2525,10 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     if line.kind == LineKind::Hunk && page.commits.is_none() && guide::enabled(s, item) {
         return row()
             .w_full()
-            .fill(p.well)
+            .fill(p.paper)
+            .h(diff::HUNK_HEIGHT)
             .center_y()
-            .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
+            .border_sides([1.0, 1.0, 0.0, 1.0], p.strong_line)
             .child(el().grow(1.0).shrink().min_w(0.0).clip_rounded(0.0).child(find::marked(
                 s,
                 page,

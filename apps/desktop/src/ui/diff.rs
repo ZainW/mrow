@@ -18,7 +18,7 @@ use crate::data::styler::{self, LineStyle, Merge};
 use crate::ui::detail::ranges;
 use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
-use crate::ui::theme::{Pal, mono};
+use crate::ui::theme::{MEDIUM, Pal, mono};
 
 type Styles = Rc<Vec<LineStyle<Paint>>>;
 
@@ -431,8 +431,25 @@ fn hovering(r: El, commentable: bool) -> El {
     if commentable { r.hover_group().hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT) } else { r }
 }
 
+pub const HUNK_HEIGHT: f32 = 27.0;
+
+fn hunk(p: &Pal, header: &str) -> El {
+    let context = header.strip_prefix("@@").and_then(|rest| rest.find("@@")).map_or(header.len(), |close| 2 + close + 2);
+    let spans = vec![Span::new(context, header.len()).color(p.secondary).weight(MEDIUM)];
+    row()
+        .w_full()
+        .h(HUNK_HEIGHT)
+        .px(12.0)
+        .center_y()
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.line)
+        .child(selectable_code(rich(header.to_owned(), spans).color(p.tertiary), ASIDE).single_line().help_when_truncated(header))
+}
+
 /// A diff line's row; `comment` is where its comment button's box writes, on a line that takes one.
 pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<DraftKey>) -> El {
+    if line.kind == LineKind::Hunk {
+        return hunk(p, &line.text);
+    }
     let commentable = comment.is_some();
     let numbers = format!("{} {} ", number_column(line.old_number), number_column(line.new_number));
     let (sign, sign_color) = match line.kind {
@@ -454,14 +471,13 @@ pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, comment: Option<Dra
     let fill = match line.kind {
         LineKind::Added => Some(p.added_line),
         LineKind::Removed => Some(p.removed_line),
-        LineKind::Hunk => Some(p.well),
         _ => None,
     };
     let number_color = if matches!(line.kind, LineKind::Added | LineKind::Removed) { p.secondary } else { p.tertiary };
     let mut r = row()
         .w_full()
         .items_start()
-        .py(if line.kind == LineKind::Hunk { 5.0 } else { 1.0 })
+        .py(1.0)
         .pr(12.0)
         .child(gutter(p, numbers, sign, sign_color, number_color, 96.0, comment))
         .child(code);
