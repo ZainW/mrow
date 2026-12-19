@@ -1610,6 +1610,11 @@ pub fn write_comment(s: &mut App, tx: &mut Tx) -> bool {
     open
 }
 
+/// Clears the Changes tab's quick filter, as Show all does.
+pub fn show_all_files(s: &mut App, tx: &mut Tx) {
+    filter::show_all(s, tx);
+}
+
 /// The first file of `item` I haven't viewed, or have and it changed since, among those the quick
 /// filter shows.
 pub fn first_unviewed(s: &App, item: &MergeRequest) -> Option<usize> {

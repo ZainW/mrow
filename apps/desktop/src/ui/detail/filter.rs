@@ -21,7 +21,7 @@ use crate::app::App;
 use crate::data::file_category::{self, Category, Filtered, Hide};
 use crate::data::models::{Discussion, FileDiff, MergeRequest};
 use crate::data::prefs;
-use crate::ui::components::{action_button, rule};
+use crate::ui::components::{action_button, reach, rule};
 use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, ui};
 
@@ -167,7 +167,7 @@ fn change(s: &mut App, tx: &mut Tx, f: impl FnOnce(Hide) -> Hide) {
     tx.announce(if n == 0 { "Showing every file".to_string() } else { format!("{} hidden", files_word(n)) }, LiveRegion::Polite);
 }
 
-fn show_all(s: &mut App, tx: &mut Tx) {
+pub(super) fn show_all(s: &mut App, tx: &mut Tx) {
     change(s, tx, |_| Hide::default());
 }
 
@@ -260,13 +260,10 @@ fn threads_in(p: &Pal, page: &Page) -> Option<El> {
 }
 
 fn show_all_button(p: &Pal, key: &'static str) -> El {
-    row()
+    let button = row()
         .key(key)
         .role("button")
         .label("Show all files")
-        .focusable(true)
-        .press_on_return()
-        .tab_always(true)
         .h(24.0)
         .px(8.0)
         .center_y()
@@ -274,7 +271,8 @@ fn show_all_button(p: &Pal, key: &'static str) -> El {
         .hover(p.hover)
         .press(p.selected)
         .child(text("Show all").font(ui(12.0, MEDIUM)).color(p.text).single_line())
-        .on_press(show_all)
+        .on_press(show_all);
+    reach(p, button).tab_always(true)
 }
 
 /// A toggle button: pressed means the category is hidden. The box in it reads as a checkbox
@@ -322,7 +320,6 @@ pub(super) fn all_hidden(p: &Pal, page: &Page) -> El {
     if let Some(threads) = threads_in(p, page) {
         body = body.child(threads);
     }
-    let button =
-        action_button(p, "quick-filter-show-all-empty", None, "Show all", false, true).focusable(true).tab_always(true).press_on_return().on_press(show_all);
+    let button = action_button(p, "quick-filter-show-all-empty", None, "Show all", false, true).tab_always(true).on_press(show_all);
     list_edge(p, false).child(body.child(el().pt(8.0).child(button)))
 }
