@@ -2854,7 +2854,13 @@ fn top_row(s: &App, p: &Pal, page: &Page, rows: &[Row], i: usize) -> El {
         _ => false,
     };
     if !banded {
-        return top.fill(p.paper);
+        // Under the header J, K or V put the reader on they wear its tint, as they wear a
+        // band's: paper there was a seam between the header and its first hunk's rule.
+        let picked = match (&rows[i], s.spies.get(&page.item.id).and_then(|spy| spy.file.as_ref())) {
+            (Row::Top(f), Some(picked)) => picked.what == *f,
+            _ => false,
+        };
+        return top.fill(if picked { p.selected } else { p.paper });
     }
     let rule = matches!(rows.get(i + 1), Some(Row::Gap(..))).then(|| band_rule(p).pin(Some(0.0), None, Some(0.0), Some(0.0)));
     top.fill(p.well).children(rule)
