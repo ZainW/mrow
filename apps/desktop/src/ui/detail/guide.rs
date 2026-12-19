@@ -293,6 +293,7 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
         let target = s.store.selected().and_then(|m| first_unviewed(s, m));
         go(s, tx, Jump::File(target));
     });
+    let offers_actions = (first.is_none() && hidden > 0) || newer || local;
     let mut actions = row().gap(8.0).center_y().flex_wrap();
     if first.is_none() && hidden > 0 {
         actions = actions.child(filter::show_all_button(p, "overview-show-all"));
@@ -341,7 +342,9 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
                     .child(text(status).font(ui(14.0, MEDIUM)).color(p.text).wrap())
                     .child(text(progress).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.secondary).wrap()),
             )
-            .child(actions)
+            // With nothing in it the row of actions is left out: its gap alone was what sent
+            // the sentence's last word to a second line.
+            .children(offers_actions.then_some(actions))
             .child(button),
     )
 }
