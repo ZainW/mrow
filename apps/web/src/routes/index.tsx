@@ -52,8 +52,8 @@ function Home() {
         <div className="hero-window">
           <AppMock provider={provider} onProvider={setProvider} />
           <p className="caption">
-            It works. Switch lists, switch to the GitLab account, open the bell, or double-click a row to keep it in a tab. The people
-            and projects are made up.
+            It works. Switch lists, switch to the GitLab account or put both in one list, open the bell, press Start
+            Reading, or double-click a row to keep it in a tab. The people and projects are made up.
           </p>
         </div>
       </section>

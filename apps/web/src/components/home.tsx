@@ -11,11 +11,13 @@ import { LATEST } from '../lib/releases'
 import { REPO } from '../lib/site'
 
 const EXTRAS = [
-  'Two accounts, GitHub and GitLab, with one switcher and a key for each',
+  'Two accounts, GitHub and GitLab, with one switcher, or both in one list',
+  'After a push, the files to read again and why, on the review you already sent',
   'Snooze a request until morning, and it comes back on its own, even after a restart',
   'One click previews a request in a tab; a second click keeps it',
-  'An inbox behind the bell collects what changed since you last looked',
+  'An inbox behind the bell, one row a request, that opens the thing that changed',
   'Notifications for each kind of event, set to Notify, Inbox or Off',
+  'A comment you were writing is still in its box after you quit',
   'Updates download in the background and are checked against a signature',
 ]
 
@@ -68,13 +70,15 @@ export function Features() {
         <div className="feat-grid">
           <Feature size={4} title="Ask the agent you already use" art={<AskArt />} link={<More to="/ask">How Ask works</More>}>
             Press <Keys keys={['⌘L']} /> and Cursor, Claude Code, opencode or pi reads the diff, the threads and your clone.
-            It drafts comments on their lines, and nothing posts until you post it.
+            It explains a hunk, checks your review before you send it and drafts comments on their lines. Nothing posts
+            until you post it.
           </Feature>
           <Feature size={2} title="Lighter than one GitHub tab" art={<MemoryArt />} link={<More to="/" hash="memory">The measurements</More>}>
             Written in Rust and drawn on your graphics card, with no browser engine inside.
           </Feature>
           <Feature size={2} title="A review in three tabs" art={<TabsArt />} link={<More to="/reviewing">How reviewing works</More>}>
-            Overview, Changes and Conversation. Comment, resolve threads, then approve or request changes.
+            Overview, Changes and Conversation. Start Reading takes you in; reread your pending comments, then approve
+            or request changes.
           </Feature>
           <Feature size={2} title="Whose move it is" art={<MoveArt />} link={<More to="/mine">Your own requests</More>}>
             Your own requests by Your move, Waiting on reviewers and Drafts, each with its next step.
