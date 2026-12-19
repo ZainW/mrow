@@ -443,7 +443,7 @@ impl App {
                 let Some(item) = self.store.item(id).cloned() else { return };
                 let threads = self.store.discussions.get(id).and_then(|l| l.value());
                 let Some(thread) = threads.and_then(|t| t.iter().find(|d| &d.id == thread)).cloned() else { return };
-                self.store.reply(&item, &thread, body)
+                if hold { self.store.hold_reply(&item, &thread, body) } else { self.store.reply(&item, &thread, body) }
             }
             DraftKey::Line(id, file, line) => {
                 let Some(item) = self.store.item(id).cloned() else { return };

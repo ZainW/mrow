@@ -1048,6 +1048,17 @@ mod tests {
         letter(&mut rt, "r");
         let caret = focused(&rt).expect("the reply box has the keyboard");
         assert!(caret.contains("/kit-diff/") && caret.contains("reply-"), "{caret}");
+        assert!(text_at(&rt, "Add to Review").is_some());
+        assert!(text_at(&rt, "Reply Now").is_some());
+        let key = DraftKey::Reply(id(&rt), "t1".into());
+        rt.update(move |s, _| {
+            s.draft_mut(&key).text = "I'll take another look.".into();
+            s.store.answer = Some(Ok(()));
+            s.store.bg.inert = true;
+        });
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods { cmd: true, ..Default::default() } });
+        frames(&mut rt);
+        assert_eq!(rt.state.store.busy.as_deref(), Some("Adding to your review…"));
     }
 
     #[test]

@@ -79,6 +79,14 @@ impl Forge {
         self == Forge::Gitlab
     }
 
+    pub fn draft_reply_limit(self, thread: &Discussion) -> Option<&'static str> {
+        match self {
+            Forge::Github if !thread.id.starts_with("rc-") => Some("GitHub can’t hold replies to conversation comments in a review."),
+            Forge::Github if thread.node_id.is_none() => Some("GitHub didn’t say which thread this is. Refresh to add a reply to your review."),
+            _ => None,
+        }
+    }
+
     pub fn cli(self) -> Cli {
         match self {
             Forge::Gitlab => Cli::glab(),
@@ -129,10 +137,10 @@ impl Forge {
         Ok((with_files(commits, cache, stop, read), cut))
     }
 
-    /// Comment threads, oldest first.
-    pub fn discussions(self, item: &MergeRequest) -> Result<Vec<Discussion>, String> {
+    /// Comment threads, oldest first, and whether there's a separate pending review.
+    pub fn discussions(self, item: &MergeRequest) -> Result<(Vec<Discussion>, bool), String> {
         match self {
-            Forge::Gitlab => gitlab::discussions(item),
+            Forge::Gitlab => gitlab::discussions(item).map(|threads| (threads, false)),
             Forge::Github => github::discussions(item),
         }
     }
@@ -226,6 +234,16 @@ impl Forge {
         match self {
             Forge::Gitlab => gitlab::draft_comment(item, body),
             Forge::Github => Err("GitHub can't hold a comment on the whole pull request in a review. Write it in the review's summary.".into()),
+        }
+    }
+
+    pub fn draft_reply(self, item: &MergeRequest, thread: &Discussion, body: &str) -> Result<(i64, Option<String>), String> {
+        if let Some(why) = self.draft_reply_limit(thread) {
+            return Err(why.into());
+        }
+        match self {
+            Forge::Gitlab => gitlab::draft_reply(item, thread, body).map(|id| (id, None)),
+            Forge::Github => github::draft_reply(item, thread, body).map(|(id, node)| (id, Some(node))),
         }
     }
 
