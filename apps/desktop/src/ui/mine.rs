@@ -689,12 +689,18 @@ pub fn checklist(s: &App, p: &Pal, item: &MergeRequest) -> El {
                 .child(icon(&I::CHEVRON_RIGHT, 10.0).color(p.tertiary).group_color(p.text))
                 .on_press(move |s: &mut App, tx: &mut Tx| match &go {
                     Go::Pipeline(url) => {
-                        let _ = tx.open_url(url);
+                        if let Some(item) = s.store.selected().filter(|item| crate::ui::pipeline::shows(s, item)) {
+                            crate::ui::detail::destination::pipeline(s, tx, item.failed_job.clone());
+                        } else {
+                            let _ = tx.open_url(url);
+                        }
                     }
                     Go::OpenThread => crate::ui::detail::jump_to_open_thread(s, tx),
                     Go::Request(id) => {
                         tx.instant();
-                        s.store.select(Some(id.clone()));
+                        if let Some(url) = s.store.open_request(id) {
+                            let _ = tx.open_url(&url);
+                        }
                     }
                 });
         }

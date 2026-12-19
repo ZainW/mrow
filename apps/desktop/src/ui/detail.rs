@@ -43,6 +43,7 @@ use crate::ui::tips::{Tip, Tipped};
 use crate::ui::{Look, actions, look};
 
 mod commits;
+pub(crate) mod destination;
 pub mod files;
 mod filter;
 pub(crate) mod find;
@@ -1229,6 +1230,7 @@ fn conversation_rows(talk: Option<&Loadable<Rc<Vec<Discussion>>>>, threads: usiz
 /// and a line's file shows all its lines.
 pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
     let Some(id) = s.store.selected_id.clone() else { return };
+    s.detail_destination = None;
     tx.instant();
     s.detail_tabs.insert(id.clone(), jump.tab());
     if matches!(jump, Jump::Line(_)) {
@@ -1841,10 +1843,7 @@ fn how_it_ended_here(s: &App, p: &Pal, item: &MergeRequest) -> El {
 
 /// The Conversation tab at the first thread someone can still resolve.
 pub fn jump_to_open_thread(s: &mut App, tx: &mut Tx) {
-    let Some(id) = s.store.selected_id.clone() else { return };
-    let threads = s.store.discussions.get(&id).and_then(Loadable::value).cloned().unwrap_or_default();
-    let open = threads.iter().find(|t| is_open(t)).map(|t| t.id.clone());
-    go(s, tx, open.map_or(Jump::Tab(Tab::Conversation), Jump::Thread));
+    destination::thread(s, tx, None);
 }
 
 /// Whether a thread that can be resolved has been; none for one that can't (a plain comment).
