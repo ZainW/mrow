@@ -1887,7 +1887,7 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
         Row::Export(f, l) => exports::item(p, page, *f, *l),
         Row::Notice(f, message, expands) => notice(s, p, page, *f, message, *expands),
         Row::Picture(f) => image_diff::compare(s, p, k, page, *f),
-        Row::Top(_) => el().w_full().h(4.0).fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line),
+        Row::Top(_) => top_row(s, p, page, rows, i),
         Row::Line(f, l) => line_row(s, p, k, page, *f, *l),
         Row::Merged(f, old, new) => merged_row(s, p, k, page, *f, *old, *new),
         Row::Split(f, old, new) => split_row(s, p, k, page, *f, *old, *new),
@@ -2445,9 +2445,17 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
         .hover(p.hover)
         .child(el().w(14.0).center().child(icon(glyph, 12.0).color(tint)))
         .child(label);
-    let row = if let Some(hint) = hint { row.child(text(hint).font(ui(11.5, MEDIUM)).color(p.secondary).single_line()) } else { row };
+    // What's said of a file stands in one column, ending where the counts begin: what it exports,
+    // then where it is in the reading order.
+    let mut notes = rune::row().gap(6.0).center_y().opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }).children(exports::mark(p, file, exported));
+    if let Some(hint) = hint {
+        if !exported.is_empty() {
+            notes = notes.child(text("·").font(ui(11.5, 400.0)).color(p.tertiary).single_line().a11y_hidden());
+        }
+        notes = notes.child(entry_note(p, hint));
+    }
     let row = row
-        .children(exports::mark(p, file, exported))
+        .child(notes)
         .child(count_columns(p, file.added, file.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
         .child(viewed_mark(p, state, p.well))
         .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -2455,6 +2463,11 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
             go(s, tx, Jump::File(Some(f)));
         });
     list_edge(p, false).child(files::item(row, p, seat, depth, None))
+}
+
+/// A note on a file's row in the list (its step, that it changed, what it exports): quiet words.
+fn entry_note(p: &Pal, says: String) -> El {
+    text(says).font(ui(11.5, 400.0).features("'tnum' 1")).color(p.secondary).single_line()
 }
 
 /// A list row's whole path, as the tip of the `name` it shows. On the name and not on the row,
@@ -2590,26 +2603,53 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
     };
     if open && guide::guided(s, item) {
         let mut content = col().w_full().child(box_);
+        let exports = !crate::data::exports::by_file(&page.files)[f].is_empty();
+        let notes = if exports { None } else { guide::annotations(s, p, page, f) };
         if let Some((_, note)) = page.steps.get(file.path()).filter(|(_, note)| !note.is_empty()) {
-            content = content.child(
-                col()
-                    .w_full()
-                    .px(12.0)
-                    .py(8.0)
-                    .gap(3.0)
-                    .fill(p.well)
-                    .child(text("Author’s note").font(ui(12.0, MEDIUM)).color(p.secondary))
-                    .child(text(note.to_owned()).font(ui(14.0, 400.0)).color(p.text).wrap().selectable(true)),
-            );
+            let words = col()
+                .w_full()
+                .px(12.0)
+                .py(8.0)
+                .gap(3.0)
+                .child(text("Author’s note").font(ui(12.0, MEDIUM)).color(p.secondary))
+                .child(text(note.to_owned()).font(ui(13.0, 400.0)).color(p.text).wrap().selectable(true));
+            // A band under it is the well's colour too: one hairline tells them apart.
+            let rule = (exports || notes.is_some()).then(|| band_rule(p));
+            content = content.child(col().w_full().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(words).children(rule));
         }
-        if crate::data::exports::by_file(&page.files)[f].is_empty()
-            && let Some(notes) = guide::annotations(s, p, page, f)
-        {
-            content = content.child(notes);
-        }
-        return content;
+        return content.children(notes);
     }
     el().w_full().pb(if open { 0.0 } else { 14.0 }).child(box_)
+}
+
+/// The hairline between two bands of the well's colour under a file's header.
+fn band_rule(p: &Pal) -> El {
+    el().w_full().h(1.0).fill(p.line)
+}
+
+/// Whether file `f`'s header ends in a band of the well's colour: the author's note, or what a
+/// local comparison found in it.
+fn header_bands(s: &App, page: &Page, f: usize) -> bool {
+    let item = &page.item;
+    guide::guided(s, item)
+        && (page.steps.get(page.files[f].path()).is_some_and(|(_, note)| !note.is_empty()) || guide::annotation_parts(s, &page.look.p, page, f).is_some())
+}
+
+/// The 4 points between a file's header and its first row. Under a band of the well's colour
+/// they're the well's too, so no strip of paper shows between that band and a hunk's rule or
+/// the hidden lines' band, which gets the hairline that tells the two apart.
+fn top_row(s: &App, p: &Pal, page: &Page, rows: &[Row], i: usize) -> El {
+    let top = el().w_full().h(4.0).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line);
+    let banded = match i.checked_sub(1).map(|before| &rows[before]) {
+        Some(Row::Exports(_) | Row::Export(..)) => true,
+        Some(Row::FileHeader(f)) => header_bands(s, page, *f),
+        _ => false,
+    };
+    if !banded {
+        return top.fill(p.paper);
+    }
+    let rule = matches!(rows.get(i + 1), Some(Row::Gap(..))).then(|| band_rule(p).pin(Some(0.0), None, Some(0.0), Some(0.0)));
+    top.fill(p.well).children(rule)
 }
 
 fn viewed_toggle(p: &Pal, page: &Page, f: usize, state: Viewed) -> El {
@@ -2692,13 +2732,17 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     let styled = diff::line_spans(p, k, file, l);
     if line.kind == LineKind::Hunk {
         let picked = hunks::is_current(s, &item.id, f, l);
-        let header = diff::hunk(p, &line.text);
+        let header = diff::hunk_text(p, &line.text);
+        // One hairline over the header, from edge to edge, under Ask and Explain too. The row
+        // is the hover group that brings those two to their full ink.
         return row()
             .w_full()
             .fill(p.paper)
             .h(diff::HUNK_HEIGHT)
             .center_y()
-            .border_sides([1.0, 1.0, 0.0, 1.0], p.strong_line)
+            .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
+            .hover_group_pointer()
+            .child(el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0).fill(p.line).inert())
             .children(hunks::header_mark(p, picked))
             .child(el().grow(1.0).shrink().min_w(0.0).clip_rounded(0.0).child(find::marked(s, page, f, &[find::Site::Line(l)], header)))
             .children((page.commits.is_none() && guide::asks(item)).then(|| guide::ask(s, p, page, f, l).mr(6.0)));
@@ -2808,8 +2852,10 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
             .center_y()
             .radius(6.0)
             .hover(p.hover)
-            .child(icon(glyph, 12.0).color(p.accent))
-            .child(text(title).font(ui(12.0, MEDIUM)).color(p.accent).single_line())
+            // Quiet between every hunk; the accent, which says “act”, only under the pointer.
+            .hover_group_pointer()
+            .child(icon(glyph, 12.0).color(p.secondary).group_color(p.accent))
+            .child(text(title).font(ui(12.0, MEDIUM)).color(p.secondary).group_color(p.accent).single_line())
             .on_press(move |s: &mut App| {
                 let Some(file) = s.store.diffs.get(&mr).and_then(Loadable::value).and_then(|f| f.iter().find(|d| d.id() == fid)).cloned() else { return };
                 let Some(item) = s.store.item(&mr).cloned() else { return };
@@ -2817,6 +2863,10 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
             })
     };
     let noun = |n: i64| if n == 1 { "line" } else { "lines" };
+    // Its first glyph stands where the lines' code starts: the gutter, less a control's own inset
+    // and the 3 points of air its glyph has in its box.
+    let columns = if prefs::read(|p| p.diff_mode) == DiffMode::Split { 1 } else { 2 };
+    let inset = diff::gutter_width(columns, page.code.digits[f]) - 9.0;
     let mut controls = row().gap(2.0).center_y().grow(1.0).shrink().min_w(0.0);
     match source {
         Some(Loadable::Loading) => {
@@ -2836,7 +2886,7 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
                 .pr(14.0)
                 .fill(p.well)
                 .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
-                .child(el().w(90.0))
+                .child(el().w(inset))
                 .child(el().grow(1.0).shrink().min_w(0.0).child(said));
         }
         _ => match hidden {
@@ -2857,7 +2907,7 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
             }
         },
     }
-    row().w_full().h(30.0).center_y().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(el().w(90.0)).child(controls)
+    row().w_full().h(30.0).center_y().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(el().w(inset)).child(controls)
 }
 
 /// A line from a gap, shown: a context line with both its numbers, coloured with the whole file.

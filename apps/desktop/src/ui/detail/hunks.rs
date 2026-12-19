@@ -58,8 +58,10 @@ pub(super) fn is_current(s: &App, id: &str, f: usize, l: usize) -> bool {
     s.spies.get(id).and_then(|spy| spy.hunks.current()) == Some((f, l))
 }
 
+/// The mark of the hunk the keys are on: a short clay bar standing clear of the edge and of the
+/// header's rules, so it can't be read as the stripe of the removed lines under it.
 pub(super) fn header_mark(p: &Pal, picked: bool) -> Option<El> {
-    picked.then(|| el().key("current-hunk").w(2.0).h_full().absolute(0.0, 0.0).fill(p.accent))
+    picked.then(|| el().key("current-hunk").w(3.0).h(diff::HUNK_HEIGHT - 10.0).absolute(3.0, 5.0).radius(1.5).fill(p.accent).inert())
 }
 
 struct Changes<'a> {

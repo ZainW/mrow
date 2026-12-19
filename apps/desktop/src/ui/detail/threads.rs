@@ -19,7 +19,7 @@ use super::{Head, I, Page, Row, Tab, down_the_page, is_here, resolved, takes_rep
 use crate::app::App;
 use crate::data::models::{Discussion, MergeRequest, Note};
 use crate::ui::components::{avatar, reach_within};
-use crate::ui::diff::{self, MARK_ROOM};
+use crate::ui::diff::{self, MARK_ROOM, MARK_TARGET};
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, ui};
 use crate::ui::tips::Tip;
 
@@ -151,7 +151,7 @@ pub(super) fn mark(s: &App, p: &Pal, page: &Page, f: usize, l: usize) -> Option<
             .role("button")
             .label(name)
             .expanded(open)
-            .size(MARK_ROOM, 18.0)
+            .size(MARK_TARGET, MARK_TARGET)
             .center()
             .radius(4.0)
             .hover(p.hover)
