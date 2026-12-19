@@ -43,7 +43,7 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
     let mut c = col().key("sidebar").w(s.sidebar_shown()).h_full().min_h(0.0).fill(p.chrome);
     let top = row().key("account-bar").w_full().gap(2.0).center_y().child(account_switcher(store, p)).child(crate::ui::inbox::bell(s, p));
     c = c.child(el().px(8.0).pt(2.0).pb(6.0).child(top));
-    c = c.child(mode_bar(s, p).px(8.0));
+    c = c.child(mode_bar(s, p));
     let oldest = prefs::read(|p| p.oldest_first);
     let mut filter_row = row().key("filter-row").gap(2.0).pl(10.0).pr(6.0).pt(10.0).center_y().child(filter_box(s, p, k));
     // Mine is all one author, sorted by whose move it is: it filters by standing instead.
@@ -168,12 +168,19 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
     tip.on(r).on_press(|s: &mut App, tx: &mut Tx| menus::accounts(s, tx))
 }
 
+/// The spacing the mode tabs give up, a rung at a time, before a word or a count goes: each
+/// tab's padding, then the gap between them.
+const MODE_RUNGS: [(f32, f32); 5] = [(7.0, 2.0), (6.0, 2.0), (5.0, 2.0), (4.0, 2.0), (4.0, 1.0)];
+/// The row's inset from the sidebar's edges, and what it tightens to before a count would go.
+const MODE_INSET: f32 = 8.0;
+const MODE_INSET_TIGHT: f32 = 5.0;
+
 fn mode_bar(s: &App, p: &Pal) -> El {
     let store = &s.store;
     // Four titles and their counts fit the default width on one line. In a narrower sidebar the
-    // tabs tighten their spacing first, then "To review" shortens, then counts leave the tabs
-    // that aren't the open one, and at last every count leaves, so the four stay on one line.
-    let room = s.sidebar_shown() - 16.0;
+    // tabs tighten their spacing first, then "To review" shortens, then the spacing tightens to
+    // its last rung, and only then does a count go: Reviewed's first, since To review's and
+    // Mine's are what's waiting. The row's inset gives a few points before those two would go.
     let font = ui(13.0, MEDIUM).features("'tnum' 1");
     let entries: Vec<(QueueMode, usize)> = QueueMode::ALL.into_iter().map(|mode| (mode, store.count(mode))).collect();
     let label = |mode: QueueMode, count: usize, short: bool, count_shown: bool| -> String {
@@ -183,22 +190,30 @@ fn mode_bar(s: &App, p: &Pal) -> El {
     let total = |labels: &[String], pad: f32, gap: f32| -> f32 {
         labels.iter().map(|words| rune::text::measure(words, &[], font, None).0 + 2.0 * pad).sum::<f32>() + gap * (labels.len().saturating_sub(1)) as f32
     };
-    let accessible: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, false, true)).collect();
-    let shortened: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, true)).collect();
-    let selected_only: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, mode == store.mode)).collect();
-    let bare: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, false)).collect();
-    let (pad, gap, drawn) = if total(&accessible, 7.0, 2.0) <= room {
-        (7.0, 2.0, accessible.clone())
-    } else if total(&accessible, 6.0, 2.0) <= room {
-        (6.0, 2.0, accessible)
-    } else if total(&shortened, 6.0, 2.0) <= room {
-        (6.0, 2.0, shortened)
-    } else if total(&selected_only, 6.0, 2.0) <= room {
-        (6.0, 2.0, selected_only)
-    } else {
-        (6.0, 2.0, bare)
+    let labels = |short: bool, counted: &dyn Fn(QueueMode) -> bool| -> Vec<String> {
+        entries.iter().map(|&(mode, count)| label(mode, count, short, counted(mode))).collect()
     };
-    let mut r = row().key("modes").w_full().gap(gap).center_y().flex_wrap();
+    let (tightest_pad, tightest_gap) = MODE_RUNGS[MODE_RUNGS.len() - 1];
+    let room = |inset: f32| s.sidebar_shown() - 2.0 * inset;
+    let whole = labels(false, &|_| true);
+    let shortened = labels(true, &|_| true);
+    let waiting = labels(true, &|mode| mode != QueueMode::Reviewed);
+    let fits = |labels: &[String], rungs: &[(f32, f32)], inset: f32| rungs.iter().copied().find(|&(pad, gap)| total(labels, pad, gap) <= room(inset));
+    let (inset, (pad, gap), drawn) = if let Some(rung) = fits(&whole, &MODE_RUNGS[..2], MODE_INSET) {
+        (MODE_INSET, rung, whole)
+    } else if let Some(rung) = fits(&shortened, &MODE_RUNGS[1..], MODE_INSET) {
+        (MODE_INSET, rung, shortened)
+    } else if let Some(rung) = fits(&waiting, &MODE_RUNGS[1..], MODE_INSET) {
+        (MODE_INSET, rung, waiting)
+    } else if total(&waiting, tightest_pad, tightest_gap) <= room(MODE_INSET_TIGHT) {
+        (MODE_INSET_TIGHT, (tightest_pad, tightest_gap), waiting)
+    } else {
+        // Counts in the hundreds in the narrowest sidebar: the open tab keeps its own, then none.
+        let open = labels(true, &|mode| mode == store.mode);
+        let drawn = if total(&open, tightest_pad, tightest_gap) <= room(MODE_INSET_TIGHT) { open } else { labels(true, &|_| false) };
+        (MODE_INSET_TIGHT, (tightest_pad, tightest_gap), drawn)
+    };
+    let mut r = row().key("modes").w_full().px(inset).gap(gap).center_y().flex_wrap();
     for (index, (mode, count)) in entries.into_iter().enumerate() {
         let title = if count > 0 && mode != QueueMode::Done { format!("{} {count}", mode.title()) } else { mode.title().to_string() };
         let b = ChromeButton::new(format!("mode-{index}"), title)
