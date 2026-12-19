@@ -281,14 +281,31 @@ const CODE: &str = "diff-code";
 const OLD: &str = "diff-old";
 const NEW: &str = "diff-new";
 const ASIDE: &str = "diff-aside";
+const CODE_LEADING: f32 = 18.0;
 
 fn code_cell(code: El) -> El {
-    code.font(mono(12.0, 400.0).lines(1.5)).wrap_anywhere().grow(1.0).shrink().min_w(0.0)
+    code.font(mono(12.0, 400.0).lines(CODE_LEADING / 12.0)).wrap_anywhere().hanging_indent(14.0).grow(1.0).shrink().min_w(0.0)
 }
 
 /// A line's text, which selects with the lines around it.
 fn selectable_code(code: El, key: &'static str) -> El {
     code_cell(code).key(key).selectable(true)
+}
+
+/// Paint continuation marks beside the laid-out text, so only the side that wraps gets marks.
+/// Rune still sees the whole source line in one text element for selection and Find.
+fn continuations(row: El, p: &Pal, code: &'static str) -> El {
+    let ink = p.tertiary.alpha(0.55);
+    row.child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert().shape_between([code.into()], move |frames, mut shape| {
+        let Some([[x, y, _, height]]) = frames else { return shape };
+        let mut top = CODE_LEADING;
+        while top + CODE_LEADING / 2.0 < height {
+            let middle = y + top + CODE_LEADING / 2.0;
+            shape = shape.rect([x - 9.0, middle - 3.0, 1.0, 4.0], ink).rect([x - 9.0, middle, 5.0, 1.0], ink);
+            top += CODE_LEADING;
+        }
+        shape
+    }))
 }
 
 /// An empty line's code: a space to give the row its height, which copying leaves out.
@@ -532,7 +549,7 @@ pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize, comm
         _ => None,
     };
     let r = row().w_full().items_start().py(1.0).pr(12.0).child(gutter(p, &numbers, digits, sign, comment)).child(code);
-    hovering(line_wash(r, fill.zip(sign.map(|(_, color)| color))), commentable)
+    hovering(continuations(line_wash(r, fill.zip(sign.map(|(_, color)| color))), p, key), commentable)
 }
 
 fn line_wash(row: El, wash: Option<(Color, Color)>) -> El {
@@ -587,7 +604,7 @@ pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, di
         .fill(p.merged_line())
         .child(gutter(p, &numbers, digits, Some(("~", p.amber)), comment.clone()))
         .child(selectable_code(code, CODE));
-    hovering(r, comment.is_some())
+    hovering(continuations(r, p, CODE), comment.is_some())
 }
 
 /// One side of a split row: its number and sign, and its code. `None` is the recessed cell where
@@ -609,16 +626,17 @@ fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>, bool)>, digits: usize, old_
     if unlit {
         code = code.selection_color(Color::TRANSPARENT);
     }
-    let r = cell.items_start().py(1.0).child(gutter(p, &[number], digits, sign, comment)).child(
-        selectable_code(code, if old_side { OLD } else { NEW }).on_any_press(move |s: &mut App, button, at, tx: &mut Tx| {
+    let key = if old_side { OLD } else { NEW };
+    let r = cell.items_start().py(1.0).child(gutter(p, &[number], digits, sign, comment)).child(selectable_code(code, key).on_any_press(
+        move |s: &mut App, button, at, tx: &mut Tx| {
             // Shift goes on from where the selection began, in that column.
             if pressed_in(button, at) && !tx.mods().shift {
                 s.pressed_column = Some(old_side);
             }
             tx.live_only();
-        }),
-    );
-    hovering(line_wash(r, wash), commentable)
+        },
+    ));
+    hovering(continuations(line_wash(r, wash), p, key), commentable)
 }
 
 /// Split: the old line on the left, the new on the right, on one row as tall as the taller
