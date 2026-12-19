@@ -3,7 +3,7 @@
 //! `generated_file`; GitHub's file list has none). One category a file, so the categories' counts
 //! add up to the number hidden.
 //!
-//! The Changes tab's quick filter (experimental) hides whole categories: `Hide` is which, and
+//! The Changes tab's quick filter hides whole categories: `Hide` is which, and
 //! `Filtered` what that leaves of one request's files.
 
 use std::collections::{HashMap, HashSet};
