@@ -494,15 +494,15 @@ pub fn room([_, _, w, _]: [f32; 4]) -> Room {
     }
 }
 
-/// Whether a card `[x, y, w, h]` is a sliver: narrower than `SLIVER_ROOM`.
-pub fn sliver([_, _, w, _]: [f32; 4]) -> bool {
-    w < SLIVER_ROOM
+/// Whether the card is a sliver: narrower than `SLIVER_ROOM`.
+fn sliver(s: &App) -> bool {
+    s.card_width.get() < SLIVER_ROOM
 }
 
 /// Whether the bar of `item`'s card leaves its More to the window's More menu: on a sliver of a
 /// card, for a request that isn't mine (mine has no Approve, so its More has the room).
 pub fn more_in_overflow(s: &App, item: &MergeRequest) -> bool {
-    s.sliver.get() && !s.store.is_mine(item) && crate::ui::menus::snoozes(s, item)
+    sliver(s) && !s.store.is_mine(item) && crate::ui::menus::snoozes(s, item)
 }
 
 /// The card of `item`: the bar, drawn for the `room` it has, and the open tab's page under it.
@@ -611,9 +611,18 @@ const LIST_ROW: f32 = 26.0;
 /// A file's header over its diff, and the space under one that's folded or under a file's foot.
 const FILE_HEAD: f32 = 36.0;
 const CARD_GAP: f32 = 14.0;
-/// The file list's toolbar, and the row of chips under it with its hairline.
+/// The file list's toolbar, and the row of chips under it with its hairline: the chips have
+/// that row only where the toolbar has no room for them (`chips_on_toolbar`).
 const LIST_TOOLBAR: f32 = 34.0;
 const LIST_CHIPS: f32 = 43.0;
+/// The toolbar's two switches as the kit draws them, Files and Commits and the diff's three
+/// views, rounded up; and between the toolbar's things in the Wide room.
+const MODE_SWITCH: f32 = 157.0;
+const DIFF_SWITCH: f32 = 205.0;
+const TOOLBAR_GAP: f32 = 12.0;
+/// The viewed count's bar in the Wide room, and the gap before it.
+const PROGRESS_BAR: f32 = 54.0;
+const PROGRESS_GAP: f32 = 8.0;
 
 /// How tall row `i` of the changes is taken to be before it's built, so a long page is as long
 /// as it will turn out and the scroller doesn't jump as rows are measured. None where a row's
@@ -653,10 +662,57 @@ fn list_head_height(s: &App, page: &Page) -> f32 {
     if guide::shows_order_line(s, page) {
         height += guide::ORDER_LINE_HEIGHT;
     }
-    if filter::shows_bar(page) {
+    if filter::shows_bar(page) && chips_on_toolbar(s, page).is_none() {
         height += LIST_CHIPS;
     }
     height
+}
+
+/// "1 of 4 viewed", and the count itself.
+fn viewed_status(s: &App, page: &Page, compact: bool) -> (usize, String) {
+    let files = &page.files;
+    let viewed = if s.store.scoped(&page.item.id) { s.store.scoped_marks.len() } else { s.store.viewed_count(files, &page.item) };
+    (viewed, if compact { format!("{viewed}/{} viewed", files.len()) } else { format!("{viewed} of {} viewed", files.len()) })
+}
+
+fn status_font() -> rune::TextStyle {
+    ui(12.0, MEDIUM).features("'tnum' 1")
+}
+
+/// Where the quick filter's chips go when they aren't in a row of their own.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum OnToolbar {
+    /// Beside everything the toolbar holds.
+    Whole,
+    /// With the toolbar drawn as a narrow card's is: the viewed count without its bar, and the
+    /// reading order's menu as the one word.
+    Tight,
+}
+
+/// Whether the quick filter's chips go on the file list's toolbar, and how: in the Wide room,
+/// while what the toolbar holds leaves them the width they measure, drawn whole or, failing
+/// that, tight. Then the list starts a row higher, and so does the code. `list_head` draws by
+/// it and `list_head_height` counts by it.
+fn chips_on_toolbar(s: &App, page: &Page) -> Option<OnToolbar> {
+    if page.room != Room::Wide || !filter::shows_bar(page) {
+        return None;
+    }
+    // The toolbar inside the list's card: the page's column, its two edges, its padding.
+    let room = (s.card_width.get() - 2.0 * CHANGES_INSET).min(PAGE_WIDTH) - 2.0 - 2.0 * 12.0;
+    let measure = |words: &str, font: rune::TextStyle| rune::text::measure(words, &[], font, None).0;
+    let mut held = MODE_SWITCH + TOOLBAR_GAP + measure(&viewed_status(s, page, false).1, status_font()) + TOOLBAR_GAP + DIFF_SWITCH;
+    if files::on() && !page.files.is_empty() {
+        held += files::FIELD_WIDTH + TOOLBAR_GAP;
+    }
+    held += filter::chips_width(page) + TOOLBAR_GAP;
+    let menu = |short| guide::order_menu_width(s, page, short).filter(|_| since::marks_files(page.since.as_deref())).map_or(0.0, |menu| menu + 4.0);
+    if held + PROGRESS_GAP + PROGRESS_BAR + menu(false) <= room {
+        Some(OnToolbar::Whole)
+    } else if held + menu(true) <= room {
+        Some(OnToolbar::Tight)
+    } else {
+        None
+    }
 }
 
 /// A file's header as `file_header` builds it: folded it stands apart from the next; open, an
@@ -714,6 +770,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         if let Some(version) = version {
             let (page, rows) = (page.clone(), rows.clone());
             let room = page.room as u8;
+            let chips = chips_on_toolbar(s, &page);
             let estimate = move |s: &App, i: usize| {
                 // The page's margins are part of its first and last rows (`frame`).
                 let margins = if i == 0 { top } else { 0.0 } + if i + 1 == count { PAGE_BOTTOM } else { 0.0 };
@@ -727,7 +784,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
             if tab == open {
                 tests::ESTIMATED.with(|e| *e.borrow_mut() = (0..count.min(400)).map(|i| (named[i].clone(), estimate(s, i))).collect());
             }
-            list = list.virtual_row_estimates(estimate).virtual_row_estimates_version((version, room, s.thread_folds_version));
+            list = list.virtual_row_estimates(estimate).virtual_row_estimates_version((version, room, s.thread_folds_version, chips));
         }
         list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
     }
@@ -810,7 +867,7 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
     let p = &page.look.p;
     let item = &page.item;
     let narrow = room < Room::Wide;
-    let sliver = s.sliver.get();
+    let sliver = sliver(s);
     // The tabs give way before the buttons do: their counts go, then they stand closer, then
     // More's items go to the window's menu, and only then are they cut short (their keys still
     // switch them) so Approve stays in reach.
@@ -2428,32 +2485,33 @@ fn i_approved(s: &App, item: &MergeRequest) -> bool {
 /// the quick filter's chips when it's on. The count is of every file, hidden or not.
 fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     let files = &page.files;
-    let viewed = if s.store.scoped(&page.item.id) { s.store.scoped_marks.len() } else { s.store.viewed_count(files, &page.item) };
-    let done = viewed == files.len() && viewed > 0;
     let narrow = page.room != Room::Wide;
     // Below the Wide room the diff's layout is a menu, so the toolbar stays one line; the count
     // shortens too where the reading order or the checkpoint's tools want the room.
     let compact = narrow && (guide::offers(s, &page.item, files) || guide::local_tools(s, &page.item));
-    let status = if compact { format!("{viewed}/{} viewed", files.len()) } else { format!("{viewed} of {} viewed", files.len()) };
+    let (viewed, status) = viewed_status(s, page, compact);
+    let done = viewed == files.len() && viewed > 0;
+    // The chips take what the toolbar has free, and a row of their own only when that's too little.
+    let inline = chips_on_toolbar(s, page);
+    let tight = inline == Some(OnToolbar::Tight);
     // On a return visit the rows say why their files come first, so the reading order keeps
     // only its menu, in this toolbar, and no line of its own.
-    let order = since::marks_files(page.since.as_deref()).then(|| guide::order_menu(s, p, page, narrow)).flatten();
+    let order = since::marks_files(page.since.as_deref()).then(|| guide::order_menu(s, p, page, narrow || tight)).flatten();
     // Below the Wide room the count's bar gives its place to that menu: the two don't both fit.
-    let bar = (!narrow || order.is_none()).then(|| progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
-    let progress = row()
-        .gap(8.0)
-        .center_y()
-        .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
-        .children(bar);
+    let bar = (!tight && (!narrow || order.is_none()))
+        .then(|| progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { PROGRESS_BAR }).a11y_hidden());
+    let progress =
+        row().gap(PROGRESS_GAP).center_y().child(text(status).font(status_font()).color(if done { p.green } else { p.secondary }).single_line()).children(bar);
     let toolbar = row()
         .min_h(34.0)
         .px(12.0)
-        .gap(if narrow { 8.0 } else { 12.0 })
+        .gap(if narrow { 8.0 } else { TOOLBAR_GAP })
         .center_y()
         .flex_wrap()
         .child(commits::mode_switch(&page.look.k, false))
         .child(progress)
-        .children(files::field(s, p, &page.look.k, page));
+        .children(files::field(s, p, &page.look.k, page))
+        .children(inline.and_then(|_| filter::chips(p, page)));
     let mode = if narrow { diff_menu(p) } else { diff_switch(&page.look.k) };
     let toolbar = toolbar.child(row().grow(1.0).gap(4.0).center_y().justify_end().children(order).child(mode));
     let mut head = list_edge(p, true).child(toolbar);
@@ -2463,7 +2521,7 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     if let Some(line) = guide::order_line(s, p, page) {
         head = head.child(line);
     }
-    match filter::bar(p, page) {
+    match filter::bar(p, page).filter(|_| inline.is_none()) {
         Some(bar) => head.child(bar),
         None => head,
     }
@@ -3780,8 +3838,9 @@ mod tests {
             let Some((_, row)) = e.path.rsplit_once("/changes-rows/") else { continue };
             let Some((key, Some(estimate))) = estimated.iter().find(|(key, _)| !row.contains('/') && e.key.as_deref() == Some(key)) else { continue };
             // A line with a thread under it is estimated from its words, and only roughly; and in
-            // a narrow card a long line wraps, which nothing knows before it's laid out.
-            if key.starts_with("line:") && (size.0 < 1000.0 || (*estimate != CODE_LINE && *estimate != diff::HUNK_HEIGHT)) {
+            // a card narrower than the widest tried a long line wraps, which nothing knows
+            // before it's laid out.
+            if key.starts_with("line:") && (size.0 < 1240.0 || (*estimate != CODE_LINE && *estimate != diff::HUNK_HEIGHT)) {
                 continue;
             }
             assert!((e.rect[3] - estimate).abs() < 0.75, "{key} at {size:?}: estimated {estimate}, drawn {}", e.rect[3]);
@@ -3812,6 +3871,20 @@ mod tests {
         for size in [(1240.0, 820.0), (760.0, 820.0)] {
             has(&rows_are_as_tall_as_estimated(crate::scene_commits, size), &["commits", "commit-entry", "files-end"]);
         }
+        // The list's head has two heights: with the quick filter's chips on its toolbar, where
+        // they measure to fit, and with their row under it. Window by window across the widths
+        // where that changes, what's drawn is what was told, so the chips never wrap a toolbar
+        // that was counted as one line.
+        let head = |scene: fn(&mut App), width: f32| {
+            has(&rows_are_as_tall_as_estimated(scene, (width, 820.0)), &["files"]);
+            ESTIMATED.with(|e| e.borrow().iter().find(|(key, _)| key == "files").and_then(|(_, height)| *height)).expect("the head's height")
+        };
+        for scene in [crate::scene_changes_stacked as fn(&mut App), crate::scene_changes_filtered, crate::scene_changes] {
+            let heights: Vec<f32> = (0..=14).map(|step| head(scene, 1060.0 + 30.0 * step as f32)).collect();
+            assert!(heights.windows(2).all(|pair| pair[1] <= pair[0]), "a wider card never has the taller head: {heights:?}");
+            assert_eq!(heights[0] - heights[14], LIST_CHIPS, "the chips' row is what a wide card saves: {heights:?}");
+        }
+        assert_eq!(head(crate::scene_changes_stacked, 760.0) - head(crate::scene_changes_stacked, 1240.0), LIST_CHIPS, "a narrow card keeps the row");
         // Split halves the room a line has, so its long lines wrap like a narrow card's.
         has(&rows_are_as_tall_as_estimated(crate::scene_diff_inline, (1240.0, 820.0)), &["line"]);
     }

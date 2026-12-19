@@ -351,6 +351,19 @@ fn orders(s: &App, page: &Page) -> bool {
     page.commits.is_none() && offers(s, &page.item, &page.files)
 }
 
+/// How wide `order_menu` is, for a toolbar working out what else fits on it: its words, with
+/// its chevron and padding.
+pub(super) fn order_menu_width(s: &App, page: &Page, short: bool) -> Option<f32> {
+    let now = if short {
+        "Order"
+    } else if prefs::read(|p| p.reading_order) {
+        "Reading order"
+    } else {
+        "As the forge lists them"
+    };
+    orders(s, page).then(|| rune::text::measure(now, &[], ui(13.0, MEDIUM).features("'tnum' 1"), None).0 + 37.0)
+}
+
 /// The menu that chooses the files' order, the reading order or the forge's. None when there's
 /// no order to choose.
 /// With `short` its face is the one word "Order", for a toolbar with no room to name the choice.
