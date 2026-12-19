@@ -74,7 +74,7 @@ pub(super) fn categories(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Option<Category>>>
     read(files, |r| r.categories.clone())
 }
 
-/// How many threads were left on the files `filter` hides, on a line the diff shows or not,
+/// How many open threads were left on the files `filter` hides, on a line the diff shows or not,
 /// outdated or not. Looked up through a path map made once per diff, and not at all when no file
 /// is hidden, so nothing is counted while every file shows.
 pub(super) fn threads_on_hidden(files: &Rc<Vec<FileDiff>>, threads: &[Discussion], filter: &Filtered) -> usize {
@@ -97,6 +97,9 @@ pub(super) fn threads_on_hidden(files: &Rc<Vec<FileDiff>>, threads: &[Discussion
     threads
         .iter()
         .filter(|thread| {
+            if !super::is_open(thread) {
+                return false;
+            }
             let position = thread.notes.iter().find(|n| !n.system).and_then(|n| n.position.as_ref());
             let named = position.into_iter().flat_map(|p| [&p.new_path, &p.old_path]).flatten();
             named.filter_map(|path| paths.get(path)).next().is_some_and(|&f| filter.is_hidden(f))
@@ -168,6 +171,11 @@ fn show_all(s: &mut App, tx: &mut Tx) {
     change(s, tx, |_| Hide::default());
 }
 
+/// "1 open thread", "3 open threads".
+fn open_threads(n: usize) -> String {
+    if n == 1 { "1 open thread".into() } else { format!("{n} open threads") }
+}
+
 fn files_word(n: usize) -> String {
     if n == 1 { "1 file".into() } else { format!("{n} files") }
 }
@@ -181,8 +189,8 @@ fn describes(c: Category) -> &'static str {
     }
 }
 
-/// The row under the file list's toolbar: the chips, and what they're hiding. None when the
-/// diff has nothing the filter could hide.
+/// The row under the file list's toolbar: the chips. None when the diff has nothing the filter
+/// could hide.
 pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
     let filter = &page.filter;
     if !filter.offers() {
@@ -204,47 +212,41 @@ pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
     for c in Category::ALL.into_iter().filter(|&c| filter.count(c) > 0) {
         chips = chips.child(chip(p, c, filter.count(c), hide.hides(c)));
     }
-    // Narrow, each part wraps on its own: the chips among themselves, and the summary above Show all.
-    let mut r = row().w_full().flex_wrap().min_h(38.0).px(12.0).py(6.0).gaps(6.0, 12.0).center_y().child(chips);
-    let hidden = filter.hidden_count();
-    if hidden > 0 && hidden < filter.files() {
-        r = r.child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .flex_wrap()
-                .gaps(4.0, 8.0)
-                .center_y()
-                .justify_end()
-                .child(summary(p, page))
-                .child(show_all_button(p, "quick-filter-show-all")),
-        );
-    }
-    Some(col().w_full().child(el().w_full().px(12.0).pt(4.0).child(rule(p))).child(r))
+    let chips_row = row().w_full().flex_wrap().min_h(38.0).px(12.0).py(6.0).gaps(6.0, 12.0).center_y().child(chips);
+    Some(col().w_full().child(el().w_full().px(12.0).pt(4.0).child(rule(p))).child(chips_row))
 }
 
-/// "14 files hidden", and what the reader would miss: the threads on those files.
+/// The line under the review's tabs while the filter hides files: what's hidden, the open
+/// threads on those files, and Show all at its end. It stays above the page while the Changes
+/// tab scrolls under it, and None when every file shows.
+pub(super) fn status(p: &Pal, page: &Page) -> Option<El> {
+    if page.filter.hidden_count() == 0 {
+        return None;
+    }
+    let line = row()
+        .w_full()
+        .max_w(super::PAGE_WIDTH)
+        .flex_wrap()
+        .gaps(4.0, 8.0)
+        .center_y()
+        .child(summary(p, page))
+        .child(el().grow(1.0))
+        .child(show_all_button(p, "quick-filter-show-all"));
+    Some(row().key("quick-filter-status").w_full().fill(p.paper).justify_center().px(44.0).py(6.0).border_sides([0.0, 0.0, 1.0, 0.0], p.line).child(line))
+}
+
+/// "14 hidden · 3 open threads": what the filter is hiding, and the open threads on those files.
 fn summary(p: &Pal, page: &Page) -> El {
     let hidden = page.filter.hidden_count();
-    let mut line = row()
-        .flex_wrap()
-        .gaps(2.0, 8.0)
-        .center_y()
-        .shrink()
-        .min_w(0.0)
-        .child(text(format!("{} hidden", files_word(hidden))).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line());
-    if let Some(threads) = threads_in(p, page) {
-        line = line.child(threads);
-    }
-    line
+    let said = format!("{hidden} hidden · {}", open_threads(page.placed.on_hidden()));
+    row().shrink().min_w(0.0).child(text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line().truncate())
 }
 
-/// "3 threads in them": the comments on the hidden files.
+/// "3 open threads in them": the open comments on the hidden files.
 fn threads_in(p: &Pal, page: &Page) -> Option<El> {
     let said = match page.placed.on_hidden() {
         0 => return None,
-        1 => "1 thread in them".to_string(),
-        n => format!("{n} threads in them"),
+        n => format!("{} in them", open_threads(n)),
     };
     Some(
         row()

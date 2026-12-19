@@ -508,6 +508,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     if open == Tab::Shape && !prefs::read(|p| p.experimental_shape) {
         open = Tab::Overview;
     }
+    let filter_status = (open == Tab::Changes).then(|| filter::status(&page.look.p, &changes_page)).flatten();
     let mut overview =
         if guide::enabled(s, item) { vec![Row::Header, Row::Standing, Row::Description] } else { vec![Row::Header, Row::Description, Row::Standing] };
     if crate::ui::pipeline::shows(s, item) {
@@ -528,7 +529,11 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         })
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open))
         .child(crate::ui::shape::page(s, &item.id, diffs, open, &page.look.p, &page.look.k));
-    let review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room)).child(pages);
+    let mut review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
+    if let Some(status) = filter_status {
+        review = review.child(status);
+    }
+    let review = review.child(pages);
     // Over the page, out of its flow: opening it moves nothing.
     match find::bar(s, &page, open, room) {
         Some(bar) => review.child(bar),
@@ -3450,7 +3455,7 @@ mod tests {
         assert!(shows(&rt, "src/export.rs") && shows(&rt, "web/Button.stories.tsx"));
         assert!(!shows(&rt, "src/export.test.ts") && !shows(&rt, "pnpm-lock.yaml"), "neither in the list nor under it");
         assert!(says(&rt, "2 of 4 viewed"), "the count is of all four");
-        assert!(says(&rt, "2 files hidden"));
+        assert!(says(&rt, "2 hidden · 0 open threads"));
     }
 
     #[test]
@@ -3477,7 +3482,7 @@ mod tests {
         assert!(!shows(&rt, "src/export.test.ts"));
         assert!(shows(&rt, "src/export.rs") && shows(&rt, "pnpm-lock.yaml"));
         assert_eq!(prefs::read(|p| p.quick_filter_hidden.clone()), ["tests"], "kept for the next launch, for every request");
-        assert!(says(&rt, "1 file hidden"));
+        assert!(says(&rt, "1 hidden · 0 open threads"));
         press(&mut rt, "quick-filter-show-all");
         assert!(shows(&rt, "src/export.test.ts"));
         assert!(prefs::read(|p| p.quick_filter_hidden.is_empty()));
@@ -3497,6 +3502,7 @@ mod tests {
         let files = crate::fixtures::filter_files(&["src/a.test.ts", "web/Button.stories.tsx"]);
         let mut rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(&["tests", "stories"]))));
         assert!(says(&rt, "All 2 files are hidden"));
+        assert!(says(&rt, "2 hidden · 0 open threads"));
         assert!(!shows(&rt, "src/a.test.ts"));
         press(&mut rt, "quick-filter-show-all-empty");
         assert!(shows(&rt, "src/a.test.ts") && shows(&rt, "web/Button.stories.tsx"));
@@ -3515,7 +3521,7 @@ mod tests {
             filter::reveal(app, &item.id, &marked, 1);
         });
         assert!(shows(&rt, "src/export.test.ts"), "asked for, so it shows though its chip is pressed");
-        assert!(!says(&rt, "1 file hidden"));
+        assert!(!says(&rt, "1 hidden ·"));
     }
 
     #[test]
@@ -3746,7 +3752,7 @@ mod tests {
                 .insert(item.id.clone(), crate::data::models::DiffRefs { base_sha: "b".into(), start_sha: "s".into(), head_sha: "n3wh3ad".into() });
             prefs::set_ephemeral(Some(quick_prefs(&["tests"])));
         });
-        assert!(says(&rt, "1 thread in them"));
+        assert!(says(&rt, "1 hidden · 1 open thread"));
     }
 
     #[test]
