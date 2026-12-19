@@ -184,7 +184,7 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
         .gap(6.0)
         .items_start()
         .child(
-            text(item.title.clone())
+            text(crate::ui::sidebar::display_title(item).to_string())
                 .font(ui(13.0, MEDIUM).lines(1.3))
                 .color(if item.draft { p.secondary } else { p.text })
                 .wrap()
@@ -257,7 +257,7 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
     let card = row().key("card").w_full().items_start().gap(8.0).pl(10.0).pr(12.0).py(8.0).radius(7.0).child(dot).child(body);
     let card = if selected { card.fill(p.selected) } else { card.hover(p.hover) };
     let (id, id2, id3) = (item.id.clone(), item.id.clone(), item.id.clone());
-    let mut said = vec![item.title.clone(), item.short_reference(), status.step.clone()];
+    let mut said = vec![crate::ui::sidebar::display_title(item).to_string(), item.short_reference(), status.step.clone()];
     if let Some((at, of)) = place {
         said.push(format!("part {at} of {of} in its stack"));
     }
