@@ -18,7 +18,8 @@ use rune::{El, LiveRegion, Tx, col, el, icon, row, text};
 
 use super::{Page, commits, list_edge};
 use crate::app::App;
-use crate::data::file_category::{self, Category, Filtered, Hide};
+use crate::data::exports;
+use crate::data::file_category::{self, Category, EXPORTED_CHANGES, Filtered, Hide};
 use crate::data::models::{Discussion, FileDiff, MergeRequest};
 use crate::data::prefs;
 use crate::ui::components::{action_button, rule};
@@ -74,6 +75,10 @@ pub(super) fn categories(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Option<Category>>>
     read(files, |r| r.categories.clone())
 }
 
+pub(super) fn filtered(files: &Rc<Vec<FileDiff>>, hide: Hide, revealed: &[usize]) -> Filtered {
+    Filtered::new(&categories(files), &exports::by_file(files), hide, revealed)
+}
+
 /// How many threads were left on the files `filter` hides, on a line the diff shows or not,
 /// outdated or not. Looked up through a path map made once per diff, and not at all when no file
 /// is hidden, so the experiment costs nothing off.
@@ -125,7 +130,7 @@ pub(super) fn revealed(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) 
 /// no chips' counts: that is for `page_rows`.
 pub(super) fn current(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Filtered {
     match hide() {
-        Some(hide) if hide != Hide::default() => Filtered::new(&categories(files), hide, &revealed(s, item, files)),
+        Some(hide) if hide != Hide::default() => filtered(files, hide, &revealed(s, item, files)),
         _ => Filtered::off(files.len()),
     }
 }
@@ -134,7 +139,7 @@ pub(super) fn current(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -
 /// the tab as it is without the experiment and costs it no pass over the files.
 pub(super) fn shown(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Option<Vec<usize>> {
     let hide = hide().filter(|&hide| hide != Hide::default())?;
-    let filter = Filtered::new(&categories(files), hide, &revealed(s, item, files));
+    let filter = filtered(files, hide, &revealed(s, item, files));
     (filter.hidden_count() > 0).then(|| filter.shown())
 }
 
@@ -143,7 +148,8 @@ pub(super) fn shown(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> 
 pub(super) fn reveal(s: &mut App, item_id: &str, files: &Rc<Vec<FileDiff>>, f: usize) {
     let Some(hide) = hide() else { return };
     let Some(file) = files.get(f) else { return };
-    if categories(files)[f].is_some_and(|c| hide.hides(c)) {
+    let exported = hide.only_exports && !exports::by_file(files)[f].is_empty();
+    if hide.excludes(categories(files)[f], exported) {
         s.revealed.insert(item_id, file.id());
     }
 }
@@ -159,7 +165,7 @@ fn change(s: &mut App, tx: &mut Tx, f: impl FnOnce(Hide) -> Hide) {
         spy.file = None;
         spy.aimed = None;
     }
-    let files = s.store.diffs.get(&item.id).and_then(crate::data::store::Loadable::value).cloned().unwrap_or_default();
+    let files = s.store.review_files(&item.id).and_then(crate::data::store::Loadable::value).cloned().unwrap_or_default();
     let n = current(s, &item, &files).hidden_count();
     tx.announce(if n == 0 { "Showing every file".to_string() } else { format!("{} hidden", files_word(n)) }, LiveRegion::Polite);
 }
@@ -192,17 +198,27 @@ pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
     let mut chips = row()
         .key("quick-filter-chips")
         .role("group")
-        .label("Hide files")
+        .label("Filter files")
         .focus_group()
         .tab_always(true)
         .flex_wrap()
         .shrink()
         .min_w(0.0)
         .gaps(6.0, 6.0)
-        .center_y()
-        .child(text("Hide").font(ui(12.0, 400.0)).color(p.tertiary).single_line().a11y_hidden());
+        .center_y();
+    if Category::ALL.into_iter().any(|c| filter.count(c) > 0) {
+        chips = chips.child(text("Hide").font(ui(12.0, 400.0)).color(p.tertiary).single_line().a11y_hidden());
+    }
     for c in Category::ALL.into_iter().filter(|&c| filter.count(c) > 0) {
-        chips = chips.child(chip(p, c, filter.count(c), hide.hides(c)));
+        chips = chips.child(chip(p, Choice::Hide(c), filter.count(c), hide.hides(c)));
+    }
+    if filter.offers_exports() {
+        chips = chips.child(row().center_y().gap(6.0).child(text("Only").font(ui(12.0, 400.0)).color(p.tertiary).single_line().a11y_hidden()).child(chip(
+            p,
+            Choice::Exports,
+            filter.exported,
+            hide.only_exports,
+        )));
     }
     // Narrow, each part wraps on its own: the chips among themselves, and the summary above Show all.
     let mut r = row().w_full().flex_wrap().min_h(38.0).px(12.0).py(6.0).gaps(6.0, 12.0).center_y().child(chips);
@@ -275,18 +291,29 @@ fn show_all_button(p: &Pal, key: &'static str) -> El {
         .on_press(show_all)
 }
 
-/// A toggle button: pressed means the category is hidden. The box in it reads as a checkbox
-/// under the word Hide, drawn the same size either way so nothing moves when it flips.
-fn chip(p: &Pal, c: Category, n: usize, on: bool) -> El {
-    let word = c.name().to_lowercase();
+enum Choice {
+    Hide(Category),
+    Exports,
+}
+
+fn chip(p: &Pal, choice: Choice, n: usize, on: bool) -> El {
+    let (key, title, label, tip) = match choice {
+        Choice::Hide(c) => (c.key(), c.name(), format!("Hide {}", c.name().to_lowercase()), describes(c)),
+        Choice::Exports => (
+            EXPORTED_CHANGES,
+            "Exported changes",
+            "Show only files with exported changes".into(),
+            "Show only files with changed Rust, JavaScript or TypeScript export declarations",
+        ),
+    };
     let mark = el().size(13.0, 13.0).radius(3.5).center().a11y_hidden();
     let mark = if on { mark.fill(p.accent).child(icon(&I::CHECK, 9.0).color(p.paper)) } else { mark.border(1.0, p.strong_line).fill(p.paper) };
     let chip = row()
-        .key(format!("quick-filter-{}", c.key()))
+        .key(format!("quick-filter-{key}"))
         .role("button")
-        .label(format!("Hide {word}, {}", files_word(n)))
+        .label(format!("{label}, {}", files_word(n)))
         .checked(on)
-        .help(describes(c))
+        .help(tip)
         .focusable(true)
         .press_on_return()
         .h(26.0)
@@ -299,9 +326,17 @@ fn chip(p: &Pal, c: Category, n: usize, on: bool) -> El {
         .hover(p.hover)
         .press(p.selected)
         .child(mark)
-        .child(text(c.name()).font(ui(12.0, MEDIUM)).color(if on { p.text } else { p.secondary }).single_line())
+        .child(text(title).font(ui(12.0, MEDIUM)).color(if on { p.text } else { p.secondary }).single_line())
         .child(text(n.to_string()).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())
-        .on_press(move |s: &mut App, tx: &mut Tx| change(s, tx, |hide| hide.toggled(c)));
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            change(s, tx, |mut hide| match choice {
+                Choice::Hide(c) => hide.toggled(c),
+                Choice::Exports => {
+                    hide.only_exports = !hide.only_exports;
+                    hide
+                }
+            });
+        });
     if on { chip.fill(p.paper) } else { chip }
 }
 
@@ -316,7 +351,7 @@ pub(super) fn all_hidden(p: &Pal, page: &Page) -> El {
         .gap(6.0)
         .items_center()
         .child(text(title).font(ui(13.0, MEDIUM).features("'tnum' 1")).color(p.text).single_line())
-        .child(text(kinds.join(" · ")).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.secondary).single_line());
+        .children((!kinds.is_empty()).then(|| text(kinds.join(" · ")).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.secondary).single_line()));
     if let Some(threads) = threads_in(p, page) {
         body = body.child(threads);
     }

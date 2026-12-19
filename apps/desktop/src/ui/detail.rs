@@ -1070,7 +1070,7 @@ fn page_rows(
     };
     let mut placed = Placed::new(if inputs.scoped { &[] } else { threads }, inputs.head.as_deref(), files);
     let filter = Rc::new(match (inputs.quick, diff) {
-        (Some(hide), Some(diff)) => Filtered::new(&filter::categories(diff), hide, &inputs.revealed),
+        (Some(hide), Some(diff)) => filter::filtered(diff, hide, &inputs.revealed),
         _ => Filtered::off(files.len()),
     });
     let hidden = if inputs.quick.is_some() { filter.hidden_count() } else { 0 };
