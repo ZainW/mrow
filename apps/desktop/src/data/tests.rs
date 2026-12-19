@@ -474,6 +474,26 @@ mod mine {
         m.state = "merged".into();
         assert_eq!(review_reason(&m), None);
     }
+
+    #[test]
+    fn a_row_gives_its_reason_a_line_only_when_it_is_news() {
+        use crate::data::mine::news_reason;
+        let mut m = request("1", "One", "a", "main");
+        m.author = Person::new("maya", "Maya Lind");
+        m.my_state = ReviewState::Unreviewed;
+        m.requested_at_is_guess = true;
+        assert_eq!(news_reason(&m), None, "opened by its author: the meta line says so");
+        m.requested_at_is_guess = false;
+        m.requested_by = Some(Person::new("maya", "Maya Lind"));
+        assert_eq!(news_reason(&m), None, "asked by its author");
+        m.requested_by = Some(Person::new("sam", "Sam Achebe"));
+        assert_eq!(news_reason(&m).as_deref(), Some("Sam asked for your review"), "asked by someone else");
+        m.requested_by = Some(Person::new("maya", "Maya Lind"));
+        m.first_requested_at = m.requested_at - Duration::hours(5);
+        assert_eq!(news_reason(&m).as_deref(), Some("Maya asked again"));
+        m.my_state = ReviewState::Approved;
+        assert_eq!(news_reason(&m), None, "what I said is the row's mark");
+    }
 }
 
 mod mine_list {

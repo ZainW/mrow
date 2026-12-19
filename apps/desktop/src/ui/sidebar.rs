@@ -590,12 +590,13 @@ fn loading(store: &Store, p: &Pal, k: &Kit) -> El {
     let bar = |width: f32, height: f32| Skeleton::new().size(width, height).radius(3.0).color(p.hover).build(k);
     let fill = |height: f32| Skeleton::new().height(height).radius(3.0).color(p.hover).build(k);
     // The title's own line, unseen, keeps the outline's title as tall as a real one.
-    let title = el().w_full().px(18.0).pt(14.0).pb(4.0).child(text("\u{a0}").font(ui(12.0, MEDIUM)).single_line().a11y_hidden()).child(bar(64.0, 9.0).pin(
-        Some(18.0),
-        None,
-        None,
-        Some(7.0),
-    ));
+    let title = el()
+        .w_full()
+        .px(18.0)
+        .pt(if store.mode == QueueMode::Mine { 16.0 } else { 14.0 })
+        .pb(4.0)
+        .child(text("\u{a0}").font(ui(12.0, MEDIUM)).single_line().a11y_hidden())
+        .child(bar(64.0, 9.0).pin(Some(18.0), None, None, Some(7.0)));
     // No two neighbours alike, so the outline reads as titles and not as a table.
     const SHAPES: [(f32, f32, f32); 3] = [(0.62, 74.0, 96.0), (0.84, 58.0, 72.0), (0.44, 86.0, 110.0)];
     let mut rows = col().key("rows").w_full().pb(8.0).child(title);
