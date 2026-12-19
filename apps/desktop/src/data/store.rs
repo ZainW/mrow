@@ -380,6 +380,8 @@ pub struct Store {
     pub offline: bool,
     refreshing: bool,
     refresh_again: bool,
+    /// Which forges asked Mrow to slow down, and until when (see `refresh_auto`).
+    slowdowns: super::limits::Slowdowns,
     /// Counts the queue fetches started, so one landing says whether it began after an action finished.
     refresh_gen: u64,
     /// Finished actions' changes, kept over queues fetched before them.
@@ -473,6 +475,7 @@ impl Default for Store {
             offline: false,
             refreshing: false,
             refresh_again: false,
+            slowdowns: Default::default(),
             refresh_gen: 0,
             overlays: Vec::new(),
             outcomes: HashMap::new(),
@@ -1263,12 +1266,46 @@ impl Store {
             self.refresh_again = true;
             return;
         }
+        self.refresh_forges(self.forges());
+    }
+
+    /// The refresh a timer asks for: `refresh` without the forges that asked Mrow to slow down
+    /// and aren't done waiting, and no queued pass behind one that's running. A person's own
+    /// refresh always tries them all.
+    pub fn refresh_auto(&mut self) {
+        if self.offline || self.refreshing {
+            return;
+        }
+        let forges = self.auto_forges(Utc::now());
+        if !forges.is_empty() {
+            self.refresh_forges(forges);
+        }
+    }
+
+    /// The enabled forges an automatic refresh asks at `now`.
+    pub fn auto_forges(&self, now: chrono::DateTime<Utc>) -> Vec<Forge> {
+        self.forges().into_iter().filter(|f| !self.slowdowns.is_waiting(*f, now)).collect()
+    }
+
+    /// The forge to say has asked Mrow to slow down, and when its automatic refreshes go on:
+    /// the one on screen first.
+    pub fn slowed_down(&self, now: chrono::DateTime<Utc>) -> Option<(Forge, chrono::DateTime<Utc>)> {
+        let enabled = self.forges();
+        self.slowdowns.waiting(self.forge, now).filter(|(f, _)| enabled.contains(f))
+    }
+
+    /// Seconds until the soonest pause ends, to wake and refresh then.
+    pub fn slowdown_ends_in(&self, now: chrono::DateTime<Utc>) -> Option<f64> {
+        self.slowdowns.next_end(now).map(|at| (at - now).num_milliseconds().max(0) as f64 / 1000.0)
+    }
+
+    fn refresh_forges(&mut self, forges: Vec<Forge>) {
         self.refreshing = true;
         self.is_loading = true;
-        let forges = self.forges();
-        self.accounts.retain(|f, _| forges.contains(f));
-        if !forges.contains(&self.forge)
-            && let Some(first) = forges.first()
+        let enabled = self.forges();
+        self.accounts.retain(|f, _| enabled.contains(f));
+        if !enabled.contains(&self.forge)
+            && let Some(first) = enabled.first()
         {
             self.set_forge(*first);
         }
@@ -1309,8 +1346,14 @@ impl Store {
                     account.error = None;
                     account.last_refreshed = Some(Utc::now());
                     self.saved.restored.remove(&forge);
+                    self.slowdowns.succeeded(forge);
                 }
-                Err(e) => account.error = Some(e),
+                Err(e) => {
+                    if super::limits::is_slow_down(&e) {
+                        self.slowdowns.hit(forge, super::limits::resume_at(&e, Local::now()), Utc::now());
+                    }
+                    account.error = Some(e);
+                }
             }
         }
         if self.refresh_again {
@@ -2004,16 +2047,14 @@ impl Store {
         ticket
     }
 
-    /// Starts a queue fetch that asks no one, for the self-tests: its number, for `land_queue`.
-    #[cfg(test)]
+    /// Starts a queue fetch that asks no one, for the self-tests and scenes: its number, for `land_queue`.
     pub fn start_refresh(&mut self) -> u64 {
         self.refreshing = true;
         self.refresh_gen += 1;
         self.refresh_gen
     }
 
-    /// Lands what the fetch numbered `fetch` brought back, for the self-tests.
-    #[cfg(test)]
+    /// Lands what the fetch numbered `fetch` brought back, for the self-tests and scenes.
     pub fn land_queue(&mut self, fetch: u64, results: Vec<(Forge, Result<QueueResult, String>)>) {
         self.landed_queue(fetch, results);
     }

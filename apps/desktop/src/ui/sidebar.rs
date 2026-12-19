@@ -68,7 +68,9 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
 
 fn account_switcher(store: &Store, p: &Pal) -> El {
     let forge = store.forge;
-    let subtitle = if store.error().is_some() {
+    // A forge that asked Mrow to slow down isn't offline: the footer says what it asked.
+    let offline = store.error().filter(|e| !crate::data::limits::is_slow_down(e)).is_some();
+    let subtitle = if offline {
         Some("Offline".to_string())
     } else {
         store.me().map(|me| {
@@ -78,7 +80,7 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
     };
     let mut names = col().child(text(forge.name()).font(ui(13.0, SEMIBOLD)).color(p.text).single_line());
     if let Some(sub) = subtitle {
-        let color = if store.error().is_some() { p.red } else { p.tertiary };
+        let color = if offline { p.red } else { p.tertiary };
         names = names.child(text(sub).font(ui(12.0, 400.0)).color(color).single_line().truncate());
     }
     // What waits in the other accounts, each beside its forge's mark, so the count says where.
@@ -1086,7 +1088,8 @@ fn footer(s: &App, p: &Pal, dark: bool) -> El {
     if let Some(ready) = s.updater.ready() {
         r = r.child(update_button(p, &ready.version));
     } else if let Some(last) = store.last_refreshed() {
-        let offline = store.error();
+        let offline = store.error().filter(|e| !crate::data::limits::is_slow_down(e));
+        let offline_now = offline.is_some();
         let at = last.with_timezone(&chrono::Local).format("%H:%M").to_string();
         let label = match (&offline, store.from_cache(), short_time(last)) {
             (Some(_), _, _) => "Offline".to_string(),
@@ -1100,12 +1103,35 @@ fn footer(s: &App, p: &Pal, dark: bool) -> El {
             None if store.from_cache() => format!("Saved at {at}, from the last time Mrow ran. Refreshing…"),
             None => at,
         };
-        r = r.child(text(label).font(ui(12.0, 400.0)).color(if store.error().is_some() { p.red } else { p.tertiary }).single_line().help(tip));
+        r = r.child(text(label).font(ui(12.0, 400.0)).color(if offline_now { p.red } else { p.tertiary }).single_line().help(tip));
     }
-    r.child(ChromeButton::new("appearance", "Switch Appearance").icon(&I::APPEARANCE, 14.0).build(p).on_press(move |_: &mut App| {
+    let bar = r.child(ChromeButton::new("appearance", "Switch Appearance").icon(&I::APPEARANCE, 14.0).build(p).on_press(move |_: &mut App| {
         prefs::update(|p| p.appearance = if dark { Appearance::Light } else { Appearance::Dark });
         crate::platform::apply_appearance();
-    }))
+    }));
+    match slowed_note(store, p) {
+        Some(note) => col().w_full().child(note).child(bar),
+        None => bar,
+    }
+}
+
+/// What a forge that asked Mrow to slow down says, on a line of its own over the footer: it's
+/// too long to share the footer's row, and its time is the part that matters.
+fn slowed_note(store: &Store, p: &Pal) -> Option<El> {
+    let (forge, until) = store.slowed_down(chrono::Utc::now())?;
+    let at = crate::data::limits::time_of_day(until);
+    let line = format!("{} asked Mrow to slow down · trying again at {at}", forge.name());
+    let tip = format!("{} asked Mrow to slow down, so its refreshes wait until {at}. Refresh asks now.", forge.name());
+    Some(
+        col()
+            .key("slowed-down")
+            .role("status")
+            .w_full()
+            .label(line.clone())
+            .px(16.0)
+            .pt(8.0)
+            .child(text(line).font(ui(12.0, 400.0)).color(p.tertiary).wrap().w_full().help(tip)),
+    )
 }
 
 /// A downloaded update, waiting on a restart; it takes the place of the refresh time.
@@ -1493,6 +1519,17 @@ mod tests {
             item.title = title.into();
             assert_eq!(display_title(&item), shown);
         }
+    }
+
+    #[test]
+    fn a_forge_that_asked_for_slower_says_so_in_the_footer_and_isnt_offline() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_slowed_down);
+        let said = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("slowed-down")).and_then(|e| e.label).expect("a line over the footer");
+        assert!(said.starts_with("GitHub asked Mrow to slow down · trying again at "), "{said}");
+        let (hh, mm) = said.rsplit_once(' ').unwrap().1.split_once(':').expect("a time of day");
+        assert!(hh.len() == 2 && mm.len() == 2, "{said}");
+        assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("Offline")), "the lists are what it had, not offline");
     }
 
     #[test]

@@ -158,7 +158,10 @@ impl Cli {
         let response: Response<T> = serde_json::from_slice(&data).map_err(|e| format!("{} sent something unexpected: {e}", self.service))?;
         match (response.data, response.errors) {
             (Some(data), _) => Ok(data),
-            (None, Some(errors)) if !errors.is_empty() => Err(errors.into_iter().map(|e| e.message).collect::<Vec<_>>().join("\n")),
+            (None, Some(errors)) if !errors.is_empty() => {
+                let said = errors.into_iter().map(|e| e.message).collect::<Vec<_>>().join("\n");
+                Err(super::limits::recognize(&said).map_or(said, |hit| self.slowed_down(hit)))
+            }
             _ => Err(format!("{} returned no data.", self.service)),
         }
     }
@@ -198,6 +201,9 @@ impl Cli {
         if lines.is_empty() {
             return format!("{} exited with status {status}.", self.name);
         }
+        if let Some(hit) = super::limits::recognize(message) {
+            return self.slowed_down(hit);
+        }
         let text = lines.join(" ");
         let lower = text.to_lowercase();
         // The HTTP status, not any "401" (merge request !401, line 4010…).
@@ -210,6 +216,12 @@ impl Cli {
             return format!("{} rejected {}'s token. Run `{}` in a terminal, then refresh.", self.service, self.name, self.login_command);
         }
         text
+    }
+
+    /// What a rate limit becomes: the plain message, with the time of day when the CLI gave a wait.
+    fn slowed_down(&self, hit: super::limits::Hit) -> String {
+        let now = chrono::Local::now();
+        super::limits::message(self.service, hit.wait.map(|wait| now + wait))
     }
 }
 
@@ -360,6 +372,23 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         command
+    }
+
+    #[test]
+    fn a_rate_limit_is_said_plainly_and_other_errors_come_through_as_they_did() {
+        let gh = Cli::gh();
+        let said = gh.tidy("gh: API rate limit exceeded for user ID 1. (HTTP 403)\n", 1);
+        assert_eq!(said, "GitHub asked Mrow to slow down. Try again in a few minutes.");
+        // glab's own wait becomes a time of day.
+        let said = Cli::glab().tidy("glab: HTTP 429\nglab: rate limited by search_rate_limit, retry after 5m0s\n", 1);
+        assert!(said.starts_with("GitLab asked Mrow to slow down. Try again after "), "{said}");
+        assert!(super::super::limits::is_slow_down(&said));
+        assert_eq!(gh.tidy("\n ERROR \n gh: Not Found (HTTP 404)\n", 1), "gh: Not Found (HTTP 404)");
+        assert_eq!(
+            gh.tidy("To get started with GitHub CLI, please run:  gh auth login", 4),
+            "GitHub rejected gh's token. Run `gh auth login` in a terminal, then refresh."
+        );
+        assert_eq!(gh.tidy("", 7), "gh exited with status 7.");
     }
 
     #[test]

@@ -158,7 +158,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     if s.store.walking() && !s.store.offline {
         if clock >= s.walk_refresh {
             if s.walk_refresh > 0.0 {
-                s.store.refresh();
+                s.store.refresh_auto();
                 changed = true;
             }
             s.walk_refresh = clock + 20.0;
@@ -183,9 +183,14 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         if s.next_refresh == 0.0 {
             s.next_refresh = clock + every;
         } else if clock >= s.next_refresh {
-            s.store.refresh();
+            s.store.refresh_auto();
             s.next_refresh = clock + every;
             changed = true;
+        }
+        // A forge that asked Mrow to slow down is asked again when it's done, not a whole
+        // interval after.
+        if let Some(wait) = s.store.slowdown_ends_in(chrono::Utc::now()) {
+            s.next_refresh = s.next_refresh.min(clock + wait + 1.0);
         }
         tx.wake_at(s.next_refresh);
     }
@@ -1302,6 +1307,15 @@ fn scene_queue_loading(s: &mut App) {
     s.store.is_loading = true;
 }
 
+/// A forge that asked Mrow to slow down: the footer says so, and the lists are what it had.
+fn scene_slowed_down(s: &mut App) {
+    fixture(s);
+    s.store.switch_forge(Forge::Github);
+    let said = data::limits::message(Forge::Github.name(), Some(chrono::Local::now() + chrono::Duration::minutes(7)));
+    let fetch = s.store.start_refresh();
+    s.store.land_queue(fetch, vec![(Forge::Github, Err(said))]);
+}
+
 fn scene_no_sidebar(s: &mut App) {
     fixture(s);
     s.sidebar_visible = false;
@@ -1746,6 +1760,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("github", scene_github),
     ("empty", scene_empty),
     ("queue-loading", scene_queue_loading),
+    ("slowed-down", scene_slowed_down),
     ("no-sidebar", scene_no_sidebar),
     ("settings", scene_settings),
     ("settings-queue", scene_settings_queue),
