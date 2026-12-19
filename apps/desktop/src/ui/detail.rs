@@ -710,9 +710,11 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
     // Rune's headless tabs make them a tab list: each tab says which it is of how many, whether
     // it's the open one and which page it shows, and the arrows, Home and End move among them,
     // opening the one they land on.
-    let mut tabs = Tabs::new("tabs")
-        .label(format!("Parts of the {}", item.kind().noun()))
-        .tablist(row().key("tabs").gap(2.0).center_y().shrink().min_w(0.0).clip_rounded(0.0));
+    let mut tabs = Tabs::new("tabs").label(format!("Parts of the {}", item.kind().noun())).tablist(if narrow {
+        row().key("tabs").gap(2.0).center_y().pr(TAB_DOT_ROOM)
+    } else {
+        row().key("tabs").gap(2.0).center_y().shrink().min_w(0.0).clip_rounded(0.0)
+    });
     for (index, tab) in Tab::ALL.into_iter().enumerate() {
         let count = match tab {
             Tab::Overview => 0,
@@ -728,7 +730,10 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
             10.0
         });
         if count > 0 {
-            button = button.count(count);
+            // On a sliver of a card the counts go first; a screen reader still hears them.
+            if room > Room::Tight {
+                button = button.count(count);
+            }
             label = format!("{label} {count}");
         }
         if fresh {
@@ -746,7 +751,31 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         tabs = tabs.tab(TabItem::new(tab.title(), label).controls(scroll_key(&item.id, tab)).trigger(button));
     }
     let tabs = tabs.on_select_tx(move |s: &mut App, index: usize, _: &str, tx: &mut Tx| go(s, tx, Jump::Tab(Tab::ALL[index]))).build_tablist();
-    let mut r = row().key("bar").w_full().h(48.0).px(12.0).gap(8.0).center_y().child(tabs).child(el().grow(1.0));
+    // Short of room, the tabs scroll under faded edges, as the header's strip does, instead of
+    // stopping mid-word; the open one is brought into view.
+    let tabs = if narrow {
+        let shown = format!("tab-{}", Tab::ALL.iter().position(|t| *t == open).unwrap_or(0));
+        let reveal = el().key(format!("reveal-{shown}")).a11y_hidden().transition(rune::Transition::none()).on_mount(move |_: &mut App, tx: &mut Tx| {
+            tx.scroll_into_view_in(TAB_SCROLL, shown.clone());
+        });
+        row()
+            .key(TAB_SCROLL)
+            .h(48.0)
+            .center_y()
+            .shrink()
+            .min_w(0.0)
+            .scroll_x()
+            .scroll_x_wheel(true)
+            .scroll_fade(rune::ScrollFade::feather(TAB_FADE))
+            .scroll_margin(TAB_FADE)
+            .child(tabs)
+            .child(reveal)
+    } else {
+        tabs
+    };
+    let r = row().key("bar").w_full().h(48.0).px(12.0).gap(8.0).center_y();
+    // The scroller takes what the buttons leave, so no spacer's second gap is lost beside it.
+    let mut r = if narrow { r.child(tabs.grow(1.0)) } else { r.child(tabs).child(el().grow(1.0)) };
     if let Some(busy) = &s.store.busy {
         r = r.child(Spinner::new().size(14.0).build(&page.look.k).help(busy.clone()));
         if !narrow {
@@ -785,6 +814,13 @@ fn reviews(item: &MergeRequest, mine: bool, pending: usize) -> bool {
 pub fn offers_review(s: &App, item: &MergeRequest) -> bool {
     reviews(item, s.store.is_mine(item), s.store.pending_count(item))
 }
+
+/// The scroller the tabs are in on a card too narrow for them, and how far it fades at an edge
+/// it has scrolled past.
+const TAB_SCROLL: &str = "tabs-scroll";
+const TAB_FADE: f32 = 16.0;
+/// What the tab row keeps past its last tab, so the unread dot hanging off it isn't cut.
+const TAB_DOT_ROOM: f32 = 3.0;
 
 /// The key of the review button, which the review panel hangs from and hands focus back to.
 const REVIEW_BUTTON: &str = "review-button";
