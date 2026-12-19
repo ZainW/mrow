@@ -42,7 +42,7 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
     let mut c = col().key("sidebar").w(s.sidebar_shown()).h_full().min_h(0.0).fill(p.chrome);
     let top = row().key("account-bar").w_full().gap(2.0).center_y().child(account_switcher(store, p)).child(crate::ui::inbox::bell(s, p));
     c = c.child(el().px(8.0).pt(2.0).pb(6.0).child(top));
-    c = c.child(mode_bar(store, p).px(8.0));
+    c = c.child(mode_bar(s, p).px(8.0));
     let oldest = prefs::read(|p| p.oldest_first);
     let mut filter_row = row().key("filter-row").gap(2.0).pl(10.0).pr(6.0).pt(10.0).center_y().child(filter_box(s, p, k));
     // Mine is all one author, sorted by whose move it is: it filters by standing instead.
@@ -129,16 +129,43 @@ fn account_switcher(store: &Store, p: &Pal) -> El {
     tip.on(r).on_press(|s: &mut App, tx: &mut Tx| menus::accounts(s, tx))
 }
 
-fn mode_bar(store: &Store, p: &Pal) -> El {
-    // Four titles and their counts fit the default width on one line; a narrower sidebar or
-    // longer counts wrap them onto a second instead of clipping the last.
-    let mut r = row().key("modes").w_full().gap(2.0).center_y().flex_wrap();
-    for (index, mode) in QueueMode::ALL.into_iter().enumerate() {
-        let count = store.count(mode);
+fn mode_bar(s: &App, p: &Pal) -> El {
+    let store = &s.store;
+    // Four titles and their counts fit the default width on one line. In a narrower sidebar the
+    // tabs tighten their spacing first, then "To review" shortens, then counts leave the tabs
+    // that aren't the open one, and at last every count leaves, so the four stay on one line.
+    let room = s.sidebar_shown() - 16.0;
+    let font = ui(13.0, MEDIUM).features("'tnum' 1");
+    let entries: Vec<(QueueMode, usize)> = QueueMode::ALL.into_iter().map(|mode| (mode, store.count(mode))).collect();
+    let label = |mode: QueueMode, count: usize, short: bool, count_shown: bool| -> String {
+        let name = if short && mode == QueueMode::ToReview { "Review" } else { mode.title() };
+        if count_shown && count > 0 && mode != QueueMode::Done { format!("{name} {count}") } else { name.to_string() }
+    };
+    let total = |labels: &[String], pad: f32, gap: f32| -> f32 {
+        labels.iter().map(|words| rune::text::measure(words, &[], font, None).0 + 2.0 * pad).sum::<f32>() + gap * (labels.len().saturating_sub(1)) as f32
+    };
+    let accessible: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, false, true)).collect();
+    let shortened: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, true)).collect();
+    let selected_only: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, mode == store.mode)).collect();
+    let bare: Vec<String> = entries.iter().map(|&(mode, count)| label(mode, count, true, false)).collect();
+    let (pad, gap, drawn) = if total(&accessible, 7.0, 2.0) <= room {
+        (7.0, 2.0, accessible.clone())
+    } else if total(&accessible, 6.0, 2.0) <= room {
+        (6.0, 2.0, accessible)
+    } else if total(&shortened, 6.0, 2.0) <= room {
+        (6.0, 2.0, shortened)
+    } else if total(&selected_only, 6.0, 2.0) <= room {
+        (6.0, 2.0, selected_only)
+    } else {
+        (6.0, 2.0, bare)
+    };
+    let mut r = row().key("modes").w_full().gap(gap).center_y().flex_wrap();
+    for (index, (mode, count)) in entries.into_iter().enumerate() {
         let title = if count > 0 && mode != QueueMode::Done { format!("{} {count}", mode.title()) } else { mode.title().to_string() };
         let b = ChromeButton::new(format!("mode-{index}"), title)
+            .shown(drawn[index].clone())
             .style(Chrome::Text)
-            .pad(7.0)
+            .pad(pad)
             .on(store.mode == mode)
             .build(p)
             .tip_if_keys(mode.title(), &format!("mode-{index}"))
@@ -1584,5 +1611,32 @@ mod tests {
         assert!(!filtering(&rt));
         assert_eq!(rt.state.store.filter, "e");
         assert_ne!(rt.state.store.selected_id, before, "the selection moved a row");
+    }
+
+    #[test]
+    fn the_mode_tabs_stay_on_one_line_and_keep_their_labels_when_compact() {
+        let _serial = crate::test_support::serial();
+        for (window, width) in [(760.0, 240.0), (760.0, 250.0), (1240.0, 300.0), (1240.0, 520.0)] {
+            crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+            prefs::set_ephemeral(Some(prefs::Prefs { sidebar_width: width as f64, ..prefs::Prefs::default() }));
+            let mut rt = crate::window_app().headless_runtime((window, 820.0), rune::Env::new(true, 1.0));
+            rt.update(|s, _| crate::scene_to_review(s));
+            frames(&mut rt);
+            let modes: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("mode-"))).collect();
+            assert_eq!(modes.len(), 4);
+            assert!(
+                modes.windows(2).all(|w| w[0].rect[1] == w[1].rect[1]),
+                "width {width}: the four tabs stay on one line: {:?}",
+                modes.iter().map(|e| e.rect).collect::<Vec<_>>()
+            );
+            assert!(
+                modes.iter().all(|e| e.rect[0] >= 8.0 && e.rect[0] + e.rect[2] <= width - 8.0 + 0.01),
+                "width {width}: the tabs fit inside the sidebar: {:?}",
+                modes.iter().map(|e| e.rect).collect::<Vec<_>>()
+            );
+            for (e, name) in modes.iter().zip(["To review 3", "Reviewed 1", "Mine 4", "Done"]) {
+                assert_eq!(e.accessible_name.as_deref(), Some(name), "width {width}: its label keeps the full words and count");
+            }
+        }
     }
 }
