@@ -275,6 +275,18 @@ fn reply(s: &mut App, tx: &mut Tx) {
     crate::ui::detail::reply_to_picked(s, tx);
 }
 
+fn fold_thread(s: &mut App, tx: &mut Tx) {
+    crate::ui::detail::fold_picked(s, tx);
+}
+
+fn fold_threads(s: &mut App, tx: &mut Tx) {
+    crate::ui::detail::fold_all(s, tx, false);
+}
+
+fn unfold_threads(s: &mut App, tx: &mut Tx) {
+    crate::ui::detail::fold_all(s, tx, true);
+}
+
 fn comment(s: &mut App, tx: &mut Tx) {
     crate::ui::detail::write_comment(s, tx);
 }
@@ -453,6 +465,9 @@ const COMMANDS: &[Command] = &[
     cmd(V, "show-all-files", "Show All Files", None, show_all_files),
     cmd(V, "reply", "Reply to Thread", None, reply),
     cmd(V, "resolve-thread", "Resolve Thread", None, resolve_thread),
+    cmd(V, "fold-thread", "Fold Thread", None, fold_thread),
+    cmd(V, "fold-threads", "Fold All Threads", None, fold_threads),
+    cmd(V, "unfold-threads", "Unfold All Threads", None, unfold_threads),
     cmd(V, "comment", "Write a Comment", None, comment),
     cmd(V, "ask-hunk", "Ask About This Hunk", None, |s, tx| crate::ui::detail::guide::ask_hunk(s, tx, false)),
     cmd(V, "explain-hunk", "Explain This Hunk", None, |s, tx| crate::ui::detail::guide::ask_hunk(s, tx, true)),
@@ -722,6 +737,9 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         | "resolve-thread"
         | "ask-hunk"
         | "explain-hunk"
+        | "fold-thread"
+        | "fold-threads"
+        | "unfold-threads"
         | "comment"
         | "snooze-morning"
         | "snooze-change"
@@ -752,7 +770,9 @@ fn not_now(s: &App, id: &str) -> Option<String> {
         "ask-again" if crate::ui::manage::waiting_on(item).is_empty() => Some("Nobody is waiting to review it.".into()),
         "reopen" if item.state != "closed" => Some(format!("This {noun} isn’t closed.")),
         "update-branch" | "close-request" | "ask-again" | "reopen" if !idle => Some(wait()),
-        "toggle-viewed" | "previous-file" if s.tab(&item.id) != Tab::Changes => Some("Open the Changes tab first.".into()),
+        "toggle-viewed" | "previous-file" | "fold-thread" | "fold-threads" | "unfold-threads" if s.tab(&item.id) != Tab::Changes => {
+            Some("Open the Changes tab first.".into())
+        }
         "next-commit" | "previous-commit" if !crate::ui::detail::lists_commits() => Some("Switch the Changes tab to Commits first.".into()),
         "next-commit" | "previous-commit" if s.tab(&item.id) != Tab::Changes => Some("Open the Changes tab first.".into()),
         "resolve-thread" => crate::ui::detail::cannot_resolve(s).map(Into::into),

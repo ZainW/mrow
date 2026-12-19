@@ -55,6 +55,7 @@ mod moved;
 pub(crate) mod outbox;
 pub(crate) mod ranges;
 mod since;
+mod threads;
 mod walk;
 
 /// Files longer than this wait for a click before their lines are drawn.
@@ -602,15 +603,16 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         if let Some(version) = version {
             let (page, rows) = (page.clone(), rows.clone());
             list = list
-                .virtual_row_estimates(move |_: &App, i| match rows[i] {
+                .virtual_row_estimates(move |s: &App, i| match rows[i] {
                     Row::ListHead if i == 0 => Some(top + 40.0),
                     Row::Line(f, l) if page.files[f].lines[l].kind == LineKind::Hunk => Some(diff::HUNK_HEIGHT),
                     Row::Exports(_) => Some(exports::HEAD_HEIGHT),
                     Row::Export(..) => Some(exports::ITEM_HEIGHT),
+                    Row::Line(..) | Row::Merged(..) | Row::Split(..) => threads::estimate(s, &page, &rows[i]),
                     _ if i == 0 => Some(top + 22.0),
                     _ => None,
                 })
-                .virtual_row_estimates_version((version, finding));
+                .virtual_row_estimates_version((version, finding, s.thread_folds_version));
         }
         list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
     }
@@ -1383,6 +1385,7 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
             filter::reveal(s, &id, &files, f);
             let (row, anchor) = row_for(&files, f, l);
             s.spies.entry(id.clone()).or_default().file = Some(Picked::new(f, row));
+            threads::unfold(s, &id, &thread);
             let key = format!("{id}|{}", files[f].id());
             s.collapsed.remove(&key);
             if waits_for_click(&files[f]) {
@@ -1585,6 +1588,16 @@ fn picked_thread(s: &App, id: &str) -> Option<String> {
     s.spies.get(id)?.thread[slot(tab)].as_ref().map(|p| p.what.clone())
 }
 
+/// Fold Thread: folds the thread N or P is on, or opens it again.
+pub fn fold_picked(s: &mut App, tx: &mut Tx) -> bool {
+    threads::toggle_picked(s, tx)
+}
+
+/// Fold All Threads, or with `open` Unfold All Threads: the threads on the changes' lines.
+pub fn fold_all(s: &mut App, tx: &mut Tx, open: bool) -> bool {
+    threads::set_all(s, tx, open)
+}
+
 /// V, on the Changes tab: marks the file the reader is on viewed, folding it, and goes on to the
 /// next file not viewed yet, as the checkbox on its header and then J would; on a file already
 /// viewed, unmarks and unfolds it and stays. Above the first file it goes to the first not
@@ -1691,6 +1704,8 @@ pub fn reply_to_picked(s: &mut App, tx: &mut Tx) -> bool {
         return true;
     }
     tx.instant();
+    // On a folded thread the box needs the card.
+    threads::unfold(s, &item.id, &thread.id);
     s.replying.insert(format!("{}|{}", item.id, thread.id));
     focus_draft(s, tx, &DraftKey::Reply(item.id.clone(), thread.id.clone()));
     true
@@ -2645,27 +2660,23 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
             .child(guide::ask(s, p, page, f, l).mr(6.0));
     }
     let comment = commentable.then(|| DraftKey::Line(item.id.clone(), file.id(), l));
-    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view(p, line, styled, digits, comment.clone()));
+    let mark = threads::mark(s, p, page, f, l);
+    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view_with(p, line, styled, digits, comment.clone(), mark));
     let view = ranges::dress(s, p, page, f, false, view, || ranges::RowLines::line(&item.id, file, line, comment));
-    under_lines(s, p, k, page, f, &[l], col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view))
+    under_lines(s, p, k, page, f, &[(l, threads::Side::Whole)], col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view))
 }
 
 /// A diff row's card with what hangs under it: the threads on its lines (`lines` are their indices
-/// in the file, the old side's first), and the comment box if one of them is being written.
-fn under_lines(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[usize], mut c: El) -> El {
+/// in the file, the old side's first, each with the part of the row its thread hangs in), and the
+/// comment box if one of them is being written.
+fn under_lines(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[(usize, threads::Side)], mut c: El) -> El {
     let item = &page.item;
     let file = &page.files[f];
     if s.store.scoped(&item.id) {
         return c;
     }
-    for &l in lines {
-        for &thread in page.placed.on(f, l) {
-            let thread = &page.threads[thread];
-            let here = is_here(s, item, Tab::Changes, thread);
-            c = c.child(el().w_full().px(14.0).py(8.0).fill(p.well).child(thread_card(s, p, k, item, thread, Head::Bare, here).max_w(760.0)));
-        }
-    }
-    for &l in lines {
+    c = c.children(threads::hang(s, p, k, page, f, lines));
+    for &(l, _) in lines {
         let key = DraftKey::Line(item.id.clone(), file.id(), l);
         if s.line_comment.as_ref() == Some(&key) {
             let line = &file.lines[l];
@@ -2691,13 +2702,14 @@ fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new:
     let file = &page.files[f];
     let comment = (item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id)).then(|| DraftKey::Line(item.id.clone(), file.id(), new));
     let sites = [find::Site::Merged(old, new), find::Site::Line(old), find::Site::Line(new)];
-    let merged = find::marked(s, page, f, &sites, diff::merged_view(p, k, file, old, new, page.code.digits[f], comment.clone()));
+    let marks = threads::marks(s, p, page, f, (Some(old), Some(new)));
+    let merged = find::marked(s, page, f, &sites, diff::merged_view_with(p, k, file, old, new, page.code.digits[f], comment.clone(), marks));
     let merged = ranges::dress(s, p, page, f, false, merged, || {
         let line = |l: usize| (&file.lines[l], comment.is_some().then(|| DraftKey::Line(item.id.clone(), file.id(), l)));
         ranges::RowLines::sides(&item.id, file, Some(line(old)), Some(line(new)))
     });
     let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(merged);
-    under_lines(s, p, k, page, f, &[old, new], card)
+    under_lines(s, p, k, page, f, &[(old, threads::Side::Whole), (new, threads::Side::Whole)], card)
 }
 
 /// Split: the old line beside the new. Each half's comment button writes on its own line.
@@ -2710,13 +2722,17 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
     let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
     lines.dedup();
     let sites: Vec<find::Site> = lines.iter().map(|&l| find::Site::Line(l)).collect();
-    let halves = find::marked(s, page, f, &sites, diff::split_view(p, k, file, side(old), side(new), page.code.digits[f], Some(s.selecting_old_side)));
+    // A line both columns show has its thread under the new one.
+    let marks = threads::marks(s, p, page, f, (old.filter(|&o| Some(o) != new), new));
+    let halves =
+        find::marked(s, page, f, &sites, diff::split_view_with(p, k, file, side(old), side(new), page.code.digits[f], Some(s.selecting_old_side), marks));
     let halves = ranges::dress(s, p, page, f, true, halves, || {
         let line = |l: Option<usize>| side(l).map(|(l, key)| (&file.lines[l], key));
         ranges::RowLines::sides(&item.id, file, line(old), line(new))
     });
     let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(halves);
-    under_lines(s, p, k, page, f, &lines, card)
+    let hung: Vec<(usize, threads::Side)> = lines.iter().map(|&l| (l, threads::split_side(page, f, l, old, new))).collect();
+    under_lines(s, p, k, page, f, &hung, card)
 }
 
 // MARK: Context
@@ -2864,6 +2880,11 @@ impl Placed {
     /// How many threads were left on the files the quick filter hides.
     fn on_hidden(&self) -> usize {
         self.on_hidden
+    }
+
+    /// Whether no thread is on a line of the changes.
+    fn is_empty(&self) -> bool {
+        self.by_line.is_empty()
     }
 
     /// The threads under line `l` of file `f`.
@@ -3037,6 +3058,7 @@ fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: b
     let face = if here { face.tip_if_keys(name, "resolve-thread") } else { face };
     reach_within(p, face).on_press(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
+        threads::stay(s, &it, &th);
         s.store.set_resolved(&it, &th, !resolved);
     })
 }
@@ -3076,7 +3098,10 @@ pub fn resolve_picked(s: &mut App, tx: &mut Tx) -> bool {
     }
     tx.instant();
     match resolving(s) {
-        Ok((item, thread, done)) => s.store.set_resolved(&item, &thread, !done),
+        Ok((item, thread, done)) => {
+            threads::stay(s, &item, &thread);
+            s.store.set_resolved(&item, &thread, !done)
+        }
         Err(why) => s.store.show(why),
     }
     true
@@ -3503,6 +3528,8 @@ mod tests {
         let mut rt = changes(Vec::new(), |app, item| {
             let files = diffs.remove(&item.id).expect("the review's diff");
             app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Rc::new(files)));
+            // The thread is resolved, so it starts folded: its words are in the open card.
+            app.thread_folds.insert(format!("{}|t4", item.id), true);
         });
         let mut found = None;
         for _ in 0..40 {

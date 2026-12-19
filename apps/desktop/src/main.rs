@@ -478,6 +478,48 @@ fn scene_thread_line(s: &mut App) {
     s.pending_jump = Some(Jump::Line("t1".into()));
 }
 
+/// A resolved thread folded to its row above an open one, both on `exports.ts`: the jump to the
+/// resolved one's line unfolds it, so it's the open one that's picked here.
+fn scene_thread_fold(s: &mut App) {
+    fixture(s);
+    let id = s.store.selected_id.clone().unwrap_or_default();
+    if let Some(threads) = s.store.discussions.get(&id).and_then(|l| l.value()).cloned() {
+        let mut threads = (*threads).clone();
+        threads.push(fixtures::read_thread());
+        s.store.discussions.insert(id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
+    }
+    s.pending_jump = Some(Jump::File(Some(1)));
+}
+
+fn scene_thread_fold_inline(s: &mut App) {
+    scene_thread_fold(s);
+    let mut p = prefs::get();
+    p.diff_mode = data::diff::DiffMode::Inline;
+    prefs::set_ephemeral(Some(p));
+}
+
+fn scene_thread_fold_split(s: &mut App) {
+    scene_thread_fold(s);
+    let mut p = prefs::get();
+    p.diff_mode = data::diff::DiffMode::Split;
+    prefs::set_ephemeral(Some(p));
+}
+
+/// The first thread of the changes in Inline and Split, as `thread-line` has it in Unified.
+fn scene_thread_line_inline(s: &mut App) {
+    scene_thread_line(s);
+    let mut p = prefs::get();
+    p.diff_mode = data::diff::DiffMode::Inline;
+    prefs::set_ephemeral(Some(p));
+}
+
+fn scene_thread_line_split(s: &mut App) {
+    scene_thread_line(s);
+    let mut p = prefs::get();
+    p.diff_mode = data::diff::DiffMode::Split;
+    prefs::set_ephemeral(Some(p));
+}
+
 /// N in the changes: the first open thread picked under its line, marked as where R replies.
 fn scene_thread_keys(s: &mut App) {
     fixture(s);
@@ -1799,6 +1841,11 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("head-moved", scene_head_moved),
     ("start-file", scene_start_file),
     ("thread-line", scene_thread_line),
+    ("thread-line-inline", scene_thread_line_inline),
+    ("thread-line-split", scene_thread_line_split),
+    ("thread-fold", scene_thread_fold),
+    ("thread-fold-inline", scene_thread_fold_inline),
+    ("thread-fold-split", scene_thread_fold_split),
     ("thread-keys", scene_thread_keys),
     ("talk-keys", scene_talk_keys),
     ("file-keys", scene_file_keys),

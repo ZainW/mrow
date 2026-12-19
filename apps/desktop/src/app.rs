@@ -96,6 +96,11 @@ pub struct App {
     /// Folders of the Changes tab's file list opened or closed by hand, as "merge request id|path",
     /// open or not. The others are as the list's length decides (`FileTree::opens`).
     pub folders: HashMap<String, bool>,
+    /// Threads under the Changes tab's lines folded or opened by hand, as "merge request id|thread
+    /// id", true when open. The others are as `threads::starts_open` says. Kept while the app runs.
+    pub thread_folds: HashMap<String, bool>,
+    /// Counts the changes to `thread_folds`, for the list's height estimates.
+    pub thread_folds_version: u64,
     /// Where the keyboard is in that list, and what the experimental filter narrows it to.
     pub file_list: crate::ui::detail::files::State,
     pub drafts: HashMap<DraftKey, TextEdit>,
@@ -305,6 +310,8 @@ impl Default for App {
             grips: Default::default(),
             collapsed: HashSet::new(),
             folders: HashMap::new(),
+            thread_folds: HashMap::new(),
+            thread_folds_version: 0,
             file_list: Default::default(),
             drafts,
             drafts_save,
