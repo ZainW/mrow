@@ -1037,7 +1037,7 @@ fn badges(p: &Pal, item: &MergeRequest) -> El {
     if let (Some(pipe), true) = (item.pipeline, item.is_open()) {
         r = r.child(match pipe {
             crate::data::models::PipelineStatus::Failed => {
-                crate::ui::components::filled_mark(&I::DISC, &I::SMALL_X, p.red, p.chrome, 11.0).help(format!("Pipeline: {}", pipe.label()))
+                crate::ui::components::filled_mark(&I::DISC, &I::CLOSE, p.red, p.chrome, 12.0).help(format!("Pipeline: {}", pipe.label()))
             }
             _ => pipeline_dot(p, pipe),
         });
