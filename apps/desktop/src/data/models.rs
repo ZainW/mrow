@@ -197,6 +197,9 @@ pub struct MergeRequest {
     /// When commits last landed after `my_review_at`; None when nothing new, or unknown.
     #[serde(default)]
     pub pushed_since_review: Option<Date>,
+    /// The commit its branch is at, as the last refresh found it; None when the forge didn't say.
+    #[serde(default)]
+    pub head_sha: Option<String>,
     /// The project its branch lives in ("group/name"), when the forge says: a fork's, for a
     /// request from one.
     #[serde(default)]

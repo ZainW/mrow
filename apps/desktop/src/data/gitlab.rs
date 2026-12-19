@@ -10,7 +10,7 @@ use super::models::*;
 
 const MR_FIELDS: &str = "
     id iid title webUrl createdAt updatedAt mergedAt closedAt state draft
-    sourceBranch targetBranch detailedMergeStatus userNotesCount description
+    sourceBranch targetBranch diffHeadSha detailedMergeStatus userNotesCount description
     project { fullPath name }
     sourceProject { fullPath name }
     author { username name avatarUrl }
@@ -154,6 +154,7 @@ struct MrNode {
     draft: bool,
     source_branch: String,
     target_branch: String,
+    diff_head_sha: Option<String>,
     detailed_merge_status: Option<String>,
     user_notes_count: Option<i64>,
     description: Option<String>,
@@ -450,6 +451,7 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote], host: &str) -> MergeRe
         merge_method: None,
         my_review_at,
         pushed_since_review,
+        head_sha: node.diff_head_sha.clone(),
         source_project: node.source_project.as_ref().map(|p| p.full_path.clone()),
         host: Some(host.into()),
         unresolved_threads: node.resolvable_discussions_count.map(|all| (all - node.resolved_discussions_count.unwrap_or(0)).max(0)),
@@ -689,8 +691,23 @@ fn discussion(d: RestDiscussion) -> Discussion {
 
 // MARK: Actions
 
-pub fn approve(item: &MergeRequest) -> Result<(), String> {
-    item.cli().send(&format!("{}/approve", base(item)), "POST", &json!({})).map(drop)
+/// Approves the commit `sha`: GitLab refuses with a 409 when it isn't the head any more.
+pub fn approve(item: &MergeRequest, sha: Option<&str>) -> Result<(), String> {
+    item.cli().send(&format!("{}/approve", base(item)), "POST", &approval(sha)).map(drop)
+}
+
+pub(super) fn approval(sha: Option<&str>) -> Value {
+    match sha {
+        Some(sha) => json!({ "sha": sha }),
+        None => json!({}),
+    }
+}
+
+/// Whether GitLab refused an approval because the head isn't the commit's: "409 Conflict",
+/// "SHA does not match HEAD of source branch".
+pub(super) fn head_moved(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("sha does not match") || error.contains("http 409") || error.contains("409 conflict")
 }
 
 pub fn unapprove(item: &MergeRequest) -> Result<(), String> {
@@ -850,7 +867,7 @@ pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
 /// older GitLab answers that it has no such mutation, after the comments are already out).
 /// Comment sets no state of its own: GitLab's API has no call to mark me Reviewed, so it stands
 /// wherever posting the comments left it.
-pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Result<(), String> {
+pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), String> {
     let drafts: Vec<RestDraft> = paged_rest(&item.cli(), &format!("{}/draft_notes", base(item)), 5)?;
     if !drafts.is_empty() {
         item.cli().send(&format!("{}/draft_notes/bulk_publish", base(item)), "POST", &json!({}))?;
@@ -860,7 +877,7 @@ pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Resul
     }
     match verdict {
         Verdict::Comment => Ok(()),
-        Verdict::Approve => approve(item),
+        Verdict::Approve => approve(item, sha),
         Verdict::RequestChanges => {
             let query = "mutation($path: ID!, $iid: String!) { mergeRequestRequestChanges(input: { projectPath: $path, iid: $iid }) { errors } }";
             mutate(item, query, "mergeRequestRequestChanges")

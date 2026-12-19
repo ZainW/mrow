@@ -237,6 +237,7 @@ mod mine {
             merge_method: None,
             my_review_at: None,
             pushed_since_review: None,
+            head_sha: None,
             source_project: None,
             host: None,
         }
@@ -675,6 +676,7 @@ mod inbox {
             merge_method: None,
             my_review_at: None,
             pushed_since_review: None,
+            head_sha: None,
             source_project: None,
             host: None,
         }
@@ -2282,6 +2284,7 @@ mod snooze {
             merge_method: None,
             my_review_at: None,
             pushed_since_review: None,
+            head_sha: None,
             source_project: None,
             host: None,
         }
@@ -3688,5 +3691,95 @@ mod line_ranges {
         assert_eq!(old.threads[0].position().and_then(|p| p.new_line), Some(12));
         let _ = std::fs::remove_dir_all(&dir);
         drop(turn);
+    }
+}
+
+/// An approval is for the head the reviewer read, and one over a newer head isn't sent.
+mod approving_what_was_read {
+    use crate::data::forge::Forge;
+    use crate::data::models::{DiffRefs, MergeRequest, ReviewState, Verdict};
+    use crate::data::store::{HEAD_MOVED, Store};
+    use crate::data::{github, gitlab, prefs};
+
+    fn store() -> (Store, MergeRequest) {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut store = Store::default();
+        store.load_fixture(accounts, diffs, threads);
+        let item = store.visible_items()[0].clone();
+        store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: "0".into(), start_sha: "0".into(), head_sha: "a".repeat(40) });
+        (store, item)
+    }
+
+    fn settle(store: &mut Store) {
+        for _ in 0..400 {
+            store.poll(0.0);
+            if store.busy.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the action never landed");
+    }
+
+    #[test]
+    fn gitlab_names_the_commit_it_approves() {
+        assert_eq!(gitlab::approval(Some("abc")), serde_json::json!({ "sha": "abc" }));
+        assert_eq!(gitlab::approval(None), serde_json::json!({}));
+        assert!(gitlab::head_moved("glab: SHA does not match HEAD of source branch (HTTP 409)"));
+        assert!(gitlab::head_moved("409 Conflict"));
+        assert!(!gitlab::head_moved("glab: 401 Unauthorized (HTTP 401)"));
+    }
+
+    #[test]
+    fn github_names_the_commit_of_an_approval_and_of_nothing_else() {
+        assert_eq!(github::review_of(Verdict::Approve, "", Some("abc")), serde_json::json!({ "event": "APPROVE", "commit_id": "abc" }));
+        assert_eq!(github::review_of(Verdict::Approve, "Nice", None), serde_json::json!({ "event": "APPROVE", "body": "Nice" }));
+        assert_eq!(github::review_of(Verdict::Comment, "Hm", Some("abc")), serde_json::json!({ "event": "COMMENT", "body": "Hm" }));
+        assert!(github::head_moved("Unprocessable Entity: commit_id is not part of the pull request (HTTP 422)"));
+        assert!(!github::head_moved("Bad credentials (HTTP 401)"));
+        assert!(Forge::Gitlab.head_moved("HTTP 409") && !Forge::Github.head_moved("HTTP 409"));
+    }
+
+    #[test]
+    fn the_notice_is_for_changes_that_trail_the_head() {
+        let (mut store, item) = store();
+        assert!(!store.changes_moved(&item), "the head isn't known");
+        store.set_head(&item.id, "a".repeat(40));
+        assert!(!store.changes_moved(&item), "the same head");
+        store.set_head(&item.id, "b".repeat(40));
+        assert!(store.changes_moved(&item));
+        store.diff_refs.remove(&item.id);
+        assert!(!store.changes_moved(&item), "nothing is loaded to trail it");
+    }
+
+    #[test]
+    fn an_approval_over_a_newer_head_isnt_sent() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        store.set_head(&item.id, "b".repeat(40));
+        store.answer = Some(Ok(()));
+        store.approve(&item);
+        assert!(store.busy.is_none(), "nothing was sent");
+        assert_eq!(store.toast.as_deref(), Some(HEAD_MOVED));
+        assert_eq!(store.item(&item.id).unwrap().my_state, item.my_state);
+        let ticket = store.submit_review(&item, Verdict::Approve, String::new());
+        assert!(store.busy.is_none());
+        assert_eq!(store.finished.get(&ticket), Some(&false));
+        // A comment says nothing of the code's state, so it goes.
+        store.answer = Some(Ok(()));
+        store.submit_review(&item, Verdict::Comment, "A thought".into());
+        assert!(store.busy.is_some());
+    }
+
+    #[test]
+    fn a_forge_refusing_the_head_reads_as_new_changes() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        store.answer = Some(Err(HEAD_MOVED.into()));
+        store.approve(&item);
+        settle(&mut store);
+        assert_eq!(store.toast.as_deref(), Some(HEAD_MOVED));
+        assert_ne!(store.item(&item.id).unwrap().my_state, ReviewState::Approved);
     }
 }

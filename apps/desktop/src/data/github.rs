@@ -472,6 +472,7 @@ fn build(node: &PullNode, me: &str, pending: bool, host: &str) -> MergeRequest {
         merge_method: node.repository.viewer_default_merge_method.as_ref().map(|m| m.to_lowercase()),
         my_review_at,
         pushed_since_review,
+        head_sha: node.head_ref_oid.clone(),
         source_project: node.head_repository.as_ref().map(|r| r.name_with_owner.clone()),
         host: Some(host.into()),
     }
@@ -872,8 +873,29 @@ fn resolved_threads(item: &MergeRequest) -> Option<HashMap<i64, (String, bool)>>
 
 // MARK: Actions
 
-pub fn approve(item: &MergeRequest) -> Result<(), String> {
-    item.cli().send(&format!("{}/reviews", base(item)), "POST", &json!({ "event": "APPROVE" })).map(drop)
+/// Approves the commit `sha`, which GitHub records the review against.
+pub fn approve(item: &MergeRequest, sha: Option<&str>) -> Result<(), String> {
+    item.cli().send(&format!("{}/reviews", base(item)), "POST", &review_of(Verdict::Approve, "", sha)).map(drop)
+}
+
+/// The body of a review made in one call. `commit_id` goes only with an approval, which is the
+/// verdict that's about the code as it stands.
+pub(super) fn review_of(verdict: Verdict, body: &str, sha: Option<&str>) -> Value {
+    let mut review = json!({ "event": verdict.event() });
+    if !body.is_empty() {
+        review["body"] = json!(body);
+    }
+    if let (Verdict::Approve, Some(sha)) = (verdict, sha) {
+        review["commit_id"] = json!(sha);
+    }
+    review
+}
+
+/// Whether GitHub refused a review because its commit isn't one of the pull request's any more
+/// (a force-push drops it): a 422 about `commit_id`.
+pub(super) fn head_moved(error: &str) -> bool {
+    let error = error.to_lowercase();
+    error.contains("commit_id") || error.contains("commit sha") && error.contains("not part of")
 }
 
 /// GitHub has no "revoke approval"; the closest is dismissing my approving review, which the
@@ -1050,8 +1072,10 @@ pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
 }
 
 /// Submits my pending review with the verdict, or with none pending, posts a review that's
-/// only the verdict and the summary.
-pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Result<(), String> {
+/// only the verdict and the summary. A pending review was made against a commit, and submitting
+/// one takes none (neither the REST call nor the mutation), so only the review made here is
+/// given the one the reviewer read; the store has already refused an approval over a newer head.
+pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), String> {
     let body = body.trim();
     match pending_review(item)? {
         Some(review) => {
@@ -1061,13 +1085,7 @@ pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str) -> Resul
             let body = (!body.is_empty()).then(|| body.to_string());
             item.cli().graphql::<Value>(query, &[("review", Some(review)), ("event", Some(verdict.event().into())), ("body", body)], &[]).map(drop)
         }
-        None => {
-            let mut review = json!({ "event": verdict.event() });
-            if !body.is_empty() {
-                review["body"] = json!(body);
-            }
-            item.cli().send(&format!("{}/reviews", base(item)), "POST", &review).map(drop)
-        }
+        None => item.cli().send(&format!("{}/reviews", base(item)), "POST", &review_of(verdict, body, sha)).map(drop),
     }
 }
 
