@@ -5,6 +5,7 @@ import { ReleaseArt } from '../components/featureArt'
 import { RssIcon } from '../components/icons'
 import { Page } from '../components/Layout'
 import { formatDate } from '../lib/changelog'
+import { useKeyLabel } from '../lib/keys'
 import { demoSize, entryFor, LOG } from '../lib/releases'
 import { RELEASES, REPO, seo } from '../lib/site'
 
@@ -19,6 +20,8 @@ export const Route = createFileRoute('/changelog')({
 })
 
 function ChangelogPage() {
+  // An entry names keys with Mac glyphs, as the app's own sheet reads it; Linux visitors read them their way.
+  const keys = useKeyLabel()
   return (
     <Page>
       <PageHead title="Changelog">
@@ -49,13 +52,13 @@ function ChangelogPage() {
                 <div className="led-main">
                   {e && (
                     <>
-                      <p className="led-headline">{e.headline}</p>
+                      <p className="led-headline">{keys(e.headline)}</p>
                       {e.hero && (
                         <div className={size ? 'led-hero' : 'led-hero bare'}>
                           {size && <DemoVideo version={r.version} size={size} label={e.hero.title} />}
                           <div>
-                            <h3>{e.hero.title}</h3>
-                            <p>{e.hero.body}</p>
+                            <h3>{keys(e.hero.title)}</h3>
+                            <p>{keys(e.hero.body)}</p>
                           </div>
                         </div>
                       )}
@@ -65,8 +68,8 @@ function ChangelogPage() {
                             <ReleaseArt visual={f.visual} />
                           </div>
                           <div>
-                            <h3>{f.title}</h3>
-                            <p>{f.body}</p>
+                            <h3>{keys(f.title)}</h3>
+                            <p>{keys(f.body)}</p>
                           </div>
                         </article>
                       ))}
@@ -78,7 +81,7 @@ function ChangelogPage() {
                         <h3 className="led-title">Also</h3>
                         <ul>
                           {also.map((a) => (
-                            <li key={a}>{a}</li>
+                            <li key={a}>{keys(a)}</li>
                           ))}
                         </ul>
                       </div>
