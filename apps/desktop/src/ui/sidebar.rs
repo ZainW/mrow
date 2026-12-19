@@ -410,7 +410,7 @@ fn list(s: &App, p: &Pal, k: &Kit) -> El {
             move |s: &App, i| match &lines[i] {
                 Line::Header(t) => section_header(&pal, t),
                 Line::Item(m, selected, unread, came) => sidebar_row(s, &pal, m, *selected, *unread, *came, mark),
-                Line::Fold(f) => fold_row(&s.store, &pal, f),
+                Line::Fold(f) => fold_row(&s.store, &pal, meta_line(s), f),
             },
         )
         .virtual_row_set_pos(places);
@@ -807,23 +807,35 @@ fn sidebar_row(s: &App, p: &Pal, item: &MergeRequest, selected: bool, unread: bo
     // number whole.
     let reference = item.short_reference();
     let reference_font = mono(12.0, 400.0);
-    let whole = rune::text::measure(&reference, &[], reference_font, None).0;
-    let room = (s.sidebar_shown() - 52.0) * 0.6;
+    let author_font = ui(12.0, 400.0);
     let place = stack_place(&s.store, item);
+    let fit = fit_meta(
+        meta_line(s),
+        mark,
+        rune::text::measure(&reference, &[], reference_font, None).0,
+        rune::text::measure(&item.author.name, &[], author_font, None).0,
+        place,
+        &|asked_again| badges(p, item, asked_again).1,
+    );
     // With both accounts in one list, each row opens its meta line with its forge's mark.
-    let mut meta = row().gap(6.0).center_y();
+    let mut meta = row().h(META_HEIGHT).gap(META_GAP).center_y();
     if mark {
         meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
     }
-    let mut meta = meta
-        .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(whole.min(room).ceil()))
-        .child(text("·").font(ui(12.0, 400.0)).color(quiet))
-        .child(text(item.author.name.clone()).font(ui(12.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
-        .child(el().grow(1.0).min_w(4.0));
-    if let Some((at, of)) = place {
-        meta = meta.child(crate::ui::stack::place_chip(p, at, of));
+    meta = meta.child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(fit.reference));
+    if fit.author {
+        meta = meta
+            .child(text("·").font(author_font).color(quiet))
+            .child(text(item.author.name.clone()).font(author_font).color(p.secondary).single_line().truncate().shrink().min_w(0.0));
     }
-    meta = meta.child(badges(p, item));
+    meta = meta.child(el().grow(1.0).min_w(META_SPRING));
+    if let Some((at, of)) = place {
+        meta = meta.child(crate::ui::stack::place_chip(p, at, of, fit.short_place));
+    }
+    let (marks, marks_width) = badges(p, item, fit.asked_again);
+    if marks_width > 0.0 {
+        meta = meta.child(marks);
+    }
     let mut body = col().gap(3.0).grow(1.0).shrink().min_w(0.0).child(title_row);
     // Why it's here, under the title, only when that's news: asked again, new commits, moved
     // back. The ordinary case is the author on the meta line. A reader hears the whole reason.
@@ -987,18 +999,20 @@ pub fn fold_lines(store: &Store, alone: bool) -> Vec<Fold> {
     lines
 }
 
-pub fn fold_row(store: &Store, p: &Pal, line: &Fold) -> El {
+/// `line_width` is how wide a row's meta line is (`meta_line`).
+pub fn fold_row(store: &Store, p: &Pal, line_width: f32, line: &Fold) -> El {
     match line {
         Fold::Note(note) => el().key("snoozed-note").w_full().px(18.0).pt(14.0).child(text(*note).font(ui(13.0, 400.0)).color(p.secondary).wrap()),
         Fold::Head { snoozed, muted, open } => fold_head(p, "snoozed", &snooze::fold_label(*snoozed, *muted), *open, |s| s.snoozed_open = !s.snoozed_open),
         Fold::Held { item, back, muted, selected, mark } => {
             let verb = if *muted { "Unmute" } else { "Unsnooze" };
-            quiet_row(store, p, item, back, *selected, *mark, QuietAction { key: "unsnooze", verb, icon: &I::UNDO, run: Store::unsnooze })
+            quiet_row(store, p, line_width, item, back, *selected, *mark, QuietAction { key: "unsnooze", verb, icon: &I::UNDO, run: Store::unsnooze })
         }
         Fold::WaitingHead { count, open } => fold_head(p, "waiting", &format!("Waiting on authors {count}"), *open, |s| s.waiting_open = !s.waiting_open),
         Fold::Waiting { item, selected, mark } => quiet_row(
             store,
             p,
+            line_width,
             item,
             &crate::data::mine::waiting_line(item),
             *selected,
@@ -1047,7 +1061,7 @@ struct QuietAction {
 /// A request in an open fold: quieter than the list's rows, with a line saying what happened
 /// since or when it comes back. The action shows on hover and while it's selected; the row's
 /// menu and the Review menu carry it too, so it's never only a hover away.
-fn quiet_row(store: &Store, p: &Pal, item: &MergeRequest, line: &str, selected: bool, mark: bool, action: QuietAction) -> El {
+fn quiet_row(store: &Store, p: &Pal, line_width: f32, item: &MergeRequest, line: &str, selected: bool, mark: bool, action: QuietAction) -> El {
     let back = line;
     let verb = action.verb;
     let run = action.run;
@@ -1079,21 +1093,31 @@ fn quiet_row(store: &Store, p: &Pal, item: &MergeRequest, line: &str, selected: 
         .child(text(item.title.clone()).font(ui(13.0, MEDIUM).lines(1.3)).color(p.secondary).wrap().max_lines(2).grow(1.0).shrink().min_w(0.0))
         .child(el().size(16.0, 16.0).child(undo));
     let quiet = if selected { p.secondary } else { p.tertiary };
-    // The reference keeps its number whole, as in the list's rows; the note after it gives way.
+    // The note is what the row is here to say (when it's back, what happened since), so it stays
+    // whole and the reference's project gives way to it, down to the number and a few letters.
     let reference = item.short_reference();
     let reference_font = mono(12.0, 400.0);
+    let note_font = ui(12.0, 400.0);
     let whole = rune::text::measure(&reference, &[], reference_font, None).0;
-    let mut meta = row().gap(6.0).center_y();
+    let place = stack_place(store, item);
+    let taken = if mark { 12.0 + META_GAP } else { 0.0 }
+        + 2.0 * META_GAP
+        + rune::text::measure("·", &[], note_font, None).0
+        + rune::text::measure(back, &[], note_font, None).0.ceil()
+        + place.map_or(0.0, |(at, of)| 2.0 * META_GAP + crate::ui::stack::place_chip_width(at, of, true));
+    let room = (line_width - taken).max(REFERENCE_LEAST);
+    let mut meta = row().h(META_HEIGHT).gap(META_GAP).center_y();
     if mark {
         meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
     }
     let mut meta = meta
-        .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(whole.min(150.0).ceil()))
-        .child(text("·").font(ui(12.0, 400.0)).color(quiet))
-        .child(text(back.to_string()).font(ui(12.0, 400.0)).color(quiet).single_line().truncate().shrink().min_w(0.0));
+        .child(text(reference).font(reference_font).color(quiet).single_line().truncate_head().min_w(if whole <= room { whole.ceil() } else { room.floor() }))
+        .child(text("·").font(note_font).color(quiet))
+        .child(text(back.to_string()).font(note_font).color(quiet).single_line().truncate().shrink().min_w(0.0));
     let mut name = format!("{}, {}, {back}", item.title, item.short_reference());
-    if let Some((at, of)) = stack_place(store, item) {
-        meta = meta.child(el().grow(1.0)).child(crate::ui::stack::place_chip(p, at, of));
+    if let Some((at, of)) = place {
+        // Beside a note there's never room for the words.
+        meta = meta.child(el().grow(1.0)).child(crate::ui::stack::place_chip(p, at, of, true));
         name.push_str(&format!(", part {at} of {of} in its stack"));
     }
     let body = col().gap(4.0).grow(1.0).shrink().min_w(0.0).child(title_row).child(meta);
@@ -1133,31 +1157,101 @@ fn quiet_row(store: &Store, p: &Pal, item: &MergeRequest, line: &str, selected: 
         .on_secondary_press(move |s: &mut App, at: PointerPress, tx: &mut Tx| menus::row(s, &id2, at, tx))
 }
 
-fn badges(p: &Pal, item: &MergeRequest) -> El {
-    let mut r = row().gap(5.0).center_y();
-    if item.draft {
-        r = r.child(el().h(16.0).px(5.0).radius(4.0).fill(p.hover).center().child(text("Draft").font(ui(11.0, MEDIUM)).color(p.secondary).single_line()));
+/// The gap between the parts of a row's meta line, and the line's height: a chip or a badge on
+/// it is taller than its text, and a row with one is no taller than a row without.
+const META_GAP: f32 = 6.0;
+const META_HEIGHT: f32 = 16.0;
+/// The least the spring between a meta line's two ends keeps.
+const META_SPRING: f32 = 4.0;
+/// Narrower than this, an author's name is a letter and an ellipsis: it goes instead.
+const AUTHOR_LEAST: f32 = 44.0;
+/// The least a reference keeps when even its project's name has to be cut: the number and a few
+/// letters before it.
+pub const REFERENCE_LEAST: f32 = 64.0;
+
+/// How wide a row's meta line is: the sidebar, less the row's margins, its card's padding and
+/// the unread dot's column.
+pub fn meta_line(s: &App) -> f32 {
+    s.sidebar_shown() - 52.0
+}
+
+/// What a row's meta line has room for.
+#[derive(Debug, PartialEq)]
+struct MetaFit {
+    /// The least the reference is drawn at: all of it, unless the line can't hold that.
+    reference: f32,
+    author: bool,
+    /// The mark that a review was asked for again, which the reason line over it says in words.
+    asked_again: bool,
+    /// "2/4" for "2 of 4".
+    short_place: bool,
+}
+
+/// What fits on a meta line `line` wide, given how wide its reference and its author's name are
+/// whole, its place in a stack and how wide its badges are with and without the asked-again
+/// mark. What gives way, in order: the author (once there's no room for more than a letter of
+/// the name), the asked-again mark, the words of the place, and at last the reference's project.
+fn fit_meta(line: f32, mark: bool, reference: f32, author: f32, place: Option<(usize, usize)>, badges: &dyn Fn(bool) -> f32) -> MetaFit {
+    let lead = if mark { 12.0 + META_GAP } else { 0.0 };
+    // Everything after the reference with the author gone: the spring, the place, the badges.
+    let tail = |asked_again: bool, short_place: bool| {
+        let place = place.map_or(0.0, |(at, of)| META_GAP + crate::ui::stack::place_chip_width(at, of, short_place));
+        let badges = Some(badges(asked_again)).filter(|width| *width > 0.0).map_or(0.0, |width| META_GAP + width);
+        META_GAP + META_SPRING + place + badges
+    };
+    // Beside an author, a long project's name takes no more than most of the line.
+    let shared = reference.min(line * 0.6).ceil();
+    let dot = rune::text::measure("·", &[], ui(12.0, 400.0), None).0;
+    let for_author = line - lead - shared - 2.0 * META_GAP - dot - tail(true, false);
+    if for_author >= author.min(AUTHOR_LEAST) {
+        return MetaFit { reference: shared, author: true, asked_again: true, short_place: false };
     }
-    if item.was_re_requested() && item.my_state.needs_review() {
+    let rungs = [(true, false), (false, false), (false, true)];
+    let (asked_again, short_place) = rungs.into_iter().find(|&(asked, short)| lead + reference + tail(asked, short) <= line).unwrap_or((false, true));
+    let room = (line - lead - tail(asked_again, short_place)).max(REFERENCE_LEAST);
+    MetaFit { reference: if reference <= room { reference.ceil() } else { room.floor() }, author: false, asked_again, short_place }
+}
+
+/// A row's badges, and how wide they draw (nothing, with none). `asked_again` says whether the
+/// mark of a review asked for again has room.
+fn badges(p: &Pal, item: &MergeRequest, asked_again: bool) -> (El, f32) {
+    const GAP: f32 = 5.0;
+    let mut r = row().gap(GAP).center_y();
+    let mut widths: Vec<f32> = Vec::new();
+    if item.draft {
+        let font = ui(11.0, MEDIUM);
+        widths.push(rune::text::measure("Draft", &[], font, None).0.ceil() + 10.0);
+        r = r.child(el().h(16.0).px(5.0).radius(4.0).fill(p.hover).center().child(text("Draft").font(font).color(p.secondary).single_line()));
+    }
+    if asked_again && item.was_re_requested() && item.my_state.needs_review() {
+        widths.push(11.0);
         r = r.child(icon(&I::REFRESH, 11.0).color(p.tertiary).help("Review re-requested"));
     }
     if item.state == "merged" {
+        widths.push(11.0);
         r = r.child(icon(&I::MERGE, 11.0).color(p.blue).help("Merged"));
     } else if item.state == "closed" {
+        widths.push(11.0);
         r = r.child(icon(&I::CLOSED_CIRCLE, 11.0).color(p.tertiary).help("Closed"));
     } else if item.my_state != crate::data::models::ReviewState::Unreviewed {
         let _ = state_color;
+        widths.push(11.0);
         r = r.child(state_icon(p, item.my_state, 11.0).help(item.my_state.label()));
     }
     if let (Some(pipe), true) = (item.pipeline, item.is_open()) {
         r = r.child(match pipe {
             crate::data::models::PipelineStatus::Failed => {
+                widths.push(12.0);
                 crate::ui::components::filled_mark(&I::DISC, &I::CLOSE, p.red, p.chrome, 12.0).help(format!("Pipeline: {}", pipe.label()))
             }
-            _ => pipeline_dot(p, pipe),
+            _ => {
+                widths.push(7.0);
+                pipeline_dot(p, pipe)
+            }
         });
     }
-    r
+    let width = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
+    (r, width)
 }
 
 fn empty_state(s: &App, p: &Pal) -> El {
@@ -1722,28 +1816,170 @@ mod tests {
     }
 
     #[test]
+    fn mines_filters_are_one_tab_stop_the_arrows_move_through_and_say_which_is_on() {
+        use crate::data::mine::Standing;
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_mine);
+        // Tab comes to the row once, on the chip that's on.
+        let mut stops: Vec<String> = Vec::new();
+        for _ in 0..60 {
+            press(&mut rt, Key::Tab);
+            match focus(&rt) {
+                Some(key) if stops.contains(&key) => break,
+                Some(key) => stops.push(key),
+                None => {}
+            }
+        }
+        let chips: Vec<&String> = stops.iter().filter(|key| key.starts_with("standing-")).collect();
+        assert_eq!(chips, ["standing-all"], "one stop for the row: {stops:?}");
+
+        rt.update(|_, tx| tx.focus("standing-all", true));
+        frames(&mut rt);
+        press(&mut rt, Key::Right);
+        assert_eq!(focus(&rt).as_deref(), Some("standing-ready"));
+        assert_eq!(rt.state.store.mine_filter, None, "the arrows move the keyboard, and filter nothing");
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.store.mine_filter, Some(Standing::Ready));
+        assert_eq!(focus(&rt).as_deref(), Some("standing-ready"), "the keyboard stays on the chip it pressed");
+        let pressed = |rt: &Runtime<App>, key: &str| states(&told(rt, key)).iter().any(|state| state == "checked");
+        assert!(pressed(&rt, "standing-ready"), "{}", told(&rt, "standing-ready"));
+        assert!(!pressed(&rt, "standing-all"));
+        assert_eq!(told(&rt, "standing-ready")["role"], "button");
+        press(&mut rt, Key::End);
+        assert_eq!(focus(&rt).as_deref(), Some("standing-draft"));
+        press(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.store.mine_filter, Some(Standing::Draft));
+        press(&mut rt, Key::Text(" ".into()));
+        assert_eq!(rt.state.store.mine_filter, None, "pressing the one that's on shows everything again");
+        assert!(pressed(&rt, "standing-all"));
+    }
+
+    #[test]
+    fn the_palette_has_a_command_for_each_of_mines_filters_on_the_mine_list_alone() {
+        use crate::data::mine::Standing;
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_mine);
+        let ids = ["mine-all", "mine-ready", "mine-needs-you", "mine-waiting", "mine-draft"];
+        let offered = |rt: &Runtime<App>| -> Vec<&'static str> { actions::listed(&rt.state).into_iter().map(|c| c.id).filter(|id| ids.contains(id)).collect() };
+        assert_eq!(offered(&rt), ids);
+        for (id, standing) in ids.into_iter().zip([None, Some(Standing::Ready), Some(Standing::NeedsYou), Some(Standing::Waiting), Some(Standing::Draft)]) {
+            assert_eq!(crate::ui::mine::filter_command(standing), id);
+            let run = actions::listed(&rt.state).into_iter().find(|c| c.id == id).expect("listed").run;
+            rt.update(|s, _| s.store.mine_filter = Some(Standing::Held));
+            rt.update(|s, tx| run(s, tx));
+            assert_eq!(rt.state.store.mine_filter, standing, "{id}");
+        }
+        rt.update(|s, _| s.store.set_mode(QueueMode::ToReview));
+        assert!(offered(&rt).is_empty(), "none of them off the Mine list");
+    }
+
+    /// The window at a sidebar width, on a scene.
+    fn window_at(window: f32, width: f32, scene: fn(&mut App)) -> Runtime<App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs { sidebar_width: width as f64, ..prefs::Prefs::default() }));
+        let mut rt = crate::window_app().headless_runtime((window, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| scene(s));
+        frames(&mut rt);
+        rt
+    }
+
+    #[test]
+    fn a_meta_line_gives_up_the_author_then_the_asked_again_mark_then_the_places_words() {
+        let badges = |asked_again: bool| if asked_again { 80.0 } else { 64.0 };
+        let none = |_: bool| 0.0;
+        // Room for everything.
+        assert_eq!(fit_meta(248.0, false, 80.0, 70.0, None, &none), MetaFit { reference: 80.0, author: true, asked_again: true, short_place: false });
+        // Room for most of a name: it's cut, not dropped.
+        assert!(fit_meta(160.0, false, 80.0, 70.0, None, &none).author);
+        // A name shorter than the least stays whole or goes.
+        assert!(fit_meta(132.0, false, 80.0, 24.0, None, &none).author);
+        // No room for more than a letter: the author goes, and the reference is whole.
+        let fit = fit_meta(196.0, true, 80.0, 70.0, None, &badges);
+        assert_eq!(fit, MetaFit { reference: 80.0, author: false, asked_again: true, short_place: false });
+        // Nor for the mark of a review asked again, which the line over it says in words.
+        let fit = fit_meta(188.0, true, 80.0, 70.0, None, &badges);
+        assert_eq!(fit, MetaFit { reference: 80.0, author: false, asked_again: false, short_place: false });
+        // The worst a row carries in the narrowest sidebar: the mark and the words go, and the
+        // reference gives up its project's first letters, never its number.
+        let fit = fit_meta(188.0, true, 86.0, 70.0, Some((2, 4)), &badges);
+        assert!(!fit.author && !fit.asked_again && fit.short_place, "{fit:?}");
+        assert!(fit.reference >= REFERENCE_LEAST && fit.reference <= 86.0, "{fit:?}");
+        // A project name longer than the line shares it with the author.
+        let fit = fit_meta(248.0, false, 300.0, 70.0, None, &none);
+        assert!(fit.author && fit.reference <= 248.0 * 0.6 + 1.0, "{fit:?}");
+    }
+
+    #[test]
+    fn nothing_on_a_row_runs_past_its_edge_in_a_narrow_sidebar() {
+        let _serial = crate::test_support::serial();
+        let scenes: [(&str, fn(&mut App)); 5] = [
+            ("crowded", crate::scene_queue_crowded),
+            ("review", crate::scene_review_stack),
+            ("mine", crate::scene_mine),
+            ("mine open", crate::scene_mine_open),
+            ("snoozed", crate::scene_snoozed),
+        ];
+        for (name, scene) in scenes {
+            for (window, width) in [(760.0, 240.0), (760.0, 250.0), (1240.0, 240.0), (1240.0, 300.0)] {
+                let rt = window_at(window, width, scene);
+                let rows = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("rows")).expect("the rows");
+                // Inside a row's margin and its card's padding.
+                let edge = width - 8.0 - 12.0 + 0.5;
+                let mut drawn = 0;
+                for e in rt.elements().into_iter().filter(|e| e.path.starts_with(&rows.path) && e.path != rows.path) {
+                    // A row's own box, its card and a head's button run to the row's margin; what's in them stops at the padding.
+                    let within = if e.text.is_some() { edge } else { width + 0.5 };
+                    assert!(e.rect[0] + e.rect[2] <= within, "{name} at {width}: {:?} {:?} ends at {}", e.key, e.text, e.rect[0] + e.rect[2]);
+                    drawn += 1;
+                }
+                assert!(drawn > 10, "{name} at {width}: the rows are drawn");
+            }
+        }
+        // The crowded row at its narrowest names no author, and keeps its number.
+        let rt = window_at(1240.0, 240.0, crate::scene_queue_crowded);
+        let id = "gitlab:fieldnotes/ledger!214";
+        let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(id)).expect("its row");
+        let texts: Vec<String> = rt.elements().into_iter().filter(|e| e.path.starts_with(&row.path)).filter_map(|e| e.text).collect();
+        assert!(texts.iter().any(|t| t == "2/4") && texts.iter().any(|t| t == "Draft"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("Maya Lindqvist")), "{texts:?}");
+        // The row still says it all aloud.
+        let said = told(&rt, id)["name"].as_str().unwrap_or_default().to_string();
+        assert!(said.contains("Maya Lindqvist") && said.contains("part 2 of 4"), "{said}");
+    }
+
+    #[test]
     fn the_mode_tabs_stay_on_one_line_and_keep_their_labels_when_compact() {
         let _serial = crate::test_support::serial();
-        for (window, width) in [(760.0, 240.0), (760.0, 250.0), (1240.0, 300.0), (1240.0, 520.0)] {
-            crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-            prefs::set_ephemeral(Some(prefs::Prefs { sidebar_width: width as f64, ..prefs::Prefs::default() }));
-            let mut rt = crate::window_app().headless_runtime((window, 820.0), rune::Env::new(true, 1.0));
-            rt.update(|s, _| crate::scene_to_review(s));
-            frames(&mut rt);
-            let modes: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("mode-"))).collect();
-            assert_eq!(modes.len(), 4);
-            assert!(
-                modes.windows(2).all(|w| w[0].rect[1] == w[1].rect[1]),
-                "width {width}: the four tabs stay on one line: {:?}",
-                modes.iter().map(|e| e.rect).collect::<Vec<_>>()
-            );
-            assert!(
-                modes.iter().all(|e| e.rect[0] >= 8.0 && e.rect[0] + e.rect[2] <= width - 8.0 + 0.01),
-                "width {width}: the tabs fit inside the sidebar: {:?}",
-                modes.iter().map(|e| e.rect).collect::<Vec<_>>()
-            );
-            for (e, name) in modes.iter().zip(["To review 3", "Reviewed 1", "Mine 4", "Done"]) {
-                assert_eq!(e.accessible_name.as_deref(), Some(name), "width {width}: its label keeps the full words and count");
+        // Narrow, "To review" shortens and Reviewed's count goes; what's waiting on me keeps its
+        // counts at every width, whichever tab is open.
+        let narrow = ["Review 3", "Reviewed", "Mine 4", "Done"];
+        let whole = ["To review 3", "Reviewed 1", "Mine 4", "Done"];
+        for scene in [crate::scene_to_review as fn(&mut App), crate::scene_mine] {
+            for (window, width, drawn) in
+                [(760.0, 240.0, narrow), (760.0, 250.0, narrow), (1240.0, 240.0, narrow), (1240.0, 300.0, whole), (1240.0, 520.0, whole)]
+            {
+                let rt = window_at(window, width, scene);
+                let modes: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("mode-"))).collect();
+                assert_eq!(modes.len(), 4);
+                assert!(
+                    modes.windows(2).all(|w| w[0].rect[1] == w[1].rect[1]),
+                    "width {width}: the four tabs stay on one line: {:?}",
+                    modes.iter().map(|e| e.rect).collect::<Vec<_>>()
+                );
+                // The row's inset gives a few points before a count would go.
+                assert!(
+                    modes.iter().all(|e| e.rect[0] >= MODE_INSET_TIGHT && e.rect[0] + e.rect[2] <= width - MODE_INSET_TIGHT + 0.01),
+                    "width {width}: the tabs fit inside the sidebar: {:?}",
+                    modes.iter().map(|e| e.rect).collect::<Vec<_>>()
+                );
+                for (e, name) in modes.iter().zip(whole) {
+                    assert_eq!(e.accessible_name.as_deref(), Some(name), "width {width}: its label keeps the full words and count");
+                }
+                let shown: Vec<String> = modes
+                    .iter()
+                    .map(|mode| rt.elements().into_iter().filter(|e| e.path.starts_with(&mode.path)).find_map(|e| e.text).unwrap_or_default())
+                    .collect();
+                assert_eq!(shown, drawn, "width {width}");
             }
         }
     }

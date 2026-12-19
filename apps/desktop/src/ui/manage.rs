@@ -192,38 +192,47 @@ pub fn row_menu(s: &App, menu: PopupMenu, item: &MergeRequest) -> PopupMenu {
 // MARK: Asking again
 
 /// A quiet request's way to ask again from the Mine list: a small button on its row.
-pub fn ask_again_chip(p: &Pal, item: &MergeRequest, status: &mine::Status) -> Option<El> {
+const ASK_AGAIN: &str = "Ask Again";
+
+fn ask_again_font() -> rune::TextStyle {
+    ui(12.0, MEDIUM)
+}
+
+/// How wide [`ask_again_chip`] draws, as its bell alone (`bell`) or with its words.
+pub fn ask_again_width(bell: bool) -> f32 {
+    if bell { 22.0 } else { 14.0 + 11.0 + 4.0 + rune::text::measure(ASK_AGAIN, &[], ask_again_font(), None).0.ceil() }
+}
+
+pub fn ask_again_chip(p: &Pal, item: &MergeRequest, status: &mine::Status, bell: bool) -> Option<El> {
     let waiting = mine::ask_again(item, status);
     if waiting.is_empty() {
         return None;
     }
     let title = ask_again_title(&waiting);
     let id = item.id.clone();
-    Some(
-        row()
-            .key("ask-again")
-            .role("button")
-            .label(title.clone())
-            .h(20.0)
-            .px(7.0)
-            .gap(4.0)
-            .center_y()
-            .radius(5.0)
-            .border(1.0, p.accent.alpha(0.35))
-            .hover(p.accent_soft)
-            .press(p.accent_soft)
-            .help(title)
-            .child(icon(&I::BELL, 11.0).color(p.accent))
-            .child(text("Ask again").font(ui(12.0, MEDIUM)).color(p.accent).single_line())
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                let Some(item) = s.store.item(&id).cloned() else { return };
-                let waiting = mine::ask_again(&item, &s.store.status_of(&item));
-                if s.store.busy.is_none() {
-                    s.store.ask_again(&item, waiting);
-                }
-            }),
-    )
+    let chip = row()
+        .key("ask-again")
+        .role("button")
+        .label(title.clone())
+        .h(20.0)
+        .gap(4.0)
+        .center()
+        .radius(5.0)
+        .border(1.0, p.accent.alpha(0.35))
+        .hover(p.accent_soft)
+        .press(p.accent_soft)
+        .help(title)
+        .child(icon(&I::BELL, 11.0).color(p.accent));
+    // In a narrow row the bell says it, and its tip the rest.
+    let chip = if bell { chip.w(ask_again_width(true)) } else { chip.px(7.0).child(text(ASK_AGAIN).font(ask_again_font()).color(p.accent).single_line()) };
+    Some(crate::ui::components::reach(p, chip).on_press(move |s: &mut App, tx: &mut Tx| {
+        tx.instant();
+        let Some(item) = s.store.item(&id).cloned() else { return };
+        let waiting = mine::ask_again(&item, &s.store.status_of(&item));
+        if s.store.busy.is_none() {
+            s.store.ask_again(&item, waiting);
+        }
+    }))
 }
 
 // MARK: Reviewers

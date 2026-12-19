@@ -171,10 +171,12 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
                 ROW_HEIGHT,
                 move |_: &App, i| std::borrow::Cow::Owned(list_keys[i].clone()),
                 move |s: &App, i| match lines.get(i) {
-                    None => crate::ui::sidebar::fold_row(&s.store, &pal, &folds[i - lines.len()]),
+                    None => crate::ui::sidebar::fold_row(&s.store, &pal, crate::ui::sidebar::meta_line(s), &folds[i - lines.len()]),
                     Some(line) => match line {
                         MineLine::Header(t) => heading(&pal, t),
-                        MineLine::Item { item, status, rail, place } => item_row(&pal, item, status, *rail, *place, flags[i].0, flags[i].1, mark),
+                        MineLine::Item { item, status, rail, place } => {
+                            item_row(&pal, crate::ui::sidebar::meta_line(s), item, status, *rail, *place, flags[i].0, flags[i].1, mark)
+                        }
                         MineLine::StackHead { key, name, count, open, merging } => stack_head(&pal, key, name, *count, *open, *merging),
                         MineLine::Folded { key, text, rail } => folded(&pal, key, text, *rail),
                         MineLine::Whole { key, name, text } => whole(&pal, key, name, text),
@@ -219,7 +221,17 @@ fn rail_lines(p: &Pal, rail: Rail, node_y: f32) -> Vec<El> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, place: Option<(usize, usize)>, selected: bool, unread: bool, mark: bool) -> El {
+fn item_row(
+    p: &Pal,
+    line: f32,
+    item: &MergeRequest,
+    status: &Status,
+    rail: Option<Rail>,
+    place: Option<(usize, usize)>,
+    selected: bool,
+    unread: bool,
+    mark: bool,
+) -> El {
     let quiet = status.standing == Standing::Quiet;
     // The row says its title, reference and next step in one name: those texts are for the eye.
     let title_row = row()
@@ -255,7 +267,25 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
         _ => p.secondary,
     };
     let step = text(status.step.clone()).font(ui(12.0, 400.0)).color(step_color).single_line().truncate().a11y_hidden();
-    let mut meta = row().gap(6.0).center_y();
+    // The reference keeps its number, as in the queue's rows. What's beside it gives way first:
+    // Ask Again drops to its bell in a narrow sidebar or once the reference wouldn't fit whole,
+    // then the place's words go ("2/4").
+    const GAP: f32 = 6.0;
+    let reference = item.short_reference();
+    let reference_font = mono(12.0, 400.0);
+    let whole = rune::text::measure(&reference, &[], reference_font, None).0;
+    let asks = !mine::ask_again(item, status).is_empty();
+    // The spring and the standing mark, with the gaps around them.
+    let ends = if mark { 12.0 + GAP } else { 0.0 } + GAP + 4.0 + GAP + 12.0;
+    let taken = |bell: bool, short: bool| {
+        ends + place.map_or(0.0, |(at, of)| GAP + crate::ui::stack::place_chip_width(at, of, short))
+            + if asks { GAP + crate::ui::manage::ask_again_width(bell) } else { 0.0 }
+    };
+    let narrow = line < 228.0;
+    let (bell, short) =
+        [(narrow, false), (true, false), (true, true)].into_iter().find(|&(bell, short)| whole + taken(bell, short) <= line).unwrap_or((true, true));
+    let room = (line - taken(bell, short)).max(crate::ui::sidebar::REFERENCE_LEAST);
+    let mut meta = row().h(16.0).gap(GAP).center_y();
     // With both accounts in one list, each row opens its meta line with its forge's mark.
     if mark {
         meta = meta.child(forge_mark(p, item.kind(), 12.0).help(item.kind().name()));
@@ -263,18 +293,19 @@ fn item_row(p: &Pal, item: &MergeRequest, status: &Status, rail: Option<Rail>, p
     let mut meta = meta
         // Cut from the start, so the number that identifies the request stays.
         .child(
-            text(item.short_reference())
-                .font(mono(12.0, 400.0))
+            text(reference)
+                .font(reference_font)
                 .color(if selected { p.secondary } else { p.tertiary })
                 .single_line()
                 .truncate_head()
+                .min_w(if whole <= room { whole.ceil() } else { room.floor() })
                 .a11y_hidden(),
         )
         .child(el().grow(1.0).min_w(4.0));
     if let Some((at, of)) = place {
-        meta = meta.child(crate::ui::stack::place_chip(p, at, of));
+        meta = meta.child(crate::ui::stack::place_chip(p, at, of, short));
     }
-    if let Some(again) = crate::ui::manage::ask_again_chip(p, item, status) {
+    if let Some(again) = crate::ui::manage::ask_again_chip(p, item, status, bell) {
         meta = meta.child(again);
     }
     meta = meta.child(standing_mark(p, status.standing, 12.0, p.chrome).a11y_hidden());

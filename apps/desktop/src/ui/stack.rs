@@ -8,14 +8,29 @@ use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, mono, ui};
 use crate::ui::tips::Tip;
 
-pub fn place_chip(p: &Pal, at: usize, of: usize) -> El {
+/// A request's place in its stack as a row's chip says it: "2 of 4", or "2/4" on a row with no
+/// room for the words.
+fn place_words(at: usize, of: usize, short: bool) -> String {
+    if short { format!("{at}/{of}") } else { format!("{at} of {of}") }
+}
+
+fn place_font() -> rune::TextStyle {
+    ui(11.0, MEDIUM).features("'tnum' 1")
+}
+
+/// How wide [`place_chip`] draws, for a row working out what else fits beside it.
+pub fn place_chip_width(at: usize, of: usize, short: bool) -> f32 {
+    rune::text::measure(&place_words(at, of, short), &[], place_font(), None).0.ceil() + 10.0
+}
+
+pub fn place_chip(p: &Pal, at: usize, of: usize, short: bool) -> El {
     el().h(16.0)
         .px(5.0)
         .radius(4.0)
         .fill(p.hover)
         .center()
-        .help("Its place in a stack, from the bottom")
-        .child(text(format!("{at} of {of}")).font(ui(11.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line())
+        .help(if short { format!("{at} of {of} in its stack, from the bottom") } else { "Its place in a stack, from the bottom".to_string() })
+        .child(text(place_words(at, of, short)).font(place_font()).color(p.secondary).single_line())
         .a11y_hidden()
 }
 

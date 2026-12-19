@@ -1420,6 +1420,20 @@ fn scene_all_accounts_mine(s: &mut App) {
     s.store.select(github);
 }
 
+/// The most a row's meta line carries, on the selected row: its forge's mark, a place in a stack,
+/// Draft, a review asked for again and a failed pipeline.
+fn scene_queue_crowded(s: &mut App) {
+    scene_all_accounts(s);
+    let id = "gitlab:fieldnotes/ledger!214".to_string();
+    s.store.select(Some(id.clone()));
+    fixtures::review_stack(&mut s.store);
+    if let Some(item) = s.store.accounts.get_mut(&Forge::Gitlab).and_then(|a| a.open.iter_mut().find(|m| m.id == id)) {
+        item.draft = true;
+        item.first_requested_at = item.requested_at - chrono::Duration::days(2);
+        item.pipeline = Some(data::models::PipelineStatus::Failed);
+    }
+}
+
 /// The palette over both accounts, finding what's in any of the lists by one word.
 fn scene_all_accounts_palette(s: &mut App) {
     scene_all_accounts(s);
@@ -1941,6 +1955,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("all-accounts-mine", scene_all_accounts_mine),
     ("all-accounts-palette", scene_all_accounts_palette),
     ("all-accounts-offline", scene_all_accounts_offline),
+    ("queue-crowded", scene_queue_crowded),
     ("empty", scene_empty),
     ("queue-loading", scene_queue_loading),
     ("slowed-down", scene_slowed_down),
