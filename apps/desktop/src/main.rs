@@ -1316,6 +1316,33 @@ fn scene_slowed_down(s: &mut App) {
     s.store.land_queue(fetch, vec![(Forge::Github, Err(said))]);
 }
 
+/// What each forge's last fetch said, as a first run hears it: the tool isn't there, or it's
+/// there with no sign-in. `fixture` is never loaded, so nothing is working yet.
+fn first_run_answers(s: &mut App, answers: [(Forge, &str); 2]) {
+    s.store.offline = true;
+    for (forge, answer) in answers {
+        let cli = forge.cli();
+        let error = match answer {
+            "missing" => format!("Couldn't find {}. Install it ({}) or set its path in Settings.", cli.name, data::paths::install_hint(cli.name)),
+            _ => cli.tidy("no authentication source is provided. Login first", 4),
+        };
+        s.store.accounts.insert(forge, data::store::Account { error: Some(error), ..Default::default() });
+    }
+}
+
+/// Neither tool signed in, GitLab on a host of its own: the first run's view.
+fn scene_first_run(s: &mut App) {
+    let mut p = prefs::get();
+    p.hostname = "git.fieldnotes.example".into();
+    prefs::set_ephemeral(Some(p));
+    first_run_answers(s, [(Forge::Gitlab, "signed-out"), (Forge::Github, "signed-out")]);
+}
+
+/// One tool missing and the other signed out.
+fn scene_first_run_one(s: &mut App) {
+    first_run_answers(s, [(Forge::Gitlab, "signed-out"), (Forge::Github, "missing")]);
+}
+
 fn scene_no_sidebar(s: &mut App) {
     fixture(s);
     s.sidebar_visible = false;
@@ -1761,6 +1788,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("empty", scene_empty),
     ("queue-loading", scene_queue_loading),
     ("slowed-down", scene_slowed_down),
+    ("first-run", scene_first_run),
+    ("first-run-one", scene_first_run_one),
     ("no-sidebar", scene_no_sidebar),
     ("settings", scene_settings),
     ("settings-queue", scene_settings_queue),

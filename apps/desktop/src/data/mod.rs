@@ -11,6 +11,7 @@ pub mod drafts;
 pub mod file_category;
 pub mod file_tree;
 pub mod find;
+pub mod first_run;
 pub mod forge;
 pub mod github;
 pub mod gitlab;

@@ -72,7 +72,7 @@ impl Cli {
         let custom = self.custom_path();
         if !custom.is_empty() {
             if !is_executable(&custom) {
-                return Err(format!("{} isn't at {custom}. Fix the path in Settings.", self.name));
+                return Err(format!("{}{custom}. Fix the path in Settings.", self.not_at_prefix()));
             }
             return Ok(custom);
         }
@@ -91,7 +91,44 @@ impl Cli {
                 RESOLVED.lock().unwrap().insert(self.name, path.clone());
                 Ok(path)
             }
-            None => Err(format!("Couldn't find {0}. Install it ({1}) or set its path in Settings.", self.name, super::paths::install_hint(self.name))),
+            None => Err(format!("{} Install it ({}) or set its path in Settings.", self.not_found(), super::paths::install_hint(self.name))),
+        }
+    }
+
+    fn not_found(&self) -> String {
+        format!("Couldn't find {}.", self.name)
+    }
+
+    fn not_at_prefix(&self) -> String {
+        format!("{} isn't at ", self.name)
+    }
+
+    /// Whether an error is `executable`'s: the tool isn't installed. What tells that from being
+    /// signed out, which is the CLI answering.
+    pub fn is_missing(&self, error: &str) -> bool {
+        error.starts_with(&self.not_found())
+    }
+
+    /// Whether an error is `executable`'s other one: Settings names a path with no tool at it.
+    pub fn is_off_path(&self, error: &str) -> bool {
+        error.starts_with(&self.not_at_prefix())
+    }
+
+    /// Whether an error is the CLI saying it has no usable sign-in (see `tidy`).
+    pub fn is_signed_out(&self, error: &str) -> bool {
+        error == self.rejected()
+    }
+
+    fn rejected(&self) -> String {
+        format!("{} rejected {}'s token. Run `{}` in a terminal, then refresh.", self.service, self.name, self.login_command)
+    }
+
+    /// What to type to sign in on this account's host: `gh auth login`, with `--hostname` when
+    /// Settings names a host other than the CLI's own.
+    pub fn sign_in_command(&self) -> String {
+        match self.host() {
+            host if host.is_empty() => self.login_command.to_string(),
+            host => format!("{} --hostname {host}", self.login_command),
         }
     }
 
@@ -211,9 +248,13 @@ impl Cli {
             || lower.contains("invalid_token")
             || lower.contains("bad credentials")
             || lower.contains("not logged in")
-            || lower.contains("gh auth login");
+            // glab's: "run `glab auth login --hostname …` to re-authenticate", and with no token at all
+            // "no authentication source is provided. Login first" (gitlab.com/gitlab-org/cli,
+            // `internal/api/client.go`).
+            || lower.contains("no authentication source")
+            || lower.contains(self.login_command);
         if auth {
-            return format!("{} rejected {}'s token. Run `{}` in a terminal, then refresh.", self.service, self.name, self.login_command);
+            return self.rejected();
         }
         text
     }
@@ -389,6 +430,16 @@ mod tests {
             "GitHub rejected gh's token. Run `gh auth login` in a terminal, then refresh."
         );
         assert_eq!(gh.tidy("", 7), "gh exited with status 7.");
+        // Each tool's own words for having no sign-in say the same thing.
+        let signed_out = "GitLab rejected glab's token. Run `glab auth login` in a terminal, then refresh.";
+        for said in [
+            "unable to initialize GitLab Client because no authentication source is provided. Login first",
+            "the token for \"gitlab.com\" is missing from the operating system keyring; run `glab auth login --hostname gitlab.com` to re-authenticate",
+            "glab: 401 Unauthorized",
+        ] {
+            assert_eq!(Cli::glab().tidy(said, 1), signed_out, "{said}");
+            assert!(Cli::glab().is_signed_out(&Cli::glab().tidy(said, 1)));
+        }
     }
 
     #[test]

@@ -34,7 +34,7 @@ Start site, pnpm).
     sheet as an update shows it, hero or not), `lightbox-thread` (a thread with screenshots and a
     diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
     `toast-stack` (one toast; three stacked, two offering Undo), `toast-over-sheet` and `toast-over-panel` (the stack over Settings and over the inbox), `hover-reference` and
-    `hover-person` (the experimental hover cards: a request named in a comment, a reviewer), `queue-loading` (the queue's outline on a first load), `slowed-down` (the footer once a forge has asked Mrow to slow down)). `MROW_SCENE_THEME=<rex theme id>` draws one in
+    `hover-person` (the experimental hover cards: a request named in a comment, a reviewer), `queue-loading` (the queue's outline on a first load), `slowed-down` (the footer once a forge has asked Mrow to slow down), `first-run` and `first-run-one` (the card before any account works: neither tool signed in; one missing and one signed out; draw them at `--size 1240x820` and `760x820`)). `MROW_SCENE_THEME=<rex theme id>` draws one in
     that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
     The header's tabs have three more: `tabs-overflow` (more tabs than fit; draw it at `--size 900x700`),
@@ -107,6 +107,12 @@ Start site, pnpm).
 ## App architecture
 
 - All forge access goes through CLIs (`glab`, `gh`) via `src/data/cli.rs`. Never handle tokens.
+- Before any account works the card is `src/ui/first_run.rs` instead of "Pick a review": one row per
+  forge saying where it stands and the next step (install it, sign in with `--hostname` for a host
+  of Settings', switched off, or signed in). `data/first_run.rs` reads that from what the last fetch
+  said: `Cli::executable`'s errors are "not installed" (`Cli::is_missing`), `Cli::tidy`'s rejected-token
+  message is "signed out" (`Cli::is_signed_out`), and anything else (the network, a limit) leaves the
+  old placeholder. Nothing runs a tool to find out. It goes when one account has a user.
 - A rate limit is recognized in `Cli::tidy` from the CLI's own words (`src/data/limits.rs` cites what
   each prints) and comes out as one plain error ("GitHub asked Mrow to slow down. Try again after
   14:32."), which actions show as any error and the store matches (`limits::is_slow_down`). A refresh
