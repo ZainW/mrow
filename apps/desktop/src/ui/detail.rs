@@ -2290,6 +2290,17 @@ fn path_tip(name: El, whole: &str, says: bool) -> El {
     if says { name.help_when_truncated(whole) } else { name.help(whole) }
 }
 
+/// A single run for a whole path, so a narrow header clips its directory before its name.
+fn file_path(p: &Pal, path: &str) -> El {
+    let basename = path.rfind('/').map_or(0, |slash| slash + 1);
+    let name = Span::new(basename, path.len()).color(p.text).weight(MEDIUM);
+    path_tip(
+        rich(path.to_string(), vec![name]).font(mono(12.0, 400.0)).color(p.secondary).single_line().truncate_head().shrink().min_w(0.0),
+        path,
+        true,
+    )
+}
+
 /// Lines added and removed, each left out at none.
 fn counts(p: &Pal, added: usize, removed: usize) -> El {
     let mut r = row().gap(6.0);
@@ -2339,15 +2350,7 @@ fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&
             .child(text(file.old_path.clone()).font(mono(12.0, 400.0)).color(p.tertiary).single_line().truncate_head().shrink().min_w(0.0))
             .child(text("→").font(ui(12.0, 400.0)).color(p.tertiary));
     }
-    name = name.child(
-        text(file.new_path.clone())
-            .font(mono(12.0, MEDIUM))
-            .color(if state == Viewed::Yes { p.secondary } else { p.text })
-            .single_line()
-            .truncate_head()
-            .shrink()
-            .min_w(0.0),
-    );
+    name = name.child(file_path(p, file.path()));
     if file.new_file {
         name = name.child(chip(p, None, "New", p.green, None, false));
     }

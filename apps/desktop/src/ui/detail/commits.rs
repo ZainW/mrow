@@ -390,7 +390,7 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
             .child(text(file.old_path.clone()).font(mono(12.0, 400.0)).color(p.tertiary).single_line().truncate_head().shrink().min_w(0.0))
             .child(text("→").font(ui(12.0, 400.0)).color(p.tertiary));
     }
-    name = name.child(text(file.path().to_string()).font(mono(12.0, MEDIUM)).color(p.text).single_line().truncate_head().shrink().min_w(0.0));
+    name = name.child(super::file_path(p, file.path()));
     if file.new_file {
         name = name.child(chip(p, None, "New", p.green, None, false));
     }
