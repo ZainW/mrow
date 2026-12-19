@@ -3779,14 +3779,16 @@ mod tests {
     }
 
     #[test]
-    fn the_hunk_commands_act_on_the_file_the_reader_is_on_and_say_when_they_cant() {
+    fn the_ask_commands_require_a_current_hunk_and_its_buttons_stay_out_of_tab() {
         let _serial = crate::test_support::serial();
         let mut rt = changes(quick_files(), |_, _| {});
         let id = rt.state.store.selected_id.clone().unwrap();
-        assert_eq!(guide::cannot_ask_hunk(&rt.state), None);
+        assert_eq!(guide::cannot_ask_hunk(&rt.state), Some("Move to a hunk first."));
         // The hunk's buttons are for the pointer: no Tab stop, so Tab down a diff skips them.
         let stop = |rt: &rune::Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.focusable);
         assert_eq!((stop(&rt, "ask-hunk-0-0"), stop(&rt, "explain-hunk-0-0")), (Some(false), Some(false)));
+        rt.update(|s, tx| go(s, tx, Jump::Hunk(0, 0)));
+        assert_eq!(guide::cannot_ask_hunk(&rt.state), None);
         rt.update(|s, tx| guide::ask_hunk(s, tx, false));
         let chat = rt.state.ask.chat(&id).unwrap();
         assert!(chat.attachment.is_some() && chat.entries.is_empty());
@@ -3801,7 +3803,7 @@ mod tests {
             s.detail_tabs.insert(id.clone(), Tab::Changes);
             s.spies.remove(&id);
         });
-        assert_eq!(guide::cannot_ask_hunk(&rt.state), None, "untracked means the top of the page: the first file");
+        assert_eq!(guide::cannot_ask_hunk(&rt.state), Some("Move to a hunk first."));
     }
 
     #[test]

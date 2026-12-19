@@ -199,11 +199,18 @@ mod tests {
                 rt.key(KeyEvent::from(Key::Text(c.to_string())));
             }
             settle(&mut rt);
+            rt.update(move |s, tx| {
+                let id = s.store.selected_id.as_deref().unwrap();
+                let scroll = if kit { kit_diff::scroll_key(id) } else { scroll_key(id, Tab::Changes) };
+                tx.scroll_to_instant(scroll, 0.0, 0.0);
+            });
+            settle(&mut rt);
             let before = place(&rt);
             rt.update(|s, tx| {
                 find::step(s, tx, true);
             });
             settle(&mut rt);
+            assert_ne!(place(&rt), before, "Find stepped to a match below the viewport, kit={kit}");
             back_to(&mut rt, before);
             rt.update(|s, _| {
                 let id = s.store.selected_id.clone().unwrap();

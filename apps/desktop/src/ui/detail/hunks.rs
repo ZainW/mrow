@@ -478,6 +478,10 @@ mod tests {
                 s.store.insert_file_text(head, &path, &"unchanged\n".repeat(100));
             });
             assert_eq!(Command::Comment.unavailable(&rt.state).as_deref(), Some("Move to a hunk first."));
+            rt.update(|s, tx| go(s, tx, Jump::Tab(Tab::Overview)));
+            assert_eq!(Command::CopyPath.unavailable(&rt.state).as_deref(), Some("Open the Changes tab first."));
+            rt.update(|s, tx| go(s, tx, Jump::Tab(Tab::Changes)));
+            settle(&mut rt);
             press(&mut rt, "l");
             let clipboard = rune::clipboard::memory();
             rt.use_clipboard(&clipboard);
