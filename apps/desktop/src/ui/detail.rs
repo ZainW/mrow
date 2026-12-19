@@ -656,12 +656,23 @@ fn file_header_height(s: &App, page: &Page, f: usize) -> f32 {
         return FILE_HEAD + CARD_GAP;
     }
     let noted = guide::guided(s, &page.item) && page.steps.get(file.path()).is_some_and(|(_, note)| !note.is_empty());
-    FILE_HEAD + if noted { AUTHORS_NOTE } else { 0.0 }
+    // The hairline under the note, between it and the exports' band.
+    let ruled = noted && !crate::data::exports::by_file(&page.files)[f].is_empty();
+    FILE_HEAD + if noted { AUTHORS_NOTE } else { 0.0 } + if ruled { BAND_RULE } else { 0.0 }
 }
 
-/// The band under a file's header that holds the author's note: its label, a line of words and
-/// its padding.
-const AUTHORS_NOTE: f32 = 51.5;
+/// The author's note under a file's header, as `file_header` draws it and `file_header_height`
+/// counts it: the padding over and under it, its label's size, the gap, and its words' size.
+const NOTE_PAD: f32 = 8.0;
+const NOTE_LABEL: f32 = 12.0;
+const NOTE_GAP: f32 = 3.0;
+const NOTE_WORDS: f32 = 13.0;
+/// A line of interface text is this many times its size.
+const TEXT_LINE: f32 = 1.25;
+/// The band that holds the note, at one line of words.
+const AUTHORS_NOTE: f32 = 2.0 * NOTE_PAD + NOTE_GAP + (NOTE_LABEL + NOTE_WORDS) * TEXT_LINE;
+/// The hairline between two bands of the well's colour under a file's header.
+const BAND_RULE: f32 = 1.0;
 
 /// One tab's scroll view. The `open` tab's fills the card; the others stay mounted, hidden, so
 /// they keep their place.
@@ -2778,10 +2789,10 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
             let words = col()
                 .w_full()
                 .px(12.0)
-                .py(8.0)
-                .gap(3.0)
-                .child(text("Author’s note").font(ui(12.0, MEDIUM)).color(p.secondary))
-                .child(text(note.to_owned()).font(ui(13.0, 400.0)).color(p.text).wrap().selectable(true));
+                .py(NOTE_PAD)
+                .gap(NOTE_GAP)
+                .child(text("Author’s note").font(ui(NOTE_LABEL, MEDIUM)).color(p.secondary))
+                .child(text(note.to_owned()).font(ui(NOTE_WORDS, 400.0)).color(p.text).wrap().selectable(true));
             // A band under it is the well's colour too: one hairline tells them apart.
             let rule = (exports || notes.is_some()).then(|| band_rule(p));
             content = content.child(col().w_full().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(words).children(rule));
@@ -2793,7 +2804,7 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
 
 /// The hairline between two bands of the well's colour under a file's header.
 fn band_rule(p: &Pal) -> El {
-    el().w_full().h(1.0).fill(p.line)
+    el().w_full().h(BAND_RULE).fill(p.line)
 }
 
 /// Whether file `f`'s header ends in a band of the well's colour: the author's note, or what a
