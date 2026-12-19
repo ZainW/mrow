@@ -2007,7 +2007,8 @@ fn header(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
     if mine && item.is_open() {
         c = c.child(crate::ui::mine::next_step(s, p, item).mt(4.0));
     }
-    if let Some(stack) = crate::ui::mine::stack_section(s, p, item) {
+    let stack = if mine { crate::ui::mine::stack_section(s, p, item) } else { crate::ui::stack::section(s, p, item) };
+    if let Some(stack) = stack {
         c = c.child(stack.pt(2.0));
     }
     c.child(reviewers(s, p, item))

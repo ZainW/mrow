@@ -29,6 +29,7 @@ pub mod shape;
 pub mod sidebar;
 pub mod snooze_date;
 pub mod spelling;
+pub mod stack;
 mod tabs;
 pub mod theme;
 pub mod tips;

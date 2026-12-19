@@ -29,6 +29,7 @@ pub mod sha1;
 pub mod shape;
 pub mod since;
 pub mod snooze;
+pub mod stack;
 pub mod store;
 pub mod styler;
 pub mod turn;

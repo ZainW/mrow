@@ -457,6 +457,8 @@ const COMMANDS: &[Command] = &[
     cmd(V, "refresh", "Refresh", Some("cmd+r"), refresh),
     cmd(R, "next", "Next Review", Some("cmd+alt+bracketright"), next_item),
     cmd(R, "previous", "Previous Review", Some("cmd+alt+bracketleft"), previous_item),
+    cmd(R, "next-in-stack", "Next in stack", None, |s, tx| crate::ui::stack::step(s, tx, crate::data::stack::Direction::Above)),
+    cmd(R, "previous-in-stack", "Previous in stack", None, |s, tx| crate::ui::stack::step(s, tx, crate::data::stack::Direction::Below)),
     sep("Review"),
     cmd(R, "open", "Open in Browser", Some("cmd+o"), open_in_browser),
     cmd(R, "copy-link", "Copy Link", Some("cmd+shift+c"), copy_link),
@@ -655,6 +657,14 @@ fn not_now(s: &App, id: &str) -> Option<String> {
             };
         }
         "next" | "previous" => return store.visible_items().is_empty().then(|| "The list is empty.".into()),
+        "next-in-stack" | "previous-in-stack" => {
+            let direction = if id == "next-in-stack" { crate::data::stack::Direction::Above } else { crate::data::stack::Direction::Below };
+            return store
+                .selected()
+                .and_then(|item| crate::ui::stack::adjacent(s, item, direction))
+                .is_none()
+                .then(|| "There’s no request in that direction in this stack.".into());
+        }
         "toasts" => return s.toasts.is_empty().then(|| "No message is showing.".into()),
         "undo" => return crate::ui::toasts::undo_title(s).is_none().then(|| crate::ui::toasts::NOTHING_TO_UNDO.into()),
         "next-tab" | "previous-tab" => {
@@ -764,6 +774,9 @@ pub fn menu_items() -> Vec<MenuItem<App>> {
         prefs::read(|p| COMMANDS.iter().filter(|c| !switched_off(p, c.id)).map(|c| (c, menu_keys(c, mine(p), platform))).collect());
     shown
         .into_iter()
+        // Only the palette can decide which stack steps are available in the current review.
+        // Keep a native menu item when it has to carry a custom shortcut.
+        .filter(|(c, keys)| keys.is_some() || !matches!(c.id, "next-in-stack" | "previous-in-stack"))
         .map(|(c, keys)| {
             let item = if c.id.is_empty() {
                 MenuItem::separator()

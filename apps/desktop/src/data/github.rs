@@ -15,6 +15,7 @@ use super::cli::{Cli, paged_rest, pages, parallel};
 use super::diff::{DiffLine, LineKind};
 use super::forge::{Forge, QueueResult};
 use super::models::*;
+use super::stack::{Direction, Part};
 
 const ACTOR: &str = "login avatarUrl ... on User { name }";
 
@@ -28,7 +29,7 @@ fn pull_fields(mine: bool) -> String {
         "id number title url createdAt updatedAt mergedAt closedAt state isDraft
     headRefName headRefOid baseRefName mergeStateStatus totalCommentsCount body
     additions deletions changedFiles
-    repository {{ nameWithOwner name{method} }}
+    repository {{ nameWithOwner name defaultBranchRef {{ name }}{method} }}
     headRepository {{ nameWithOwner name }}
     author {{ {ACTOR} }}
     reviewRequests(first: 20) {{
@@ -236,7 +237,13 @@ struct PullNode {
 struct Repo {
     name_with_owner: String,
     name: String,
+    default_branch_ref: Option<BranchName>,
     viewer_default_merge_method: Option<String>,
+}
+
+#[derive(Deserialize, Clone)]
+struct BranchName {
+    name: String,
 }
 
 fn cli() -> Cli {
@@ -474,6 +481,7 @@ fn build(node: &PullNode, me: &str, pending: bool, host: &str) -> MergeRequest {
         pushed_since_review,
         head_sha: node.head_ref_oid.clone(),
         source_project: node.head_repository.as_ref().map(|r| r.name_with_owner.clone()),
+        default_branch: node.repository.default_branch_ref.as_ref().map(|b| b.name.clone()),
         host: Some(host.into()),
     }
 }
@@ -492,6 +500,57 @@ pub fn text_color(hex: &str) -> String {
 }
 
 // MARK: Details
+
+pub(super) fn stack_parts(item: &MergeRequest, direction: Direction, branch: &str) -> Result<Vec<Part>, String> {
+    stack_parts_from_json(&item.cli().api(&[stack_path(item, direction, branch)], None)?)
+}
+
+pub(super) fn stack_path(item: &MergeRequest, direction: Direction, branch: &str) -> String {
+    let filter = match direction {
+        Direction::Below => {
+            let owner = item.project_path.split('/').next().unwrap_or_default();
+            format!("head={}", project_id(&format!("{owner}:{branch}")))
+        }
+        Direction::Above => format!("base={}", project_id(branch)),
+    };
+    format!("repos/{}/pulls?state=open&per_page=100&{filter}", item.project_path)
+}
+
+pub(super) fn stack_parts_from_json(raw: &[u8]) -> Result<Vec<Part>, String> {
+    #[derive(Deserialize)]
+    struct Pull {
+        number: u64,
+        title: String,
+        html_url: String,
+        state: String,
+        draft: bool,
+        head: Branch,
+        base: Branch,
+    }
+    #[derive(Deserialize)]
+    struct Branch {
+        r#ref: String,
+        repo: Option<Repository>,
+    }
+    #[derive(Deserialize)]
+    struct Repository {
+        id: u64,
+    }
+    let pulls: Vec<Pull> = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
+    Ok(pulls
+        .into_iter()
+        .map(|p| Part {
+            iid: p.number.to_string(),
+            title: p.title,
+            url: p.html_url,
+            state: if p.state == "open" { "opened".into() } else { p.state },
+            draft: p.draft,
+            source: p.head.r#ref,
+            target: p.base.r#ref,
+            source_in_project: p.head.repo.zip(p.base.repo).map(|(head, base)| head.id == base.id),
+        })
+        .collect())
+}
 
 fn base(item: &MergeRequest) -> String {
     format!("repos/{}/pulls/{}", item.project_path, item.iid)

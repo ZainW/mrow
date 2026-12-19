@@ -45,6 +45,7 @@ Start site, pnpm).
     Tips have two: `tooltip` (a header button's tip held open, its keys as keycaps) and
     `tooltip-custom` (the same once the command has keys of my own).
     `inbox-grouped` shows the inbox with grouped updates from both forges.
+    `review-stack` shows the second of four open requests, two of them there for context.
     The experimental Rune's diff view has six: `kit-diff` (unified, at a thread's line with a
     pending reply under it), `kit-diff-top` (as `changes` is), `kit-diff-split`, `kit-diff-picture`
     (a changed picture compared in it), and `kit-diff-big` and `kit-diff-huge` (`big-diff` and

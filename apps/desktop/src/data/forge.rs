@@ -121,6 +121,14 @@ impl Forge {
         }
     }
 
+    /// Open requests in this project with the matching branch on one side.
+    pub fn stack_parts(self, item: &MergeRequest, direction: super::stack::Direction, branch: &str) -> Result<Vec<super::stack::Part>, String> {
+        match self {
+            Forge::Gitlab => gitlab::stack_parts(item, direction, branch),
+            Forge::Github => github::stack_parts(item, direction, branch),
+        }
+    }
+
     /// The request's commits, oldest first, each with the files it changed, and the end left
     /// unread when there are more than the forge lists. Files already in `cache` aren't read
     /// again; a commit whose files can't be read says so instead of failing the rest. Once `stop`

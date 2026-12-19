@@ -104,6 +104,7 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         pushed_since_review: None,
         head_sha: None,
         source_project: None,
+        default_branch: None,
         host: Some(host.into()),
     }
 }
@@ -139,6 +140,35 @@ Ran the export against a copy of the staging ledger (about 1.4M rows) with the d
 >
 > This was the slow half of #12; the import half is still open.
 "#;
+
+/// The selected review is second of four. Only the two middle parts are in the queue.
+pub fn review_stack(store: &mut crate::data::store::Store) {
+    use crate::data::stack::Part;
+
+    let mut current = store.selected().unwrap().clone();
+    current.source_project = Some(current.project_path.clone());
+    current.default_branch = Some("main".into());
+    current.target_branch = "maya/export-jobs".into();
+    let make = |iid: &str, title: &str, source: &str, target: &str| {
+        let mut part = current.clone();
+        part.iid = iid.into();
+        part.id = format!("gitlab:fieldnotes/ledger!{iid}");
+        part.web_url = format!("https://gitlab.example.com/fieldnotes/ledger/-/merge_requests/{iid}");
+        part.title = title.into();
+        part.source_branch = source.into();
+        part.target_branch = target.into();
+        part
+    };
+    let bottom = make("213", "Add an export job queue", "maya/export-jobs", "main");
+    let mut third = make("215", "Report progress for queued exports", "maya/export-progress", &current.source_branch);
+    third.my_state = ReviewState::Approved;
+    let mut top = make("216", "Retry exports that stalled", "maya/export-retries", &third.source_branch);
+    top.draft = true;
+    let a = store.accounts.get_mut(&current.forge).unwrap();
+    *a.open.iter_mut().find(|m| m.id == current.id).unwrap() = current.clone();
+    a.open.push(third);
+    store.review_stacks.insert(current.key(), (current.updated_at, vec![Part::from(&bottom), Part::from(&top)]));
+}
 
 const DIFF_RS: &str = "@@ -12,21 +12,29 @@ use crate::ledger::Ledger;
  /// Writes a ledger out as CSV.
