@@ -1,3 +1,6 @@
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
 use super::diff::LineKind;
 use super::models::FileDiff;
 
@@ -11,6 +14,28 @@ pub fn declarations(file: &FileDiff) -> impl Iterator<Item = usize> + '_ {
     };
     file.lines.iter().enumerate().filter_map(move |(i, line)| {
         (matches!(line.kind, LineKind::Added | LineKind::Removed) && prefix.is_some_and(|prefix| line.text.trim_start().starts_with(prefix))).then_some(i)
+    })
+}
+
+pub type ByFile = Vec<Vec<usize>>;
+
+thread_local! {
+    static INDEX: RefCell<Option<(Weak<Vec<FileDiff>>, Rc<ByFile>)>> = const { RefCell::new(None) };
+}
+
+/// Read each diff once; the list, the filter, and the disclosure all use the same indices.
+pub fn by_file(files: &Rc<Vec<FileDiff>>) -> Rc<ByFile> {
+    INDEX.with(|slot| {
+        let mut cached = slot.borrow_mut();
+        let key = Rc::downgrade(files);
+        if let Some((was, index)) = &*cached
+            && was.ptr_eq(&key)
+        {
+            return index.clone();
+        }
+        let index: Rc<ByFile> = Rc::new(files.iter().map(|file| declarations(file).collect()).collect());
+        *cached = Some((key, index.clone()));
+        index
     })
 }
 
@@ -31,8 +56,9 @@ mod tests {
             file.diff = diff.into();
             *file = file.clone().prepared();
         }
-        assert_eq!(declarations(&files[0]).collect::<Vec<_>>(), [1, 2]);
-        assert_eq!(declarations(&files[1]).collect::<Vec<_>>(), [1]);
-        assert_eq!(declarations(&files[2]).count(), 0);
+        let index = by_file(&Rc::new(files));
+        assert_eq!(index[0], [1, 2]);
+        assert_eq!(index[1], [1]);
+        assert!(index[2].is_empty());
     }
 }

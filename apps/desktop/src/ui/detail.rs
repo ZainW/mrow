@@ -44,6 +44,7 @@ use crate::ui::{Look, actions, look};
 
 mod commits;
 pub(crate) mod destination;
+mod exports;
 pub mod files;
 mod filter;
 pub(crate) mod find;
@@ -2302,9 +2303,12 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
     } else {
         None
     };
+    let exported = crate::data::exports::by_file(&page.files);
+    let exported = &exported[f];
+    let spoken = if exported.is_empty() { whole } else { format!("{whole}, {} exported", exported.len()) };
     let row = row()
         .key(format!("file-entry-{f}"))
-        .label(whole.clone())
+        .label(spoken)
         .h(26.0)
         .pl(12.0 + depth as f32 * LIST_INDENT)
         .pr(12.0)
@@ -2315,6 +2319,7 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
         .child(label);
     let row = if let Some(hint) = hint { row.child(text(hint).font(ui(11.5, MEDIUM)).color(p.secondary).single_line()) } else { row };
     let row = row
+        .children(exports::mark(p, file, exported))
         .child(count_columns(p, file.added, file.removed).opacity(if state == Viewed::Yes { 0.6 } else { 1.0 }))
         .child(viewed_mark(p, state, p.well))
         .on_press(move |s: &mut App, tx: &mut Tx| {
