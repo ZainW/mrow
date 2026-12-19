@@ -263,6 +263,9 @@ fn item_row(
         )
         .a11y_hidden();
     let step_color = match status.standing {
+        // On the selected row's fill the green steps toward the ink, as the quiet text does: on
+        // warm paper it would otherwise sit near 3.6:1.
+        Standing::Ready if selected && !p.dark => standing_color(p, status.standing).mix(p.text, 0.3),
         Standing::Ready | Standing::NeedsYou | Standing::Quiet => standing_color(p, status.standing),
         _ => p.secondary,
     };
@@ -368,32 +371,34 @@ pub fn chevron(p: &Pal, open: bool) -> El {
     icon(&I::CHEVRON_RIGHT, 10.0).key("chevron").color(p.tertiary).group_color(p.text).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
 }
 
+/// A stack's head, the same wherever a stack starts: its chevron, its name, and how many parts
+/// it has. `more` is what follows the count on the same line (a stack that's merging).
+fn head_line(p: &Pal, name: &str, open: bool, count: String, count_color: rune::Color) -> El {
+    row()
+        .w_full()
+        .h(26.0)
+        .gap(6.0)
+        .center_y()
+        .child(el().size(10.0, 10.0).center().child(chevron(p, open)))
+        .child(text(name.to_string()).font(ui(12.0, SEMIBOLD)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
+        .child(text(count).font(ui(12.0, 400.0)).color(count_color).single_line())
+}
+
 /// A stack's name above its rows; a press shows every part, or folds them again.
 fn stack_head(p: &Pal, key: &str, name: &str, count: usize, open: bool, merging: bool) -> El {
     let label = if open { "Fold the parts that aren't on you" } else { "Show every part" };
-    let button = row()
+    let said = if merging { format!("stack of {count} · merging") } else { format!("stack of {count}") };
+    let button = head_line(p, name, open, said, if merging { p.accent } else { p.tertiary })
         .key(HEAD)
         .role("button")
         // Open or not is said as its state: its name is the stack's.
         .label(if merging { format!("{name}, a stack of {count}, merging") } else { format!("{name}, a stack of {count}") })
-        .w_full()
-        .h(26.0)
         .pl(8.0)
         .pr(12.0)
-        .gap(6.0)
-        .center_y()
         .radius(6.0)
         .hover_group()
         .hover(p.hover)
         .press(p.hover)
-        .child(el().size(10.0, 10.0).center().child(chevron(p, open)))
-        .child(text(name.to_string()).font(ui(12.0, SEMIBOLD)).color(p.secondary).single_line().truncate().shrink().min_w(0.0))
-        .child(
-            text(if merging { format!("stack of {count} · merging") } else { format!("stack of {count}") })
-                .font(ui(12.0, 400.0))
-                .color(if merging { p.accent } else { p.tertiary })
-                .single_line(),
-        )
         .on_press(toggle(key));
     el().key(format!("stack-{key}")).w_full().px(8.0).pt(4.0).child(crate::ui::sidebar::head(button, p, open, Tip::new(label)))
 }
@@ -427,32 +432,27 @@ fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
     outer.child(crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show every part")).focus_ring_radius(7.0)).on_press(toggle(key))
 }
 
-/// A stack with nothing on me, as a single row. A press unfolds it.
+/// A stack with nothing on me, folded whole under the head every stack has, with where its
+/// parts stand on the line under it, as a folded run of parts says it. A press unfolds it.
 fn whole(p: &Pal, key: &str, name: &str, summary: &str) -> El {
-    let body = col()
-        .gap(4.0)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .child(text(name.to_string()).font(ui(13.0, MEDIUM).lines(1.3)).color(p.secondary).single_line().truncate())
-        .child(text(summary.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate());
-    let card = row()
+    // "Stack of 2 · 1 waiting, 1 draft": the count is the head's, the rest the line under it.
+    let (count, standing) = summary.split_once(" · ").unwrap_or((summary, ""));
+    let count = count.strip_prefix("Stack").map_or_else(|| count.to_string(), |rest| format!("stack{rest}"));
+    let card = col()
         .key(HEAD)
         .role("button")
         .label(format!("{name}. {summary}"))
         .w_full()
-        .items_start()
-        .gap(6.0)
         .pl(8.0)
         .pr(12.0)
-        .py(8.0)
-        .radius(7.0)
+        .pb(6.0)
+        .radius(6.0)
         .hover_group()
         .hover(p.hover)
-        .child(el().size(10.0, 17.0).center().child(chevron(p, false)))
-        .child(body);
-    let button = crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show its parts")).focus_ring_radius(7.0);
-    el().key(format!("whole-{key}")).w_full().px(8.0).pb(1.0).child(button).on_press(toggle(key))
+        .child(head_line(p, name, false, count, p.tertiary))
+        .child(text(standing.to_string()).font(ui(12.0, 400.0)).color(p.tertiary).group_color(p.secondary).single_line().truncate().pl(16.0));
+    let button = crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show its parts"));
+    el().key(format!("whole-{key}")).w_full().px(8.0).pt(4.0).pb(1.0).child(button).on_press(toggle(key))
 }
 
 // MARK: The request
