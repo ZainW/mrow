@@ -4,7 +4,7 @@ use super::{I, Jump, Page, Room, Row, Tab, commits, icon, land, pick_thread};
 use crate::app::App;
 use crate::data::since::{File, Patch, Since, Update};
 use crate::ui::components::{action_button, reach_within};
-use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, ui};
+use crate::ui::theme::{Pal, SEMIBOLD, mono, ui};
 
 pub(super) fn rows(since: Option<&Since>) -> impl Iterator<Item = Row> + '_ {
     let files = match since {
@@ -19,7 +19,7 @@ pub(super) fn rows(since: Option<&Since>) -> impl Iterator<Item = Row> + '_ {
     )
 }
 
-fn sentence(since: &Since) -> String {
+pub(super) fn sentence(since: &Since) -> String {
     match since {
         Since::NoVerdict => "There’s no submitted review revision saved on this device.".into(),
         Since::UnknownHead => "Mrow couldn’t identify both revisions to compare them.".into(),
@@ -64,7 +64,7 @@ fn detail(update: &Update) -> String {
     notes.join(" ")
 }
 
-fn show_files(s: &mut App, tx: &mut Tx, id: &str, top: bool) {
+pub(super) fn show_files(s: &mut App, tx: &mut Tx, id: &str, top: bool) {
     if s.store.selected_id.as_deref() != Some(id) {
         return;
     }
@@ -79,31 +79,6 @@ fn show_files(s: &mut App, tx: &mut Tx, id: &str, top: bool) {
         let key = if s.store.diffs.get(id).and_then(crate::data::store::Loadable::value).is_some_and(|files| !files.is_empty()) { "files" } else { "empty" };
         land(tx, Tab::Changes, key.into(), 0.0);
     }
-}
-
-pub(super) fn overview(since: &Since, p: &Pal, page: &Page) -> El {
-    let id = page.item.id.clone();
-    let button = action_button(p, "start-changes", None, "Continue review", false, true).on_press(move |s: &mut App, tx: &mut Tx| {
-        let keyboard = tx.focus_visible();
-        show_files(s, tx, &id, true);
-        if keyboard {
-            tx.focus_when_shown_in(Tab::Changes.list_key(), "since-all", true);
-        }
-    });
-    row().w_full().pt(20.0).child(
-        row()
-            .w_full()
-            .px(14.0)
-            .py(12.0)
-            .gap(12.0)
-            .flex_wrap()
-            .center_y()
-            .radius(10.0)
-            .fill(p.well)
-            .border(1.0, p.line)
-            .child(text(sentence(since)).font(ui(14.0, MEDIUM)).color(p.text).wrap().grow(1.0).shrink().min_w(0.0))
-            .child(button),
-    )
 }
 
 pub(super) fn head(p: &Pal, page: &Page, since: &Since, last: bool) -> El {

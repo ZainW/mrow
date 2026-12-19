@@ -1,74 +1,81 @@
 //! A reading order for the outstanding files. The list and the diff share the same order.
 use super::*;
 use crate::data::ask::review;
-use crate::data::file_category::{self, Category};
 use rune_kit::{Collapsible, ControlSize};
 use std::collections::BTreeMap;
 
-pub(super) fn enabled(s: &App, item: &MergeRequest) -> bool {
-    prefs::read(|p| p.experimental_guided_review) && item.is_open() && !s.store.is_mine(item)
+/// Guided reading, for every open request I review and with nothing switched on: Start and
+/// Continue review on Overview, the reading order (`applies`), V going on through it, and the
+/// author's notes above their files. None of it needs more than the request itself.
+pub(super) fn guided(s: &App, item: &MergeRequest) -> bool {
+    item.is_open() && !s.store.is_mine(item)
 }
 
+/// What stays experimental (Settings → Experimental → Guided review): a checkpoint saved on this
+/// device, comparing two revisions of a clone, and analysing functions. It reads a local clone
+/// and guesses (callers are matched by name), so it isn't shown to everyone.
+pub(super) fn local_tools(s: &App, item: &MergeRequest) -> bool {
+    prefs::read(|p| p.experimental_guided_review) && guided(s, item)
+}
+
+/// Where a file stands in the reading order: changed since I viewed it, a step of the author's
+/// walkthrough, or one of the rest, which stay in the forge's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Chapter {
     Revisit,
     Author(usize),
-    Contracts,
-    Configuration,
-    Implementation,
-    Tests,
-    Docs,
-    Generated,
+    Rest,
 }
 
-impl Chapter {
-    fn of(file: &FileDiff) -> Self {
-        match file_category::category(file) {
-            Some(Category::Tests | Category::Stories) => return Self::Tests,
-            Some(Category::Generated) => return Self::Generated,
-            None => {}
-        }
-        let path = file.path();
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
-        if matches!(ext, "sql" | "graphql" | "gql" | "proto" | "prisma") || name.ends_with(".d.ts") || name.ends_with(".schema.json") {
-            return Self::Contracts;
-        }
-        if matches!(ext, "md" | "mdx" | "rst") || path.starts_with("docs/") {
-            return Self::Docs;
-        }
-        if matches!(name, "package.json" | "go.mod" | "Dockerfile" | "Makefile") || matches!(ext, "toml" | "yaml" | "yml" | "ini") {
-            return Self::Configuration;
-        }
-        if crate::data::exports::declarations(file).next().is_some() {
-            return Self::Contracts;
-        }
-        Self::Implementation
+/// Whether the request gives the files a reading order at all: a file changed again, or a
+/// walkthrough that names one. Without either, Changes lists them as the forge does, and no mark
+/// moves a file.
+pub(super) fn offers(s: &App, item: &MergeRequest, files: &[FileDiff]) -> bool {
+    if !guided(s, item) {
+        return false;
     }
+    let steps = steps(item);
+    files.iter().any(|file| steps.contains_key(file.path()) || viewed(s, file, item) == Viewed::Changed)
 }
 
-// Only scan the changed lines once per diff. Viewed state and filters can change independently.
-thread_local! {
-    static CHAPTERS: RefCell<Option<(std::rc::Weak<Vec<FileDiff>>, Rc<Vec<Chapter>>)>> = const { RefCell::new(None) };
+/// Whether the files are listed in reading order now: it's on offer, and I haven't switched it off.
+pub(super) fn applies(s: &App, item: &MergeRequest, files: &[FileDiff]) -> bool {
+    prefs::read(|p| p.reading_order) && offers(s, item, files)
 }
 
-fn chapters(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Chapter>> {
-    CHAPTERS.with(|slot| {
-        let mut cache = slot.borrow_mut();
-        let key = Rc::downgrade(files);
-        if let Some((old, chapters)) = &*cache
-            && old.ptr_eq(&key)
-        {
-            return chapters.clone();
-        }
-        let chapters = Rc::new(files.iter().map(Chapter::of).collect::<Vec<_>>());
-        *cache = Some((key, chapters.clone()));
-        chapters
-    })
+/// The files in the order Changes draws them, while that's the reading order.
+pub(super) fn listed(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Option<Vec<usize>> {
+    applies(s, item, files).then(|| order(s, item, files, filter))
 }
 
 #[derive(Default)]
 pub(super) struct Plan(BTreeMap<Chapter, Vec<usize>>);
+
+/// What the files still to read are, for the line over the list and the card on Overview.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Mix {
+    pub again: usize,
+    pub steps: usize,
+    pub other: usize,
+}
+
+impl Mix {
+    /// "2 files changed again · 4 walkthrough steps · 3 other files", leaving out what's none.
+    pub(super) fn words(&self) -> String {
+        let noun = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let mut parts = Vec::new();
+        if self.again > 0 {
+            parts.push(format!("{} changed again", noun(self.again, "file", "files")));
+        }
+        if self.steps > 0 {
+            parts.push(noun(self.steps, "walkthrough step", "walkthrough steps"));
+        }
+        if self.other > 0 {
+            parts.push(noun(self.other, "other file", "other files"));
+        }
+        parts.join("  ·  ")
+    }
+}
 
 impl Plan {
     fn order(&self) -> impl Iterator<Item = usize> + '_ {
@@ -83,6 +90,18 @@ impl Plan {
         let mut iter = self.order();
         iter.find(|&f| f == current);
         iter.next().or_else(|| self.order().find(|&f| f != current))
+    }
+
+    pub(super) fn mix(&self) -> Mix {
+        let mut mix = Mix::default();
+        for (chapter, files) in &self.0 {
+            match chapter {
+                Chapter::Revisit => mix.again += files.len(),
+                Chapter::Author(_) => mix.steps += files.len(),
+                Chapter::Rest => mix.other += files.len(),
+            }
+        }
+        mix
     }
 }
 
@@ -173,7 +192,6 @@ fn viewed_in(s: &App, file: &FileDiff, item: &MergeRequest, scoped: bool) -> Vie
 pub(super) fn plan(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Plan {
     let scoped = s.store.scoped(&item.id) && s.store.scoped_files.as_ref().and_then(Loadable::value).is_some_and(|active| Rc::ptr_eq(active, files));
     let mut plan = Plan::default();
-    let chapters = chapters(files);
     let steps = steps(item);
     for (f, file) in files.iter().enumerate() {
         if filter.is_hidden(f) {
@@ -182,23 +200,35 @@ pub(super) fn plan(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filt
         let chapter = match viewed_in(s, file, item, scoped) {
             Viewed::Yes => continue,
             Viewed::Changed => Chapter::Revisit,
-            Viewed::No => steps.get(file.path()).map(|(number, _)| Chapter::Author(*number)).unwrap_or(chapters[f]),
+            Viewed::No => steps.get(file.path()).map(|(number, _)| Chapter::Author(*number)).unwrap_or(Chapter::Rest),
         };
         plan.0.entry(chapter).or_default().push(f);
     }
     plan
 }
 
+/// The one card that ends the overview of a request I review: how the review stands, and the way
+/// back into it. After a push it leads with what Since your review says; on a first visit it says
+/// what's in the request. With the experiment on, the checkpoint's controls sit in it too.
 pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
     let item = &page.item;
     let files = &page.files;
+    // Without a revision to compare, a checkpoint on this device says more than "nothing saved".
+    let since = page.since.clone();
     let changed = files.iter().filter(|f| s.store.viewed(f, item) == Viewed::Changed).count();
-    let saved = checkpoint(item);
+    let local = local_tools(s, item);
+    let saved = local.then(|| checkpoint(item)).flatten();
     let newer = saved.as_ref().zip(s.store.diff_refs.get(&item.id)).is_some_and(|(sha, r)| *sha != r.head_sha);
-    let first = plan(s, item, files, &filter::current(s, item, files)).first();
+    let since = since.filter(|since| !(matches!(**since, crate::data::since::Since::NoVerdict) && newer));
+    let plan = plan(s, item, files, &page.filter);
+    let (first, mix) = (plan.first(), plan.mix());
     let viewed = s.store.viewed_count(files, item);
+    let hidden = page.filter.hidden_count();
     let open = page.threads.iter().filter(|t| is_open(t)).count();
-    let status = if changed == 1 && page.room == Room::Wide {
+    let name = |f: usize| files[f].path().to_owned();
+    let status = if let Some(since) = since.as_deref() {
+        since::sentence(since)
+    } else if changed == 1 && page.room == Room::Wide && !local {
         let file = files.iter().find(|f| s.store.viewed(f, item) == Viewed::Changed).unwrap();
         format!("Changed since you viewed it  ·  {}", file.path())
     } else if changed > 0 {
@@ -207,16 +237,33 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
         "New changes since your checkpoint".into()
     } else if viewed == files.len() {
         "All files viewed".into()
-    } else if let Some(f) = first {
-        files[f].path().to_owned()
+    } else if first.is_none() {
+        "Every file shown is viewed".into()
+    } else if viewed == 0 {
+        format!("{} to review", if files.len() == 1 { "1 file".to_string() } else { format!("{} files", files.len()) })
     } else {
-        "Remaining files are hidden".into()
+        format!("Next  ·  {}", name(first.unwrap()))
     };
-    let mut progress = format!("{viewed} of {} viewed", files.len());
-    if page.talk {
+    let mut progress = if viewed == 0 && first.is_some() && since.is_none() && changed == 0 {
+        match (mix.steps, first) {
+            (0, Some(f)) => format!("Starts with {}", name(f)),
+            (n, _) => format!(
+                "The author wrote a walkthrough of {n} {}, then {} other {}",
+                if n == 1 { "file" } else { "files" },
+                mix.other,
+                if mix.other == 1 { "file" } else { "files" }
+            ),
+        }
+    } else {
+        format!("{viewed} of {} viewed", files.len())
+    };
+    if page.talk && !(viewed == 0 && since.is_none()) {
         progress += &format!("  ·  {open} open {}", if open == 1 { "thread" } else { "threads" });
     }
-    let label = if newer || viewed > 0 && first.is_some() || changed > 0 {
+    if hidden > 0 {
+        progress += &format!("  ·  {hidden} hidden by the quick filter");
+    }
+    let label = if since.is_some() || viewed > 0 && first.is_some() || changed > 0 {
         "Continue review"
     } else if first.is_some() {
         "Start review"
@@ -224,23 +271,56 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
         "Open Changes"
     };
     let id = item.id.clone();
-    let button = action_button(p, "start-changes", None, label, false, true).focusable(true).press_on_return().on_press(move |s: &mut App, tx: &mut Tx| {
+    let resumes_since = since.is_some();
+    let button = action_button(p, "start-changes", None, label, false, true).on_press(move |s: &mut App, tx: &mut Tx| {
         if s.store.selected_id.as_ref() != Some(&id) {
+            return;
+        }
+        if resumes_since {
+            let keyboard = tx.focus_visible();
+            since::show_files(s, tx, &id, true);
+            if keyboard {
+                tx.focus_when_shown_in(Tab::Changes.list_key(), "since-all", true);
+            }
             return;
         }
         if commits::on() {
             prefs::update(|p| p.commits_mode = false);
         }
         s.spies.remove(&id);
-        if newer {
-            s.store.compare(true);
-            go(s, tx, Jump::File(None));
-        } else {
-            s.store.scope = None;
-            let target = s.store.selected().and_then(|m| first_unviewed(s, m));
-            go(s, tx, Jump::File(target));
-        }
+        s.store.scope = None;
+        let target = s.store.selected().and_then(|m| first_unviewed(s, m));
+        go(s, tx, Jump::File(target));
     });
+    let mut actions = row().gap(8.0).center_y().flex_wrap();
+    if first.is_none() && hidden > 0 {
+        actions = actions.child(filter::show_all_button(p, "overview-show-all"));
+    }
+    if newer {
+        let id = item.id.clone();
+        actions = actions.child(
+            ChromeButton::new("compare-checkpoint", "Since checkpoint")
+                .style(Chrome::Text)
+                .build(p)
+                .focusable(true)
+                .press_on_return()
+                .help("Compare against your checkpoint, read from your local clone.")
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    if s.store.selected_id.as_ref() != Some(&id) {
+                        return;
+                    }
+                    if commits::on() {
+                        prefs::update(|p| p.commits_mode = false);
+                    }
+                    s.spies.remove(&id);
+                    s.store.compare(true);
+                    go(s, tx, Jump::File(None));
+                }),
+        );
+    }
+    if local {
+        actions = actions.child(checkpoint_menu(p, &item.id, saved.is_some()));
+    }
     row().w_full().pt(20.0).child(
         row()
             .w_full()
@@ -257,11 +337,83 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
                     .grow(1.0)
                     .min_w(0.0)
                     .gap(4.0)
-                    .child(text(status).font(ui(14.0, MEDIUM)).color(p.text).single_line().truncate_head())
+                    .child(text(status).font(ui(14.0, MEDIUM)).color(p.text).wrap())
                     .child(text(progress).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.secondary).wrap()),
             )
+            .child(actions)
             .child(button),
     )
+}
+
+/// The line under the file list's toolbar when the request has a reading order: why the list is
+/// in the order it is, and the way to the forge's own. None when there's no order to choose.
+pub(super) fn order_line(s: &App, p: &Pal, page: &Page) -> Option<El> {
+    let item = &page.item;
+    if page.commits.is_some() || !offers(s, item, &page.files) {
+        return None;
+    }
+    let on = prefs::read(|p| p.reading_order);
+    let words = if !on {
+        "As the forge lists them".to_string()
+    } else {
+        match plan(s, item, &page.files, &page.filter).mix().words() {
+            words if words.is_empty() => "Nothing left in the reading order".to_string(),
+            words => words,
+        }
+    };
+    let choose = ChromeButton::new("reading-order-menu", if on { "Reading order" } else { "As the forge lists them" })
+        .icon(&I::CHEVRON_DOWN, 10.0)
+        .style(Chrome::Text)
+        .build(p)
+        .help("The order the files are listed in")
+        .focusable(true)
+        .press_on_return()
+        .on_press(move |_: &mut App, tx: &mut Tx| {
+            let menu = PopupMenu::new().item(PopupItem::new("reading", "Reading order")).item(PopupItem::new("forge", "As the forge lists them"));
+            crate::ui::popup::menu(tx, menu, "reading-order-menu", |_: &mut App, pick, tx| {
+                if let Some(pick) = pick {
+                    tx.instant();
+                    prefs::update(|p| p.reading_order = pick == "reading");
+                }
+            });
+        });
+    Some(
+        row()
+            .key("reading-order")
+            .w_full()
+            .min_h(30.0)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .child(text(words).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.secondary).wrap().grow(1.0).shrink().min_w(0.0))
+            .child(choose),
+    )
+}
+
+/// ⋯: save a checkpoint of this device's, or clear it. Experimental.
+fn checkpoint_menu(p: &Pal, id: &str, saved: bool) -> El {
+    let id = id.to_owned();
+    ChromeButton::new("checkpoint-menu", "Review checkpoint")
+        .style(Chrome::Icon)
+        .icon(&I::ELLIPSIS, 16.0)
+        .build(p)
+        .focusable(true)
+        .press_on_return()
+        .help("Review checkpoint")
+        .on_press(move |_: &mut App, tx: &mut Tx| {
+            let mut menu = PopupMenu::new().item(PopupItem::new("save", "Save checkpoint now"));
+            if saved {
+                menu = menu.item(PopupItem::new("clear", "Clear checkpoint"));
+            }
+            let id = id.clone();
+            crate::ui::popup::menu(tx, menu, "checkpoint-menu", move |s: &mut App, pick, _| {
+                if let Some(item) = s.store.selected().cloned().filter(|m| m.id == id)
+                    && let Some(action) = pick
+                {
+                    save(s, &item, action == "clear");
+                }
+            });
+        })
 }
 
 pub(super) fn checkpoint(item: &MergeRequest) -> Option<String> {
@@ -333,27 +485,7 @@ pub(super) fn toolbar(s: &App, p: &Pal, page: &Page) -> El {
         };
         bar = bar.child(text(caption).font(mono(11.5, 400.0)).color(p.secondary).single_line().help(range.label()));
     }
-    let menu = ChromeButton::new("checkpoint-menu", "Review checkpoint")
-        .style(Chrome::Icon)
-        .icon(&I::ELLIPSIS, 16.0)
-        .build(p)
-        .focusable(true)
-        .press_on_return()
-        .help("Review checkpoint")
-        .on_press(move |_: &mut App, tx: &mut Tx| {
-            let mut menu = PopupMenu::new().item(PopupItem::new("save", "Save checkpoint now"));
-            if saved {
-                menu = menu.item(PopupItem::new("clear", "Clear checkpoint"));
-            }
-            let id = id.clone();
-            crate::ui::popup::menu(tx, menu, "checkpoint-menu", move |s: &mut App, pick, _| {
-                if let Some(item) = s.store.selected().cloned().filter(|m| m.id == id)
-                    && let Some(action) = pick
-                {
-                    save(s, &item, action == "clear");
-                }
-            });
-        });
+    let menu = checkpoint_menu(p, &id, saved);
     let mut block = col().w_full().child(bar.child(el().grow(1.0)).child(menu));
     if let Some(Loadable::Failed(message)) = state {
         block = block.child(
@@ -489,6 +621,9 @@ pub(super) fn annotations(s: &App, p: &Pal, page: &Page, f: usize) -> Option<El>
 
 pub(super) fn annotation_parts(s: &App, p: &Pal, page: &Page, f: usize) -> Option<(El, Option<El>)> {
     let item = &page.item;
+    if !local_tools(s, item) {
+        return None;
+    }
     let (range, Loadable::Loaded(data)) = s.store.comparison.as_ref()? else { return None };
     if range.id != item.id || s.store.comparison_range(&item.id).as_ref() != Some(range) || (checkpoint(item).is_some() && !s.store.scoped(&item.id)) {
         return None;

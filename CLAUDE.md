@@ -23,7 +23,7 @@ Start site, pnpm).
     (jumps into the Changes tab; `thread-line-inline` and `thread-line-split` are the same in those views; `thread-fold`, `thread-fold-inline` and `thread-fold-split` have a resolved thread folded to its row over an open one), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-review` (my held comments attached to Ask, "Check my review" typed and unsent), `hunk-ask` (a hunk's Ask and Explain, with Ask open beside it; they shrink to icons there, and `changes` at 1500 wide shows them written out), `ask-comment` (drafted comments with Add to Review, since the fixture's review holds comments), `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four held comments, one on a line that has changed, and how much was viewed), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `hunk-mark` and `hunk-mark-split` (the hunk H and L are on),
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
-    `changes-filtered-empty`, `changes-filtered-thread` (the quick filter in Changes), `changes-exports`
+    `changes-filtered-empty`, `changes-filtered-thread` (the quick filter in Changes), `overview-first` and `overview-return` (the one card that opens a review: a first visit with the author's walkthrough, and back after a push), `changes-reading` (the walkthrough's order and the line over the list; `guide`, `comparison`, `functions`, `guide-ask` and `impact` are the experimental checkpoints and analysis), `changes-exports`
     (export counts, the Exported changes chip and an open disclosure),
     `settings-experimental`, `settings-shortcuts` (the experimental custom shortcuts), `snooze-date` and
     `snooze-date-command` (the experimental calendar of the snooze menus' Pick a Date…, hung from a
@@ -214,13 +214,14 @@ Start site, pnpm).
   turns Mrow's files into the kit's through `rune_kit::diff::parse`; `kit_diff::follow` (in `poll`)
   builds a request's `DiffState` once per version of its diff and keeps its folds, threads and
   comment box in step; `detail::go` drives it for J, K, N, P and V. Inline, Commits, a comparison
-  between checkpoints, the guided review and the quick filter keep Mrow's renderer (`kit_diff::shows`).
+  between checkpoints, the reading order (while a request gives one) and the quick filter keep Mrow's renderer (`kit_diff::shows`).
   A comment box there is found through `kit_diff::holds` (`detail::focus_draft`), and the page's
   Tab walk (`detail::walk`) isn't on it: Tab stops at what the kit's view has built.
 - `src/ui/detail/hunks.rs` tracks the hunk keyed by the first visible diff row, or the one a jump
   aimed at until the reader scrolls. L and H move between hunks, within a single commit in
   Commits mode. Commands reach the current file, its context, and the hunk's first changed line.
   Go Back keeps 16 places per request in memory (`detail::history`).
+- Reading a review (`src/ui/detail/guide.rs`) is on for every open request I review (`guide::guided`): the Overview card (`guide::overview`, which leads with Since your review when there is one), the reading order (`guide::applies`: only while a file changed again or the author's walkthrough names one; `prefs.reading_order` turns it off from the line over the list, `guide::order_line`), V going on through it and back to Overview, and the author's notes. What stays behind Settings → Experimental → Checkpoints and function analysis (`prefs.experimental_guided_review`, the key's old name kept) is `guide::local_tools`: checkpoints saved on this device, comparing two revisions and Analyze functions, all read from a clone. A new control of the first kind must not read that preference.
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared
   models only. The store turns that into the Mine list's lines; `src/ui/mine.rs` draws them.

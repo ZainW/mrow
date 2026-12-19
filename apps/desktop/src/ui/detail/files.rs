@@ -716,10 +716,17 @@ mod tests {
     #[test]
     fn the_walkthroughs_flat_list_walks_in_its_own_order() {
         let _serial = crate::test_support::serial();
-        let prefs = prefs::Prefs { experimental_guided_review: true, ..Default::default() };
         let files = crate::fixtures::big_diff(12, 20);
-        let (mut rt, id) = window(prefs, files);
+        let first = files[7].path().to_owned();
+        let (mut rt, id) = window(prefs::Prefs::default(), files);
+        rt.update(|s, _| {
+            let item = s.store.selected().unwrap().clone();
+            let request = s.store.accounts.get_mut(&item.forge).unwrap().open.iter_mut().find(|m| m.id == item.id).unwrap();
+            request.description = format!("## Review guide\n- `{first}` — start here\n");
+        });
+        frames(&mut rt);
         let rows = listed(&id);
+        assert_eq!(rows[0], first, "the walkthrough's file leads");
         assert_eq!(rows.len(), 12, "every file, and no folder");
         assert!(rows.iter().all(|path| !path.ends_with('/')));
         on_row(&mut rt, &id, &rows[0]);

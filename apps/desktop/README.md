@@ -135,15 +135,24 @@ After you submit a review in Mrow and the author pushes again, **Since your revi
 and Changes list the files to revisit: patches that changed, files new to or gone from the diff,
 unviewed files, unseen replies in your threads and threads left on older lines. Mrow compares
 against your Viewed marks and the file list saved with the review, and says when it lacks enough
-information to compare. This works without Guided review and without a clone.
+information to compare. This works without a clone and without any experiment.
 
-## Guided review (experimental)
+## Reading a review
 
-Turn on **Guided review** in Settings → Experimental. On an open request you review,
-start or continue from Overview. Changes lists the files in reading order. Press **V**
-in Files to mark the current file viewed and advance. After the last visible file you
-return to Overview. Filters still apply. Mrow tracks paths and patch digests, so renames
-can appear as new files and rebases can bring files back.
+On an open request you review, Overview ends in one card. On a first visit it says how many
+files there are and, when the author wrote a walkthrough, how many steps; **Start review** opens
+the first file. After you've viewed some files, or the author has pushed again, it reads
+**Continue review**, and leads with what changed since your review. Nothing needs switching on.
+
+Changes lists the files in reading order, but only when the request gives one: files changed
+since you viewed them come first, then the author's walkthrough, then the other files in the
+forge's order. A line above the list says why ("2 files changed again · 4 walkthrough steps · 3
+other files"). Choose **As the forge lists them** there to turn it off; Mrow remembers the choice.
+A request with no walkthrough and no file to revisit lists its files as the forge does. J and K
+follow whichever order shows. Press **V** in Files to mark the current file viewed and go on;
+while a reading order applies, after the last visible file you return to Overview, which says how many files the quick filter
+is still hiding and offers **Show all**. Mrow tracks paths and patch digests, so renames can
+appear as new files and rebases can bring files back.
 
 Authors can use **Edit** on their own request (or the **Edit Title and Description** command) to
 add a Markdown walkthrough.
@@ -155,13 +164,17 @@ Use exact repository paths in backticks. For example,
 - `tests/export_paging.rs` — Verify the empty batch case
 ```
 
-Mrow reads up to 24 unique steps. The author’s notes appear above the matching diffs.
-Files changed since you viewed them come first, followed by the walkthrough and then
-other outstanding files. A path outside the diff never opens a local file.
+Mrow reads up to 24 unique steps. The author's notes appear above the matching diffs.
+A path outside the diff never opens a local file.
+
+## Checkpoints and function analysis (experimental)
+
+Turn on **Checkpoints and function analysis** in Settings → Experimental. It reads your local
+clone, so it isn't on for everyone; the setting is the old Guided review switch.
 
 ### Compare two revisions
 
-Guided review also saves a local comparison checkpoint after an approval or a submitted
+This also saves a local comparison checkpoint after an approval or a submitted
 review. Use **⋯** in Changes to save or clear this checkpoint manually. After another
 push, use **Since checkpoint** in the Changes toolbar for the local comparison.
 Switch to **All changes** to comment on lines in the forge diff.
@@ -212,7 +225,7 @@ On Linux, Ctrl stands in for ⌘, and the account switch is Alt+1 / Alt+2 / Alt+
 | L H | Next / previous hunk in Changes |
 | ⌘[ | Go back to the place before a jump in this review |
 | N P, ⇧N ⇧P | Next / previous open thread, all threads |
-| V | Mark the file viewed (and advance in Guided review) |
+| V | Mark the file viewed and go on to the next in the order showing |
 | R C E | Reply to the thread, comment, resolve or reopen the thread |
 | ⇧⌘R | Finish Review |
 | ⌥⌘] ⌥⌘[ | Next / previous review |

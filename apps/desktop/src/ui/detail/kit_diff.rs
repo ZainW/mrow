@@ -36,7 +36,7 @@
 //! - Inline mode: `DiffMode` is `Unified | Split`. Mrow's renderer draws it.
 //! - Changed words: Mrow marks each changed word of a pair (`styler::changed_ranges`); the kit
 //!   keeps one range per line, first changed word to last (`Line::changes`; *tested*).
-//! - A file list order of its own (the guided review) and files left out (the quick filter):
+//! - A file list order of its own (the reading order) and files left out (the quick filter):
 //!   `DiffState` draws its files in order, all of them (`show_only` is one or all). Commits mode
 //!   and a comparison between checkpoints are other sets of files with rules of their own. All
 //!   four keep Mrow's renderer.
@@ -145,9 +145,8 @@ pub(super) fn shows(s: &App, item: &MergeRequest) -> bool {
         && prefs::read(|p| p.diff_mode) != DiffMode::Inline
         && !commits::on()
         && !s.store.scoped(&item.id)
-        && !guide::enabled(s, item)
         && filter::hide().is_none_or(|hide| hide == crate::data::file_category::Hide::default())
-        && s.store.review_files(&item.id).and_then(Loadable::value).is_some_and(|files| !files.is_empty())
+        && s.store.review_files(&item.id).and_then(Loadable::value).is_some_and(|files| !files.is_empty() && !guide::applies(s, item, files))
 }
 
 /// The kit's diffs of the requests on screen, by request.

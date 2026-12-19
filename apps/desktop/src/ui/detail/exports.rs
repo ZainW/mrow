@@ -53,7 +53,7 @@ pub(super) fn disclosure(s: &App, p: &Pal, page: &Page, f: usize) -> El {
         .ml(-2.5)
         .help("Changed lines beginning with pub in Rust or export in JavaScript and TypeScript. A declaration edited in place can appear on both sides.");
     let surface = guide::annotation_surface(p).role("group");
-    if guide::enabled(s, &page.item)
+    if guide::local_tools(s, &page.item)
         && let Some((notes, list)) = guide::annotation_parts(s, p, page, f)
     {
         return surface.child(row().w_full().gap(12.0).child(head.w(180.0).shrink().min_w(0.0)).child(notes.grow(1.0).shrink().min_w(0.0))).children(list);

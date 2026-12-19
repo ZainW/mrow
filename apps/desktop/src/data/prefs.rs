@@ -58,7 +58,12 @@ pub struct Prefs {
     pub done_days: i64,
     pub refresh_minutes: i64,
     pub show_drafts: bool,
+    /// Experimental: what Guided review still gates, the clone-based checkpoints, comparing two
+    /// revisions and function analysis. The key keeps its name so nobody's setting is lost.
     pub experimental_guided_review: bool,
+    /// Changes lists the files in reading order, where the request has one (changed again first,
+    /// then the author's walkthrough); off, the forge's order.
+    pub reading_order: bool,
     /// Experimental: the header's tabs are Rune's tab strip and reorder by dragging (Settings →
     /// Experimental). Off, they're the hand-drawn row, in the order they were kept in.
     pub experimental_tab_reorder: bool,
@@ -227,6 +232,7 @@ impl Default for Prefs {
             refresh_minutes: 5,
             show_drafts: true,
             experimental_guided_review: false,
+            reading_order: true,
             experimental_tab_reorder: false,
             experimental_insights: false,
             experimental_hover_cards: false,
@@ -576,6 +582,15 @@ mod tests {
         let back: Prefs = serde_json::from_str(&json).unwrap();
         assert!(back.experimental_image_diff);
         assert_eq!(back.picture_mode, PictureMode::Onion, "one mode, for every picture");
+    }
+
+    #[test]
+    fn the_reading_order_is_on_and_the_old_guided_review_switch_keeps_its_key() {
+        let p: Prefs = serde_json::from_str(r#"{"hostname":"gitlab.example.com","experimentalGuidedReview":true}"#).unwrap();
+        assert!(p.reading_order, "on for settings that never heard of it");
+        assert!(p.experimental_guided_review, "the checkpoints stay on for whoever turned Guided review on");
+        let off: Prefs = serde_json::from_str(r#"{"readingOrder":false}"#).unwrap();
+        assert!(!off.reading_order && !off.experimental_guided_review);
     }
 
     #[test]

@@ -122,7 +122,7 @@ impl<'a> Changes<'a> {
             return Ok(set.spans.get(commit).cloned().unwrap_or_default().collect());
         }
         let filtered = filter::current(s, self.item, self.files);
-        Ok(if guide::enabled(s, self.item) { guide::order(s, self.item, self.files, &filtered) } else { filtered.shown() })
+        Ok(if guide::applies(s, self.item, self.files) { guide::order(s, self.item, self.files, &filtered) } else { filtered.shown() })
     }
 }
 
