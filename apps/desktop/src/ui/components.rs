@@ -528,14 +528,24 @@ pub fn long_date(date: Date) -> String {
     format!("{}, {} at {}", month_day(date), local.year(), local.format("%H:%M"))
 }
 
-/// A column of lines of text, centred, for empty states.
+/// A column of lines of text, centred, for empty states. It's as wide as what holds it, and its
+/// lines wrap inside that: a sidebar dragged narrow cuts none of them.
 pub fn message(p: &Pal, glyph: Option<&'static Icon>, lines: &[&str]) -> El {
-    let mut c = col().gap(10.0).items_center().padding(24.0);
+    let mut c = col().w_full().gap(10.0).items_center().padding(24.0);
     if let Some(i) = glyph {
         c = c.child(icon(i, 20.0).color(p.secondary));
     }
     for line in lines {
-        c = c.child(text(line.to_string()).font(ui(13.0, 400.0)).color(p.secondary).wrap().max_w(280.0));
+        c = c.child(
+            text(line.to_string())
+                .font(crate::ui::theme::LineHeight::lines(ui(13.0, 400.0), 1.4))
+                .color(p.secondary)
+                .wrap()
+                .align(rune::Align::Center)
+                .max_w(280.0)
+                .shrink()
+                .min_w(0.0),
+        );
     }
     c
 }

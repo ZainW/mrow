@@ -1149,7 +1149,8 @@ fn empty_state(s: &App, p: &Pal) -> El {
     let store = &s.store;
     let forge = store.forge;
     if let (Some(error), None) = (store.error(), store.last_refreshed()) {
-        return message(p, Some(&I::WARNING), &[&error]).child(
+        // The forge's tool writes the command to run in backticks, which nothing here sets as code.
+        return message(p, Some(&I::WARNING), &[&error.replace('`', "")]).child(
             ChromeButton::new("try-again", "Try Again").icon(&I::REFRESH, 13.0).style(Chrome::Field).build(p).on_press(|s: &mut App| s.store.refresh()),
         );
     }
