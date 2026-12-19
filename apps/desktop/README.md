@@ -135,23 +135,25 @@ After you submit a review in Mrow and the author pushes again, **Since your revi
 and Changes list the files to revisit: patches that changed, files new to or gone from the diff,
 unviewed files, unseen replies in your threads and threads left on older lines. Mrow compares
 against your Viewed marks and the file list saved with the review, and says when it lacks enough
-information to compare. This works without a clone and without any experiment.
+information to compare. In Changes the card lists three files, the most pressing first (an unseen
+reply, then a patch that changed), and **N more** opens the rest in place. This works without a clone and without any experiment.
 
 ## Reading a review
 
 On an open request you review, Overview ends in one card. On a first visit it says how many
-files there are and, when the author wrote a walkthrough, how many steps; **Start review** opens
+files there are and, when the author wrote a walkthrough, how many steps; **Start Reading** opens
 the first file. After you've viewed some files, or the author has pushed again, it reads
-**Continue review**, and leads with what changed since your review. Nothing needs switching on.
+**Continue Reading**, and leads with what changed since your review. Nothing needs switching on.
 
 Changes lists the files in reading order, but only when the request gives one: files changed
 since you viewed them come first, then the author's walkthrough, then the other files in the
-forge's order. A line above the list says why ("2 files changed again · 4 walkthrough steps · 3
-other files"). Choose **As the forge lists them** there to turn it off; Mrow remembers the choice.
+forge's order. A line above the list says why ("2 walkthrough steps · 3 other files"). Choose **As the forge
+lists them** there to turn it off; Mrow remembers the choice. On a return visit, where Since your
+review has already named the files, the choice sits in the list's toolbar and the line is left out.
 A request with no walkthrough and no file to revisit lists its files as the forge does. J and K
 follow whichever order shows. Press **V** in Files to mark the current file viewed and go on;
 while a reading order applies, after the last visible file you return to Overview, which says how many files the quick filter
-is still hiding and offers **Show all**. Mrow tracks paths and patch digests, so renames can
+is still hiding and offers **Show All**. Mrow tracks paths and patch digests, so renames can
 appear as new files and rebases can bring files back.
 
 Authors can use **Edit** on their own request (or the **Edit Title and Description** command) to
@@ -199,7 +201,8 @@ type a question and send it to your configured agent. Attaching code sends nothi
 In Files, chips under the Files and Commits switch hide **Tests**, **Stories** and **Generated**
 files, with the number in each category; they hide the files from the list and their diffs, and
 the choice is remembered for every request. While anything is hidden, a line above Changes says
-how many files and open threads are hidden, with **Show all** to bring them back. This needs no
+how many files are hidden and how many open threads are on them, with **Show All** to bring them
+back. This needs no
 experiment switched on. The **Exported changes** chip shows only files whose exported
 declarations changed.
 

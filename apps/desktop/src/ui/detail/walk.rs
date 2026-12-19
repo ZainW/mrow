@@ -115,6 +115,7 @@ impl Drawn {
     fn stops(&self, i: usize) -> bool {
         match &self.rows[i] {
             Row::SinceHead
+            | Row::SinceMore(_)
             | Row::ListHead
             | Row::ModeBar
             | Row::CommitSection(_)
@@ -346,11 +347,23 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = app(crate::scene_since_review);
         focus(&mut rt, "since-review", "since-all");
+        // The most pressing comes first: the file with a reply I haven't seen.
         tab(&mut rt);
         let first = at(&rt);
         assert_eq!(first.role, "button");
-        assert_eq!(first.accessible_name.as_deref(), Some("Show file: docs/exports.md, Not marked viewed"));
+        assert_eq!(first.accessible_name.as_deref(), Some("Show thread: src/export/job.rs, Changed again, Unseen reply, Thread on older lines"));
         tab(&mut rt);
+        assert_eq!(at(&rt).accessible_name.as_deref(), Some("Show file: tests/export_retry.rs, New in the diff"));
+        // The file that left the diff has nowhere to go, so Tab passes it; past three files the
+        // rest wait behind one row, which lists them in place and hands the keyboard to the first.
+        tab(&mut rt);
+        let more = at(&rt);
+        assert_eq!((more.role, more.expanded, more.accessible_name.as_deref()), ("button", Some(false), Some("Show 1 more file")));
+        enter(&mut rt);
+        assert_eq!(at(&rt).accessible_name.as_deref(), Some("Show file: docs/exports.md, Not marked viewed"));
+        assert!(rt.elements().iter().all(|e| !e.path.contains("since-more")), "nothing is left to show");
+        back_tab(&mut rt);
+        back_tab(&mut rt);
         assert_eq!(at(&rt).accessible_name.as_deref(), Some("Show thread: src/export/job.rs, Changed again, Unseen reply, Thread on older lines"));
         enter(&mut rt);
         let id = rt.state.store.selected_id.as_deref().unwrap();

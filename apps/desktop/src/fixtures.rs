@@ -1185,6 +1185,12 @@ pub fn since_review(files: &[FileDiff], threads: &mut [Discussion]) -> (crate::d
     (crate::data::since::ReviewedRevision { head: Some(previous), paths: Some(paths) }, updated)
 }
 
+/// A second test the author added in the push after Robin's review, for a scene with five files
+/// to revisit.
+pub fn new_test_file() -> FileDiff {
+    file("/dev/null", "tests/export_cursor.rs", "@@ -0,0 +1,3 @@\n+#[test]\n+fn a_cursor_survives_a_restart() {}\n+\n", true)
+}
+
 /// A ledger export's changes with every kind of file the Changes tab's quick filter hides among
 /// the source: long paths, 41 files, sorted as a forge lists them.
 pub const FILTER_PATHS: &[&str] = &[

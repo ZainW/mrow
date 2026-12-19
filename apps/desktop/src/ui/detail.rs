@@ -283,6 +283,10 @@ enum Row {
     Empty(&'static str),
     SinceHead,
     SinceFile(String, bool),
+    /// The card's last row while it lists only its first files: how many more there are.
+    SinceMore(usize),
+    /// In place of the card when nothing can be compared: one quiet line.
+    SinceNote,
     /// The file list's first row: how many files I've viewed.
     ListHead,
     /// In commit mode: the switch alone, over a list that isn't there yet.
@@ -357,6 +361,8 @@ impl Row {
             Row::Empty(_) => "empty".into(),
             Row::SinceHead => "since-review".into(),
             Row::SinceFile(path, _) => format!("since:{path}"),
+            Row::SinceMore(_) => "since-more".into(),
+            Row::SinceNote => "since-note".into(),
             Row::ListHead => "files".into(),
             Row::ModeBar => "mode".into(),
             Row::CommitHead => "commits".into(),
@@ -587,6 +593,76 @@ fn code_of(page: &Page, rows: &[Row], split: bool, i: usize) -> diff::Code {
 /// A tab's rows, their keys, and for a long list the version those keys go with.
 type Rows = (Rc<Vec<String>>, Rc<Vec<Row>>, Option<u64>);
 
+/// The room under a page's last row.
+const PAGE_BOTTOM: f32 = 60.0;
+/// A row of the file list, a file's or a folder's.
+const LIST_ROW: f32 = 26.0;
+/// A file's header over its diff, and the space under one that's folded or under a file's foot.
+const FILE_HEAD: f32 = 36.0;
+const CARD_GAP: f32 = 14.0;
+/// The file list's toolbar, and the row of chips under it with its hairline.
+const LIST_TOOLBAR: f32 = 34.0;
+const LIST_CHIPS: f32 = 43.0;
+
+/// How tall row `i` of the changes is taken to be before it's built, so a long page is as long
+/// as it will turn out and the scroller doesn't jump as rows are measured. None where a row's
+/// height isn't known without building it: the list's default stands in.
+fn row_estimate(s: &App, page: &Page, rows: &[Row], i: usize) -> Option<f32> {
+    match &rows[i] {
+        row @ (Row::SinceHead | Row::SinceFile(..) | Row::SinceMore(_) | Row::SinceNote) => since::estimate(page, row, since_ends(rows, i)),
+        Row::ListHead => Some(list_head_height(s, page)),
+        Row::ModeBar => Some(6.0 + LIST_TOOLBAR + CARD_GAP),
+        Row::CommitHead => Some(commits::head_height(page)),
+        Row::CommitEntry(_) => Some(commits::ENTRY_HEIGHT),
+        Row::Folder(_) | Row::Entry(_) => Some(LIST_ROW),
+        Row::ListEnd => Some(6.0 + CARD_GAP),
+        Row::FileHeader(f) => Some(file_header_height(s, page, *f)),
+        Row::CommitFile(_) => Some(FILE_HEAD),
+        Row::Top(_) => Some(4.0),
+        Row::Footer(_) => Some(10.0 + CARD_GAP),
+        Row::Line(f, l) if page.files[*f].lines[*l].kind == LineKind::Hunk => Some(diff::HUNK_HEIGHT),
+        Row::Exports(_) => Some(exports::HEAD_HEIGHT),
+        Row::Export(..) => Some(exports::ITEM_HEIGHT),
+        row @ (Row::Line(..) | Row::Merged(..) | Row::Split(..)) => threads::estimate(s, page, row).or(Some(CODE_LINE)),
+        Row::Shown(..) => Some(CODE_LINE),
+        _ => None,
+    }
+}
+
+/// A line of a diff with nothing under it. Most of a long page is these: at the list's default
+/// of 22 a ten-thousand-line diff would be taken for twenty thousand points longer than it is.
+const CODE_LINE: f32 = 20.0;
+
+/// The file list's head as `list_head` builds it: its toolbar, then the lines and chips under it.
+fn list_head_height(s: &App, page: &Page) -> f32 {
+    let mut height = 6.0 + LIST_TOOLBAR;
+    if guide::local_tools(s, &page.item) {
+        height += guide::TOOLBAR_HEIGHT;
+    }
+    if guide::shows_order_line(s, page) {
+        height += guide::ORDER_LINE_HEIGHT;
+    }
+    if filter::shows_bar(page) {
+        height += LIST_CHIPS;
+    }
+    height
+}
+
+/// A file's header as `file_header` builds it: folded it stands apart from the next; open, an
+/// author's note for it goes under it, taken at one line of words.
+fn file_header_height(s: &App, page: &Page, f: usize) -> f32 {
+    let file = &page.files[f];
+    if s.is_collapsed(&page.item, &file.id()) {
+        return FILE_HEAD + CARD_GAP;
+    }
+    let noted = guide::guided(s, &page.item) && page.steps.get(file.path()).is_some_and(|(_, note)| !note.is_empty());
+    FILE_HEAD + if noted { AUTHORS_NOTE } else { 0.0 }
+}
+
+/// The band under a file's header that holds the author's note: its label, a line of words and
+/// its padding.
+const AUTHORS_NOTE: f32 = 51.5;
+
 /// One tab's scroll view. The `open` tab's fills the card; the others stay mounted, hidden, so
 /// they keep their place.
 fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, open: Tab) -> El {
@@ -594,12 +670,15 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     let count = rows.len();
     let built = (page.clone(), rows.clone());
     let finding = find::open_on(s, &id);
-    // Leave the toolbar below the floating Find bar at the top of Changes.
-    let top = if tab == Tab::Changes && !finding { CHANGES_TOP } else { PAGE_TOP };
+    // The same with Find open: its bar floats over the page's top corner and moves nothing, and
+    // the scroll margin below keeps a match that's stepped to out from under it.
+    let top = if tab == Tab::Changes { CHANGES_TOP } else { PAGE_TOP };
     let mut list = col().key(tab.list_key()).w_full().growth(GrowthSpec::default());
     if let Some(version) = version {
         list = list.virtual_rows_version(&(id.as_str(), version));
     }
+    #[cfg(test)]
+    let named = keys.clone();
     list = list.virtual_rows(
         count,
         22.0,
@@ -612,17 +691,21 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         let revision = page.code.revision;
         if let Some(version) = version {
             let (page, rows) = (page.clone(), rows.clone());
-            list = list
-                .virtual_row_estimates(move |s: &App, i| match rows[i] {
-                    Row::ListHead if i == 0 => Some(top + 40.0),
-                    Row::Line(f, l) if page.files[f].lines[l].kind == LineKind::Hunk => Some(diff::HUNK_HEIGHT),
-                    Row::Exports(_) => Some(exports::HEAD_HEIGHT),
-                    Row::Export(..) => Some(exports::ITEM_HEIGHT),
-                    Row::Line(..) | Row::Merged(..) | Row::Split(..) => threads::estimate(s, &page, &rows[i]),
-                    _ if i == 0 => Some(top + 22.0),
-                    _ => None,
-                })
-                .virtual_row_estimates_version((version, finding, s.thread_folds_version));
+            let room = page.room as u8;
+            let estimate = move |s: &App, i: usize| {
+                // The page's margins are part of its first and last rows (`frame`).
+                let margins = if i == 0 { top } else { 0.0 } + if i + 1 == count { PAGE_BOTTOM } else { 0.0 };
+                match row_estimate(s, &page, &rows, i) {
+                    Some(height) => Some(height + margins),
+                    None if margins > 0.0 => Some(22.0 + margins),
+                    None => None,
+                }
+            };
+            #[cfg(test)]
+            if tab == open {
+                tests::ESTIMATED.with(|e| *e.borrow_mut() = (0..count.min(400)).map(|i| (named[i].clone(), estimate(s, i))).collect());
+            }
+            list = list.virtual_row_estimates(estimate).virtual_row_estimates_version((version, room, s.thread_folds_version));
         }
         list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
     }
@@ -1029,6 +1112,8 @@ struct Inputs {
     pictures: bool,
     /// Experimental: Rune's diff view draws the files' lines, so the page lists none of them.
     kit: bool,
+    /// "Since your review" lists every file: its "N more" was pressed.
+    since_open: bool,
 }
 
 impl Inputs {
@@ -1068,6 +1153,7 @@ impl Inputs {
             && self.scoped == other.scoped
             && self.pictures == other.pictures
             && self.kit == other.kit
+            && self.since_open == other.since_open
     }
 }
 
@@ -1153,6 +1239,7 @@ fn page_rows(
         find: files::narrowing(s, &item.id),
         pictures: image_diff::enabled(),
         kit: commits.is_none() && kit_diff::shows(s, item),
+        since_open: since::open(&item.id),
     };
     let cached = PAGE_ROWS.with(|c| c.borrow().as_ref().and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
     if let Some(rows) = cached {
@@ -1188,7 +1275,7 @@ fn page_rows(
     }
     let tree = if hidden == 0 { FileTree::new(files) } else { FileTree::of_kept(files, &filter.shown()) };
     let kept = inputs.find.as_ref().map(|find| Rc::new(files::matching(files, find)));
-    let mut rows: Vec<Row> = since::rows(since.as_deref()).collect();
+    let mut rows: Vec<Row> = since::rows(since.as_deref(), item, inputs.since_open);
     match diffs {
         _ if commits.is_some() => {}
         Some(Loadable::Loaded(_)) if files.is_empty() && inputs.scoped => {
@@ -1867,9 +1954,14 @@ fn frame(tab: Tab, room: Room, count: usize, i: usize, top: f32, content: El) ->
         outer = outer.pt(top);
     }
     if i + 1 == count {
-        outer = outer.pb(60.0);
+        outer = outer.pb(PAGE_BOTTOM);
     }
     outer.child(col().w_full().max_w(width).child(content))
+}
+
+/// Whether row `i` is the last of the "Since your review" card.
+fn since_ends(rows: &[Row], i: usize) -> bool {
+    !matches!(rows.get(i + 1), Some(Row::SinceFile(..) | Row::SinceMore(_)))
 }
 
 /// Row `i` of a tab's page, before the page's margins go round it.
@@ -1919,11 +2011,13 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
             .child(text(format!("Loading the {what}…")).font(ui(13.0, 400.0)).color(p.secondary)),
         Row::Failed(message) => load_failed(p, k, item, tab, what, message),
         Row::Empty(message) => el().child(text(*message).font(ui(13.0, 400.0)).color(p.tertiary)),
-        Row::SinceHead => since::head(p, page, page.since.as_deref().unwrap(), !matches!(rows.get(i + 1), Some(Row::SinceFile(..)))),
+        Row::SinceHead => since::head(p, page, page.since.as_deref().unwrap(), since_ends(rows, i)),
         Row::SinceFile(path, _) => {
             let Some(crate::data::since::Since::Updated(update)) = page.since.as_deref() else { unreachable!() };
-            since::file(p, page, path, &update.files[path], !matches!(rows.get(i + 1), Some(Row::SinceFile(..))))
+            since::file(p, page, path, &update.files[path], since_ends(rows, i))
         }
+        Row::SinceMore(n) => since::more(p, page, *n),
+        Row::SinceNote => since::note(p, page.since.as_deref().unwrap()),
         Row::ListHead => list_head(s, p, page),
         Row::ModeBar => commits::mode_bar(page),
         Row::CommitHead => commits::head(s, p, page),
@@ -2310,13 +2404,20 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     let viewed = if s.store.scoped(&page.item.id) { s.store.scoped_marks.len() } else { s.store.viewed_count(files, &page.item) };
     let done = viewed == files.len() && viewed > 0;
     let narrow = page.room != Room::Wide;
+    // Below the Wide room the diff's layout is a menu, so the toolbar stays one line; the count
+    // shortens too where the reading order or the checkpoint's tools want the room.
     let compact = narrow && (guide::offers(s, &page.item, files) || guide::local_tools(s, &page.item));
     let status = if compact { format!("{viewed}/{} viewed", files.len()) } else { format!("{viewed} of {} viewed", files.len()) };
+    // On a return visit "Since your review" has named the files, so the reading order keeps
+    // only its menu, in this toolbar, and no line of its own.
+    let order = since::lists_files(page.since.as_deref()).then(|| guide::order_menu(s, p, page, narrow)).flatten();
+    // Below the Wide room the count's bar gives its place to that menu: the two don't both fit.
+    let bar = (!narrow || order.is_none()).then(|| progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
     let progress = row()
         .gap(8.0)
         .center_y()
         .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
-        .child(progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
+        .children(bar);
     let toolbar = row()
         .min_h(34.0)
         .px(12.0)
@@ -2326,30 +2427,8 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
         .child(commits::mode_switch(&page.look.k, false))
         .child(progress)
         .children(files::field(s, p, &page.look.k, page));
-    let mode = if compact {
-        let now = prefs::read(|p| p.diff_mode);
-        ChromeButton::new("diff-view-menu", now.name())
-            .icon(&I::CHEVRON_DOWN, 10.0)
-            .style(Chrome::Text)
-            .build(p)
-            .help("Diff view")
-            .focusable(true)
-            .press_on_return()
-            .on_press(|_: &mut App, tx: &mut Tx| {
-                let mut menu = PopupMenu::new();
-                for mode in DiffMode::ALL {
-                    menu = menu.item(PopupItem::new(mode.name(), mode.name()));
-                }
-                crate::ui::popup::menu(tx, menu, "diff-view-menu", |_: &mut App, pick, _| {
-                    if let Some(mode) = DiffMode::ALL.iter().find(|m| Some(m.name()) == pick.as_deref()) {
-                        prefs::update(|p| p.diff_mode = *mode);
-                    }
-                });
-            })
-    } else {
-        diff_switch(&page.look.k)
-    };
-    let toolbar = toolbar.child(row().grow(1.0).justify_end().child(mode));
+    let mode = if narrow { diff_menu(p) } else { diff_switch(&page.look.k) };
+    let toolbar = toolbar.child(row().grow(1.0).gap(4.0).center_y().justify_end().children(order).child(mode));
     let mut head = list_edge(p, true).child(toolbar);
     if guide::local_tools(s, &page.item) {
         head = head.child(guide::toolbar(s, p, page));
@@ -2361,6 +2440,29 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
         Some(bar) => head.child(bar),
         None => head,
     }
+}
+
+/// Unified, Inline and Split as a menu named for the one that shows, where the switch has no room.
+fn diff_menu(p: &Pal) -> El {
+    let now = prefs::read(|p| p.diff_mode);
+    ChromeButton::new("diff-view-menu", now.name())
+        .icon(&I::CHEVRON_DOWN, 10.0)
+        .style(Chrome::Text)
+        .build(p)
+        .help("Diff view")
+        .focusable(true)
+        .press_on_return()
+        .on_press(|_: &mut App, tx: &mut Tx| {
+            let mut menu = PopupMenu::new();
+            for mode in DiffMode::ALL {
+                menu = menu.item(PopupItem::new(mode.name(), mode.name()));
+            }
+            crate::ui::popup::menu(tx, menu, "diff-view-menu", |_: &mut App, pick, _| {
+                if let Some(mode) = DiffMode::ALL.iter().find(|m| Some(m.name()) == pick.as_deref()) {
+                    prefs::update(|p| p.diff_mode = *mode);
+                }
+            });
+        })
 }
 
 /// Unified, Inline and Split as one control, the same as the Files and Commits switch beside it;
@@ -3611,6 +3713,100 @@ mod tests {
         rt
     }
 
+    thread_local! {
+        /// What the open Changes tab's list was last told its first rows would be, by row key.
+        pub(super) static ESTIMATED: RefCell<Vec<(String, Option<f32>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Draws `scene` in a window of `size` and checks every row of the changes that's built
+    /// against what the list was told to expect of it. Returns the kinds of row it checked, by
+    /// the start of their keys.
+    fn rows_are_as_tall_as_estimated(scene: fn(&mut App), size: (f32, f32)) -> std::collections::BTreeSet<String> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime(size, rune::Env::new(true, 1.0));
+        rt.update(move |s, _| scene(s));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let estimated = ESTIMATED.with(|e| e.borrow().clone());
+        let mut kinds = std::collections::BTreeSet::new();
+        for e in rt.elements() {
+            let Some((_, row)) = e.path.rsplit_once("/changes-rows/") else { continue };
+            let Some((key, Some(estimate))) = estimated.iter().find(|(key, _)| !row.contains('/') && e.key.as_deref() == Some(key)) else { continue };
+            // A line with a thread under it is estimated from its words, and only roughly; and in
+            // a narrow card a long line wraps, which nothing knows before it's laid out.
+            if key.starts_with("line:") && (size.0 < 1000.0 || (*estimate != CODE_LINE && *estimate != diff::HUNK_HEIGHT)) {
+                continue;
+            }
+            assert!((e.rect[3] - estimate).abs() < 0.75, "{key} at {size:?}: estimated {estimate}, drawn {}", e.rect[3]);
+            kinds.insert(key.split([':', '@']).next().unwrap_or_default().to_string());
+        }
+        kinds
+    }
+
+    #[test]
+    fn the_rows_over_the_code_are_as_tall_as_the_list_is_told() {
+        let _serial = crate::test_support::serial();
+        let has = |kinds: &std::collections::BTreeSet<String>, want: &[&str]| {
+            for kind in want {
+                assert!(kinds.contains(*kind), "no {kind} row was checked: {kinds:?}");
+            }
+        };
+        // Everything at once, in both rooms: the Since card and its "N more", the list's head with
+        // the chips, the list, a file's header with the author's note under it.
+        for size in [(1240.0, 820.0), (760.0, 820.0)] {
+            let kinds = rows_are_as_tall_as_estimated(crate::scene_changes_stacked, size);
+            has(&kinds, &["since-review", "since", "since-more", "files", "entry", "files-end", "file"]);
+            // The head with the reading order's line, and the plain one.
+            has(&rows_are_as_tall_as_estimated(crate::scene_changes_reading, size), &["files", "file", "exports", "top"]);
+            has(&rows_are_as_tall_as_estimated(crate::scene_changes, size), &["files", "entry", "file"]);
+            has(&rows_are_as_tall_as_estimated(crate::scene_changes_filtered, size), &["files", "folder", "entry", "file", "footer"]);
+        }
+        has(&rows_are_as_tall_as_estimated(crate::scene_changes, (1240.0, 820.0)), &["line"]);
+        for size in [(1240.0, 820.0), (760.0, 820.0)] {
+            has(&rows_are_as_tall_as_estimated(crate::scene_commits, size), &["commits", "commit-entry", "files-end"]);
+        }
+        // Split halves the room a line has, so its long lines wrap like a narrow card's.
+        has(&rows_are_as_tall_as_estimated(crate::scene_diff_inline, (1240.0, 820.0)), &["line"]);
+    }
+
+    #[test]
+    fn a_long_diff_scrolls_by_what_the_wheel_asked_with_no_row_correcting_it() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_big_diff(s));
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        let key = scroll_key(rt.state.store.selected_id.as_deref().unwrap(), Tab::Changes);
+        let offset = |rt: &rune::Runtime<App>| rt.scroll_offset_f64(&key).unwrap().1;
+        // A line of code that's on screen, and where: it must move by exactly the wheel's step.
+        let top_of = |rt: &rune::Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[1]);
+        let mut at = offset(&rt);
+        for step in 0..60 {
+            let anchor = rt
+                .elements()
+                .into_iter()
+                .filter(|e| e.path.rsplit_once("/changes-rows/").is_some_and(|(_, row)| !row.contains('/')) && e.rect[1] > 500.0 && e.rect[1] < 780.0)
+                .find_map(|e| e.key.clone().map(|key| (key, e.rect[1])));
+            rt.wheel_event(rune::WheelEvent::new(0.0, -380.0).at(800.0, 500.0).precise(true));
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0 / 60.0);
+            let now = offset(&rt);
+            assert!((now - at - 380.0).abs() < 0.5, "step {step}: the page moved {} for a wheel of 380", now - at);
+            if let Some((key, was)) = anchor
+                && let Some(is) = top_of(&rt, &key)
+            {
+                assert!((was - is - 380.0).abs() < 0.5, "step {step}: {key} moved {} for a wheel of 380", was - is);
+            }
+            at = now;
+        }
+        assert!(at > 20_000.0, "well into the diff");
+    }
+
     /// Scrolls to a line of code that starts with `start`, clicks it, selects all and copies.
     fn copy_all(rt: &mut rune::Runtime<App>, start: &str) -> String {
         let mut found = None;
@@ -3794,7 +3990,7 @@ mod tests {
         assert!(shows(&rt, "src/export.rs") && shows(&rt, "web/Button.stories.tsx"));
         assert!(!shows(&rt, "src/export.test.ts") && !shows(&rt, "pnpm-lock.yaml"), "neither in the list nor under it");
         assert!(says(&rt, "2 of 4 viewed"), "the count is of all four");
-        assert!(says(&rt, "2 hidden · 0 open threads"));
+        assert!(says(&rt, "2 hidden"), "and no word of threads when none are on them");
     }
 
     #[test]
@@ -3804,7 +4000,7 @@ mod tests {
         assert!(says(&rt, "3 exported") && says(&rt, "1 exported"));
         press(&mut rt, "quick-filter-exported-changes");
         assert!(rt.find("quick-filter-status").is_some());
-        assert!(says(&rt, "2 hidden · 0 open threads"));
+        assert!(says(&rt, "2 hidden"), "and no word of threads when none are on them");
         assert!(shows(&rt, "src/export/cursor.rs") && shows(&rt, "web/src/exports.ts"));
         assert!(!shows(&rt, "tests/export_paging.rs"));
         press(&mut rt, "quick-filter-show-all");
@@ -3878,7 +4074,7 @@ mod tests {
         assert!(!shows(&rt, "src/export.test.ts"));
         assert!(shows(&rt, "src/export.rs") && shows(&rt, "pnpm-lock.yaml"));
         assert_eq!(prefs::read(|p| p.quick_filter_hidden.clone()), ["tests"], "kept for the next launch, for every request");
-        assert!(says(&rt, "1 hidden · 0 open threads"));
+        assert!(says(&rt, "1 hidden"));
         press(&mut rt, "quick-filter-show-all");
         assert!(shows(&rt, "src/export.test.ts"));
         assert!(prefs::read(|p| p.quick_filter_hidden.is_empty()));
@@ -3898,7 +4094,7 @@ mod tests {
         let files = crate::fixtures::filter_files(&["src/a.test.ts", "web/Button.stories.tsx"]);
         let mut rt = changes(files, |_, _| prefs::set_ephemeral(Some(quick_prefs(&["tests", "stories"]))));
         assert!(says(&rt, "All 2 files are hidden"));
-        assert!(says(&rt, "2 hidden · 0 open threads"));
+        assert!(says(&rt, "2 hidden"), "and no word of threads when none are on them");
         assert!(!shows(&rt, "src/a.test.ts"));
         press(&mut rt, "quick-filter-show-all-empty");
         assert!(shows(&rt, "src/a.test.ts") && shows(&rt, "web/Button.stories.tsx"));
@@ -4215,7 +4411,7 @@ mod tests {
         });
         to_start(&mut rt);
         let label = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("start-changes")).and_then(|e| e.label);
-        assert_eq!(label(&rt).as_deref(), Some("Start review"));
+        assert_eq!(label(&rt).as_deref(), Some("Start Reading"));
         assert!(says(&rt, "4 files to review"));
         assert!(says(&rt, "The author wrote a walkthrough of 1 file, then 3 other files"));
         rt.update(|s, _| {
@@ -4225,7 +4421,7 @@ mod tests {
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);
         }
-        assert_eq!(label(&rt).as_deref(), Some("Continue review"));
+        assert_eq!(label(&rt).as_deref(), Some("Continue Reading"));
         assert!(says(&rt, "Next  ·  web/Button.stories.tsx"));
     }
 

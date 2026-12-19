@@ -380,7 +380,7 @@ fn walkthrough(s: &mut App) {
 }
 
 /// The overview of a request I haven't started, with the author's walkthrough: one card that says
-/// what's in it and offers Start review.
+/// what's in it and offers Start Reading.
 fn scene_overview_first(s: &mut App) {
     fixture(s);
     walkthrough(s);
@@ -394,11 +394,29 @@ fn scene_changes_reading(s: &mut App) {
 }
 
 /// The overview on a return after a push: the same card leads with Since your review and reads
-/// Continue review.
+/// Continue Reading.
 fn scene_overview_return(s: &mut App) {
     scene_since_review(s);
     walkthrough(s);
     s.pending_jump = Some(Jump::Tab(Tab::Overview));
+}
+
+/// Everything the top of Changes can carry, at once: the author pushed again while the page was
+/// open (the notice under the bar), the quick filter hides the tests (the line under that), five
+/// files to revisit since my review, and the author's walkthrough giving a reading order.
+fn scene_changes_stacked(s: &mut App) {
+    scene_since_review(s);
+    walkthrough(s);
+    let item = s.store.selected().unwrap().clone();
+    let mut files = s.store.diffs[&item.id].value().unwrap().as_ref().clone();
+    files.push(fixtures::new_test_file());
+    let request = s.store.accounts.get_mut(&item.forge).unwrap().open.iter_mut().find(|m| m.id == item.id).unwrap();
+    request.file_count = files.len() as i64;
+    s.store.diffs.insert(item.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(files)));
+    s.store.set_head(&item.id, "c41d7e0a9b3f5d2e8a6c1b0f7e9d4a3c2b1f0e8d".into());
+    let mut p = prefs::get();
+    p.quick_filter_hidden = vec![data::file_category::Category::Tests.key().into()];
+    prefs::set_ephemeral(Some(p));
 }
 
 /// The experimental Insights sheet over a fuller queue: ten reviews waiting from six people, and
@@ -1984,6 +2002,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("overview-first", scene_overview_first),
     ("overview-return", scene_overview_return),
     ("changes-reading", scene_changes_reading),
+    ("changes-stacked", scene_changes_stacked),
     ("guide", scene_guide),
     ("comparison", scene_comparison),
     ("functions", scene_functions),
