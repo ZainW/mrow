@@ -1650,12 +1650,6 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     set_viewed(s, &item, &files[f], now);
     let viewed: Vec<bool> = shown.iter().map(|&o| s.store.viewed(&files[o], &item) == Viewed::Yes).collect();
     let next = if now { next_unviewed(&viewed, at).map(|i| shown[i]) } else { Some(f) };
-    if next.is_none() && now && guide::guided(s, &item) {
-        // The last file of a review: back to Overview, where the card says what's left.
-        go(s, tx, Jump::Tab(Tab::Overview));
-        s.store.show(&every);
-        return true;
-    }
     go(s, tx, Jump::File(Some(next.unwrap_or(f))));
     if next.is_none() {
         // The jump back to its header unfolds it; the file just marked stays folded.
@@ -3899,7 +3893,8 @@ mod tests {
                 rt.frame(1.0 / 60.0);
             }
         }
-        assert_eq!(rt.state.tab(&id), Tab::Overview);
+        // The reading order ended with the last changed file, so the last V is a plain one: it stays.
+        assert_eq!(rt.state.tab(&id), Tab::Changes);
         let item = rt.state.store.selected().unwrap();
         assert_eq!(rt.state.store.viewed_count(&marked, item), 4);
         assert_eq!(first_unviewed(&rt.state, item), None);
@@ -4090,6 +4085,29 @@ mod tests {
         rt.update(|s, tx| assert!(step(s, tx, 1)));
         settle(&mut rt);
         assert_eq!(at(&rt), Some(1), "the forge's second file, not the walkthrough's");
+    }
+
+    #[test]
+    fn v_on_the_last_file_returns_to_overview_only_while_a_reading_order_applies() {
+        let _serial = crate::test_support::serial();
+        let last_v = |rt: &mut rune::Runtime<App>| {
+            rt.update(|s, tx| go(s, tx, Jump::File(Some(0))));
+            for _ in 0..6 {
+                rt.frame(1.0 / 60.0);
+            }
+            rt.update(|s, tx| assert!(toggle_viewed(s, tx)));
+            for _ in 0..10 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        let one = || crate::fixtures::filter_files(&["src/export.rs"]);
+        let mut plain = changes(one(), |_, _| {});
+        let id = plain.state.store.selected_id.clone().unwrap();
+        last_v(&mut plain);
+        assert_eq!(plain.state.tab(&id), Tab::Changes, "no order, so V stays where it always did");
+        let mut ordered = changes(one(), |app, item| walkthrough(app, item, &["src/export.rs"]));
+        last_v(&mut ordered);
+        assert_eq!(ordered.state.tab(&id), Tab::Overview, "a walkthrough applies, so it goes back to the card");
     }
 
     #[test]

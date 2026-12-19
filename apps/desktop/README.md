@@ -150,7 +150,7 @@ forge's order. A line above the list says why ("2 files changed again · 4 walkt
 other files"). Choose **As the forge lists them** there to turn it off; Mrow remembers the choice.
 A request with no walkthrough and no file to revisit lists its files as the forge does. J and K
 follow whichever order shows. Press **V** in Files to mark the current file viewed and go on;
-after the last visible file you return to Overview, which says how many files the quick filter
+while a reading order applies, after the last visible file you return to Overview, which says how many files the quick filter
 is still hiding and offers **Show all**. Mrow tracks paths and patch digests, so renames can
 appear as new files and rebases can bring files back.
 
