@@ -48,6 +48,7 @@ pub fn style(p: &Pal, k: &Kit, size: f32, reading: bool) -> MarkdownStyle {
         .inline_code_bg(p.hover)
         .code_block(p.well, p.line)
         .code_block_padding(12.0, 10.0)
+        .wide_fade(28.0)
         .quote(p.strong_line, 2.0, 12.0, p.secondary)
         .body_font(face(size, 400.0).lines(1.5))
         .heading_font(1, face((size * 1.5).round(), SEMIBOLD).lines(1.25))
