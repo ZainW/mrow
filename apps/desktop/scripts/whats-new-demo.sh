@@ -2,24 +2,46 @@
 # Records the What's New sheet's demo (the `whats-new` scene, fictional data) as a looping GIF,
 # cropped to the demo and its chapter pills, for the top of a GitHub release. Needs a debug build:
 # release builds have no recorder.
-#   scripts/whats-new-demo.sh <mrow binary> <out.gif>
+#   scripts/whats-new-demo.sh <mrow binary> <out.gif> [version]
 #
 # With --web, writes the site's media into a directory instead: demo-<light|dark>.webm and .mp4
-# at the recording's native 2x scale, poster-<theme>.jpg (the end of the Inline chapter) and
-# demo.json (the videos' size in CSS pixels).
-#   scripts/whats-new-demo.sh <mrow binary> --web <dir>
+# at the recording's native 2x scale, poster-<theme>.jpg and demo.json (the videos' size in CSS
+# pixels).
+#   scripts/whats-new-demo.sh <mrow binary> --web <dir> [version]
+#
+# The demo is the newest entry's that has one, or [version]'s. How long one loop of it is, and
+# which moment is the poster, the binary says (`--demo-timing`) from the beats the sheet plays
+# (src/ui/whats_new/demo.rs), so a new demo needs nothing changed here.
 #
 # Needs jq and ffmpeg, and on Linux a Vulkan driver (mesa-vulkan-drivers; Mesa 24+ lavapipe works
 # without a GPU).
 set -euo pipefail
 
-bin="$1"
-mode="$2"
+usage="usage: scripts/whats-new-demo.sh <mrow binary> <out.gif>|--web <dir> [version]"
+bin="${1:?$usage}"
+mode="${2:?$usage}"
+if [[ "$mode" == "--web" ]]; then
+  dir="${3:?$usage}"
+  version="${4:-}"
+else
+  version="${3:-}"
+fi
 size=1240x820
-# One loop of the demo (src/ui/whats_new/demo.rs): three chapters of 3.4 s, then Commits at 4.8 s.
-chapter=3.4
-commits=4.8
-seconds=$(awk -v c="$chapter" -v m="$commits" 'BEGIN { print int(3 * c + m + 0.999) }')
+# The scene plays the same entry's demo as the timing is asked for.
+if [[ -n "$version" ]]; then
+  export MROW_WHATS_NEW="$version"
+  timing="$("$bin" --demo-timing "$version")"
+else
+  unset MROW_WHATS_NEW
+  timing="$("$bin" --demo-timing)"
+fi
+if [[ -z "$timing" ]]; then
+  echo "${version:-No entry} has no demo to record." >&2
+  exit 1
+fi
+# One loop of the demo, and the poster's moment in it, in seconds.
+seconds=$(jq -r .seconds <<<"$timing")
+poster_at=$(jq -r .poster <<<"$timing")
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -47,11 +69,7 @@ if [[ "$mode" != "--web" ]]; then
   exit 0
 fi
 
-dir="${3:?usage: scripts/whats-new-demo.sh <mrow binary> --web <dir>}"
 mkdir -p "$dir"
-# The end of the Inline chapter, just before Split takes over, so its pill is full. The recording
-# runs about 0.35 s ahead of the chapter clock, so the margin is wider than the pill needs.
-poster_at=$(awk -v c="$chapter" 'BEGIN { print 2 * c - 0.4 }')
 for theme in light dark; do
   record "$theme" 24
   # Even dimensions, at the native scale.

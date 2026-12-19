@@ -95,6 +95,10 @@ Start site, pnpm).
   it commits and pushes those files (`chore(web): What's New demo for <version>`), which redeploys
   the site, since the release workflow deploys it before the demo exists. Elsewhere it prints the
   git commands. The sheet's Full Changelog button opens the site's `/changelog` at that version.
+  The recorder (`scripts/whats-new-demo.sh <binary> <out.gif>|--web <dir> [version]`) knows
+  nothing of a demo but what `mrow --demo-timing [version]` prints: how long one loop is and when
+  the poster's moment comes, from the beats the sheet plays. A new demo needs no script change,
+  and its site media can be recorded and committed with its entry, as 0.7.0's were.
 - Before `release.sh`, ship-check what's going out with `/emil-prep-for-prod` over the app and the
   site, translating its web checks to Rune (labels/roles, focus, Reduce Motion, placeholder and
   error views, debug output). It's an agent step, so it lives here and not in the script. Commit
