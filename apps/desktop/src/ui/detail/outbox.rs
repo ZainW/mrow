@@ -4,10 +4,11 @@
 
 use std::rc::Rc;
 
-use rune::{El, Key, KeyEvent, Tx, col, el, icon, row, text};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row, text};
 
 use super::{filter, ranges};
 use crate::app::App;
+use crate::data::ask::review::{self, Held};
 use crate::data::models::{Discussion, FileDiff, MergeRequest, Verdict};
 use crate::data::store::Loadable;
 use crate::ui::components::{ChromeButton, chip, reach_within, rule};
@@ -106,6 +107,59 @@ pub fn entries(threads: &[Discussion], head: Option<&str>, files: &[FileDiff]) -
 
 fn p_old(p: &crate::data::models::Position) -> Option<String> {
     p.old_path.clone().filter(|s| !s.is_empty())
+}
+
+/// My held comments with their whole text, in the panel's order, for Ask to read.
+pub fn held(threads: &[Discussion], head: Option<&str>, files: &[FileDiff]) -> Vec<Held> {
+    entries(threads, head, files)
+        .into_iter()
+        .filter_map(|e| {
+            let thread = threads.iter().find(|t| t.id == e.thread)?;
+            let note = thread.notes.iter().find(|n| n.pending && n.id == e.note)?;
+            let reply_to = thread.notes.iter().find(|n| !n.pending && !n.system).map(|n| n.author.username.clone());
+            Some(Held { path: e.path, line: e.line, reply_to, body: note.body.clone() })
+        })
+        .collect()
+}
+
+/// "Check my review": puts my held comments in Ask's composer as an attachment, with the question
+/// in the box. Nothing is sent: they stay private until I press Return, and the attachment is
+/// there to read and remove first.
+fn check(s: &mut App, tx: &mut Tx, id: &str) {
+    if attach_review(s, id) {
+        s.review_panel = None;
+        s.set_ask_visible(true);
+        crate::ui::ask::focus_composer(tx);
+    }
+}
+
+/// Attaches my held comments to `id`'s Ask chat and puts the question in its box (kept as it is
+/// when something is already typed there). False when nothing is held. Sends nothing.
+pub(crate) fn attach_review(s: &mut App, id: &str) -> bool {
+    let threads = s.store.discussions.get(id).and_then(Loadable::value).map(|t| t.as_slice()).unwrap_or_default();
+    let files = s.store.diffs.get(id).and_then(Loadable::value).map(|f| f.as_slice()).unwrap_or_default();
+    let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
+    let Some(attachment) = review::attachment(&held(threads, head, files)) else { return false };
+    let chat = s.ask.chat_mut(id);
+    chat.attachment = Some(attachment);
+    if chat.draft.text.trim().is_empty() {
+        chat.draft = TextEdit::new(review::CHECK_REVIEW.to_string());
+    }
+    true
+}
+
+fn check_button(p: &Pal, id: &str, count: usize) -> El {
+    let id = id.to_string();
+    let tip = format!(
+        "Attaches your {count} held {} to Ask, with a question about them, and sends nothing: read it there, then press Return. Your drafts stay private until you do.",
+        if count == 1 { "comment" } else { "comments" }
+    );
+    ChromeButton::new("check-review", "Check my review")
+        .style(crate::ui::components::Chrome::Text)
+        .icon(&I::BUBBLE_TEXT, 13.0)
+        .build(p)
+        .help(tip)
+        .on_press(move |s: &mut App, tx: &mut Tx| check(s, tx, &id))
 }
 
 /// The first two lines of a comment's text that say something, run together: the row shows them
@@ -222,6 +276,7 @@ pub fn list(s: &App, p: &Pal, item: &MergeRequest, entries: &[Entry]) -> Option<
     if let Some(words) = coverage_of(s, item) {
         c = c.child(text(words).key("review-coverage").font(ui(12.0, 400.0)).color(p.secondary).wrap());
     }
+    c = c.child(row().w_full().child(check_button(p, &item.id, entries.len())).child(el().grow(1.0)));
     Some(c)
 }
 

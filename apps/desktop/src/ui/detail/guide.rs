@@ -1,5 +1,6 @@
 //! A reading order for the outstanding files. The list and the diff share the same order.
 use super::*;
+use crate::data::ask::review;
 use crate::data::file_category::{self, Category};
 use rune_kit::{Collapsible, ControlSize};
 use std::collections::BTreeMap;
@@ -391,24 +392,91 @@ pub(crate) fn attachment(file: &FileDiff, l: usize, base: Option<&str>) -> crate
     crate::data::ask::Attachment { label, excerpt }
 }
 
-pub(super) fn ask(s: &App, p: &Pal, page: &Page, f: usize, l: usize) -> El {
+/// Every hunk of an open request has Ask, mine included.
+pub(super) fn asks(item: &MergeRequest) -> bool {
+    item.is_open()
+}
+
+/// Attaches the hunk at line `l` of file `f` to `id`'s Ask chat and shows it. With `send`, it
+/// asks `EXPLAIN_HUNK` too, unless the agent is mid-answer: sending would stop it, so the
+/// question waits in the box.
+fn attach_hunk(s: &mut App, tx: &mut Tx, id: &str, files: &[FileDiff], f: usize, l: usize, send: bool) {
+    if s.store.selected_id.as_deref() != Some(id) {
+        return;
+    }
+    let base = s.store.scope.as_ref().filter(|_| s.store.scoped(id)).map(|r| r.from.clone());
+    s.ask.chat_mut(id).attachment = Some(attachment(&files[f], l, base.as_deref()));
+    s.set_ask_visible(true);
+    if send && s.ask.chat(id).is_none_or(|c| c.phase == crate::data::ask::Phase::Idle) {
+        crate::ui::ask::send(s, tx, id, review::EXPLAIN_HUNK);
+    } else if send {
+        s.ask.chat_mut(id).draft = rune::TextEdit::new(review::EXPLAIN_HUNK.to_string());
+    }
+    crate::ui::ask::focus_composer(tx);
+}
+
+/// A hunk header's two actions, for the pointer: Ask attaches the hunk and leaves the question to
+/// me; Explain attaches it and sends a fixed one. Neither is a Tab stop, since a hunk repeats
+/// down the page; the commands "Ask About This Hunk" and "Explain This Hunk" reach them by keys.
+/// Where the bar is short of room both shrink to icons, so the range text keeps its width.
+pub(super) fn ask(_: &App, p: &Pal, page: &Page, f: usize, l: usize) -> El {
     let id = page.item.id.clone();
-    let files = page.files.clone();
-    let base = s.store.scope.as_ref().filter(|_| s.store.scoped(&id)).map(|r| r.from.clone());
-    ChromeButton::new(format!("ask-hunk-{f}-{l}"), "Ask")
-        .style(Chrome::Text)
-        .build(p)
-        .focusable(true)
-        .press_on_return()
-        .help("Attach this hunk to Ask")
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            if s.store.selected_id.as_ref() != Some(&id) {
-                return;
-            }
-            s.ask.chat_mut(&id).attachment = Some(attachment(&files[f], l, base.as_deref()));
-            s.set_ask_visible(true);
-            crate::ui::ask::focus_composer(tx);
-        })
+    let wide = page.room == Room::Wide;
+    let button = |key: String, title: &str, glyph: &'static rune::Icon, tip: &str, send: bool| {
+        let (id, files) = (id.clone(), page.files.clone());
+        let b = ChromeButton::new(key, if wide { title } else { "" }).style(Chrome::Text);
+        let b = if wide { b.icon(glyph, 12.0) } else { b.icon(glyph, 14.0).pad(7.0) };
+        let b = b.build(p).label(title).focusable(false);
+        let b = if wide { b } else { b.gap(0.0) };
+        crate::ui::tips::Tip::new(tip).for_pointer(b).on_press(move |s: &mut App, tx: &mut Tx| attach_hunk(s, tx, &id, &files, f, l, send))
+    };
+    row().gap(2.0).center_y().child(button(format!("ask-hunk-{f}-{l}"), "Ask", &I::BUBBLE_TEXT, "Attach this hunk to Ask", false)).child(button(
+        format!("explain-hunk-{f}-{l}"),
+        "Explain",
+        &I::SEARCH,
+        "Attach this hunk to Ask and ask what it does and what to check",
+        true,
+    ))
+}
+
+/// The file the reader is on in Changes, as J, K and V see it.
+fn reading(s: &App, item: &MergeRequest) -> Option<usize> {
+    let spy = s.spies.get(&item.id)?;
+    spy.file.as_ref().map(|p| p.what).or(spy.aimed).or(spy.top)
+}
+
+/// Why "Ask About This Hunk" and "Explain This Hunk" can't act now, or the file and line of the
+/// hunk they would: the first hunk of the file the reader is on (the page tracks files, not lines).
+fn hunk_in_reach(s: &App) -> Result<(usize, usize), &'static str> {
+    let Some(item) = s.store.selected().filter(|m| asks(m)) else { return Err("Open a review that’s still open first.") };
+    if s.tab(&item.id) != Tab::Changes {
+        return Err("Open the Changes tab first.");
+    }
+    if commits::on() {
+        return Err("Switch the Changes tab to Files first.");
+    }
+    let Some(files) = s.store.review_files(&item.id).and_then(Loadable::value) else { return Err("The changes haven’t loaded yet.") };
+    if files.is_empty() {
+        return Err("There are no changed files to ask about.");
+    }
+    // Nothing tracked yet means the reader is at the top, on the first file.
+    let f = reading(s, item).unwrap_or(0).min(files.len() - 1);
+    match files[f].lines.iter().position(|l| l.kind == LineKind::Hunk) {
+        Some(l) => Ok((f, l)),
+        None => Err("This file has no hunk to ask about."),
+    }
+}
+
+pub fn cannot_ask_hunk(s: &App) -> Option<&'static str> {
+    hunk_in_reach(s).err()
+}
+
+/// The commands: attach the hunk the reader is at to Ask, and with `send` ask about it.
+pub fn ask_hunk(s: &mut App, tx: &mut Tx, send: bool) {
+    let Ok((f, l)) = hunk_in_reach(s) else { return };
+    let Some(id) = s.store.selected_id.clone() else { return };
+    let Some(files) = s.store.review_files(&id).and_then(Loadable::value).cloned() else { return };
+    attach_hunk(s, tx, &id, &files, f, l, send);
 }
 
 pub(super) fn annotations(s: &App, p: &Pal, page: &Page, f: usize) -> Option<El> {
