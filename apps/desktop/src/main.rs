@@ -194,6 +194,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= ui::snooze_date::follow(s, tx);
     changed |= ui::overlay::follow(s);
     changed |= ui::detail::kit_diff::follow(s, tx);
+    changed |= data::drafts::poll(s, clock, tx);
     ui::rest::follow(s, tx);
     changed
 }
@@ -1977,6 +1978,7 @@ fn window_app() -> rune::App<App> {
         })
         .on_quit(|s: &mut App, _: &mut Tx| {
             s.window_frame.save();
+            data::drafts::save_now(s);
             s.ask.shutdown();
             // With the request on screen, so the next launch opens on it.
             s.store.save_now();
@@ -2067,6 +2069,7 @@ fn main() {
     // matches it to packaging/linux/com.zain.mrow.desktop and its icon. Same id as the macOS bundle.
     rune::set_app_id("com.zain.mrow");
     data::update::remember_exe();
+    data::drafts::set_live(!headless && !SCENE.load(Ordering::Relaxed) && !rune::is_headless());
     let mut app = window_app();
     if !headless && !rune::is_headless() {
         if let Some(placement) = saved_placement() {

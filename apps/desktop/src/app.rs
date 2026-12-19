@@ -93,6 +93,8 @@ pub struct App {
     /// Where the keyboard is in that list, and what the experimental filter narrows it to.
     pub file_list: crate::ui::detail::files::State,
     pub drafts: HashMap<DraftKey, TextEdit>,
+    /// Keeps the drafts on disk so unsent comments survive quitting.
+    pub drafts_save: crate::data::drafts::Saver,
     /// The diff line with its comment box open.
     pub line_comment: Option<DraftKey>,
     /// Experimental: the lines picked for one comment on several, and the gesture picking them.
@@ -272,6 +274,8 @@ impl SettingsDraft {
 impl Default for App {
     fn default() -> Self {
         let p = prefs::get();
+        let mut drafts = HashMap::new();
+        let drafts_save = crate::data::drafts::Saver::open(&mut drafts);
         App {
             store: Store::default(),
             sidebar_visible: p.sidebar_visible,
@@ -289,7 +293,8 @@ impl Default for App {
             collapsed: HashSet::new(),
             folders: HashMap::new(),
             file_list: Default::default(),
-            drafts: HashMap::new(),
+            drafts,
+            drafts_save,
             line_comment: None,
             line_range: Default::default(),
             kit_diff: Default::default(),
