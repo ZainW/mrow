@@ -942,11 +942,11 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     Some(panel.layers(k, content, |s: &mut App, _: &mut Tx| s.review_panel = None))
 }
 
-/// The way out to the forge, as its icon alone: the window's toolbar has the same button, and
-/// this one is named in its label and tip, with ⌘O.
+/// The way out to the forge, as its icon alone, bare like More beside it: the window's toolbar
+/// has the same button, and this one is named in its label and tip, with ⌘O.
 fn forge_button(p: &Pal, item: &MergeRequest) -> El {
     let title = format!("Open in {}", item.kind().name());
-    action_icon_button(p, "open-forge", &I::ARROW_UP_RIGHT, &title, false, true).tip_for(title, "open").on_press(actions::open_in_browser)
+    ChromeButton::new("open-forge", title.clone()).icon(&I::ARROW_UP_RIGHT, 14.0).build(p).tip_for(title, "open").on_press(actions::open_in_browser)
 }
 
 /// The rows of the Changes tab and of the Conversation tab with their keys, where the threads
