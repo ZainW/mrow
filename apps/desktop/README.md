@@ -150,6 +150,13 @@ blobs over 1 MB or beyond the remaining budget are skipped for syntax analysis.
 **Ask** on a hunk attaches a short excerpt to your draft. Remove the attachment or
 type a question and send it to your configured agent. Attaching code sends nothing.
 
+## Exported changes
+
+In **Changes**, a file's **exported** count marks changed lines starting with `pub` in Rust
+or `export` in JavaScript and TypeScript. Expand the count under the file header to jump to
+those lines. A changed declaration can count on both sides of the diff. The **Exported changes**
+chip in the quick filter shows only files with those changes.
+
 ## Keys
 
 On Linux, Ctrl stands in for ⌘, and the account switch is Alt+1 / Alt+2.

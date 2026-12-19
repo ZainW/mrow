@@ -211,7 +211,7 @@ fn diff_place(rows: &[Row], i: usize) -> (usize, usize) {
             Row::Merged(f, old, new) => return (*f, Item::Merged { old: *old, new: *new }.place()),
             Row::Split(f, old, new) => return (*f, Item::Pair(*old, *new).place()),
             Row::Gap(f, gap) => return (*f, gap.at),
-            Row::FileHeader(f) | Row::Notice(f, ..) | Row::Picture(f) | Row::Top(f) => return (*f, 0),
+            Row::FileHeader(f) | Row::Exports(f) | Row::Export(f, _) | Row::Notice(f, ..) | Row::Picture(f) | Row::Top(f) => return (*f, 0),
             Row::Footer(f) => return (*f, usize::MAX),
             Row::Shown(..) => {}
             _ => return (0, 0),
@@ -294,6 +294,8 @@ enum Row {
     NoMatch,
     ListEnd,
     FileHeader(usize),
+    Exports(usize),
+    Export(usize, usize),
     Notice(usize, String, bool),
     /// A changed picture's two versions compared (experimental), in place of a notice that
     /// there's nothing to show, or over an SVG's lines.
@@ -321,6 +323,8 @@ impl Row {
     fn file(&self) -> Option<usize> {
         match self {
             Row::FileHeader(f)
+            | Row::Exports(f)
+            | Row::Export(f, _)
             | Row::CommitFile(f)
             | Row::Notice(f, ..)
             | Row::Picture(f)
@@ -357,6 +361,8 @@ impl Row {
             Row::NoMatch => "files-none".into(),
             Row::ListEnd => "files-end".into(),
             Row::FileHeader(f) => format!("file:{}", files[*f].id()),
+            Row::Exports(f) => format!("exports:{}", files[*f].id()),
+            Row::Export(f, l) => format!("export:{f}:{l}"),
             Row::Notice(f, ..) => format!("notice:{}", files[*f].id()),
             Row::Picture(f) => format!("picture:{}", files[*f].id()),
             Row::Top(f) => format!("top:{}", files[*f].id()),
@@ -575,6 +581,14 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     }
     list = list.virtual_rows(count, 22.0, move |_: &App, i| Cow::Owned(keys[i].clone()), move |s: &App, i| build_row(s, &built.0, tab, &built.1, i));
     if tab == Tab::Changes {
+        let estimates = rows.clone();
+        list = list
+            .virtual_row_estimates(move |_: &App, i| match estimates[i] {
+                Row::Exports(_) => Some(exports::HEAD_HEIGHT),
+                Row::Export(..) => Some(exports::ITEM_HEIGHT),
+                _ => None,
+            })
+            .virtual_row_estimates_version(version);
         let (page, rows) = (page.clone(), rows.clone());
         let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
         let revision = page.copying.revision;
@@ -901,6 +915,7 @@ struct Inputs {
     viewer: Option<String>,
     /// How each file is folded: 0 open, 1 collapsed, 2 a large file expanded.
     folds: Vec<u8>,
+    expanded_exports: Vec<usize>,
     /// The file list's folders opened or closed by hand: their paths, and whether they're open.
     folders: Vec<(String, bool)>,
     /// The store's `context_version`: how much of the files' gaps shows, and their texts.
@@ -946,6 +961,7 @@ impl Inputs {
             && self.viewed_revision == other.viewed_revision
             && self.viewer == other.viewer
             && self.folds == other.folds
+            && self.expanded_exports == other.expanded_exports
             && self.folders == other.folders
             && self.context == other.context
             && self.mode == other.mode
@@ -1032,6 +1048,7 @@ fn page_rows(
         viewed_revision: if review_history { s.store.viewed_revision } else { 0 },
         viewer: s.store.accounts.get(&item.forge).and_then(|account| account.me.as_ref()).map(|me| me.username.clone()),
         folds,
+        expanded_exports: exports::expanded(s, item, files),
         folders,
         context: s.store.context_version,
         mode: prefs::read(|p| p.diff_mode),
@@ -1095,11 +1112,18 @@ fn page_rows(
             }
             rows.push(Row::ListEnd);
             let order = if inputs.kit { Vec::new() } else { guided.unwrap_or_else(|| filter.shown()) };
+            let exported = diff.map(crate::data::exports::by_file).unwrap_or_default();
             for f in order {
                 let file = &files[f];
                 rows.push(Row::FileHeader(f));
                 if inputs.folds[f] == 1 {
                     continue;
+                }
+                if !exported[f].is_empty() {
+                    rows.push(Row::Exports(f));
+                    if inputs.expanded_exports.binary_search(&f).is_ok() {
+                        rows.extend(exported[f].iter().map(|&l| Row::Export(f, l)));
+                    }
                 }
                 let picture = inputs.pictures && image_diff::compares(file);
                 if picture {
@@ -1363,20 +1387,25 @@ pub fn open_source(s: &mut App, tx: &mut Tx, f: usize, line: Option<i64>) {
     let Some(l) = line.and_then(|n| file.lines.iter().position(|l| l.new_number == Some(n))) else {
         return go(s, tx, Jump::File(Some(f)));
     };
+    open_diff_line(s, tx, &id, &files, f, l);
+}
+
+fn open_diff_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>, f: usize, l: usize) {
+    let file = &files[f];
     tx.instant();
     if commits::on() {
         prefs::update(|p| p.commits_mode = false);
     }
-    s.detail_tabs.insert(id.clone(), Tab::Changes);
-    filter::reveal(s, &id, &files, f);
-    let (row, anchor) = row_for(&files, f, l);
-    s.spies.entry(id.clone()).or_default().file = Some(Picked::new(f, row));
-    let key = s.fold_key(&id, &file.id());
+    s.detail_tabs.insert(id.to_owned(), Tab::Changes);
+    filter::reveal(s, id, files, f);
+    let (row, anchor) = row_for(files, f, l);
+    s.spies.entry(id.to_owned()).or_default().file = Some(Picked::new(f, row));
+    let key = s.fold_key(id, &file.id());
     s.collapsed.remove(&key);
     if waits_for_click(file) {
         s.expanded_large.insert(key);
     }
-    if !kit_diff::to_line(s, tx, &id, f, l) {
+    if !kit_diff::to_line(s, tx, id, f, l) {
         land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
     }
 }
@@ -1767,6 +1796,8 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
             el().w_full().pb(14.0).child(el().w_full().h(6.0).fill(p.well).corners([0.0, 0.0, 10.0, 10.0]).border_sides([0.0, 1.0, 1.0, 1.0], p.line))
         }
         Row::FileHeader(f) => file_header(s, p, page, *f),
+        Row::Exports(f) => exports::disclosure(s, p, page, *f),
+        Row::Export(f, l) => exports::item(p, page, *f, *l),
         Row::Notice(f, message, expands) => notice(s, p, page, *f, message, *expands),
         Row::Picture(f) => image_diff::compare(s, p, k, page, *f),
         Row::Top(_) => el().w_full().h(4.0).fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line),
@@ -2475,7 +2506,9 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
                     .child(text(note.to_owned()).font(ui(14.0, 400.0)).color(p.text).wrap().selectable(true)),
             );
         }
-        if let Some(notes) = guide::annotations(s, p, page, f) {
+        if crate::data::exports::by_file(&page.files)[f].is_empty()
+            && let Some(notes) = guide::annotations(s, p, page, f)
+        {
             content = content.child(notes);
         }
         return content;
@@ -3533,6 +3566,62 @@ mod tests {
         assert!(!shows(&rt, "src/export.test.ts") && !shows(&rt, "pnpm-lock.yaml"), "neither in the list nor under it");
         assert!(says(&rt, "2 of 4 viewed"), "the count is of all four");
         assert!(says(&rt, "2 files hidden"));
+    }
+
+    #[test]
+    fn exported_changes_chip_filters_files_and_show_all_resets_it() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(crate::fixtures::exported_changes(), |_, _| prefs::set_ephemeral(Some(quick_prefs(true, &[]))));
+        assert!(says(&rt, "3 exported") && says(&rt, "1 exported"));
+        press(&mut rt, "quick-filter-exported-changes");
+        assert!(says(&rt, "2 files hidden"));
+        assert!(shows(&rt, "src/export/cursor.rs") && shows(&rt, "web/src/exports.ts"));
+        assert!(!shows(&rt, "tests/export_paging.rs"));
+        press(&mut rt, "quick-filter-show-all");
+        assert!(shows(&rt, "tests/export_paging.rs"));
+        assert!(prefs::get().quick_filter_hidden.is_empty());
+    }
+
+    #[test]
+    fn exported_changes_disclosure_reaches_an_old_line_with_the_keyboard() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(crate::fixtures::exported_changes(), |_, _| {});
+        let head = "exports-0-trigger";
+        let expanded = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(head)).map(|e| (e.role, e.focusable, e.expanded));
+        assert_eq!(expanded(&rt), Some(("button", true, Some(false))));
+        press(&mut rt, head);
+        assert_eq!(expanded(&rt), Some(("button", true, Some(true))));
+        let key = |rt: &mut rune::Runtime<App>, key| {
+            rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+            rt.frame(1.0 / 60.0);
+        };
+        rt.update(|_, tx| tx.focus(head, true));
+        rt.frame(1.0 / 60.0);
+        key(&mut rt, rune::Key::Tab);
+        assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("export-jump-0-1")));
+        key(&mut rt, rune::Key::Enter);
+        let id = rt.state.store.selected_id.as_deref().unwrap();
+        let picked = rt.state.spies[id].file.as_ref().unwrap();
+        assert_eq!(picked.row, Row::Line(0, 1), "the removed line is the destination");
+    }
+
+    #[test]
+    fn exported_changes_and_guided_notes_share_one_row() {
+        let _serial = crate::test_support::serial();
+        let rt = changes(crate::fixtures::exported_changes(), |app, item| {
+            prefs::update(|p| p.experimental_guided_review = true);
+            let range = crate::data::analysis::Range { id: item.id.clone(), from: "0".repeat(40), to: "1".repeat(40) };
+            app.store.diff_refs.insert(
+                item.id.clone(),
+                crate::data::models::DiffRefs { base_sha: range.from.clone(), start_sha: range.from.clone(), head_sha: range.to.clone() },
+            );
+            let path = "src/export/cursor.rs".to_string();
+            let mut comparison = crate::data::analysis::Comparison::default();
+            comparison.notes.insert(path.clone(), vec![crate::data::analysis::Note { path, label: "Changed cursor".into(), line: Some(11), caller: false }]);
+            app.store.comparison = Some((range, Loadable::Loaded(Rc::new(comparison))));
+        });
+        let top = |key| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key} is shown")).rect[1];
+        assert_eq!(top("exports-0-trigger"), top("notes-0-trigger"));
     }
 
     #[test]

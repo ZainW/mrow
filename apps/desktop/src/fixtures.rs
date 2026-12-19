@@ -1159,6 +1159,16 @@ pub fn filter_files(paths: &[&str]) -> Vec<FileDiff> {
         .collect()
 }
 
+pub fn exported_changes() -> Vec<FileDiff> {
+    let rust =
+        "@@ -10,3 +10,4 @@\n-pub struct ExportCursor(i64);\n+pub struct ExportCursor(RowId);\n+pub const BATCH_ROWS: usize = 2000;\n \n fn next_batch() {}\n";
+    let typescript = "@@ -1,2 +1,3 @@\n import { cursor } from './cursor';\n+export const resume = () => cursor.read();\n \n";
+    let mut files =
+        vec![file("src/export/cursor.rs", "src/export/cursor.rs", rust, false), file("web/src/exports.ts", "web/src/exports.ts", typescript, false)];
+    files.extend(filter_files(&["tests/export_paging.rs", "README.md"]));
+    files
+}
+
 /// The commit the first review's changes are shown at, for its files' texts.
 pub const HEAD: &str = "5e1f0a9c2b7d";
 

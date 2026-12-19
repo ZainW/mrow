@@ -144,6 +144,7 @@ pub struct App {
     pub details: HashMap<String, bool>,
     /// Long or generated files whose lines were asked for: "merge request id|file id".
     pub expanded_large: HashSet<String>,
+    pub expanded_exports: HashSet<String>,
     /// Files the Changes tab's quick filter hides that a jump went to, shown until a chip changes.
     pub revealed: crate::data::file_category::Revealed,
     /// Viewed or skipped commits whose files were asked for: "merge request id|sha".
@@ -322,6 +323,7 @@ impl Default for App {
             images: Default::default(),
             details: HashMap::new(),
             expanded_large: HashSet::new(),
+            expanded_exports: HashSet::new(),
             revealed: Default::default(),
             commits_open: HashSet::new(),
             folded_viewed: HashSet::new(),

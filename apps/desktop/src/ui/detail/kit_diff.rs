@@ -111,8 +111,8 @@ use rune_kit::Kit;
 use rune_kit::diff::{self as kit, Annotation, DiffAction, DiffLook, DiffRowKind, DiffState, DiffView, LineRange, LineRef, PreparedDiff, Side};
 
 use super::{
-    Head, PAGE_WIDTH, Page, PageRows, Row, Tab, commits, composer, file_bar, filter, find, guide, image_diff, is_here, ranges, row_content, thread_card,
-    unshown,
+    Head, PAGE_WIDTH, Page, PageRows, Row, Tab, commits, composer, exports, file_bar, filter, find, guide, image_diff, is_here, ranges, row_content,
+    thread_card, unshown,
 };
 use crate::app::{App, DraftKey};
 use crate::data::diff::DiffMode;
@@ -686,6 +686,24 @@ fn card(s: &App, page: &Rc<Page>) -> El {
         });
     }
     let keys = id.clone();
+    let exported = crate::data::exports::by_file(&page.files);
+    if exported.iter().any(|lines| !lines.is_empty()) {
+        let page = page.clone();
+        view = view.decorate_row(move |s, meta, header| {
+            let f = meta.file;
+            let lines = &exported[f];
+            if meta.kind != DiffRowKind::FileHeader || lines.is_empty() || s.kit_diff.diff(&page.item.id).collapsed(f) {
+                return header;
+            }
+            let p = &page.look.p;
+            let key = s.fold_key(&page.item.id, &page.files[f].id());
+            let mut row = col().w_full().child(header).child(exports::disclosure(s, p, &page, f));
+            if s.expanded_exports.contains(&key) {
+                row = row.children(lines.iter().map(|&l| exports::item(p, &page, f, l)));
+            }
+            row
+        });
+    }
     // The card is the diff's Tab stop: the kit's own would take j and k for its hunks.
     col()
         .key(CARD)
@@ -890,6 +908,23 @@ mod tests {
         assert!(!has_key(&rt, "kit-diff") && !has_key(&rt, FILES));
         // Mrow's own rows draw the lines.
         assert!(rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("line:0:"))));
+    }
+
+    #[test]
+    fn exported_changes_disclosure_is_under_the_kits_file_header() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| {
+            crate::scene_kit_diff_top(s);
+            let id = s.store.selected_id.clone().unwrap();
+            s.store.diffs.insert(id, Loadable::Loaded(Rc::new(crate::fixtures::exported_changes())));
+        });
+        assert!(has_key(&rt, CARD) && has_key(&rt, "exports-0-trigger"));
+        rt.update(|_, tx| tx.focus("exports-0-trigger", true));
+        press(&mut rt, Key::Enter);
+        assert!(has_key(&rt, "export-jump-0-1"));
+        rt.update(|_, tx| tx.focus("export-jump-0-1", true));
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.spies[&id(&rt)].file.as_ref().unwrap().row, Row::Line(0, 1));
     }
 
     #[test]

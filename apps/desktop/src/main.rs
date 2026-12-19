@@ -329,6 +329,18 @@ fn scene_changes(s: &mut App) {
     s.pending_jump = Some(Jump::Tab(Tab::Changes));
 }
 
+fn scene_changes_exports(s: &mut App) {
+    scene_changes(s);
+    let id = s.store.selected_id.clone().unwrap();
+    let files = fixtures::exported_changes();
+    s.expanded_exports.insert(s.fold_key(&id, &files[0].id()));
+    s.store.diffs.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(files)));
+    let mut p = prefs::get();
+    p.experimental_quick_filter = true;
+    p.quick_filter_hidden = vec![data::file_category::EXPORTED_CHANGES.into()];
+    prefs::set_ephemeral(Some(p));
+}
+
 fn scene_since_review(s: &mut App) {
     scene_changes(s);
     let item = s.store.selected().unwrap().clone();
@@ -1753,6 +1765,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("changes-filtered-thread", scene_changes_filtered_thread),
     ("changes-filtered-narrow", scene_changes_filtered_narrow),
     ("changes-filter-open", scene_changes_filter_open),
+    ("changes-exports", scene_changes_exports),
     ("changes-filtered-empty", scene_changes_filtered_empty),
     ("settings-experimental", scene_settings_experimental),
     ("settings-shortcuts", scene_settings_shortcuts),

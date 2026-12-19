@@ -106,7 +106,15 @@ impl Drawn {
     /// Try again.
     fn stops(&self, i: usize) -> bool {
         match &self.rows[i] {
-            Row::SinceHead | Row::ListHead | Row::ModeBar | Row::CommitSection(_) | Row::Failed(_) | Row::FileHeader(_) | Row::Composer => true,
+            Row::SinceHead
+            | Row::ListHead
+            | Row::ModeBar
+            | Row::CommitSection(_)
+            | Row::Failed(_)
+            | Row::FileHeader(_)
+            | Row::Exports(_)
+            | Row::Export(..)
+            | Row::Composer => true,
             Row::SinceFile(_, stops) => *stops,
             Row::Notice(_, _, expands) => *expands,
             Row::Thread(t) => self.threads.get(*t).is_some_and(takes_replies),
@@ -299,15 +307,15 @@ mod tests {
         let keys: Vec<String> = stops.iter().map(|e| e.key.clone().unwrap_or_default()).collect();
         let place = |key: &str| keys.iter().position(|k| k == key).unwrap_or_else(|| panic!("Tab never reaches {key}: {keys:?}"));
         assert!(place("toggle-sidebar") < place("queue") && place("queue") < place("tab-1") && place("tab-1") < place("approve"), "{keys:?}");
-        // Then the page: the file list is one stop, and under it each file's head, its fold then
-        // its Viewed, then the threads on its lines: a comment's own buttons, Reply, Resolve.
+        // Then the page: the file list is one stop, and under it each file's fold, Viewed and any
+        // export disclosure. Threads on its lines follow: a comment's own buttons, Reply, Resolve.
         let page = keys_from(&stops, "approve");
         let list: Vec<&String> = page.iter().filter(|k| k.starts_with("file-entry-") || k.starts_with("folder-")).collect();
         assert_eq!(list.len(), 1, "{page:?}");
         let files: Vec<&str> = page.iter().skip_while(|k| *k != list[0]).skip(1).map(String::as_str).collect();
         #[rustfmt::skip]
         assert_eq!(files, [
-            "fold", "viewed", "edit-7", "delete-7", "edit-21", "delete-21", "reply", "resolve", "edit-22", "delete-22",
+            "fold", "viewed", "exports-0-trigger", "edit-7", "delete-7", "edit-21", "delete-21", "reply", "resolve", "edit-22", "delete-22",
             "fold", "viewed", "reply", "resolve",
             "fold", "viewed",
         ]);

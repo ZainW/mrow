@@ -411,7 +411,30 @@ pub(super) fn ask(s: &App, p: &Pal, page: &Page, f: usize, l: usize) -> El {
         })
 }
 
+pub(super) fn disclosure(p: &Pal, label: String, key: String, expanded: bool) -> Collapsible {
+    let (words, ink) = (label.clone(), p.secondary);
+    Collapsible::new(label, expanded)
+        .key(key)
+        .control_size(ControlSize::Small)
+        .arrow_start()
+        .arrow_always()
+        .arrow_glyph(&I::CHEVRON_RIGHT)
+        .arrow_size(11.0)
+        .arrow_color(p.secondary)
+        .focus_ring_inset()
+        .title_with(move |_, _| text(words).font(ui(12.0, MEDIUM)).color(ink).single_line().truncate().shrink().min_w(0.0))
+}
+
+pub(super) fn annotation_surface(p: &Pal) -> El {
+    col().w_full().fill(p.well).px(12.0).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
+}
+
 pub(super) fn annotations(s: &App, p: &Pal, page: &Page, f: usize) -> Option<El> {
+    let (head, list) = annotation_parts(s, p, page, f)?;
+    Some(annotation_surface(p).role("group").child(head).children(list))
+}
+
+pub(super) fn annotation_parts(s: &App, p: &Pal, page: &Page, f: usize) -> Option<(El, Option<El>)> {
     let item = &page.item;
     let (range, Loadable::Loaded(data)) = s.store.comparison.as_ref()? else { return None };
     if range.id != item.id || s.store.comparison_range(&item.id).as_ref() != Some(range) || (checkpoint(item).is_some() && !s.store.scoped(&item.id)) {
@@ -430,23 +453,12 @@ pub(super) fn annotations(s: &App, p: &Pal, page: &Page, f: usize) -> Option<El>
     if data.skipped > 0 {
         label += "  ·  Partial analysis";
     }
-    let (words, ink) = (label.clone(), p.secondary);
-    let mut fold = Collapsible::new(label, expanded)
-        .key(format!("notes-{f}"))
-        .control_size(ControlSize::Small)
-        .arrow_start()
-        .arrow_always()
-        .arrow_glyph(&I::CHEVRON_RIGHT)
-        .arrow_size(11.0)
-        .arrow_color(p.secondary)
-        .focus_ring_inset()
-        .title_with(move |_, _| text(words).font(ui(12.0, MEDIUM)).color(ink).single_line())
-        .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            if !s.store.expanded_notes.remove(&key) {
-                s.store.expanded_notes.insert(key.clone());
-            }
-        });
+    let mut fold = disclosure(p, label, format!("notes-{f}"), expanded).on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
+        tx.instant();
+        if !s.store.expanded_notes.remove(&key) {
+            s.store.expanded_notes.insert(key.clone());
+        }
+    });
     if expanded {
         for (i, note) in notes.iter().take(50).enumerate() {
             let target = page.files.iter().position(|file| file.path() == note.path);
@@ -478,8 +490,7 @@ pub(super) fn annotations(s: &App, p: &Pal, page: &Page, f: usize) -> Option<El>
     // The row's own height, and its chevron under the file header's: the kit centres a chevron in
     // a 16 point box, 2.5 points right of where this one sits.
     let head = head.h(28.0).ml(-2.5).help("Matches names in changed Rust, JavaScript and TypeScript files. Macros and dynamic calls can hide callers.");
-    let block = col().role("group").w_full().fill(p.well).px(12.0).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(head).children(list);
-    Some(block)
+    Some((head, list))
 }
 
 #[cfg(test)]

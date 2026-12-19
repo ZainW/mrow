@@ -14,6 +14,9 @@ roughly by value.
 - **On main, not released**: a review in three tabs (Overview, Changes, Conversation) under a
   fixed bar holding Approve and "Open in <forge>", with ⌥⌘1/2/3 between tabs and J and K file by
   file. The site deploys from main and after every release.
+- **In this branch**: Changes marks files that touch Rust, JavaScript or TypeScript export
+  declarations. Filter to those files, or jump from a declaration under its file header to
+  the changed line.
 - **On main, not released**: finishing a review in the app. Threads resolve and reopen; comments
   can be held in a pending review on the forge (edited, deleted, shown in place) and submitted
   with Comment, Request Changes or Approve and a summary (⇧⌘R).
