@@ -135,7 +135,8 @@ After you submit a review in Mrow and the author pushes again, **Since your revi
 and Changes list the files to revisit: patches that changed, files new to or gone from the diff,
 unviewed files, unseen replies in your threads and threads left on older lines. Mrow compares
 against your Viewed marks and the file list saved with the review, and says when it lacks enough
-information to compare. This works without a clone and without any experiment.
+information to compare. In Changes the card lists three files, the most pressing first (an unseen
+reply, then a patch that changed), and **N more** opens the rest in place. This works without a clone and without any experiment.
 
 ## Reading a review
 
