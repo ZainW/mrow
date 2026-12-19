@@ -208,7 +208,7 @@ pub(super) fn spoken(file: &File) -> String {
 }
 
 /// Why the file at `path` wants another look, as the notes of its row in the list: its reasons
-/// the most pressing first, then "+1" for what there's no room to write, with every reason in
+/// the most pressing first, then "1 more" for what there's no room to write, with every reason in
 /// its tip. A reason about a thread is a button that goes to the thread. None for a file whose
 /// row has nothing to write.
 pub(super) fn marks(p: &Pal, page: &Page, path: &str, file: &File) -> Option<El> {
@@ -237,8 +237,9 @@ pub(super) fn marks(p: &Pal, page: &Page, path: &str, file: &File) -> Option<El>
         for reason in &written {
             tip = tip.row(says(*reason));
         }
-        let more = row().key("since-rest").center_y().h(18.0).a11y_hidden().child(quiet(&format!("+{}", written.len() - shown.len())));
-        marks = marks.child(tip.for_pointer(more));
+        // In words: "+1" beside a row's "+16 −10" read as a third count of lines.
+        let more = row().key("since-rest").center_y().h(18.0).a11y_hidden().child(quiet(&format!("{} more", written.len() - shown.len())));
+        marks = marks.child(quiet("·").color(p.tertiary).a11y_hidden()).child(tip.for_pointer(more));
     }
     Some(marks)
 }
