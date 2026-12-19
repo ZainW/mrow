@@ -509,6 +509,19 @@ fn scene_approve_waits(s: &mut App) {
     s.tip_held = Some("approve");
 }
 
+/// The Changes tab with a comment that was being written on a line the author has since
+/// rewritten: it's on no line, in a row under the bar, to copy or discard.
+fn scene_unplaced_draft(s: &mut App) {
+    scene_changes(s);
+    let Some(id) = s.store.selected_id.clone() else { return };
+    s.drafts_save.set_unplaced(
+        &id,
+        "src/export/job.rs",
+        27,
+        "`written` should start from the cursor here, or a job that resumes counts its rows twice.\n\nSee the retry path.",
+    );
+}
+
 /// What a load that failed says: the conversation that didn't come, and an answer that stopped.
 fn scene_load_failed(s: &mut App) {
     use ask::EntryKind as K;
@@ -2068,6 +2081,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("discussion", scene_discussion),
     ("load-failed", scene_load_failed),
     ("head-moved", scene_head_moved),
+    ("unplaced-draft", scene_unplaced_draft),
     ("approve-waits", scene_approve_waits),
     ("start-file", scene_start_file),
     ("thread-line", scene_thread_line),

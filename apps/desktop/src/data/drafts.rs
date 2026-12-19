@@ -7,6 +7,13 @@
 //! closes, and when the app quits; posted or emptied drafts leave the next write. At most
 //! `MAX_DRAFTS` drafts of at most `MAX_DRAFT_BYTES` are kept, the oldest go first, and drafts
 //! older than `MAX_AGE_SECS` are dropped at launch.
+//!
+//! A draft on a line belongs to that line and no other. It's kept with the line's own text and
+//! the head its diff was at (`Mark`), and whenever the diff under it is another one (a launch,
+//! a push, a reload) it's found again by those (`find_line`): where it was, if that line still
+//! reads the same; on the one line that does, if it moved; and otherwise on no line at all. One
+//! that can't be placed is *unplaced*: its words are kept, here and in the file, and the review
+//! says so with a way to copy them out (`ui::detail::unplaced`). Nothing here posts anything.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,6 +24,7 @@ use rune::{TextEdit, Tx, WakeKey};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{App, DraftKey};
+use crate::data::diff::DiffLine;
 use crate::data::models::FileDiff;
 use crate::data::store::{Loadable, Store};
 
@@ -119,6 +127,42 @@ struct SavedDraft {
     key: SavedKey,
     text: String,
     updated_at: f64,
+    /// For a draft on a line: what the line itself said when the draft was written. A file
+    /// written before this was kept has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line_text: Option<String>,
+    /// And the head the request's changes were at then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    head: Option<String>,
+    /// Its line has changed or gone, so it's on none: kept until it's copied out or discarded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unplaced: bool,
+}
+
+impl SavedDraft {
+    /// A draft that's on no line: a comment, a reply, a summary.
+    #[cfg(test)]
+    fn plain(key: SavedKey, text: impl Into<String>, updated_at: f64) -> SavedDraft {
+        SavedDraft { key, text: text.into(), updated_at, line_text: None, head: None, unplaced: false }
+    }
+
+    /// A draft on a line as a person reads where it was: none for one that's on no line anyway.
+    fn shown(&self) -> Option<Unplaced> {
+        match &self.key {
+            SavedKey::Line { file, line, .. } | SavedKey::Context { file, line, .. } => {
+                Some(Unplaced { path: path_of(file).into(), line: *line, text: self.text.clone() })
+            }
+            _ => None,
+        }
+    }
+
+    /// The request it was written on.
+    fn item(&self) -> &str {
+        match &self.key {
+            SavedKey::Comment { item } | SavedKey::Reply { item, .. } | SavedKey::Summary { item } => item,
+            SavedKey::Context { item, .. } | SavedKey::Line { item, .. } => item,
+        }
+    }
 }
 
 /// Which side of a diff a line is on.
@@ -131,7 +175,7 @@ enum Side {
 
 /// A `DraftKey` as it survives a restart. Line comments hold the diff line's index, which only
 /// makes sense for the diff loaded then; they're saved as the file and the line's number on its
-/// side instead, and put back on that line only when the loaded diff still has it.
+/// side instead, with what tells the line again (`SavedDraft::line_text` and `head`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 enum SavedKey {
@@ -149,8 +193,8 @@ impl SavedKey {
             SavedKey::Comment { item } => Some(DraftKey::Comment(item.clone())),
             SavedKey::Reply { item, thread } => Some(DraftKey::Reply(item.clone(), thread.clone())),
             SavedKey::Summary { item } => Some(DraftKey::Summary(item.clone())),
-            SavedKey::Context { item, file, line } => Some(DraftKey::Context(item.clone(), file.clone(), *line)),
-            SavedKey::Line { .. } => None,
+            // On a line: only the diff says whether the line is still the one it was written on.
+            SavedKey::Context { .. } | SavedKey::Line { .. } => None,
         }
     }
 
@@ -166,33 +210,76 @@ impl SavedKey {
     }
 }
 
-/// The diff line a `DraftKey::Line` points at: its file, side and number.
-fn resolve_line(key: &DraftKey, store: &Store) -> Option<SavedKey> {
-    let DraftKey::Line(item, file, index) = key else { return None };
-    let files = store.diffs.get(item).and_then(Loadable::value)?;
-    let saved = files.iter().find(|f| &f.id() == file)?;
-    let line = saved.lines.get(*index)?;
-    let (side, line) = match (line.new_number, line.old_number) {
-        (Some(number), _) => (Side::New, number),
-        (None, Some(number)) => (Side::Old, number),
-        (None, None) => return None,
-    };
-    Some(SavedKey::Line { item: item.clone(), file: file.clone(), side, line })
+/// What tells a draft's line again once the diff under it is another one: where it was (as it's
+/// saved), what the line said, and the head the changes were at.
+#[derive(Clone, Debug, PartialEq)]
+struct Mark {
+    key: SavedKey,
+    /// What the line itself said. None for a line the diff leaves out, and for a draft saved
+    /// before this was kept.
+    text: Option<String>,
+    head: Option<String>,
+    /// The digest of the file's diff the line was last found in: while it's the same, so are
+    /// its lines, and the draft is where it was.
+    digest: Option<i64>,
 }
 
-/// Where the saved line is in `files`' diff, if the same line is still there.
-fn find_line(files: &[FileDiff], file: &str, side: Side, number: i64) -> Option<usize> {
+/// The head the changes of `item` on screen were loaded at.
+fn head_of(store: &Store, item: &str) -> Option<String> {
+    store.diff_refs.get(item).map(|refs| refs.head_sha.clone())
+}
+
+/// A line's side of its diff, and its number there: none for a hunk's header.
+fn side_of(line: &DiffLine) -> Option<(Side, i64)> {
+    match (line.new_number, line.old_number) {
+        (Some(number), _) => Some((Side::New, number)),
+        (None, Some(number)) => Some((Side::Old, number)),
+        (None, None) => None,
+    }
+}
+
+/// The mark of the diff line a `DraftKey::Line` points at, in the diff that's loaded.
+fn mark_line(key: &DraftKey, store: &Store) -> Option<Mark> {
+    let DraftKey::Line(item, file, index) = key else { return None };
+    let files = store.diffs.get(item).and_then(Loadable::value)?;
+    let found = files.iter().find(|f| &f.id() == file)?;
+    let line = found.lines.get(*index)?;
+    let (side, number) = side_of(line)?;
+    let key = SavedKey::Line { item: item.clone(), file: file.clone(), side, line: number };
+    Some(Mark { key, text: Some(line.text.clone()), head: head_of(store, item), digest: Some(found.digest) })
+}
+
+/// The mark of a line the diff leaves out (`DraftKey::Context`). Its number is all that places
+/// it, and that holds only while the head does, so it has no text to be found by.
+fn mark_context(key: &DraftKey, store: &Store) -> Option<Mark> {
+    let saved = SavedKey::from_direct(key).filter(|_| matches!(key, DraftKey::Context(..)))?;
+    Some(Mark { key: saved, text: None, head: head_of(store, key.item()), digest: None })
+}
+
+/// Where the line a draft was written on is in `files`' diff, if it's there to be told: at its
+/// number, when the line there says what it said; else on the one line of its side that does.
+/// A line whose text was never saved is taken at its number only while the head is the one it
+/// was written at (`same_head`). None when it can't be told, and the draft goes on no line.
+fn find_line(files: &[FileDiff], file: &str, side: Side, number: i64, text: Option<&str>, same_head: bool) -> Option<usize> {
     let saved = files.iter().find(|f| f.id() == file)?;
-    saved.lines.iter().position(|line| match side {
-        Side::New => line.new_number == Some(number),
-        Side::Old => line.new_number.is_none() && line.old_number == Some(number),
-    })
+    let on_side = |line: &DiffLine| side_of(line).filter(|(on, _)| *on == side).map(|(_, number)| number);
+    let at = saved.lines.iter().position(|line| on_side(line) == Some(number));
+    let Some(text) = text else { return at.filter(|_| same_head) };
+    if let Some(index) = at.filter(|&index| saved.lines[index].text == text) {
+        return Some(index);
+    }
+    let mut same = saved.lines.iter().enumerate().filter(|(_, line)| on_side(line).is_some() && line.text == text).map(|(index, _)| index);
+    match (same.next(), same.next()) {
+        (Some(index), None) => Some(index),
+        _ => None,
+    }
 }
 
 /// Keeps the drafts within the limits: no whitespace-only, old or duplicate ones, at most
-/// `MAX_DRAFT_BYTES` each, newest `MAX_DRAFTS` kept, oldest dropped first.
+/// `MAX_DRAFT_BYTES` each, newest `MAX_DRAFTS` kept, oldest dropped first. Two unplaced drafts
+/// that were on one line are both kept: neither stands in for the other's words.
 fn sanitize(drafts: &mut Vec<SavedDraft>, now: f64) {
-    let mut kept: HashMap<SavedKey, SavedDraft> = HashMap::new();
+    let mut kept: HashMap<(SavedKey, Option<String>), SavedDraft> = HashMap::new();
     for mut draft in drafts.drain(..) {
         if draft.text.trim().is_empty() || now - draft.updated_at > MAX_AGE_SECS {
             continue;
@@ -201,15 +288,16 @@ fn sanitize(drafts: &mut Vec<SavedDraft>, now: f64) {
         if draft.text.trim().is_empty() {
             continue;
         }
-        match kept.get(&draft.key) {
+        let same = (draft.key.clone(), draft.unplaced.then(|| draft.text.clone()));
+        match kept.get(&same) {
             Some(previous) if previous.updated_at >= draft.updated_at => {}
             _ => {
-                kept.insert(draft.key.clone(), draft);
+                kept.insert(same, draft);
             }
         }
     }
     let mut list: Vec<SavedDraft> = kept.into_values().collect();
-    list.sort_by(|a, b| a.updated_at.total_cmp(&b.updated_at).then_with(|| a.key.cmp(&b.key)));
+    list.sort_by(|a, b| a.updated_at.total_cmp(&b.updated_at).then_with(|| a.key.cmp(&b.key)).then_with(|| a.text.cmp(&b.text)));
     if list.len() > MAX_DRAFTS {
         let oldest = list.len() - MAX_DRAFTS;
         list.drain(..oldest);
@@ -235,10 +323,32 @@ struct Tracked {
     updated_at: f64,
 }
 
-/// What one poll did: whether anything should be drawn again, and when to wake for a write.
+/// What one poll did: whether anything should be drawn again, when to wake for a write, and
+/// the line drafts that left their keys (to follow their line, or for no line at all), which
+/// the window's own state (the open box) has to follow.
 struct Step {
     changed: bool,
     due: Option<f64>,
+    moved: Vec<(DraftKey, Option<DraftKey>)>,
+}
+
+/// A comment that was being written on a line that has since changed or gone: where it was, as
+/// a person reads it, and what was written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unplaced {
+    /// The file's path as it is now (where it was, for one that's deleted).
+    pub path: String,
+    pub line: i64,
+    pub text: String,
+}
+
+/// The path a file's id (`FileDiff::id`, "old→new") names.
+fn path_of(file: &str) -> &str {
+    match file.split_once('→') {
+        Some((old, "")) => old,
+        Some((_, new)) => new,
+        None => file,
+    }
 }
 
 /// The drafts file, what was last seen in memory, and when to write it.
@@ -247,10 +357,13 @@ pub struct Saver {
     disk: Option<Disk>,
     /// Each in-memory draft's text and when it last changed.
     tracked: HashMap<DraftKey, Tracked>,
-    /// Saved keys for line drafts, remembered while their diff is unloaded.
-    line_keys: HashMap<DraftKey, SavedKey>,
+    /// What tells each line draft's line again, remembered while its diff is unloaded.
+    marks: HashMap<DraftKey, Mark>,
     /// Saved line drafts waiting for their diff to load so their line can be found.
     pending: Vec<SavedDraft>,
+    /// Line drafts whose line couldn't be found again: on no line, kept until they're copied
+    /// out or discarded.
+    unplaced: Vec<SavedDraft>,
     /// Drafts whose boxes were open at the last poll.
     open: HashSet<DraftKey>,
     /// When the next debounced write is due, on the frame clock.
@@ -261,7 +374,16 @@ pub struct Saver {
 
 impl Default for Saver {
     fn default() -> Saver {
-        Saver { disk: None, tracked: HashMap::new(), line_keys: HashMap::new(), pending: Vec::new(), open: HashSet::new(), due: None, dirty: false }
+        Saver {
+            disk: None,
+            tracked: HashMap::new(),
+            marks: HashMap::new(),
+            pending: Vec::new(),
+            unplaced: Vec::new(),
+            open: HashSet::new(),
+            due: None,
+            dirty: false,
+        }
     }
 }
 
@@ -279,10 +401,11 @@ impl Saver {
             if draft.text.trim().is_empty() {
                 continue;
             }
-            match &draft.key {
-                SavedKey::Line { .. } => saver.pending.push(draft),
-                key => {
-                    let Some(in_memory) = key.direct() else { continue };
+            match draft.key.direct() {
+                _ if draft.unplaced => saver.unplaced.push(draft),
+                // On a line: it waits for the diff, which says whether the line is still there.
+                None => saver.pending.push(draft),
+                Some(in_memory) => {
                     drafts.entry(in_memory.clone()).or_insert_with(|| TextEdit::new(draft.text.clone()));
                     saver.tracked.entry(in_memory).or_insert(Tracked { text: draft.text, updated_at: draft.updated_at });
                 }
@@ -291,41 +414,156 @@ impl Saver {
         saver
     }
 
-    /// Notice what changed since the last poll, resolve saved line drafts whose diff has loaded,
-    /// and write once the text has settled, a box closed, or a draft left.
-    fn step(&mut self, drafts: &mut HashMap<DraftKey, TextEdit>, store: &Store, open: HashSet<DraftKey>, clock: f64, wall: f64) -> Step {
+    /// The comments that were being written on lines of `item` that have since changed or gone,
+    /// the oldest first.
+    pub fn unplaced(&self, item: &str) -> Vec<Unplaced> {
+        self.unplaced.iter().filter(|draft| draft.item() == item).filter_map(SavedDraft::shown).collect()
+    }
+
+    /// Lets go of the unplaced draft of `item` that `gone` shows: the person's own press, and
+    /// the only way one leaves short of its thirty days.
+    pub fn discard_unplaced(&mut self, item: &str, gone: &Unplaced) {
+        let Some(at) = self.unplaced.iter().position(|draft| draft.item() == item && draft.shown().as_ref() == Some(gone)) else { return };
+        self.unplaced.remove(at);
+        self.dirty = true;
+        // Written at the next poll.
+        self.due = Some(f64::MIN);
+    }
+
+    /// Scenes: a comment that was being written on `line` of the file `path` of `item`, unplaced.
+    pub fn set_unplaced(&mut self, item: &str, path: &str, line: i64, text: &str) {
+        let key = SavedKey::Line { item: item.into(), file: format!("{path}→{path}"), side: Side::New, line };
+        self.unplaced.push(SavedDraft { key, text: text.into(), updated_at: wall_now(), line_text: None, head: None, unplaced: true });
+    }
+
+    /// Takes a draft off its line for good: its words go to the unplaced ones, as written.
+    fn unplace(&mut self, mut draft: SavedDraft) {
+        draft.unplaced = true;
+        self.unplaced.push(draft);
+        self.dirty = true;
+    }
+
+    /// Puts a saved line draft back once its request's diff has loaded: on its line when that
+    /// can be told (`find_line`), on none when it can't. Hands the draft back while there's no
+    /// telling yet. True when it's somewhere a person will see.
+    fn restore(&mut self, draft: SavedDraft, drafts: &mut HashMap<DraftKey, TextEdit>, store: &Store) -> Result<bool, SavedDraft> {
+        let Some(files) = store.diffs.get(draft.item()).and_then(Loadable::value) else { return Err(draft) };
+        let head = head_of(store, draft.item());
+        let same_head = draft.head.is_some() && draft.head == head;
+        let key = match &draft.key {
+            SavedKey::Line { item, file, side, line } => {
+                find_line(files, file, *side, *line, draft.line_text.as_deref(), same_head).map(|index| DraftKey::Line(item.clone(), file.clone(), index))
+            }
+            // A line the diff leaves out is told by its number alone, so only at the same head;
+            // with the head not known yet, it waits.
+            SavedKey::Context { .. } if head.is_none() => return Err(draft),
+            SavedKey::Context { item, file, line } => same_head.then(|| DraftKey::Context(item.clone(), file.clone(), *line)),
+            _ => return Err(draft),
+        };
+        // Another draft already on that line isn't written over, nor this one let go.
+        let Some(key) = key.filter(|key| !self.tracked.contains_key(key) && !drafts.contains_key(key)) else {
+            self.unplace(draft);
+            return Ok(true);
+        };
+        let mark = mark_line(&key, store).or_else(|| mark_context(&key, store));
+        self.marks.extend(mark.map(|mark| (key.clone(), mark)));
+        drafts.insert(key.clone(), TextEdit::new(draft.text.clone()));
+        self.tracked.insert(key, Tracked { text: draft.text, updated_at: draft.updated_at });
+        Ok(true)
+    }
+
+    /// Keeps each draft on a line with its line while the diff under it changes (a push, a
+    /// reload): marked when it's first seen, and found again by its mark whenever its file's
+    /// diff is another one. A draft whose line can't be found leaves `drafts` for the unplaced
+    /// ones, with its words. `busy` are drafts on their way to the forge, which stay put.
+    /// Returns the drafts that left their keys, and where to.
+    fn follow(&mut self, drafts: &mut HashMap<DraftKey, TextEdit>, store: &Store, busy: &HashSet<DraftKey>, wall: f64) -> Vec<(DraftKey, Option<DraftKey>)> {
+        let mut moved = Vec::new();
+        let on_lines: Vec<DraftKey> =
+            drafts.keys().filter(|key| matches!(key, DraftKey::Line(..) | DraftKey::Context(..)) && !busy.contains(*key)).cloned().collect();
+        for key in on_lines {
+            let Some(files) = store.diffs.get(key.item()).and_then(Loadable::value) else { continue };
+            let head = head_of(store, key.item());
+            let Some(mark) = self.marks.get(&key) else {
+                self.marks
+                    .extend(mark_line(&key, store).or_else(|| mark_context(&key, store).filter(|mark| mark.head.is_some())).map(|mark| (key.clone(), mark)));
+                continue;
+            };
+            let to = match (&key, &mark.key) {
+                (DraftKey::Line(item, file, index), SavedKey::Line { side, line, .. }) => {
+                    let digest = files.iter().find(|f| &f.id() == file).map(|f| f.digest);
+                    if digest.is_some() && digest == mark.digest {
+                        continue;
+                    }
+                    let same_head = mark.head.is_some() && mark.head == head;
+                    let found = find_line(files, file, *side, *line, mark.text.as_deref(), same_head);
+                    if found == Some(*index) {
+                        // Where it was, in a diff that changed around it: marked afresh.
+                        self.marks.extend(mark_line(&key, store).map(|mark| (key.clone(), mark)));
+                        continue;
+                    }
+                    found.map(|index| DraftKey::Line(item.clone(), file.clone(), index))
+                }
+                // A line the diff leaves out has only its number, which a new head renumbers.
+                (DraftKey::Context(..), _) if head.is_none() || mark.head == head => continue,
+                _ => None,
+            };
+            let mark = self.marks.remove(&key);
+            let Some(edit) = drafts.remove(&key) else { continue };
+            let tracked = self.tracked.remove(&key);
+            // A line another draft is on already isn't written over.
+            match to.filter(|to| !drafts.contains_key(to)) {
+                Some(to) => {
+                    self.marks.extend(mark_line(&to, store).map(|mark| (to.clone(), mark)));
+                    self.tracked.extend(tracked.map(|tracked| (to.clone(), tracked)));
+                    drafts.insert(to.clone(), edit);
+                    moved.push((key, Some(to)));
+                }
+                None => {
+                    if let Some(mark) = mark.filter(|_| !edit.text.trim().is_empty()) {
+                        let updated_at = tracked.map_or(wall, |tracked| tracked.updated_at);
+                        self.unplace(SavedDraft { key: mark.key, text: edit.text.clone(), updated_at, line_text: mark.text, head: mark.head, unplaced: true });
+                    }
+                    moved.push((key, None));
+                }
+            }
+            self.dirty = true;
+        }
+        moved
+    }
+
+    /// Notice what changed since the last poll, put back saved line drafts whose diff has
+    /// loaded, keep the ones in memory with their lines, and write once the text has settled, a
+    /// box closed, or a draft left. `busy` are the drafts being posted.
+    fn step(
+        &mut self,
+        drafts: &mut HashMap<DraftKey, TextEdit>,
+        store: &Store,
+        open: HashSet<DraftKey>,
+        busy: &HashSet<DraftKey>,
+        clock: f64,
+        wall: f64,
+    ) -> Step {
         if self.disk.is_none() {
-            return Step { changed: false, due: None };
+            return Step { changed: false, due: None, moved: Vec::new() };
         }
         let mut changed = false;
-        let pending = std::mem::take(&mut self.pending);
-        for draft in pending {
-            let (item, file, side, line) = match &draft.key {
-                SavedKey::Line { item, file, side, line } => (item.clone(), file.clone(), *side, *line),
-                _ => {
-                    self.pending.push(draft);
-                    continue;
-                }
-            };
-            let Some(files) = store.diffs.get(&item).and_then(Loadable::value) else {
-                self.pending.push(draft);
-                continue;
-            };
-            let Some(index) = find_line(files, &file, side, line) else {
-                // The loaded diff no longer has that line: let the saved draft go.
-                self.dirty = true;
-                self.due = Some(clock);
-                continue;
-            };
-            let key = DraftKey::Line(item, file, index);
-            if !self.tracked.contains_key(&key) && !drafts.contains_key(&key) {
-                drafts.insert(key.clone(), TextEdit::new(draft.text.clone()));
-                self.tracked.insert(key.clone(), Tracked { text: draft.text, updated_at: draft.updated_at });
-                changed = true;
+        let unplaced = self.unplaced.len();
+        // The ones in memory first, so a saved draft is never put back on a line that one of
+        // them is about to leave or arrive at.
+        let moved = self.follow(drafts, store, busy, wall);
+        for draft in std::mem::take(&mut self.pending) {
+            match self.restore(draft, drafts, store) {
+                Ok(shown) => changed |= shown,
+                Err(waiting) => self.pending.push(waiting),
             }
-            self.line_keys.insert(key, draft.key);
         }
-        let (touched, removed) = self.sync(drafts, store, wall);
+        changed |= !moved.is_empty();
+        // One that went on no line is in the file as that at once, not a second from now.
+        if self.unplaced.len() != unplaced {
+            self.due = Some(clock);
+        }
+        let (touched, removed) = self.sync(drafts, wall);
         if removed {
             self.due = Some(clock);
         } else if touched {
@@ -341,12 +579,12 @@ impl Saver {
             self.write(wall);
             due = None;
         }
-        Step { changed, due }
+        Step { changed, due, moved }
     }
 
     /// Brings `tracked` in line with the drafts in memory: new and changed draft text (and when
     /// it changed), and drafts that left or are empty. True if any changed, and if any left.
-    fn sync(&mut self, drafts: &HashMap<DraftKey, TextEdit>, store: &Store, wall: f64) -> (bool, bool) {
+    fn sync(&mut self, drafts: &HashMap<DraftKey, TextEdit>, wall: f64) -> (bool, bool) {
         let mut present = HashSet::new();
         let mut touched = false;
         for (key, edit) in drafts {
@@ -354,11 +592,6 @@ impl Saver {
                 continue;
             }
             present.insert(key.clone());
-            if matches!(key, DraftKey::Line(..)) {
-                if let Some(saved) = resolve_line(key, store) {
-                    self.line_keys.insert(key.clone(), saved);
-                }
-            }
             match self.tracked.get_mut(key) {
                 Some(seen) if seen.text == edit.text => {}
                 Some(seen) => {
@@ -375,21 +608,27 @@ impl Saver {
         let gone: Vec<DraftKey> = self.tracked.keys().filter(|key| !present.contains(*key)).cloned().collect();
         for key in &gone {
             self.tracked.remove(key);
-            self.line_keys.remove(key);
         }
+        // A mark goes with its draft, an empty box's too.
+        self.marks.retain(|key, _| drafts.contains_key(key));
         if touched || !gone.is_empty() {
             self.dirty = true;
         }
         (touched, !gone.is_empty())
     }
 
-    /// Writes every draft kept now: pending line drafts unchanged, and those in memory.
+    /// Writes every draft kept now: pending and unplaced line drafts unchanged, and those in
+    /// memory, the ones on a line with what tells their line again.
     fn write(&mut self, wall: f64) {
         let mut out = self.pending.clone();
+        out.extend(self.unplaced.iter().cloned());
         for (key, tracked) in &self.tracked {
-            let saved = SavedKey::from_direct(key).or_else(|| self.line_keys.get(key).cloned());
-            let Some(key) = saved else { continue };
-            out.push(SavedDraft { key, text: tracked.text.clone(), updated_at: tracked.updated_at });
+            let mark = self.marks.get(key);
+            // A line the diff leaves out is kept even unmarked (its head was never known): it
+            // comes back as unplaced, which is better than not at all.
+            let Some(saved) = mark.map(|mark| mark.key.clone()).or_else(|| SavedKey::from_direct(key)) else { continue };
+            let (line_text, head) = mark.map_or((None, None), |mark| (mark.text.clone(), mark.head.clone()));
+            out.push(SavedDraft { key: saved, text: tracked.text.clone(), updated_at: tracked.updated_at, line_text, head, unplaced: false });
         }
         if let Some(disk) = &self.disk {
             disk.write_at(&out, wall);
@@ -403,7 +642,8 @@ impl Saver {
         if self.disk.is_none() {
             return;
         }
-        self.sync(drafts, store, wall);
+        self.follow(drafts, store, &HashSet::new(), wall);
+        self.sync(drafts, wall);
         self.write(wall);
         self.open.clear();
     }
@@ -437,11 +677,20 @@ pub fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let open = open_boxes(app);
+    let busy: HashSet<DraftKey> = app.posting.values().cloned().collect();
     let wall = wall_now();
     let App { drafts, drafts_save, store, .. } = app;
-    let step = drafts_save.step(drafts, store, open, clock, wall);
+    let step = drafts_save.step(drafts, store, open, &busy, clock, wall);
     if let Some(due) = step.due {
         tx.wake_at_key(SETTLED, due);
+    }
+    // The open box goes where its draft went, or closes with it; lines picked for a comment on
+    // several were picked in the diff that's gone.
+    for (from, to) in step.moved {
+        app.line_range.forget(&from);
+        if app.line_comment.as_ref() == Some(&from) {
+            app.line_comment = to;
+        }
     }
     step.changed
 }
@@ -510,6 +759,21 @@ mod tests {
         store
     }
 
+    /// `store` with the changes of `id` loaded at the commit `head`.
+    fn at_head(mut store: Store, id: &str, head: &str) -> Store {
+        let refs = crate::data::models::DiffRefs { base_sha: "base".into(), start_sha: "base".into(), head_sha: head.into() };
+        store.diff_refs.insert(id.into(), refs);
+        store
+    }
+
+    /// The drafts on lines in `drafts`: each one's index in its file's diff, and its words.
+    fn on_lines(drafts: &HashMap<DraftKey, TextEdit>) -> Vec<(usize, String)> {
+        let mut found: Vec<(usize, String)> =
+            drafts.iter().filter_map(|(key, edit)| if let DraftKey::Line(_, _, index) = key { Some((*index, edit.text.clone())) } else { None }).collect();
+        found.sort();
+        found
+    }
+
     fn text_value(disk: &Disk, now: f64) -> Vec<(SavedKey, String)> {
         disk.read_at(now).into_iter().map(|d| (d.key, d.text)).collect()
     }
@@ -524,16 +788,18 @@ mod tests {
         drafts.insert(DraftKey::Reply("gitlab:a!1".into(), "t1".into()), TextEdit::new("A reply"));
         drafts.insert(DraftKey::Summary("gitlab:a!1".into()), TextEdit::new("Looks good"));
         drafts.insert(DraftKey::Context("gitlab:a!1".into(), "src/a.rs→src/a.rs".into(), 42), TextEdit::new("On a context line"));
-        let store = Store::default();
+        let store = at_head(store_with("gitlab:a!1", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n"), "gitlab:a!1", "head-a");
         let mut saver = Saver::load(Some(disk.clone()), &mut drafts, now);
         // Text changed: nothing written until a second has passed.
-        saver.step(&mut drafts, &store, HashSet::new(), 0.0, now);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.0, now);
         assert!(text_value(&disk, now).is_empty(), "not on every keystroke");
-        saver.step(&mut drafts, &store, HashSet::new(), 1.0, now + 1.0);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 1.0, now + 1.0);
         assert_eq!(text_value(&disk, now + 1.0).len(), 4);
 
         let mut loaded = HashMap::new();
-        let _restored = Saver::load(Some(disk), &mut loaded, now + 2.0);
+        let mut restored = Saver::load(Some(disk), &mut loaded, now + 2.0);
+        assert_eq!(loaded.len(), 3, "the one on a line waits for its diff");
+        restored.step(&mut loaded, &store, HashSet::new(), &HashSet::new(), 0.0, now + 2.0);
         assert_eq!(loaded.len(), 4);
         for (key, draft) in &drafts {
             assert_eq!(loaded.get(key).map(|e| e.text.as_str()), Some(draft.text.as_str()), "{key:?}");
@@ -553,8 +819,8 @@ mod tests {
         drafts.insert(DraftKey::Revise("gitlab:a!1".into(), "t1".into(), 8), TextEdit::new("An edit of a posted comment"));
         let store = Store::default();
         let mut saver = Saver::load(Some(disk.clone()), &mut drafts, now);
-        saver.step(&mut drafts, &store, HashSet::new(), 0.0, now);
-        saver.step(&mut drafts, &store, HashSet::new(), 1.0, now + 1.0);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.0, now);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 1.0, now + 1.0);
         let saved = text_value(&disk, now + 1.0);
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].0, SavedKey::Comment { item: "gitlab:a!1".into() });
@@ -570,13 +836,13 @@ mod tests {
         drafts.insert(DraftKey::Comment("gitlab:a!1".into()), TextEdit::new("To be emptied"));
         let store = Store::default();
         let mut saver = Saver::load(Some(disk.clone()), &mut drafts, now);
-        saver.step(&mut drafts, &store, HashSet::new(), 0.0, now);
-        saver.step(&mut drafts, &store, HashSet::new(), 1.0, now + 1.0);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.0, now);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 1.0, now + 1.0);
         assert_eq!(text_value(&disk, now + 1.0).len(), 1);
 
         // Whitespace only counts as empty: the draft leaves the file on the next poll.
         drafts.insert(DraftKey::Comment("gitlab:a!1".into()), TextEdit::new("  \n\t "));
-        saver.step(&mut drafts, &store, HashSet::new(), 2.0, now + 2.0);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 2.0, now + 2.0);
         assert!(text_value(&disk, now + 2.0).is_empty(), "an empty draft isn't kept");
     }
 
@@ -586,7 +852,7 @@ mod tests {
         let disk = temp.disk();
         let now = 1_800_000_000.0;
         let day = 24.0 * 3600.0;
-        let make = |i: usize, at: f64| SavedDraft { key: SavedKey::Comment { item: format!("gitlab:a!{i}") }, text: format!("draft {i}"), updated_at: at };
+        let make = |i: usize, at: f64| SavedDraft::plain(SavedKey::Comment { item: format!("gitlab:a!{i}") }, format!("draft {i}"), at);
         // A file written with 205 drafts, some older than 30 days: load applies both limits.
         let mut raw: Vec<SavedDraft> = (0..205).map(|i| make(i, now - (205 - i) as f64)).collect();
         raw.push(make(9_999, now - 31.0 * day));
@@ -601,7 +867,7 @@ mod tests {
         assert!(loaded.iter().all(|d| d.key != (SavedKey::Comment { item: "gitlab:a!0".into() })));
 
         // An individually oversized draft is capped, not kept whole.
-        let huge = SavedDraft { key: SavedKey::Comment { item: "gitlab:a!huge".into() }, text: "x".repeat(MAX_DRAFT_BYTES + 100), updated_at: now };
+        let huge = SavedDraft::plain(SavedKey::Comment { item: "gitlab:a!huge".into() }, "x".repeat(MAX_DRAFT_BYTES + 100), now);
         disk.write_at(&[huge], now);
         let loaded = disk.read_at(now);
         assert_eq!(loaded.len(), 1);
@@ -632,16 +898,13 @@ mod tests {
         // Some other version is ignored too, rather than read as this one's shape.
         let temp = Temp::new("other-version");
         let disk = temp.disk();
-        let saved = SavedFile {
-            version: VERSION + 1,
-            drafts: vec![SavedDraft { key: SavedKey::Comment { item: "a".into() }, text: "x".into(), updated_at: wall_now() }],
-        };
+        let saved = SavedFile { version: VERSION + 1, drafts: vec![SavedDraft::plain(SavedKey::Comment { item: "a".into() }, "x", wall_now())] };
         std::fs::write(disk.path(), serde_json::to_vec(&saved).unwrap()).unwrap();
         assert!(disk.read_at(wall_now()).is_empty());
     }
 
     #[test]
-    fn line_drafts_save_the_line_and_come_back_only_while_it_is_still_there() {
+    fn line_drafts_save_the_line_and_what_it_said_and_come_back_on_it() {
         let temp = Temp::new("lines");
         let disk = temp.disk();
         let now = 1_800_000_000.0;
@@ -652,28 +915,255 @@ mod tests {
         let mut drafts: HashMap<DraftKey, TextEdit> = HashMap::new();
         drafts.insert(key.clone(), TextEdit::new("On the added line"));
         let mut saver = Saver::load(Some(disk.clone()), &mut drafts, now);
-        saver.step(&mut drafts, &store, HashSet::new(), 0.0, now);
-        saver.step(&mut drafts, &store, HashSet::new(), 1.0, now + 1.0);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.0, now);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 1.0, now + 1.0);
 
-        // The saved key holds the file path and line number, not the diff index.
-        let saved = text_value(&disk, now + 1.0);
-        assert_eq!(saved, vec![(SavedKey::Line { item: "mr".into(), file: "src/a.rs→src/a.rs".into(), side: Side::New, line: 2 }, "On the added line".into())]);
+        // The saved key holds the file path and line number, not the diff index, and beside it
+        // what the line said.
+        let saved = disk.read_at(now + 1.0);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].key, SavedKey::Line { item: "mr".into(), file: "src/a.rs→src/a.rs".into(), side: Side::New, line: 2 });
+        assert_eq!((saved[0].text.as_str(), saved[0].line_text.as_deref(), saved[0].unplaced), ("On the added line", Some("c"), false));
 
         // A fresh launch with the diff still having line 2 puts the draft back on it.
         let mut loaded = HashMap::new();
         let mut saver = Saver::load(Some(disk.clone()), &mut loaded, now + 2.0);
         assert!(loaded.is_empty(), "the index isn't known until the diff loads");
-        saver.step(&mut loaded, &store, HashSet::new(), 0.0, now + 2.0);
+        saver.step(&mut loaded, &store, HashSet::new(), &HashSet::new(), 0.0, now + 2.0);
         assert_eq!(loaded.get(&key).map(|e| e.text.as_str()), Some("On the added line"));
+    }
 
-        // A diff that no longer has new-side line 2 drops the draft instead of putting it on
-        // some other line.
-        let mut changed = HashMap::new();
-        let mut saver = Saver::load(Some(disk.clone()), &mut changed, now + 2.0);
+    /// Writes a draft on the line "c" (index 3, new-side line 2) of a two-line diff, as a
+    /// launch that quit with it open leaves the file.
+    fn saved_on_c(disk: &Disk, now: f64) -> DraftKey {
+        let store = store_with("mr", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n");
+        let key = DraftKey::Line("mr".into(), "src/a.rs→src/a.rs".into(), 3);
+        let mut drafts: HashMap<DraftKey, TextEdit> = HashMap::new();
+        drafts.insert(key.clone(), TextEdit::new("Why c and not b?"));
+        let mut saver = Saver::load(Some(disk.clone()), &mut drafts, now);
+        saver.save_now(&mut drafts, &store, now);
+        key
+    }
+
+    /// The text of every draft the file keeps.
+    fn kept_texts(disk: &Disk, now: f64) -> Vec<String> {
+        disk.read_at(now).into_iter().map(|d| d.text).collect()
+    }
+
+    /// The author pushed between two launches, and other code now has the saved line's number:
+    /// the draft isn't put under it, where it could be posted on code it was never about.
+    #[test]
+    fn a_saved_line_draft_never_comes_back_on_other_code_that_took_its_number() {
+        let temp = Temp::new("renumbered");
+        let disk = temp.disk();
+        let now = 1_800_000_000.0;
+        saved_on_c(&disk, now);
+        // New-side line 2 is something else now, and "c" is nowhere.
+        let store = store_with("mr", "@@ -1,2 +1,2 @@\n a\n-b\n+something_else()\n");
+        let mut loaded = HashMap::new();
+        let mut saver = Saver::load(Some(disk.clone()), &mut loaded, now + 2.0);
+        saver.step(&mut loaded, &store, HashSet::new(), &HashSet::new(), 0.0, now + 2.0);
+        assert!(loaded.keys().all(|key| !matches!(key, DraftKey::Line(..))), "it sits under no line: {:?}", loaded.keys().collect::<Vec<_>>());
+        assert_eq!(kept_texts(&disk, now + 2.0), ["Why c and not b?"], "and what was written is still kept");
+        // It's there to get back, as it was written, where the review will say so.
+        assert_eq!(saver.unplaced("mr"), [Unplaced { path: "src/a.rs".into(), line: 2, text: "Why c and not b?".into() }]);
+        assert!(saver.unplaced("another").is_empty());
+        // The next launch still has it, and still on no line, whatever the diff says by then.
+        let mut again = HashMap::new();
+        let mut next = Saver::load(Some(disk.clone()), &mut again, now + 3.0);
+        next.step(&mut again, &store_with("mr", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n"), HashSet::new(), &HashSet::new(), 0.0, now + 3.0);
+        assert!(again.is_empty() && next.unplaced("mr").len() == 1);
+        // Discard is the person's own press, and the only thing that lets it go.
+        let shown = next.unplaced("mr").remove(0);
+        next.discard_unplaced("mr", &shown);
+        next.step(&mut again, &store, HashSet::new(), &HashSet::new(), 0.1, now + 3.1);
+        assert!(next.unplaced("mr").is_empty() && kept_texts(&disk, now + 3.1).is_empty());
+    }
+
+    /// The line moved (lines were added above it) and still says what it said: the draft goes
+    /// with it. Two lines that say the same leave no telling which, so it goes on neither.
+    #[test]
+    fn a_saved_line_draft_follows_its_line_when_only_one_line_says_the_same() {
+        let temp = Temp::new("moved");
+        let disk = temp.disk();
+        let now = 1_800_000_000.0;
+        saved_on_c(&disk, now);
+        let store = store_with("mr", "@@ -1,2 +1,4 @@\n a\n-b\n+one()\n+two()\n+c\n");
+        let mut loaded = HashMap::new();
+        let mut saver = Saver::load(Some(disk.clone()), &mut loaded, now + 2.0);
+        saver.step(&mut loaded, &store, HashSet::new(), &HashSet::new(), 0.0, now + 2.0);
+        assert_eq!(on_lines(&loaded), [(5, "Why c and not b?".to_string())], "on the line that reads c, now new-side line 4");
+        assert!(saver.unplaced("mr").is_empty());
+        // Written out again, it's saved at the line's new number.
+        saver.save_now(&mut loaded, &store, now + 3.0);
+        assert_eq!(disk.read_at(now + 3.0)[0].key, SavedKey::Line { item: "mr".into(), file: "src/a.rs→src/a.rs".into(), side: Side::New, line: 4 });
+
+        let temp = Temp::new("twice");
+        let disk = temp.disk();
+        saved_on_c(&disk, now);
+        let store = store_with("mr", "@@ -1,2 +1,4 @@\n a\n-b\n+one()\n+c\n+c\n");
+        let mut loaded = HashMap::new();
+        let mut saver = Saver::load(Some(disk.clone()), &mut loaded, now + 2.0);
+        saver.step(&mut loaded, &store, HashSet::new(), &HashSet::new(), 0.0, now + 2.0);
+        assert!(loaded.is_empty(), "neither c is known to be the one");
+        assert_eq!(saver.unplaced("mr").len(), 1);
+    }
+
+    /// The same text on the other side of the diff is another line: a comment on a removed line
+    /// isn't moved to an added one that reads the same.
+    #[test]
+    fn a_line_is_only_found_on_its_own_side() {
+        let files = [file("src/a.rs", "@@ -1,3 +1,3 @@\n a\n-gone()\n+kept()\n-kept()\n+other()\n")];
+        let id = files[0].id();
+        // Index 2 is the removed `gone()` (old line 2), 3 the added `kept()` (new 2), 4 the removed `kept()` (old 3).
+        assert_eq!(find_line(&files, &id, Side::Old, 3, Some("kept()"), false), Some(4));
+        assert_eq!(find_line(&files, &id, Side::New, 9, Some("kept()"), false), Some(3), "moved, and the only one on its side");
+        assert_eq!(find_line(&files, &id, Side::Old, 2, Some("was_here()"), true), None, "another line has its number");
+        assert_eq!(find_line(&files, "src/b.rs→src/b.rs", Side::New, 2, Some("kept()"), true), None, "the file isn't in the diff");
+    }
+
+    /// A file written before lines kept their text says only the number. That places the draft
+    /// while the request's head can be told to be the one it was written at, and never after.
+    #[test]
+    fn a_draft_saved_without_its_lines_text_still_loads_and_is_only_placed_at_the_same_head() {
+        let now = 1_800_000_000.0;
+        let line = r#"{ "key": { "kind": "line", "item": "mr", "file": "src/a.rs→src/a.rs", "side": "new", "line": 2 }, "text": "From before", "updatedAt": 1800000000.0 }"#;
+        let old = format!(r#"{{ "version": 1, "drafts": [{line}] }}"#);
+        let with_head = old.replace(r#""text": "From before""#, r#""text": "From before", "head": "head-a""#);
+        let diff = "@@ -1,2 +1,2 @@\n a\n-b\n+c\n";
+        // As an older Mrow wrote it: no text of the line, no head. There's no telling, so it's
+        // on no line, and kept.
+        let temp = Temp::new("old-file");
+        let disk = temp.disk();
+        std::fs::write(disk.path(), &old).unwrap();
+        let mut loaded = HashMap::new();
+        let mut saver = Saver::load(Some(disk.clone()), &mut loaded, now + 1.0);
+        saver.step(&mut loaded, &at_head(store_with("mr", diff), "mr", "head-a"), HashSet::new(), &HashSet::new(), 0.0, now + 1.0);
+        assert!(loaded.is_empty());
+        assert_eq!(saver.unplaced("mr"), [Unplaced { path: "src/a.rs".into(), line: 2, text: "From before".into() }]);
+        // With the head it was written at, and the request still there: back on its line.
+        let temp = Temp::new("old-file-same-head");
+        let disk = temp.disk();
+        std::fs::write(disk.path(), &with_head).unwrap();
+        let mut loaded = HashMap::new();
+        let mut saver = Saver::load(Some(disk.clone()), &mut loaded, now + 1.0);
+        saver.step(&mut loaded, &at_head(store_with("mr", diff), "mr", "head-a"), HashSet::new(), &HashSet::new(), 0.0, now + 1.0);
+        assert_eq!(on_lines(&loaded), [(3, "From before".to_string())]);
+        // And once the head has moved, on none.
+        let temp = Temp::new("old-file-new-head");
+        let disk = temp.disk();
+        std::fs::write(disk.path(), &with_head).unwrap();
+        let mut loaded = HashMap::new();
+        let mut saver = Saver::load(Some(disk.clone()), &mut loaded, now + 1.0);
+        saver.step(&mut loaded, &at_head(store_with("mr", diff), "mr", "head-b"), HashSet::new(), &HashSet::new(), 0.0, now + 1.0);
+        assert!(loaded.is_empty() && saver.unplaced("mr").len() == 1);
+    }
+
+    /// A comment on a line the diff leaves out has only the line's number, which a push
+    /// renumbers: it comes back while the head is the one it was written at, and is kept on no
+    /// line once it isn't.
+    #[test]
+    fn a_draft_on_a_line_outside_the_diff_stands_only_while_the_head_does() {
+        let temp = Temp::new("context");
+        let disk = temp.disk();
+        let now = 1_800_000_000.0;
+        let diff = "@@ -1,2 +1,2 @@\n a\n-b\n+c\n";
+        let key = DraftKey::Context("mr".into(), "src/a.rs→src/a.rs".into(), 42);
+        let mut drafts: HashMap<DraftKey, TextEdit> = HashMap::new();
+        drafts.insert(key.clone(), TextEdit::new("Does this still hold?"));
+        let mut store = at_head(store_with("mr", diff), "mr", "head-a");
+        let mut saver = Saver::load(Some(disk.clone()), &mut drafts, now);
+        saver.save_now(&mut drafts, &store, now);
+        assert_eq!(disk.read_at(now)[0].head.as_deref(), Some("head-a"));
+        // The same head at the next launch: back where it was, once the changes are loaded.
+        let mut loaded = HashMap::new();
+        let mut next = Saver::load(Some(disk.clone()), &mut loaded, now + 1.0);
+        assert!(loaded.is_empty(), "it waits for the changes, which say the head");
+        next.step(&mut loaded, &store, HashSet::new(), &HashSet::new(), 0.0, now + 1.0);
+        assert_eq!(loaded.get(&key).map(|e| e.text.as_str()), Some("Does this still hold?"));
+        // A push while it's being written: line 42 may be other code now.
+        store = at_head(store, "mr", "head-b");
+        let step = next.step(&mut loaded, &store, HashSet::new(), &HashSet::new(), 0.1, now + 1.1);
+        assert!(loaded.is_empty());
+        assert_eq!(step.moved, [(key, None)], "its box closes with it");
+        assert_eq!(next.unplaced("mr"), [Unplaced { path: "src/a.rs".into(), line: 42, text: "Does this still hold?".into() }]);
+        assert_eq!(kept_texts(&disk, now + 1.1), ["Does this still hold?"]);
+    }
+
+    /// Unplaced drafts are within the same limits as the rest, and two that were on one line
+    /// are two.
+    #[test]
+    fn unplaced_drafts_keep_to_the_limits_and_never_stand_in_for_each_other() {
+        let now = 1_800_000_000.0;
+        let on_line = |text: &str, at: f64| SavedDraft {
+            key: SavedKey::Line { item: "mr".into(), file: "src/a.rs→src/a.rs".into(), side: Side::New, line: 2 },
+            text: text.into(),
+            updated_at: at,
+            line_text: Some("c".into()),
+            head: Some("head-a".into()),
+            unplaced: true,
+        };
+        let mut drafts = vec![on_line("first", now - 5.0), on_line("second", now - 4.0), on_line("first", now - 3.0)];
+        drafts.push(SavedDraft { unplaced: false, ..on_line("placed", now - 2.0) });
+        drafts.push(on_line("old", now - 31.0 * 24.0 * 3600.0));
+        drafts.push(on_line(&"x".repeat(MAX_DRAFT_BYTES + 10), now - 1.0));
+        sanitize(&mut drafts, now);
+        let texts: Vec<&str> = drafts.iter().map(|d| if d.text.len() > 20 { "long" } else { d.text.as_str() }).collect();
+        assert_eq!(texts, ["second", "first", "placed", "long"], "the same words twice are once; thirty days still ends one");
+        assert!(drafts.iter().all(|d| d.text.len() <= MAX_DRAFT_BYTES));
+    }
+
+    /// The saved line's number is in no hunk any more: the draft has no line, and isn't lost.
+    #[test]
+    fn a_saved_line_draft_whose_line_is_gone_is_kept() {
+        let temp = Temp::new("gone");
+        let disk = temp.disk();
+        let now = 1_800_000_000.0;
+        saved_on_c(&disk, now);
         let store = store_with("mr", "@@ -1,1 +1,1 @@\n a\n");
-        saver.step(&mut changed, &store, HashSet::new(), 0.0, now + 2.0);
-        assert!(changed.is_empty());
-        assert!(disk.read_at(now + 2.0).is_empty(), "and the stale draft leaves the file");
+        let mut loaded = HashMap::new();
+        let mut saver = Saver::load(Some(disk.clone()), &mut loaded, now + 2.0);
+        saver.step(&mut loaded, &store, HashSet::new(), &HashSet::new(), 0.0, now + 2.0);
+        assert!(loaded.is_empty());
+        assert_eq!(kept_texts(&disk, now + 2.0), ["Why c and not b?"], "its words are still in the file");
+    }
+
+    /// The changes are read again while a comment is being written (a push, Reload): the box
+    /// stays with its line, wherever that is now, and never under whatever took its place.
+    #[test]
+    fn a_draft_being_written_stays_with_its_line_when_the_changes_are_read_again() {
+        let temp = Temp::new("reloaded");
+        let disk = temp.disk();
+        let now = 1_800_000_000.0;
+        let mut store = store_with("mr", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n");
+        let key = DraftKey::Line("mr".into(), "src/a.rs→src/a.rs".into(), 3);
+        let mut drafts: HashMap<DraftKey, TextEdit> = HashMap::new();
+        drafts.insert(key.clone(), TextEdit::new("Why c and not b?"));
+        let mut saver = Saver::load(Some(disk.clone()), &mut drafts, now);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.0, now);
+        // A line was added above: "c" is at index 4 now, and index 3 is the new line.
+        store.diffs.insert("mr".into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", "@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+c\n")])));
+        let step = saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.1, now + 0.1);
+        let lines: Vec<usize> = drafts.keys().filter_map(|key| if let DraftKey::Line(_, _, index) = key { Some(*index) } else { None }).collect();
+        assert_eq!(lines, [4], "it followed its line");
+        let there = DraftKey::Line("mr".into(), "src/a.rs→src/a.rs".into(), 4);
+        assert_eq!(step.moved, [(key, Some(there.clone()))], "and its box goes with it");
+        // Then the line is rewritten: there's no such line to be under.
+        store.diffs.insert("mr".into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", "@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+d\n")])));
+        let step = saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.2, now + 0.2);
+        assert!(drafts.is_empty());
+        assert_eq!(step.moved, [(there.clone(), None)]);
+        assert_eq!(saver.unplaced("mr"), [Unplaced { path: "src/a.rs".into(), line: 3, text: "Why c and not b?".into() }]);
+        assert_eq!(kept_texts(&disk, now + 0.2), ["Why c and not b?"], "written at once, as unplaced");
+        assert!(disk.read_at(now + 0.2)[0].unplaced);
+        // One on its way to the forge stays where it was sent from.
+        let mut sending: HashMap<DraftKey, TextEdit> = HashMap::from([(there.clone(), TextEdit::new("Sent"))]);
+        store.diffs.insert("mr".into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", "@@ -1,2 +1,3 @@\n a\n-b\n+new_line()\n+c\n")])));
+        let mut saver = Saver::load(Some(temp.disk()), &mut sending, now);
+        saver.step(&mut sending, &store, HashSet::new(), &HashSet::new(), 0.0, now);
+        store.diffs.insert("mr".into(), Loadable::Loaded(std::rc::Rc::new(vec![file("src/a.rs", "@@ -1,2 +1,2 @@\n a\n-b\n+zzz\n")])));
+        let step = saver.step(&mut sending, &store, HashSet::new(), &HashSet::from([there.clone()]), 0.1, now + 0.1);
+        assert!(step.moved.is_empty() && sending.contains_key(&there));
     }
 
     #[test]
@@ -686,15 +1176,15 @@ mod tests {
         drafts.insert(DraftKey::Summary("mr".into()), TextEdit::new("summary"));
         let store = Store::default();
         let mut saver = Saver::load(Some(disk.clone()), &mut drafts, now);
-        saver.step(&mut drafts, &store, HashSet::new(), 0.0, now);
-        saver.step(&mut drafts, &store, HashSet::new(), 1.0, now + 1.0);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.0, now);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 1.0, now + 1.0);
         assert_eq!(disk.read_at(now + 1.0).len(), 2);
 
         // Posted (removed from the map) and cancelled: both leave as soon as a poll sees them
         // go, without waiting for the debounce.
         drafts.remove(&DraftKey::Comment("mr".into()));
         drafts.remove(&DraftKey::Summary("mr".into()));
-        saver.step(&mut drafts, &store, HashSet::new(), 1.1, now + 1.1);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 1.1, now + 1.1);
         assert!(disk.read_at(now + 1.1).is_empty());
 
         // Quitting writes what was typed since the last poll.
@@ -714,10 +1204,10 @@ mod tests {
         let store = Store::default();
         let mut saver = Saver::load(Some(disk.clone()), &mut drafts, now);
         // The reply box is open, then the person types.
-        saver.step(&mut drafts, &store, HashSet::from([key.clone()]), 0.0, now);
+        saver.step(&mut drafts, &store, HashSet::from([key.clone()]), &HashSet::new(), 0.0, now);
         assert!(disk.read_at(now).is_empty());
         // The box closes a moment later: the draft is written without waiting a full second.
-        saver.step(&mut drafts, &store, HashSet::new(), 0.2, now + 0.2);
+        saver.step(&mut drafts, &store, HashSet::new(), &HashSet::new(), 0.2, now + 0.2);
         assert_eq!(disk.read_at(now + 0.2).len(), 1);
         // The draft stays in memory, as the box keeps it when reopened.
         assert_eq!(drafts.get(&key).map(|e| e.text.as_str()), Some("a reply"));

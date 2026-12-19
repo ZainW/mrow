@@ -19,7 +19,7 @@ Start site, pnpm).
     device, a surface it couldn't replace), which a window launcher from the dock has no console to
     show. Headless runs fail on duplicate sibling keys; `RUNE_STRICT_KEYS=1` does the same live.
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
-    include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `approve-waits` (Approve switched off while the changes load, its tip saying why), `start-file` and `thread-line`
+    include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `approve-waits` (Approve switched off while the changes load, its tip saying why), `unplaced-draft` (a comment that was being written on a line that has since changed, in its row under the bar), `start-file` and `thread-line`
     (jumps into the Changes tab; `thread-line-inline` and `thread-line-split` are the same in those views; `thread-fold`, `thread-fold-inline` and `thread-fold-split` have a resolved thread folded to its row over an open one), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-review` (my held comments attached to Ask, "Check my review" typed and unsent), `hunk-ask` (a hunk's Ask and Explain, with Ask open beside it; they shrink to icons there, and `changes` at 1500 wide shows them written out), `ask-comment` (drafted comments with Add to Review, since the fixture's review holds comments), `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four pending comments, one on a line that has changed, and how much was viewed; `review-outbox-earlier` is the panel after an approval that wasn't sent because the pending comments were written on another commit, `review-outbox-many` has fifteen, so its list scrolls, `review-outbox-one` a single one, and `review-outbox-mine` is the panel on a request of my own, where Comment is the only verdict), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `hunk-mark` and `hunk-mark-split` (the hunk H and L are on),
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
@@ -246,6 +246,14 @@ Start site, pnpm).
   head is a real button (`sidebar::head`) the arrows focus, so a new kind of head needs a `Stop`.
   The inbox's list (`src/ui/inbox.rs`) takes the same keys with the keyboard on a request's row.
   A first load draws `sidebar::loading`, rune-kit `Skeleton` rows as tall as the list's row estimate.
+- Unsent comments are kept in `drafts.json` (`src/data/drafts.rs`). A draft on a line belongs to
+  that line: it's kept with the line's own text and the head (`Mark`), and whenever the diff under
+  it is another one (a launch, a push, a reload) `find_line` puts it where the line is now, or on
+  no line. `Saver::follow` does that for the drafts in memory each poll, so a `DraftKey::Line`'s
+  index never outlives its diff; a draft on a line the diff leaves out (`Context`) stands only
+  while the head does. One that can't be placed is *unplaced*: kept in the file, and shown by
+  `src/ui/detail/unplaced.rs` as a row of the pinned strip with Copy and Discard (scene
+  `unplaced-draft`). Nothing there posts, and only Discard or the thirty days lets one go.
 - Toasts: `store.show(text)` says one and knows nothing of how it looks; `src/ui/toasts.rs` takes
   them each poll into rune-kit's `ToastStack` (stacking, one said again rings, timers held while
   the pointer or keyboard is on the stack or the window is hidden). A toast offers Undo only through

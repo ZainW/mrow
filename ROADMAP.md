@@ -47,7 +47,7 @@ roughly by value.
 
 - **Start Reading / Continue Reading** is one card on Overview for every request you review: on a first visit it counts the files and the author's `## Review guide` steps; on a return it leads with Since your review. Changes lists files changed again first, then the walkthrough, then the rest, with a line saying why and a choice of "As the forge lists them"; V goes on through that order and, while a reading order applies, after the last file, back to Overview, saying how many files the quick filter still hides.
 - **Since your review** in Overview and Changes lists files to revisit after a push: changed patches, new or gone files, unseen replies, threads on older lines and unviewed files; it says when it can't compare.
-- A comment you were writing is still there after Mrow quits.
+- A comment you were writing is still there after Mrow quits. One on a line comes back on that line only while the line reads the same, follows it when it has moved, and when it has changed is kept in a row under the review's bar, to copy or discard.
 - Mrow reopens where it was closed, at the size it had.
 
 ### The queue

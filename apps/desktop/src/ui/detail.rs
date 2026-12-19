@@ -58,6 +58,7 @@ pub(crate) mod outbox;
 pub(crate) mod ranges;
 mod since;
 mod threads;
+pub(crate) mod unplaced;
 mod walk;
 
 /// Files longer than this wait for a click before their lines are drawn.
@@ -575,6 +576,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     if let Some(notice) = moved::notice(s, &page.look.p, &page) {
         review = review.child(notice);
     }
+    review = review.children(unplaced::notices(s, &page.look.p, &page.item));
     if let Some(status) = filter_status {
         review = review.child(status);
     }
