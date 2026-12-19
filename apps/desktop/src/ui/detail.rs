@@ -283,6 +283,10 @@ enum Row {
     Empty(&'static str),
     SinceHead,
     SinceFile(String, bool),
+    /// The card's last row while it lists only its first files: how many more there are.
+    SinceMore(usize),
+    /// In place of the card when nothing can be compared: one quiet line.
+    SinceNote,
     /// The file list's first row: how many files I've viewed.
     ListHead,
     /// In commit mode: the switch alone, over a list that isn't there yet.
@@ -357,6 +361,8 @@ impl Row {
             Row::Empty(_) => "empty".into(),
             Row::SinceHead => "since-review".into(),
             Row::SinceFile(path, _) => format!("since:{path}"),
+            Row::SinceMore(_) => "since-more".into(),
+            Row::SinceNote => "since-note".into(),
             Row::ListHead => "files".into(),
             Row::ModeBar => "mode".into(),
             Row::CommitHead => "commits".into(),
@@ -594,8 +600,9 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     let count = rows.len();
     let built = (page.clone(), rows.clone());
     let finding = find::open_on(s, &id);
-    // Leave the toolbar below the floating Find bar at the top of Changes.
-    let top = if tab == Tab::Changes && !finding { CHANGES_TOP } else { PAGE_TOP };
+    // The same with Find open: its bar floats over the page's top corner and moves nothing, and
+    // the scroll margin below keeps a match that's stepped to out from under it.
+    let top = if tab == Tab::Changes { CHANGES_TOP } else { PAGE_TOP };
     let mut list = col().key(tab.list_key()).w_full().growth(GrowthSpec::default());
     if let Some(version) = version {
         list = list.virtual_rows_version(&(id.as_str(), version));
@@ -1050,6 +1057,8 @@ fn page_rows(
                 }
             })
             .collect()
+    /// "Since your review" lists every file: its "N more" was pressed.
+    since_open: bool,
     };
     let diff = diffs.and_then(Loadable::value);
     let quick = filter::hide();
@@ -1089,6 +1098,7 @@ fn page_rows(
         folders,
         context: s.store.context_version,
         mode: prefs::read(|p| p.diff_mode),
+            && self.since_open == other.since_open
         commits: commits.cloned(),
         commit_view: commits.and_then(Loadable::value).map_or_else(Vec::new, |set| commits::view_state(s, item, set)),
         quick,
@@ -1133,7 +1143,7 @@ fn page_rows(
     }
     let tree = if hidden == 0 { FileTree::new(files) } else { FileTree::of_kept(files, &filter.shown()) };
     let kept = inputs.find.as_ref().map(|find| Rc::new(files::matching(files, find)));
-    let mut rows: Vec<Row> = since::rows(since.as_deref()).collect();
+    let mut rows: Vec<Row> = since::rows(since.as_deref(), item, inputs.since_open);
     match diffs {
         _ if commits.is_some() => {}
         Some(Loadable::Loaded(_)) if files.is_empty() && inputs.scoped => {
@@ -1174,6 +1184,7 @@ fn page_rows(
                 } else if waits_for_click(file) && inputs.folds[f] != 2 {
                     rows.push(Row::Notice(f, format!("{} lines. Show the diff", file.lines.len()), true));
                 } else {
+        since_open: since::open(&item.id),
                     rows.push(Row::Top(f));
                     if inputs.scoped {
                         rows.extend(diff::items(file, inputs.mode).iter().map(|i| row_of(f, *i, file, inputs.mode)));
@@ -1864,10 +1875,10 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
             .child(text(format!("Loading the {what}…")).font(ui(13.0, 400.0)).color(p.secondary)),
         Row::Failed(message) => load_failed(p, k, item, tab, what, message),
         Row::Empty(message) => el().child(text(*message).font(ui(13.0, 400.0)).color(p.tertiary)),
-        Row::SinceHead => since::head(p, page, page.since.as_deref().unwrap(), !matches!(rows.get(i + 1), Some(Row::SinceFile(..)))),
+        Row::SinceHead => since::head(p, page, page.since.as_deref().unwrap(), since_ends(rows, i)),
         Row::SinceFile(path, _) => {
             let Some(crate::data::since::Since::Updated(update)) = page.since.as_deref() else { unreachable!() };
-            since::file(p, page, path, &update.files[path], !matches!(rows.get(i + 1), Some(Row::SinceFile(..))))
+            since::file(p, page, path, &update.files[path], since_ends(rows, i))
         }
         Row::ListHead => list_head(s, p, page),
         Row::ModeBar => commits::mode_bar(page),
@@ -1893,6 +1904,11 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
         Row::Split(f, old, new) => split_row(s, p, k, page, *f, *old, *new),
         Row::Gap(f, gap) => gap_row(s, p, k, page, *f, gap),
         Row::Shown(f, new, old) => shown_row(s, p, k, page, *f, *new, *old),
+/// Whether row `i` is the last of the "Since your review" card.
+fn since_ends(rows: &[Row], i: usize) -> bool {
+    !matches!(rows.get(i + 1), Some(Row::SinceFile(..) | Row::SinceMore(_)))
+}
+
         Row::Footer(_) => {
             el().w_full().pb(14.0).child(el().w_full().h(10.0).fill(p.paper).corners([0.0, 0.0, 10.0, 10.0]).border_sides([0.0, 1.0, 1.0, 1.0], p.strong_line))
         }
@@ -1945,6 +1961,8 @@ fn sum_up(s: &App, page: &Page) -> String {
     let files = match page.files.len() - viewed {
         _ if !page.changes || page.files.is_empty() => None,
         0 => Some("You’ve viewed every file".to_string()),
+        Row::SinceMore(n) => since::more(p, page, *n),
+        Row::SinceNote => since::note(p, page.since.as_deref().unwrap()),
         1 => Some("1 file still to view".to_string()),
         n => Some(format!("{n} files still to view")),
     };
@@ -2249,7 +2267,7 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
         .gap(8.0)
         .center_y()
         .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
-        .child(progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
+        .children(bar);
     let toolbar = row()
         .min_h(34.0)
         .px(12.0)
@@ -2259,30 +2277,8 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
         .child(commits::mode_switch(&page.look.k, false))
         .child(progress)
         .children(files::field(s, p, &page.look.k, page));
-    let mode = if compact {
-        let now = prefs::read(|p| p.diff_mode);
-        ChromeButton::new("diff-view-menu", now.name())
-            .icon(&I::CHEVRON_DOWN, 10.0)
-            .style(Chrome::Text)
-            .build(p)
-            .help("Diff view")
-            .focusable(true)
-            .press_on_return()
-            .on_press(|_: &mut App, tx: &mut Tx| {
-                let mut menu = PopupMenu::new();
-                for mode in DiffMode::ALL {
-                    menu = menu.item(PopupItem::new(mode.name(), mode.name()));
-                }
-                crate::ui::popup::menu(tx, menu, "diff-view-menu", |_: &mut App, pick, _| {
-                    if let Some(mode) = DiffMode::ALL.iter().find(|m| Some(m.name()) == pick.as_deref()) {
-                        prefs::update(|p| p.diff_mode = *mode);
-                    }
-                });
-            })
-    } else {
-        diff_switch(&page.look.k)
-    };
-    let toolbar = toolbar.child(row().grow(1.0).justify_end().child(mode));
+    let mode = if narrow { diff_menu(p) } else { diff_switch(&page.look.k) };
+    let toolbar = toolbar.child(row().grow(1.0).gap(4.0).center_y().justify_end().children(order).child(mode));
     let mut head = list_edge(p, true).child(toolbar);
     if guide::local_tools(s, &page.item) {
         head = head.child(guide::toolbar(s, p, page));
@@ -2319,8 +2315,15 @@ fn list_edge(p: &Pal, top: bool) -> El {
     if top { edge.pt(6.0).corners([10.0, 10.0, 0.0, 0.0]).border_sides([1.0, 1.0, 0.0, 1.0], p.line) } else { edge.border_sides([0.0, 1.0, 0.0, 1.0], p.line) }
 }
 
+    // Below the Wide room the diff's layout is a menu, so the toolbar stays one line; the count
+    // shortens too where the reading order or the checkpoint's tools want the room.
 /// What remembers whether a folder of `item`'s file list is open.
 fn folder_key(id: &str, path: &str) -> String {
+    // On a return visit "Since your review" has named the files, so the reading order keeps
+    // only its menu, in this toolbar, and no line of its own.
+    let order = since::lists_files(page.since.as_deref()).then(|| guide::order_menu(s, p, page, narrow)).flatten();
+    // Below the Wide room the count's bar gives its place to that menu: the two don't both fit.
+    let bar = (!narrow || order.is_none()).then(|| progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
     format!("{id}|{path}")
 }
 
@@ -2372,6 +2375,29 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize, seat: files::Seat) -> El 
         .label(format!("{}, {tally}", folder.path))
         .h(26.0)
         .pl(12.0 + folder.depth as f32 * LIST_INDENT)
+/// Unified, Inline and Split as a menu named for the one that shows, where the switch has no room.
+fn diff_menu(p: &Pal) -> El {
+    let now = prefs::read(|p| p.diff_mode);
+    ChromeButton::new("diff-view-menu", now.name())
+        .icon(&I::CHEVRON_DOWN, 10.0)
+        .style(Chrome::Text)
+        .build(p)
+        .help("Diff view")
+        .focusable(true)
+        .press_on_return()
+        .on_press(|_: &mut App, tx: &mut Tx| {
+            let mut menu = PopupMenu::new();
+            for mode in DiffMode::ALL {
+                menu = menu.item(PopupItem::new(mode.name(), mode.name()));
+            }
+            crate::ui::popup::menu(tx, menu, "diff-view-menu", |_: &mut App, pick, _| {
+                if let Some(mode) = DiffMode::ALL.iter().find(|m| Some(m.name()) == pick.as_deref()) {
+                    prefs::update(|p| p.diff_mode = *mode);
+                }
+            });
+        })
+}
+
         .pr(12.0)
         .gap(8.0)
         .center_y()

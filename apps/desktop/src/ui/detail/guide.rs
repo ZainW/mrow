@@ -219,7 +219,8 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
     let local = local_tools(s, item);
     let saved = local.then(|| checkpoint(item)).flatten();
     let newer = saved.as_ref().zip(s.store.diff_refs.get(&item.id)).is_some_and(|(sha, r)| *sha != r.head_sha);
-    let since = since.filter(|since| !(matches!(**since, crate::data::since::Since::NoVerdict) && newer));
+    // Only a comparison leads the card: when there's none to make, it says how the files stand.
+    let since = since.filter(|since| matches!(**since, crate::data::since::Since::Updated(_)));
     let plan = plan(s, item, files, &page.filter);
     let (first, mix) = (plan.first(), plan.mix());
     let viewed = s.store.viewed_count(files, item);
@@ -345,43 +346,70 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
     )
 }
 
-/// The line under the file list's toolbar when the request has a reading order: why the list is
-/// in the order it is, and the way to the forge's own. None when there's no order to choose.
-pub(super) fn order_line(s: &App, p: &Pal, page: &Page) -> Option<El> {
-    let item = &page.item;
-    if page.commits.is_some() || !offers(s, item, &page.files) {
+/// Whether the file list offers a choice of order: a request with a reading order, in file mode.
+fn orders(s: &App, page: &Page) -> bool {
+    page.commits.is_none() && offers(s, &page.item, &page.files)
+}
+
+/// The menu that chooses the files' order, the reading order or the forge's. None when there's
+/// no order to choose.
+/// With `short` its face is the one word "Order", for a toolbar with no room to name the choice.
+pub(super) fn order_menu(s: &App, p: &Pal, page: &Page, short: bool) -> Option<El> {
+    if !orders(s, page) {
         return None;
     }
     let on = prefs::read(|p| p.reading_order);
-    let words = if !on {
+    let now = if on { "Reading order" } else { "As the forge lists them" };
+    let choose = ChromeButton::new("reading-order-menu", if short { "Order" } else { now }).icon(&I::CHEVRON_DOWN, 10.0).style(Chrome::Text).build(p);
+    // The one word doesn't say which order shows, so its name and its tip do.
+    let choose = if short {
+        choose.label(format!("Order: {now}")).help(format!("The order the files are listed in: {}", now.to_lowercase()))
+    } else {
+        choose.help("The order the files are listed in")
+    };
+    let choose = choose.focusable(true).press_on_return().on_press(move |_: &mut App, tx: &mut Tx| {
+        let menu = PopupMenu::new().item(PopupItem::new("reading", "Reading order")).item(PopupItem::new("forge", "As the forge lists them"));
+        crate::ui::popup::menu(tx, menu, "reading-order-menu", |_: &mut App, pick, tx| {
+            if let Some(pick) = pick {
+                tx.instant();
+                prefs::update(|p| p.reading_order = pick == "reading");
+            }
+        });
+    });
+    Some(choose)
+}
+
+pub(super) const ORDER_LINE_HEIGHT: f32 = 30.0;
+/// The checkpoint's row under the file list's toolbar (`toolbar`), with nothing failed in it.
+pub(super) const TOOLBAR_HEIGHT: f32 = 36.0;
+
+/// Whether the file list's head has the reading order's line (`order_line`).
+pub(super) fn shows_order_line(s: &App, page: &Page) -> bool {
+    orders(s, page) && !since::lists_files(page.since.as_deref())
+}
+
+/// The line under the file list's toolbar when the request has a reading order: why the list is
+/// in the order it is, and the way to the forge's own. None when there's no order to choose, and
+/// on a return visit, where "Since your review" has already named the files: the list's toolbar
+/// takes the menu then (`order_menu`).
+pub(super) fn order_line(s: &App, p: &Pal, page: &Page) -> Option<El> {
+    if !shows_order_line(s, page) {
+        return None;
+    }
+    let choose = order_menu(s, p, page, false)?;
+    let words = if !prefs::read(|p| p.reading_order) {
         "As the forge lists them".to_string()
     } else {
-        match plan(s, item, &page.files, &page.filter).mix().words() {
+        match plan(s, &page.item, &page.files, &page.filter).mix().words() {
             words if words.is_empty() => "Nothing left in the reading order".to_string(),
             words => words,
         }
     };
-    let choose = ChromeButton::new("reading-order-menu", if on { "Reading order" } else { "As the forge lists them" })
-        .icon(&I::CHEVRON_DOWN, 10.0)
-        .style(Chrome::Text)
-        .build(p)
-        .help("The order the files are listed in")
-        .focusable(true)
-        .press_on_return()
-        .on_press(move |_: &mut App, tx: &mut Tx| {
-            let menu = PopupMenu::new().item(PopupItem::new("reading", "Reading order")).item(PopupItem::new("forge", "As the forge lists them"));
-            crate::ui::popup::menu(tx, menu, "reading-order-menu", |_: &mut App, pick, tx| {
-                if let Some(pick) = pick {
-                    tx.instant();
-                    prefs::update(|p| p.reading_order = pick == "reading");
-                }
-            });
-        });
     Some(
         row()
             .key("reading-order")
             .w_full()
-            .min_h(30.0)
+            .min_h(ORDER_LINE_HEIGHT)
             .px(12.0)
             .gap(8.0)
             .center_y()

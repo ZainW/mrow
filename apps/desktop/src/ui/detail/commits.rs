@@ -153,6 +153,14 @@ fn set_of(page: &Page) -> &CommitSet {
     page.commits.as_deref().expect("commit rows are drawn for a page with commits")
 }
 
+/// A commit's row in the list.
+pub(super) const ENTRY_HEIGHT: f32 = 28.0;
+
+/// How tall `head` is: its toolbar and hairline, and a line when the forge listed only some.
+pub(super) fn head_height(page: &Page) -> f32 {
+    6.0 + 34.0 + 9.0 + if set_of(page).cut.is_some() { 26.0 } else { 0.0 }
+}
+
 /// The list's head: how many of the commits I've reviewed, in words and as a bar.
 pub(super) fn head(s: &App, p: &Pal, page: &Page) -> El {
     let set = set_of(page);
@@ -160,22 +168,34 @@ pub(super) fn head(s: &App, p: &Pal, page: &Page) -> El {
     let total = set.commits.len();
     let reviewed = viewed + skipped;
     let done = reviewed == total && total > 0;
-    let mut said = format!("{reviewed} of {total} commits reviewed");
-    if skipped > 0 {
+    let narrow = page.room != Room::Wide;
+    // Below the Wide room the count shortens and leaves the skipped to the rows, which strike
+    // them through: the toolbar stays one line.
+    let mut said = if narrow { format!("{reviewed}/{total} reviewed") } else { format!("{reviewed} of {total} commits reviewed") };
+    if skipped > 0 && !narrow {
         said.push_str(&format!(" · {skipped} skipped"));
     }
-    let edge = list_edge(p, true).child(
-        row()
-            .h(34.0)
-            .px(12.0)
-            .gap(12.0)
-            .center_y()
-            .child(mode_switch(&page.look.k, true))
-            .child(text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
-            .child(el().grow(1.0))
-            .child(progress_bar(p, if total == 0 { 0.0 } else { reviewed as f32 / total as f32 }, 90.0))
-            .child(diff_switch(&page.look.k)),
-    );
+    // The Files head's toolbar, with commits counted in place of files: the count and its bar
+    // together after the switch, the diff's layout at the far end, a hairline under the row.
+    let progress = row()
+        .gap(8.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .child(
+            text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line().truncate().shrink().min_w(0.0),
+        )
+        .child(progress_bar(p, if total == 0 { 0.0 } else { reviewed as f32 / total as f32 }, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
+    let toolbar = row()
+        .min_h(34.0)
+        .px(12.0)
+        .gap(if narrow { 8.0 } else { 12.0 })
+        .center_y()
+        .flex_wrap()
+        .child(mode_switch(&page.look.k, true))
+        .child(progress)
+        .child(row().grow(1.0).justify_end().child(if narrow { diff_menu(p) } else { diff_switch(&page.look.k) }));
+    let edge = list_edge(p, true).child(toolbar).child(el().w_full().px(12.0).pt(4.0).pb(4.0).child(rule(p)));
     match set.cut {
         Some(cut) => edge.child(row().h(26.0).px(12.0).center_y().child(quiet(p, cut_said(cut, total)))),
         None => edge,
@@ -274,7 +294,7 @@ pub(super) fn entry(s: &App, p: &Pal, page: &Page, c: usize) -> El {
         .key(format!("commit-entry-{c}"))
         .role("button")
         .label(format!("{}, {}", commit.short(), commit.title))
-        .h(28.0)
+        .h(ENTRY_HEIGHT)
         .px(12.0)
         .gap(8.0)
         .center_y()
@@ -282,9 +302,11 @@ pub(super) fn entry(s: &App, p: &Pal, page: &Page, c: usize) -> El {
         .child(mark_of(p, mark, p.well))
         .child(text(commit.short().to_string()).font(mono(12.0, 400.0)).color(p.tertiary).single_line().w(58.0))
         .child(title_of(p, commit, mark, 12.0, 400.0).single_line().truncate().grow(1.0).shrink().min_w(0.0).help_when_truncated(commit.title.clone()))
-        .child(avatar(s, p, &commit.author, 16.0).opacity(dim))
-        .child(text(relative(commit.authored_at)).font(ui(12.0, 400.0)).color(p.tertiary).single_line().w(88.0))
-        .child(cell(54.0, text(files).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line()))
+        // Who, when and how many files give way to the title where there's no room for all: the
+        // commit's own header says them.
+        .children((page.room == Room::Wide).then(|| avatar(s, p, &commit.author, 16.0).opacity(dim)))
+        .children((page.room == Room::Wide).then(|| text(relative(commit.authored_at)).font(ui(12.0, 400.0)).color(p.tertiary).single_line().w(88.0)))
+        .children((page.room == Room::Wide).then(|| cell(54.0, text(files).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())))
         .child(cell(104.0, count_columns(p, commit.added, commit.removed).opacity(dim)))
         .child(cell(46.0, skip_button(p, item, &commit.sha, mark)))
         .on_press(move |s: &mut App, tx: &mut Tx| go(s, tx, Jump::Commit(Some(c))));

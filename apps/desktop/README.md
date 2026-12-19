@@ -146,8 +146,9 @@ the first file. After you've viewed some files, or the author has pushed again, 
 
 Changes lists the files in reading order, but only when the request gives one: files changed
 since you viewed them come first, then the author's walkthrough, then the other files in the
-forge's order. A line above the list says why ("2 files changed again · 4 walkthrough steps · 3
-other files"). Choose **As the forge lists them** there to turn it off; Mrow remembers the choice.
+forge's order. A line above the list says why ("2 walkthrough steps · 3 other files"). Choose **As the forge
+lists them** there to turn it off; Mrow remembers the choice. On a return visit, where Since your
+review has already named the files, the choice sits in the list's toolbar and the line is left out.
 A request with no walkthrough and no file to revisit lists its files as the forge does. J and K
 follow whichever order shows. Press **V** in Files to mark the current file viewed and go on;
 while a reading order applies, after the last visible file you return to Overview, which says how many files the quick filter
