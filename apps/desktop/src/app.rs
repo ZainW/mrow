@@ -87,6 +87,9 @@ pub struct App {
     /// the sidebar then shows at no more than `ui::COMPACT_SIDEBAR` (`App::sidebar_shown`), and
     /// `sidebar_width` stays the width chosen for wide windows.
     pub compact: std::cell::Cell<bool>,
+    /// Whether the card is a sliver (`detail::sliver`), set each time it's built: its bar then
+    /// leaves its More to the window's own More menu, which reads this to take the items in.
+    pub sliver: std::cell::Cell<bool>,
     /// The width a compact window's sidebar was dragged to, if any; `sidebar_width` stays the
     /// width chosen for wide windows. Cleared when the window changes layouts.
     pub compact_sidebar_width: std::cell::Cell<Option<f32>>,
@@ -317,6 +320,7 @@ impl Default for App {
             detail_destination: None,
             sidebar_width: p.sidebar_width as f32,
             compact: std::cell::Cell::new(false),
+            sliver: std::cell::Cell::new(false),
             compact_sidebar_width: std::cell::Cell::new(None),
             window_width: std::cell::Cell::new(0.0),
             squeezed_ask_width: std::cell::Cell::new(None),

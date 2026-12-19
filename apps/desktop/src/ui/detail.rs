@@ -79,6 +79,10 @@ const BAR_ROOM: f32 = 760.0;
 /// Approve written out. A narrower one (the window at its minimum, or the Ask panel open in a
 /// small window) leaves the way out to the window's toolbar and shows Approve as its icon.
 const TIGHT_ROOM: f32 = 520.0;
+/// The narrowest card whose bar still fits the three tabs beside More, Review and Approve as
+/// icons. A narrower one (Ask open in a 900-point window) is a sliver: its tabs stand closer
+/// still and More's items move to the window's own More menu, before any tab is cut.
+const SLIVER_ROOM: f32 = 400.0;
 
 /// The tabs of a merge request's card, in the bar's order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -490,6 +494,17 @@ pub fn room([_, _, w, _]: [f32; 4]) -> Room {
     }
 }
 
+/// Whether a card `[x, y, w, h]` is a sliver: narrower than `SLIVER_ROOM`.
+pub fn sliver([_, _, w, _]: [f32; 4]) -> bool {
+    w < SLIVER_ROOM
+}
+
+/// Whether the bar of `item`'s card leaves its More to the window's More menu: on a sliver of a
+/// card, for a request that isn't mine (mine has no Approve, so its More has the room).
+pub fn more_in_overflow(s: &App, item: &MergeRequest) -> bool {
+    s.sliver.get() && !s.store.is_mine(item) && crate::ui::menus::snoozes(s, item)
+}
+
 /// The card of `item`: the bar, drawn for the `room` it has, and the open tab's page under it.
 pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El {
     let look = look(p.dark);
@@ -795,8 +810,10 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
     let p = &page.look.p;
     let item = &page.item;
     let narrow = room < Room::Wide;
-    // The tabs give way before the buttons do: on a sliver of a card they're cut short (their
-    // keys still switch them) and Approve stays in reach.
+    let sliver = s.sliver.get();
+    // The tabs give way before the buttons do: their counts go, then they stand closer, then
+    // More's items go to the window's menu, and only then are they cut short (their keys still
+    // switch them) so Approve stays in reach.
     // Rune's headless tabs make them a tab list: each tab says which it is of how many, whether
     // it's the open one and which page it shows, and the arrows, Home and End move among them,
     // opening the one they land on.
@@ -814,11 +831,15 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         };
         let fresh = tab == Tab::Conversation && page.fresh;
         let mut label = tab.title().to_string();
-        let mut button = ChromeButton::new(format!("tab-{index}"), tab.title()).style(Chrome::Text).on(tab == open).strong(true).dot(fresh).pad(if narrow {
+        // Where the tabs can be cut, the dot is drawn outside what cuts them (`TAB_FRESH`).
+        let pad = if sliver {
+            4.0
+        } else if narrow {
             6.0
         } else {
             10.0
-        });
+        };
+        let mut button = ChromeButton::new(format!("tab-{index}"), tab.title()).style(Chrome::Text).on(tab == open).strong(true).dot(fresh && !narrow).pad(pad);
         if count > 0 {
             // On a sliver of a card the counts go first; a screen reader still hears them.
             if room > Room::Tight {
@@ -848,7 +869,7 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         let reveal = el().key(format!("reveal-{shown}")).a11y_hidden().transition(rune::Transition::none()).on_mount(move |_: &mut App, tx: &mut Tx| {
             tx.scroll_into_view_in(TAB_SCROLL, shown.clone());
         });
-        row()
+        let scroller = row()
             .key(TAB_SCROLL)
             .h(48.0)
             .center_y()
@@ -859,13 +880,18 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
             .scroll_fade(rune::ScrollFade::feather(TAB_FADE))
             .scroll_margin(TAB_FADE)
             .child(tabs)
-            .child(reveal)
+            .child(reveal);
+        // The unread dot hangs off the last tab's words. Drawn inside the scroller it was cut
+        // with them; here it's at the end of what shows of the tabs, which is the last tab's
+        // own end whenever that tab fits.
+        let dot = page.fresh.then(|| el().key(TAB_FRESH).pin(None, Some(16.0), Some(1.0), None).size(5.0, 5.0).radius(2.5).fill(p.accent).inert());
+        row().h(48.0).shrink().min_w(0.0).child(scroller).children(dot)
     } else {
         tabs
     };
     let r = row().key("bar").w_full().h(48.0).px(12.0).gap(8.0).center_y();
     // The scroller takes what the buttons leave, so no spacer's second gap is lost beside it.
-    let mut r = if narrow { r.child(tabs.grow(1.0)) } else { r.child(tabs).child(el().grow(1.0)) };
+    let mut r = if narrow { r.child(row().grow(1.0).shrink().min_w(0.0).child(tabs)) } else { r.child(tabs).child(el().grow(1.0)) };
     if let Some(busy) = &s.store.busy {
         r = r.child(Spinner::new().size(14.0).build(&page.look.k).help(busy.clone()));
         if !narrow {
@@ -875,7 +901,7 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
     if room > Room::Tight {
         r = r.child(forge_button(p, item));
     }
-    if page.mine || crate::ui::menus::snoozes(s, item) {
+    if (page.mine || crate::ui::menus::snoozes(s, item)) && !more_in_overflow(s, item) {
         r = r.child(crate::ui::manage::more_button(s, p, item));
     }
     let pending = s.store.pending_count(item);
@@ -909,6 +935,8 @@ pub fn offers_review(s: &App, item: &MergeRequest) -> bool {
 /// it has scrolled past.
 const TAB_SCROLL: &str = "tabs-scroll";
 const TAB_FADE: f32 = 16.0;
+/// The unread dot of a bar whose tabs scroll.
+const TAB_FRESH: &str = "tabs-fresh";
 /// What the tab row keeps past its last tab, so the unread dot hanging off it isn't cut.
 const TAB_DOT_ROOM: f32 = 3.0;
 
@@ -2285,12 +2313,18 @@ fn request_line(s: &App, p: &Pal, item: &MergeRequest) -> El {
     };
     let line = format!("{name}{rest}");
     let spans = vec![Span::new(0, name.len()).weight(SEMIBOLD).color(p.text)];
-    let mut r = row()
+    // The picture and the sentence keep to one row, the sentence wrapping in what the picture
+    // leaves; only what's said after it goes to a line of its own on a narrow card.
+    let asked = row()
         .gap(8.0)
-        .center_y()
-        .flex_wrap()
+        .items_start()
+        .shrink()
+        .min_w(0.0)
         .child(crate::ui::hover::person_stop(avatar(s, p, &asker, 22.0), p, "asker", asker.name.clone(), &asker, item))
-        .child(rich(line, spans).font(ui(13.0, 400.0)).color(p.secondary).help(long_date(item.requested_at)));
+        .child(
+            rich(line, spans).font(ui(13.0, 400.0).lines(18.0 / 13.0)).color(p.secondary).wrap().shrink().min_w(0.0).pt(2.0).help(long_date(item.requested_at)),
+        );
+    let mut r = row().w_full().gap(8.0).center_y().flex_wrap().child(asked);
     if item.requested_by.as_ref().map(|r| &r.username) != Some(&item.author.username) {
         r = r.child(text(format!("· by {}", item.author.name)).font(ui(13.0, 400.0)).color(p.tertiary));
     }

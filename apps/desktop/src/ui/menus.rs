@@ -259,6 +259,13 @@ pub fn more(s: &mut App, tx: &mut Tx) {
     let p = prefs::get();
     let mut menu = PopupMenu::new();
     let selected = s.store.selected_id.clone();
+    // A sliver of a card has no room for its own More: its items lead this menu instead.
+    let overflow = s.store.selected().filter(|item| crate::ui::detail::more_in_overflow(s, item)).cloned();
+    if let Some(item) = &overflow {
+        let shown = snooze_shown(s, item);
+        menu = snooze_items(s, menu, item);
+        menu = mute_item(s, if shown { menu.separator() } else { menu }, item).separator();
+    }
     if selected.is_some() {
         menu = copy_items(menu).separator();
     }
@@ -275,6 +282,11 @@ pub fn more(s: &mut App, tx: &mut Tx) {
         .item(PopupItem::new("settings", "Settings…"));
     popup::menu(tx, menu, "more", move |s: &mut App, picked, tx| {
         let Some(picked) = picked else { return };
+        if let Some(item) = &overflow {
+            if run_snooze_from(s, tx, &item.id, picked, snooze_date::From::Button("more")) {
+                return;
+            }
+        }
         if let Some(id) = &selected {
             if run_copy(s, tx, &id.clone(), picked) {
                 return;

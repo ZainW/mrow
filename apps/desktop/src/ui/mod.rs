@@ -287,6 +287,7 @@ fn filter_button(s: &App, p: &Pal) -> El {
 }
 
 fn card(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {
+    s.sliver.set(cx.layout_with("card-wrap/card", detail::sliver).unwrap_or_default());
     let inner = match s.store.selected() {
         // The card's width decides whether the bar's buttons are written out; it changes on a
         // resize, not a scroll.
