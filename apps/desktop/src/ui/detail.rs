@@ -60,6 +60,8 @@ mod walk;
 pub const LARGE_FILE: usize = 400;
 /// The Changes tab's column; the others keep the reading measure.
 const PAGE_WIDTH: f32 = 1100.0;
+const CHANGES_INSET: f32 = 18.0;
+const CHANGES_TOP: f32 = 16.0;
 /// Where a tab's page starts: the room above its first row.
 const PAGE_TOP: f32 = 34.0;
 /// How far under the top of the Changes tab a jump to a thread's line puts it, so the lines
@@ -399,20 +401,22 @@ struct Page {
     mine: bool,
     /// In commit mode, the commits whose files `files` is; the threads aren't placed on them.
     commits: Option<Rc<CommitSet>>,
-    copying: Copying,
+    code: CodeRows,
     /// Which of `files` the quick filter hides, and what it offers to hide.
     filter: Rc<Filtered>,
     /// Which of `files` the experimental filter's words keep in the list, while it narrows it.
     kept: Option<Rc<Vec<bool>>>,
 }
 
-/// What copying the diff reads that its rows and files don't hold.
+/// Shared measurements and text for drawing and copying the code rows.
 #[derive(Clone)]
-struct Copying {
+struct CodeRows {
     /// Changes whenever the lines the rows show do, which lets go of a selection over them.
     revision: u64,
     /// The texts of the files with lines shown from their gaps, by file.
     shown: Rc<HashMap<usize, Rc<Vec<String>>>>,
+    /// How many digits each file's line numbers take.
+    digits: Rc<Vec<usize>>,
 }
 
 impl Page {
@@ -434,7 +438,7 @@ impl Page {
             mine: self.mine,
             filter: Rc::new(Filtered::off(set.files.len())),
             commits: Some(set),
-            copying: self.copying.clone(),
+            code: self.code.clone(),
             kept: None,
         }
     }
@@ -500,7 +504,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         look,
         mine,
         commits: None,
-        copying: lists.copying.clone(),
+        code: lists.code.clone(),
         filter: lists.filter.clone(),
         kept: lists.kept.clone(),
     });
@@ -564,7 +568,7 @@ fn code_of(page: &Page, rows: &[Row], split: bool, i: usize) -> diff::Code {
         Some(&Row::Merged(f, old, new)) => (f, Item::Merged { old, new }),
         Some(&Row::Split(f, old, new)) => (f, Item::Pair(old, new)),
         Some(&Row::Shown(f, new, _)) => {
-            let line = page.copying.shown.get(&f).and_then(|lines| lines.get((new - 1).max(0) as usize)).cloned().unwrap_or_default();
+            let line = page.code.shown.get(&f).and_then(|lines| lines.get((new - 1).max(0) as usize)).cloned().unwrap_or_default();
             return if split { diff::Code::Split(Some(line.clone()), Some(line)) } else { diff::Code::One(line) };
         }
         _ => return diff::Code::None,
@@ -581,15 +585,34 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     let id = page.item.id.clone();
     let count = rows.len();
     let built = (page.clone(), rows.clone());
+    let finding = find::open_on(s, &id);
+    // Leave the toolbar below the floating Find bar at the top of Changes.
+    let top = if tab == Tab::Changes && !finding { CHANGES_TOP } else { PAGE_TOP };
     let mut list = col().key(tab.list_key()).w_full().growth(GrowthSpec::default());
     if let Some(version) = version {
         list = list.virtual_rows_version(&(id.as_str(), version));
     }
-    list = list.virtual_rows(count, 22.0, move |_: &App, i| Cow::Owned(keys[i].clone()), move |s: &App, i| build_row(s, &built.0, tab, &built.1, i));
+    list = list.virtual_rows(
+        count,
+        22.0,
+        move |_: &App, i| Cow::Owned(keys[i].clone()),
+        move |s: &App, i| frame(tab, built.0.room, count, i, top, row_content(s, &built.0, tab, &built.1, i)),
+    );
     if tab == Tab::Changes {
         let (page, rows) = (page.clone(), rows.clone());
         let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
-        let revision = page.copying.revision;
+        let revision = page.code.revision;
+        if let Some(version) = version {
+            let (page, rows) = (page.clone(), rows.clone());
+            list = list
+                .virtual_row_estimates(move |_: &App, i| match rows[i] {
+                    Row::ListHead if i == 0 => Some(top + 40.0),
+                    Row::Line(f, l) if page.files[f].lines[l].kind == LineKind::Hunk => Some(diff::HUNK_HEIGHT),
+                    _ if i == 0 => Some(top + 22.0),
+                    _ => None,
+                })
+                .virtual_row_estimates_version((version, finding));
+        }
         list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
     }
     let view = col().key(scroll_key(&id, tab)).w_full().min_h(0.0);
@@ -644,7 +667,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     }
     let mut view = view.grow(1.0).role("tabpanel").label(tab.title()).child(list).scroll(ScrollSpec { stick_bottom: false });
     view = walk::watch(view, &id, tab);
-    if find::open_on(s, &id) {
+    if finding {
         // A match stepped to never lands under the find bar.
         view = view.scroll_margin(find::ROOM);
     }
@@ -900,7 +923,7 @@ struct PageRows {
     fresh: bool,
     /// Counts the times the rows were worked out, so the list re-reads its keys only then.
     version: u64,
-    copying: Copying,
+    code: CodeRows,
     filter: Rc<Filtered>,
     kept: Option<Rc<Vec<bool>>>,
 }
@@ -1162,7 +1185,7 @@ fn page_rows(
         }
         None => rows.iter().map(|r| r.key(files, threads)).collect(),
     };
-    let copying = copying(s, item, &inputs, &rows, &keys, files);
+    let code = code_rows(s, item, &inputs, &rows, &keys, files);
     let talk_rows = conversation_rows(talk, threads.len());
     let talk_keys = talk_rows.iter().map(|r| r.key(files, threads)).collect();
     let fresh = inputs.seen.is_some() && threads.iter().any(|t| s.store.has_fresh(item, t));
@@ -1189,7 +1212,7 @@ fn page_rows(
         tree: Rc::new(tree),
         fresh,
         version,
-        copying,
+        code,
         filter,
         kept,
     };
@@ -1199,7 +1222,7 @@ fn page_rows(
 
 /// What copying reads for these `rows`. Its revision comes from what their lines say rather than
 /// from `version`, so a comment arriving doesn't let go of a selection.
-fn copying(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[String], files: &[FileDiff]) -> Copying {
+fn code_rows(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[String], files: &[FileDiff]) -> CodeRows {
     let files = match inputs.commits.as_ref().and_then(Loadable::value) {
         Some(set) => set.files.as_slice(),
         None => files,
@@ -1210,15 +1233,17 @@ fn copying(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[
         file.digest.hash(&mut revision);
     }
     let mut shown = HashMap::new();
+    let mut digits: Vec<_> = files.iter().map(diff::file_digits).collect();
     for row in rows {
-        let Row::Shown(f, ..) = *row else { continue };
+        let Row::Shown(f, new, old) = *row else { continue };
+        digits[f] = digits[f].max(diff::number_digits(new.max(old)));
         if let Entry::Vacant(slot) = shown.entry(f) {
             if let Some(text) = s.store.file_text(item, &files[f]).and_then(Loadable::value) {
                 slot.insert(text.clone());
             }
         }
     }
-    Copying { revision: revision.finish(), shown: Rc::new(shown) }
+    CodeRows { revision: revision.finish(), shown: Rc::new(shown), digits: Rc::new(digits) }
 }
 
 /// A file's lines with the gaps around its hunks: the lines shown from each gap's ends, the
@@ -1711,21 +1736,18 @@ fn threads_loading(p: &Pal, k: &Kit) -> El {
 
 /// Centres a row's content in its tab's column, the reading measure or the changes' wider one,
 /// with the page's margins.
-fn frame(tab: Tab, room: Room, count: usize, i: usize, content: El) -> El {
-    let width = if tab == Tab::Changes { PAGE_WIDTH } else { READING_WIDTH };
+fn frame(tab: Tab, room: Room, count: usize, i: usize, top: f32, content: El) -> El {
     // A card with no room for the bar written out has none to spare for wide margins either.
-    let mut outer = row().w_full().px(if room == Room::Wide { 44.0 } else { 22.0 }).justify_center();
+    let reading = if room == Room::Wide { 44.0 } else { 22.0 };
+    let (width, inset) = if tab == Tab::Changes { (PAGE_WIDTH, CHANGES_INSET) } else { (READING_WIDTH, reading) };
+    let mut outer = row().w_full().px(inset).justify_center();
     if i == 0 {
-        outer = outer.pt(PAGE_TOP);
+        outer = outer.pt(top);
     }
     if i + 1 == count {
         outer = outer.pb(60.0);
     }
     outer.child(col().w_full().max_w(width).child(content))
-}
-
-fn build_row(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
-    frame(tab, page.room, rows.len(), i, row_content(s, page, tab, rows, i))
 }
 
 /// Row `i` of a tab's page, before the page's margins go round it.
@@ -2153,43 +2175,47 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     let files = &page.files;
     let viewed = if s.store.scoped(&page.item.id) { s.store.scoped_marks.len() } else { s.store.viewed_count(files, &page.item) };
     let done = viewed == files.len() && viewed > 0;
-    let compact = page.room != Room::Wide && guide::enabled(s, &page.item);
+    let narrow = page.room != Room::Wide;
+    let compact = narrow && guide::enabled(s, &page.item);
     let status = if compact { format!("{viewed}/{} viewed", files.len()) } else { format!("{viewed} of {} viewed", files.len()) };
+    let progress = row()
+        .gap(8.0)
+        .center_y()
+        .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line())
+        .child(progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
     let toolbar = row()
         .min_h(34.0)
         .px(12.0)
-        .gap(if compact { 6.0 } else { 12.0 })
+        .gap(if narrow { 8.0 } else { 12.0 })
         .center_y()
         .flex_wrap()
         .child(commits::mode_switch(&page.look.k, false))
-        .child(text(status).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }))
-        .children(files::field(s, p, &page.look.k, page))
-        .child(el().grow(1.0));
-    let toolbar = if compact {
+        .child(progress)
+        .children(files::field(s, p, &page.look.k, page));
+    let mode = if compact {
         let now = prefs::read(|p| p.diff_mode);
-        toolbar.child(
-            ChromeButton::new("diff-view-menu", now.name())
-                .icon(&I::CHEVRON_DOWN, 10.0)
-                .style(Chrome::Text)
-                .build(p)
-                .help("Diff view")
-                .focusable(true)
-                .press_on_return()
-                .on_press(|_: &mut App, tx: &mut Tx| {
-                    let mut menu = PopupMenu::new();
-                    for mode in DiffMode::ALL {
-                        menu = menu.item(PopupItem::new(mode.name(), mode.name()));
+        ChromeButton::new("diff-view-menu", now.name())
+            .icon(&I::CHEVRON_DOWN, 10.0)
+            .style(Chrome::Text)
+            .build(p)
+            .help("Diff view")
+            .focusable(true)
+            .press_on_return()
+            .on_press(|_: &mut App, tx: &mut Tx| {
+                let mut menu = PopupMenu::new();
+                for mode in DiffMode::ALL {
+                    menu = menu.item(PopupItem::new(mode.name(), mode.name()));
+                }
+                crate::ui::popup::menu(tx, menu, "diff-view-menu", |_: &mut App, pick, _| {
+                    if let Some(mode) = DiffMode::ALL.iter().find(|m| Some(m.name()) == pick.as_deref()) {
+                        prefs::update(|p| p.diff_mode = *mode);
                     }
-                    crate::ui::popup::menu(tx, menu, "diff-view-menu", |_: &mut App, pick, _| {
-                        if let Some(mode) = DiffMode::ALL.iter().find(|m| Some(m.name()) == pick.as_deref()) {
-                            prefs::update(|p| p.diff_mode = *mode);
-                        }
-                    });
-                }),
-        )
+                });
+            })
     } else {
-        toolbar.child(progress_bar(p, if files.is_empty() { 0.0 } else { viewed as f32 / files.len() as f32 }, 90.0)).child(diff_switch(&page.look.k))
+        diff_switch(&page.look.k)
     };
+    let toolbar = toolbar.child(row().grow(1.0).justify_end().child(mode));
     let mut head = list_edge(p, true).child(toolbar);
     if guide::enabled(s, &page.item) {
         head = head.child(guide::toolbar(s, p, page));
@@ -2364,6 +2390,13 @@ fn path_tip(name: El, whole: &str, says: bool) -> El {
     if says { name.help_when_truncated(whole) } else { name.help(whole) }
 }
 
+/// A single run for a whole path, so a narrow header clips its directory before its name.
+fn file_path(p: &Pal, path: &str) -> El {
+    let basename = path.rfind('/').map_or(0, |slash| slash + 1);
+    let name = Span::new(basename, path.len()).color(p.text).weight(MEDIUM);
+    path_tip(rich(path.to_string(), vec![name]).font(mono(12.0, 400.0)).color(p.secondary).single_line().truncate_head().shrink().min_w(0.0), path, true)
+}
+
 /// Lines added and removed, each left out at none.
 fn counts(p: &Pal, added: usize, removed: usize) -> El {
     let mut r = row().gap(6.0);
@@ -2413,15 +2446,7 @@ fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&
             .child(text(file.old_path.clone()).font(mono(12.0, 400.0)).color(p.tertiary).single_line().truncate_head().shrink().min_w(0.0))
             .child(text("→").font(ui(12.0, 400.0)).color(p.tertiary));
     }
-    name = name.child(
-        text(file.new_path.clone())
-            .font(mono(12.0, MEDIUM))
-            .color(if state == Viewed::Yes { p.secondary } else { p.text })
-            .single_line()
-            .truncate_head()
-            .shrink()
-            .min_w(0.0),
-    );
+    name = name.child(file_path(p, file.path()));
     if file.new_file {
         name = name.child(chip(p, None, "New", p.green, None, false));
     }
@@ -2585,26 +2610,28 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     let item = &page.item;
     let file = &page.files[f];
     let line = &file.lines[l];
+    let digits = page.code.digits[f];
     let commentable =
         item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id) && matches!(line.kind, LineKind::Context | LineKind::Added | LineKind::Removed);
     let styled = diff::line_spans(p, k, file, l);
     if line.kind == LineKind::Hunk && page.commits.is_none() && guide::enabled(s, item) {
         return row()
             .w_full()
-            .fill(p.well)
+            .fill(p.paper)
+            .h(diff::HUNK_HEIGHT)
             .center_y()
-            .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
+            .border_sides([1.0, 1.0, 0.0, 1.0], p.strong_line)
             .child(el().grow(1.0).shrink().min_w(0.0).clip_rounded(0.0).child(find::marked(
                 s,
                 page,
                 f,
                 &[find::Site::Line(l)],
-                diff::line_view(p, line, styled, None),
+                diff::line_view(p, line, styled, digits, None),
             )))
             .child(guide::ask(s, p, page, f, l).mr(6.0));
     }
     let comment = commentable.then(|| DraftKey::Line(item.id.clone(), file.id(), l));
-    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view(p, line, styled, comment.clone()));
+    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view(p, line, styled, digits, comment.clone()));
     let view = ranges::dress(s, p, page, f, false, view, || ranges::RowLines::line(&item.id, file, line, comment));
     under_lines(s, p, k, page, f, &[l], col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view))
 }
@@ -2650,7 +2677,7 @@ fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new:
     let file = &page.files[f];
     let comment = (item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id)).then(|| DraftKey::Line(item.id.clone(), file.id(), new));
     let sites = [find::Site::Merged(old, new), find::Site::Line(old), find::Site::Line(new)];
-    let merged = find::marked(s, page, f, &sites, diff::merged_view(p, k, file, old, new, comment.clone()));
+    let merged = find::marked(s, page, f, &sites, diff::merged_view(p, k, file, old, new, page.code.digits[f], comment.clone()));
     let merged = ranges::dress(s, p, page, f, false, merged, || {
         let line = |l: usize| (&file.lines[l], comment.is_some().then(|| DraftKey::Line(item.id.clone(), file.id(), l)));
         ranges::RowLines::sides(&item.id, file, Some(line(old)), Some(line(new)))
@@ -2669,7 +2696,7 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
     let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
     lines.dedup();
     let sites: Vec<find::Site> = lines.iter().map(|&l| find::Site::Line(l)).collect();
-    let halves = find::marked(s, page, f, &sites, diff::split_view(p, k, file, side(old), side(new), Some(s.selecting_old_side)));
+    let halves = find::marked(s, page, f, &sites, diff::split_view(p, k, file, side(old), side(new), page.code.digits[f], Some(s.selecting_old_side)));
     let halves = ranges::dress(s, p, page, f, true, halves, || {
         let line = |l: Option<usize>| side(l).map(|(l, key)| (&file.lines[l], key));
         ranges::RowLines::sides(&item.id, file, line(old), line(new))
@@ -2771,10 +2798,11 @@ fn shown_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, new: i64, old: i6
     let key = DraftKey::Context(item.id.clone(), file.id(), new);
     let comment = (item.is_open() && item.kind().comments_outside_diff()).then(|| key.clone());
     let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
+    let digits = page.code.digits[f];
     let view = if split {
-        diff::split_context(p, &line, spans, comment.clone(), Some(s.selecting_old_side))
+        diff::split_context(p, &line, spans, digits, comment.clone(), Some(s.selecting_old_side))
     } else {
-        diff::line_view(p, &line, spans, comment.clone())
+        diff::line_view(p, &line, spans, digits, comment.clone())
     };
     let view = find::marked(s, page, f, &[find::Site::Shown(new)], view);
     let view = ranges::dress(s, p, page, f, split, view, || ranges::RowLines::line(&item.id, file, &line, comment));

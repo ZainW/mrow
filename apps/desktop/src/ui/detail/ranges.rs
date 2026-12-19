@@ -723,7 +723,15 @@ mod tests {
     /// A point on line `l`'s numbers, or with `plus` on its comment button.
     fn gutter(rt: &rune::Runtime<App>, file: &FileDiff, l: usize, plus: bool) -> (f32, f32) {
         let (x, y) = line_at(rt, file, l).unwrap_or_else(|| panic!("line {l} is on screen"));
-        (if plus { x - 96.0 + 15.0 } else { x - 30.0 }, y)
+        let rect = rt
+            .elements()
+            .into_iter()
+            .find_map(|el| {
+                let [left, top, w, h] = el.rect;
+                (el.key.as_deref() == Some("gutter") && (left + w - x).abs() < 1.0 && (top..top + h).contains(&y)).then_some(el.rect)
+            })
+            .expect("the gutter beside the line");
+        (if plus { rect[0] + 15.0 } else { rect[0] + rect[2] - 30.0 }, y)
     }
 
     /// The unchanged lines of `file`, each with words of its own (`fn entry_N`).
