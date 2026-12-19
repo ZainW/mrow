@@ -233,6 +233,26 @@ mod tests {
         assert!(rt.state.confirm.is_none(), "and the next one reaches the card");
     }
 
+    /// A held comment in the review panel is a way to it: the panel closes, keeping the summary
+    /// for when it comes back, and Changes is where the comment's line is.
+    #[test]
+    fn a_held_comment_in_the_review_panel_opens_its_line_and_keeps_the_summary() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_review_outbox);
+        let id = rt.state.store.selected_id.clone().expect("a request is open");
+        assert!(rt.find("review-panel").is_some() && rt.find("outbox-21").is_some(), "the panel lists what's held");
+        rt.update(|s, _| {
+            s.detail_tabs.insert(id.clone(), crate::ui::detail::Tab::Conversation);
+        });
+        frames(&mut rt);
+        let at = rt.find("outbox-21").expect("its row");
+        click_at(&mut rt, at);
+        assert_eq!(rt.state.review_panel, None, "the panel is put away");
+        assert!(rt.find("review-panel").is_none());
+        assert_eq!(rt.state.tab(&id), crate::ui::detail::Tab::Changes);
+        assert!(rt.state.draft_text(&crate::app::DraftKey::Summary(id)).contains("Nice work overall"), "the summary waits");
+    }
+
     /// A panel hangs from a button on its request's card. Once the card shows another request,
     /// or that one can no longer be reviewed, the panel is closed, not waiting out of sight
     /// with Escape still set aside for it.
