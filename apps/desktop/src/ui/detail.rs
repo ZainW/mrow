@@ -2692,13 +2692,17 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     let styled = diff::line_spans(p, k, file, l);
     if line.kind == LineKind::Hunk {
         let picked = hunks::is_current(s, &item.id, f, l);
-        let header = diff::hunk(p, &line.text);
+        let header = diff::hunk_text(p, &line.text);
+        // One hairline over the header, from edge to edge, under Ask and Explain too. The row
+        // is the hover group that brings those two to their full ink.
         return row()
             .w_full()
             .fill(p.paper)
             .h(diff::HUNK_HEIGHT)
             .center_y()
-            .border_sides([1.0, 1.0, 0.0, 1.0], p.strong_line)
+            .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
+            .hover_group_pointer()
+            .child(el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0).fill(p.line).inert())
             .children(hunks::header_mark(p, picked))
             .child(el().grow(1.0).shrink().min_w(0.0).clip_rounded(0.0).child(find::marked(s, page, f, &[find::Site::Line(l)], header)))
             .children((page.commits.is_none() && guide::asks(item)).then(|| guide::ask(s, p, page, f, l).mr(6.0)));

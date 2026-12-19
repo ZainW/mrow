@@ -529,7 +529,13 @@ fn hovering(r: El, commentable: bool) -> El {
 
 pub const HUNK_HEIGHT: f32 = 27.0;
 
+/// A hunk's header with the hairline over it.
 pub(super) fn hunk(p: &Pal, header: &str) -> El {
+    hunk_text(p, header).border_sides([1.0, 0.0, 0.0, 0.0], p.line)
+}
+
+/// A hunk's header alone, for a row that draws the hairline over it edge to edge.
+pub(super) fn hunk_text(p: &Pal, header: &str) -> El {
     let context = header.strip_prefix("@@").and_then(|rest| rest.find("@@")).map_or(header.len(), |close| 2 + close + 2);
     let spans = vec![Span::new(context, header.len()).color(p.secondary).weight(MEDIUM)];
     row()
@@ -537,7 +543,6 @@ pub(super) fn hunk(p: &Pal, header: &str) -> El {
         .h(HUNK_HEIGHT)
         .px(12.0)
         .center_y()
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.line)
         .child(selectable_code(rich(header.to_owned(), spans).color(p.tertiary), ASIDE).single_line().help_when_truncated(header))
 }
 
