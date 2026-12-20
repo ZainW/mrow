@@ -235,8 +235,8 @@ const SHAPE = [
 
 // Two hunks of a diff with the keys that move between them; the reader is on the second.
 const HUNKS = [
-  { old: '@@ −12,8', now: ' +12,9', key: 'H', on: false },
-  { old: '@@ −27,6', now: ' +28,9', key: 'L', on: true },
+  { range: '−12,8 +12,9', key: 'H', on: false },
+  { range: '−27,6 +28,9', key: 'L', on: true },
 ]
 
 // Rows of the inbox, a request each: what happened to it, and which it is.
@@ -254,8 +254,8 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
           {HUNKS.map((h) => (
             <li key={h.key} className={h.on ? 'rel-hunk on' : 'rel-hunk'}>
               <span className="rel-row-mono rel-row-main">
-                {h.old}
-                <span className="rel-wide">{h.now}</span>
+                <span className="rel-at">@@ </span>
+                {h.range}
               </span>
               <Keys keys={[h.key]} />
             </li>
@@ -273,17 +273,19 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
       <Art label="A hunk's header with Ask and Explain at its end, over line 28 of the hunk. Under it, Check My Review, with 2 comments pending.">
         <ul className="rel-rows">
           <li>
-            <span className="rel-row-mono quiet rel-row-main">@@ −27,6</span>
+            <span className="rel-row-mono quiet rel-row-main">
+              <span className="rel-at">@@ </span>−27,6
+            </span>
             <span className="rel-act">Ask</span>
-            <span className="rel-act rel-wide">Explain</span>
+            <span className="rel-act">Explain</span>
           </li>
           <li className="rel-code">
             <span className="rel-row-mono quiet">28</span>
-            <span className="rel-row-mono rel-row-main">while let Some(rows)</span>
+            <span className="rel-row-mono rel-row-main">flush(rows)</span>
           </li>
-          <li>
+          <li className="rel-wrap">
             <span className="rel-row-main">Check My Review</span>
-            <span className="rel-row-note rel-wide">2 pending</span>
+            <span className="rel-row-note">2 pending</span>
           </li>
         </ul>
       </Art>
@@ -298,8 +300,10 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
               <span className={`rel-event ${e.kind}`} aria-hidden="true">
                 {e.glyph}
               </span>
-              <span className="rel-row-main">{e.what}</span>
-              <span className="rel-row-mono quiet rel-wide">{e.reference}</span>
+              <span className="rel-two">
+                <span className="rel-row-main">{e.what}</span>
+                <span className="rel-row-mono quiet">{e.reference}</span>
+              </span>
             </li>
           ))}
         </ul>
@@ -312,14 +316,13 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
         <ul className="rel-rows">
           <li className="rel-code">
             <span className="rel-row-mono quiet">28</span>
-            <span className="rel-row-mono rel-row-main">while let Some(rows)</span>
+            <span className="rel-row-mono rel-row-main">flush(rows)</span>
           </li>
           <li className="rel-draft">
             <span>Should the flush be optional, or</span>
           </li>
-          <li>
-            <span className="rel-row-main" />
-            <span className="rel-verdict rel-wide">Start a Review</span>
+          <li className="rel-wrap rel-end">
+            <span className="rel-verdict">Start a Review</span>
             <span className="rel-verdict on">Comment</span>
           </li>
         </ul>

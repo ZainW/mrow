@@ -4059,18 +4059,50 @@ button.thread-where {
   font-size: 11px;
   line-height: 1.4;
 }
+/* It wraps, as the box does, with the caret after the last word. */
 .rel-draft span {
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
-.rel-draft::after {
+.rel-draft span::after {
   content: '';
-  flex: none;
+  display: inline-block;
   width: 1px;
   height: 12px;
-  margin-left: -6px;
+  margin-left: 1px;
   background: var(--accent);
+  vertical-align: text-bottom;
+}
+/* A row that gives its last part a line of its own when they don't fit side by side. */
+.rel-rows li.rel-wrap {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.rel-wrap .rel-row-main {
+  flex: 1 0 auto;
+}
+.rel-rows li.rel-end {
+  justify-content: flex-end;
+}
+/* The inbox's row: what happened, with the request it's on under it. */
+.rel-rows li:has(.rel-two) {
+  align-items: flex-start;
+}
+.rel-two {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
+}
+.rel-two .rel-row-mono {
+  line-height: 1.3;
+}
+.rel-two + .rel-event,
+.rel-event + .rel-two {
+  margin-top: 0;
+}
+.rel-rows li:has(.rel-two) .rel-event {
+  margin-top: 2px;
 }
 
 /* The Shape tab's ledger: a projection open on a file, another below it. */
@@ -4202,11 +4234,14 @@ button.thread-where {
     align-items: baseline;
     gap: 12px;
   }
+}
+/* On a phone the picture is a 120-pixel column: everything in it stays, set a little smaller, with what
+   won't fit on a line (the hunk marker's @@, a second button) on its own line or left out. */
+@media (max-width: 560px) {
   .led-row {
     grid-template-columns: 120px minmax(0, 1fr);
   }
-  /* A thumb this narrow keeps the first thing on each row of its picture, set a little smaller. */
-  .led-thumb .rel-wide {
+  .led-thumb .rel-at {
     display: none;
   }
   .led-thumb .feat-art:has(.rel-rows) {
@@ -4217,6 +4252,10 @@ button.thread-where {
   }
   .led-thumb .rel-rows li {
     gap: 5px;
+  }
+  .led-thumb .rel-row-mono,
+  .led-thumb .rel-act {
+    font-size: 10px;
   }
   .led-thumb .rel-rows li.rel-hunk {
     gap: 4px;
