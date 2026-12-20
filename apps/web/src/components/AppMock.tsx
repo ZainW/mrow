@@ -105,6 +105,8 @@ export function AppMock({
   // combination (Chromium and Firefox take Alt+1 to 9 for tabs on Linux and Ctrl+1 to 9 on Windows, and a page
   // can't stop them), so the menu doesn't show a key it couldn't take.
   const mac = !!useLocalBuild()?.startsWith('macos')
+  // Bumped when a key picks an account, so the menu it was pressed over closes as a press on an item does.
+  const [shut, setShut] = useState(0)
 
   const all = useMemo(
     () => (combined ? EVERY_REVIEW : reviews[provider]).map((r) => ({ ...r, ...changes[r.id] })),
@@ -309,6 +311,7 @@ export function AppMock({
         const at = ['Digit1', 'Digit2'].indexOf(e.code)
         if (at < 0 && e.code !== 'Digit0') return
         e.preventDefault()
+        setShut((n) => n + 1)
         if (at >= 0) switchAccount(accountOrder[at] ?? provider)
         else showAll()
         // The row or button that had the keyboard may be gone with the old account's list.
@@ -373,7 +376,7 @@ export function AppMock({
       <div className={chatOpen ? 'window-body with-chat' : 'window-body'}>
         <aside className="sidebar">
           <div className="sidebar-head">
-            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} keys={mac} />
+            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} keys={mac} shut={shut} />
             <button
               ref={bellRef}
               className={inboxOpen ? 'bell on' : 'bell'}
@@ -2092,6 +2095,7 @@ export function AccountPicker({
   onAll,
   forceOpen,
   keys = forceOpen,
+  shut,
 }: {
   account: Account
   /** All accounts is chosen: both accounts' requests in every list. */
@@ -2101,8 +2105,11 @@ export function AccountPicker({
   forceOpen?: boolean
   /** Show each account's key. The figure of the menu does; the window's does where it can take them. */
   keys?: boolean
+  /** Closes the menu whenever it changes. */
+  shut?: number
 }) {
   const [open, setOpen] = useState(false)
+  useEffect(() => setOpen(false), [shut])
   const isOpen = forceOpen || open
   const list = accountOrder.map((p) => accounts[p])
   const keyLabel = useKeyLabel()
