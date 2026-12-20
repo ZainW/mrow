@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } 
 import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 import { highlight } from '../lib/highlight'
 import { useKeyLabel } from '../lib/keys'
+import { useLocalBuild } from '../lib/platform'
 import { accountOrder, accounts, inbox as inboxData, listLabels, reviews, shortRef } from './mockData'
 import type { Account, Check, Comment, DiffFile, InboxEvent, ListId, Provider, Review, Standing } from './mockData'
 
@@ -100,6 +101,10 @@ export function AppMock({
   // Where the keyboard goes once a tab has gone from the strip: the one at this place, or the one on show.
   const stripFocus = useRef<{ at: number } | 'shown' | undefined>(undefined)
   const keyLabel = useKeyLabel()
+  // ⌃1, ⌃2 and ⌃0 switch account while the window has the keyboard, on a Mac. Elsewhere the browser keeps the
+  // combination (Chromium and Firefox take Alt+1 to 9 for tabs on Linux and Ctrl+1 to 9 on Windows, and a page
+  // can't stop them), so the menu doesn't show a key it couldn't take.
+  const mac = !!useLocalBuild()?.startsWith('macos')
 
   const all = useMemo(
     () => (combined ? EVERY_REVIEW : reviews[provider]).map((r) => ({ ...r, ...changes[r.id] })),
@@ -296,7 +301,20 @@ export function AppMock({
   const preview = selected && !tabs.includes(selected.id) ? selected : undefined
 
   return (
-    <figure className="window" aria-label="An interactive illustration of the Mrow window, filled with made-up requests">
+    <figure
+      className="window"
+      aria-label="An interactive illustration of the Mrow window, filled with made-up requests"
+      onKeyDown={(e) => {
+        if (!mac || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.defaultPrevented) return
+        const at = ['Digit1', 'Digit2'].indexOf(e.code)
+        if (at < 0 && e.code !== 'Digit0') return
+        e.preventDefault()
+        if (at >= 0) switchAccount(accountOrder[at] ?? provider)
+        else showAll()
+        // The row or button that had the keyboard may be gone with the old account's list.
+        e.currentTarget.querySelector<HTMLElement>('.picker-btn')?.focus()
+      }}
+    >
       <div className="window-bar">
         <span className="lights" aria-hidden="true">
           <i />
@@ -355,7 +373,7 @@ export function AppMock({
       <div className={chatOpen ? 'window-body with-chat' : 'window-body'}>
         <aside className="sidebar">
           <div className="sidebar-head">
-            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} />
+            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} keys={mac} />
             <button
               ref={bellRef}
               className={inboxOpen ? 'bell on' : 'bell'}
@@ -2061,6 +2079,7 @@ export function AccountPicker({
   onChange,
   onAll,
   forceOpen,
+  keys = forceOpen,
 }: {
   account: Account
   /** All accounts is chosen: both accounts' requests in every list. */
@@ -2068,6 +2087,8 @@ export function AccountPicker({
   onChange?: (p: Provider) => void
   onAll?: () => void
   forceOpen?: boolean
+  /** Show each account's key. The figure of the menu does; the window's does where it can take them. */
+  keys?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const isOpen = forceOpen || open
@@ -2142,7 +2163,7 @@ export function AccountPicker({
                   {a.host}, through {a.cli}
                 </span>
               </span>
-              <kbd>{keyLabel(`⌃${i + 1}`)}</kbd>
+              {keys && <kbd>{keyLabel(`⌃${i + 1}`)}</kbd>}
               <span className="picker-check">{!all && a.provider === account.provider && <CheckIcon className="check" />}</span>
             </button>
           ))}
@@ -2157,7 +2178,7 @@ export function AccountPicker({
               <span className="picker-name">All Accounts</span>
               <span className="picker-host">Both in one list</span>
             </span>
-            <kbd>{keyLabel('⌃0')}</kbd>
+            {keys && <kbd>{keyLabel('⌃0')}</kbd>}
             <span className="picker-check">{all && <CheckIcon className="check" />}</span>
           </button>
         </div>
