@@ -15,8 +15,9 @@ use rune::{Anim, Curve, Easing, El, LiveRegion, Tx, col, el, icon, rich, row, te
 use rune_kit::{Dialog, Kit};
 
 use crate::app::App;
+use crate::data::forge::Forge;
 use crate::data::releases::{self, Chapter, Demo, Feature, RELEASES, Release, Visual};
-use crate::ui::components::{action_button, filled_mark, keys};
+use crate::ui::components::{action_button, filled_mark, forge_mark, keys};
 use crate::ui::icons as I;
 use crate::ui::overlay;
 use crate::ui::theme::{self, LineHeight as _, MEDIUM, Pal, SEMIBOLD, mono, serif, ui};
@@ -396,6 +397,7 @@ fn visual(p: &Pal, v: Visual) -> El {
         Visual::HunkAsk => hunk_ask(p),
         Visual::Inbox => inbox_rows(p),
         Visual::KeptComment => kept_comment(p),
+        Visual::Search => search(p),
     }
 }
 
@@ -692,6 +694,49 @@ fn kept_comment(p: &Pal) -> El {
         .child(buttons)
 }
 
+/// The header's Search field with the palette's keys on its face, over what the palette found:
+/// a request from each forge, with its mark, its reference and the list it's in, the first picked.
+fn search(p: &Pal) -> El {
+    let written = keys("⇧⌘P");
+    // A Mac's glyphs get a cap each, as the field draws them; "Ctrl+Shift+P" reads as one.
+    let caps: Vec<String> = if crate::platform::keys_as_mac() { written.chars().map(String::from).collect() } else { vec![written] };
+    let mut field = row()
+        .w_full()
+        .h(19.0)
+        .pl(7.0)
+        .pr(3.0)
+        .gap(2.0)
+        .center_y()
+        .radius(5.0)
+        .fill(p.hover)
+        .child(icon(&I::SEARCH, 10.0).color(p.secondary))
+        .child(text("Search").font(ui(11.0, 400.0)).color(p.secondary).single_line().ml(3.0).grow(1.0));
+    for cap in &caps {
+        field = field.child(tab(p, cap, false));
+    }
+    let found: [(Forge, &str, &str, &str); 2] =
+        [(Forge::Gitlab, "!214", "Stream ledger exports in batches", "To review"), (Forge::Github, "#39", "Export the config as JSON", "Done")];
+    let mut list = col().w_full().padding(2.0).radius(5.0).fill(p.paper).border(1.0, p.line);
+    for (i, (forge, reference, title, list_name)) in found.into_iter().enumerate() {
+        list = list.child(
+            row()
+                .w_full()
+                .h(16.0)
+                .px(4.0)
+                .gap(5.0)
+                .center_y()
+                .radius(3.0)
+                .fill(if i == 0 { p.selected } else { p.selected.alpha(0.0) })
+                .child(forge_mark(p, forge, 11.0))
+                .child(text(reference).font(mono(10.0, MEDIUM)).color(p.secondary).single_line().w(26.0))
+                .child(text(title).font(ui(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
+                .child(text(list_name).font(ui(10.0, 400.0)).color(p.tertiary).single_line()),
+        );
+    }
+    // A card alone in its row is far wider than the field is: the picture keeps to the middle.
+    col().w_full().h_full().px(14.0).items_center().justify_center().child(col().w_full().max_w(320.0).gap(4.0).child(field).child(list))
+}
+
 // MARK: Footer
 
 /// What else changed, and the two ways on, in the sheet's footer band: inset to line up with
@@ -770,6 +815,30 @@ mod tests {
         let timed = |version: &str| timing(releases::entry(version).unwrap());
         assert_eq!(timed("0.4.0").as_deref(), Some(r#"{"poster":6.4,"seconds":15.0,"version":"0.4.0"}"#));
         assert_eq!(timed("0.6.0"), None, "an entry with no demo has nothing to record");
+    }
+
+    /// Every entry's sheet drawn in the window, in both themes: a card's picture is drawn only
+    /// here, and a headless frame fails on one that puts two parts under one key.
+    #[test]
+    fn each_entry_is_drawn_with_a_card_for_every_feature() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        for release in RELEASES.iter() {
+            for dark in [false, true] {
+                let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(dark, 1.0));
+                rt.update(|s, _| {
+                    crate::fixture(s);
+                    s.whats_new = Some(Tour::new(release, 0.0));
+                });
+                rt.frame(1.0 / 60.0);
+                let said: Vec<String> = rt.elements().iter().filter_map(|e| e.text.clone()).collect();
+                for feature in &release.features {
+                    assert!(said.contains(&keys(&feature.title)), "{}: “{}” has its card", release.version, feature.title);
+                }
+                assert!(rt.find_by_role("button", "Continue").is_ok(), "{}", release.version);
+            }
+        }
     }
 
     /// Each demo drawn in the window at every beat of its loop: the stage says the chapter it's

@@ -4111,6 +4111,68 @@ button.thread-where {
   margin-top: 2px;
 }
 
+/* The header's Search field over what the palette found: a request a row, the first one picked. */
+.rel-search {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  max-width: 300px;
+  font-size: 12px;
+}
+/* Its keys take a line of their own where the word and they don't fit side by side. */
+.rel-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 3px 4px 3px 8px;
+  border-radius: 6px;
+  background: var(--selected);
+  color: var(--text-2);
+}
+.rel-field svg {
+  flex: none;
+}
+.rel-field span:not(.keys) {
+  flex: 1 0 auto;
+}
+.rel-field kbd {
+  height: 1.6em;
+  font-size: 10px;
+}
+.rel-rows.rel-found {
+  gap: 0;
+  max-width: none;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.rel-rows.rel-found li {
+  align-items: center;
+  padding: 3px 6px;
+  border-radius: 4px;
+}
+.rel-rows.rel-found li.on {
+  background: var(--selected);
+}
+/* Under a found request's title: its reference, then the list it's in. */
+.rel-found-where {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.rel-found-where .rel-row-mono {
+  color: var(--text-2);
+}
+
 /* The Shape tab's ledger: a projection open on a file, another below it. */
 .rel-shape {
   display: grid;
@@ -4242,7 +4304,8 @@ button.thread-where {
   }
 }
 /* On a phone the picture is a 120-pixel column: everything in it stays, set a little smaller, with what
-   won't fit on a line (the hunk marker's @@, a second button) on its own line or left out. */
+   won't fit on a line (the hunk marker's @@, a second button, a found request's reference) on its own
+   line or left out. */
 @media (max-width: 560px) {
   .led-row {
     grid-template-columns: 120px minmax(0, 1fr);
@@ -4269,6 +4332,16 @@ button.thread-where {
   }
   .led-thumb .rel-event {
     width: 10px;
+  }
+  .led-thumb .rel-field {
+    padding-left: 6px;
+  }
+  .led-thumb .rel-field svg,
+  .led-thumb .rel-found-where .rel-row-mono {
+    display: none;
+  }
+  .led-thumb .rel-rows.rel-found li {
+    padding-inline: 4px;
   }
 }
 

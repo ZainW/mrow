@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { Keys } from './Chapter'
-import { StandingMark } from './AppMock'
+import { SearchIcon, StandingMark } from './AppMock'
 import { reviews } from './mockData'
 import type { Review } from './mockData'
 import type { Visual } from '../lib/changelog'
@@ -246,7 +246,40 @@ const INBOX = [
   { kind: 'reply', glyph: '↩', what: 'Ines replied to you', reference: 'cli#42' },
 ]
 
+// What the palette found, from the header's Search field: a request of each forge, and the list it's in.
+const FOUND = [
+  { forge: 'GL', reference: '!214', title: 'Stream ledger exports', list: 'To review' },
+  { forge: 'GH', reference: '#39', title: 'Export the config', list: 'Done' },
+]
+
 export function ReleaseArt({ visual }: { visual: Visual }) {
+  if (visual === 'search') {
+    return (
+      <Art label="The header's Search field, with the command palette's keys on it. Under it, two requests the palette found: !214 on GitLab, Stream ledger exports, in To review, which is picked, and #39 on GitHub, Export the config, in Done.">
+        <div className="rel-search">
+          <p className="rel-field">
+            <SearchIcon />
+            <span>Search</span>
+            <Keys keys={['⇧⌘P']} />
+          </p>
+          <ul className="rel-rows rel-found">
+            {FOUND.map((f, i) => (
+              <li key={f.reference} className={i === 0 ? 'on' : undefined}>
+                <span className="forge-tag">{f.forge}</span>
+                <span className="rel-two">
+                  <span className="rel-row-main">{f.title}</span>
+                  <span className="rel-found-where">
+                    <span className="rel-row-mono">{f.reference}</span>
+                    {f.list}
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </Art>
+    )
+  }
   if (visual === 'hunk-keys') {
     return (
       <Art label="Two hunks of a diff, the reader on the second. H is beside the first and L beside the second, the keys that move between them, and Go Back has its own key.">
