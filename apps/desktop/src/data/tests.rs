@@ -4770,10 +4770,11 @@ mod finishing_a_review {
         assert_eq!(app.drafts[&key].text, "First thought. And 日本");
     }
 
-    /// Taking the sent words out of a box is an edit like any other: what was typed since can
-    /// still be undone, and redone.
+    /// What a send posted is public. Once it lands, undo stops at the box as the landing left
+    /// it: going further back would put the posted words in the box again, and sending that
+    /// posts them a second time. The price is the undo of the few words typed while it was sent.
     #[test]
-    fn a_send_landing_keeps_the_undo_of_what_was_typed_since() {
+    fn no_undo_brings_back_words_that_were_posted() {
         let _serial = crate::test_support::serial();
         let (mut app, item) = reviewing("");
         let key = DraftKey::Comment(item.id.clone());
@@ -4782,18 +4783,30 @@ mod finishing_a_review {
         app.post(key.clone());
         let edit = app.draft_mut(&key);
         edit.set_caret(edit.text.len());
-        for word in [" ", "And", " ", "a", " ", "second."] {
-            edit.key(&rune::KeyEvent::from(rune::Key::Text(word.into())), None);
-        }
+        let typed = |edit: &mut rune::TextEdit, words: &[&str]| {
+            for word in words {
+                edit.key(&rune::KeyEvent::from(rune::Key::Text((*word).into())), None);
+            }
+        };
+        typed(edit, &[" ", "And", " ", "a", " ", "second."]);
         land(&mut app);
         let edit = app.draft_mut(&key);
         assert_eq!((edit.text.as_str(), edit.focus), ("And a second.", "And a second.".len()), "the sent words are out, the caret where it was");
-        assert!(edit.history_len().0 > 0, "what was typed since is still there to undo");
-        // The removal is part of the typing it followed: undoing that typing is the box as it
-        // was before it, which is the words as they were sent.
-        edit.undo();
-        assert_eq!(edit.text, "First thought.");
-        edit.redo();
+        for step in 0..rune::TextEdit::MAX_HISTORY_STEPS {
+            edit.undo();
+            assert_eq!(edit.text, "And a second.", "undo {step} went back past the landing");
+        }
+        for step in 0..rune::TextEdit::MAX_HISTORY_STEPS {
+            edit.redo();
+            assert_eq!(edit.text, "And a second.", "redo {step}");
+        }
+        // What's typed from here on is undone as ever, down to what the landing left.
+        typed(edit, &[" ", "Maybe."]);
+        assert_eq!(edit.text, "And a second. Maybe.");
+        for _ in 0..rune::TextEdit::MAX_HISTORY_STEPS {
+            edit.undo();
+            assert!(!edit.text.contains("First thought"), "{:?}", edit.text);
+        }
         assert_eq!(edit.text, "And a second.");
     }
 
