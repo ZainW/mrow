@@ -269,6 +269,10 @@ Start site, pnpm).
   head is a real button (`sidebar::head`) the arrows focus, so a new kind of head needs a `Stop`.
   The inbox's list (`src/ui/inbox.rs`) takes the same keys with the keyboard on a request's row.
   A first load draws `sidebar::loading`, rune-kit `Skeleton` rows as tall as the list's row estimate.
+  The filter over it shows its keys on its own face (`sidebar::filter_keys`): the command's keycaps at the
+  field's end while it's empty and the caret is elsewhere, inert and hidden from a screen reader, which
+  hears them as the field's description. They show only where the field (`filter_room`) holds its
+  placeholder whole with 12 points clear of them, so a narrow sidebar keeps the words.
 - Unsent comments are kept in `drafts.json` (`src/data/drafts.rs`). A draft on a line belongs to
   that line: it's kept with the line's own text and the head (`Mark`), and whenever the diff under
   it is another one (a launch, a push, a reload) `find_line` puts it where the line is now, or on
