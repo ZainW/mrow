@@ -1350,7 +1350,10 @@ button.inbox-row {
 .pane[hidden] {
   display: none;
 }
-.pane:focus-visible {
+.pane:focus-visible,
+.page-file:focus-visible,
+.next-step:focus-visible,
+.draft:focus-visible {
   outline-offset: -2px;
 }
 .page-ref {
