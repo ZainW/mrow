@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } 
 import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 import { highlight } from '../lib/highlight'
 import { useKeyLabel } from '../lib/keys'
+import { useLocalBuild } from '../lib/platform'
 import { accountOrder, accounts, inbox as inboxData, listLabels, reviews, shortRef } from './mockData'
 import type { Account, Check, Comment, DiffFile, InboxEvent, ListId, Provider, Review, Standing } from './mockData'
 
@@ -100,6 +101,10 @@ export function AppMock({
   // Where the keyboard goes once a tab has gone from the strip: the one at this place, or the one on show.
   const stripFocus = useRef<{ at: number } | 'shown' | undefined>(undefined)
   const keyLabel = useKeyLabel()
+  // ⌃1, ⌃2 and ⌃0 switch account while the window has the keyboard, on a Mac. Elsewhere the browser keeps the
+  // combination (Chromium and Firefox take Alt+1 to 9 for tabs on Linux and Ctrl+1 to 9 on Windows, and a page
+  // can't stop them), so the menu doesn't show a key it couldn't take.
+  const mac = !!useLocalBuild()?.startsWith('macos')
 
   const all = useMemo(
     () => (combined ? EVERY_REVIEW : reviews[provider]).map((r) => ({ ...r, ...changes[r.id] })),
@@ -296,7 +301,20 @@ export function AppMock({
   const preview = selected && !tabs.includes(selected.id) ? selected : undefined
 
   return (
-    <figure className="window" aria-label="An interactive illustration of the Mrow window, filled with made-up requests">
+    <figure
+      className="window"
+      aria-label="An interactive illustration of the Mrow window, filled with made-up requests"
+      onKeyDown={(e) => {
+        if (!mac || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.defaultPrevented) return
+        const at = ['Digit1', 'Digit2'].indexOf(e.code)
+        if (at < 0 && e.code !== 'Digit0') return
+        e.preventDefault()
+        if (at >= 0) switchAccount(accountOrder[at] ?? provider)
+        else showAll()
+        // The row or button that had the keyboard may be gone with the old account's list.
+        e.currentTarget.querySelector<HTMLElement>('.picker-btn')?.focus()
+      }}
+    >
       <div className="window-bar">
         <span className="lights" aria-hidden="true">
           <i />
@@ -355,7 +373,7 @@ export function AppMock({
       <div className={chatOpen ? 'window-body with-chat' : 'window-body'}>
         <aside className="sidebar">
           <div className="sidebar-head">
-            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} />
+            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} keys={mac} />
             <button
               ref={bellRef}
               className={inboxOpen ? 'bell on' : 'bell'}
@@ -580,6 +598,7 @@ export function AppMock({
               account={accounts[providerOf(selected)]}
               compact
               saved={asks[selected.id]}
+              landed={landedOf(stateOf?.threads ?? [])}
               onKeep={(a) => setAsks((prev) => ({ ...prev, [selected.id]: a }))}
               onSend={(line, body, held) => patchState(selected, (s) => addAsked(selected, s, line, body, held))}
               onClose={() => setChatOpen(false)}
@@ -919,9 +938,11 @@ const freshState = (r: Review): ReviewState => ({ tab: 'overview', viewed: new S
  * on the request when that line isn't in the diff. Held, it waits for Finish Review.
  */
 function addAsked(r: Review, s: ReviewState, line: number, body: string, held: boolean): Partial<ReviewState> {
-  const comment: Comment = { author: 'You', when: held ? '' : 'just now', body, pending: held }
+  const comment: Comment = { author: 'You', when: held ? '' : 'just now', body, pending: held, asked: true }
   const fi = r.files.length > 0 ? 0 : -1
-  const li = r.files[0]?.lines.findIndex((l) => (l.new ?? l.old) === line) ?? -1
+  // The line a draft was written for is a line of the new code: on the new side, where a deleted line and the
+  // one that replaced it share a number, it's the added one (or a line left as it was), never the deletion.
+  const li = r.files[0]?.lines.findIndex((l) => l.kind !== 'del' && l.new === line) ?? -1
   const id = fi >= 0 && li >= 0 ? `${fi}-${li}` : undefined
   const there = s.threads.find((t) => t.id === id)
   if (there) return { threads: s.threads.map((t) => (t === there ? { ...t, comments: [...t.comments, comment] } : t)) }
@@ -930,6 +951,15 @@ function addAsked(r: Review, s: ReviewState, line: number, body: string, held: b
       ? { id, file: r.files[0].path, fileIndex: fi, at: li, line, comments: [comment], resolvable: false, resolved: false }
       : { id: `n${s.serial}`, comments: [comment], resolvable: false, resolved: false }
   return { threads: [...s.threads, thread], serial: s.serial + (id ? 0 : 1) }
+}
+
+/**
+ * What became of the comment Ask drafted and held, as the review says: still held, sent with the
+ * review (its pending mark gone), or deleted from it.
+ */
+function landedOf(threads: Thread[]): 'held' | 'posted' | 'gone' {
+  const c = threads.flatMap((t) => t.comments).find((x) => x.asked)
+  return !c ? 'gone' : c.pending ? 'held' : 'posted'
 }
 
 /** A review's threads, those on lines first, as the Conversation tab lists them. */
@@ -2059,6 +2089,7 @@ export function AccountPicker({
   onChange,
   onAll,
   forceOpen,
+  keys = forceOpen,
 }: {
   account: Account
   /** All accounts is chosen: both accounts' requests in every list. */
@@ -2066,6 +2097,8 @@ export function AccountPicker({
   onChange?: (p: Provider) => void
   onAll?: () => void
   forceOpen?: boolean
+  /** Show each account's key. The figure of the menu does; the window's does where it can take them. */
+  keys?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const isOpen = forceOpen || open
@@ -2140,7 +2173,7 @@ export function AccountPicker({
                   {a.host}, through {a.cli}
                 </span>
               </span>
-              <kbd>{keyLabel(`⌃${i + 1}`)}</kbd>
+              {keys && <kbd>{keyLabel(`⌃${i + 1}`)}</kbd>}
               <span className="picker-check">{!all && a.provider === account.provider && <CheckIcon className="check" />}</span>
             </button>
           ))}
@@ -2155,7 +2188,7 @@ export function AccountPicker({
               <span className="picker-name">All Accounts</span>
               <span className="picker-host">Both in one list</span>
             </span>
-            <kbd>{keyLabel('⌃0')}</kbd>
+            {keys && <kbd>{keyLabel('⌃0')}</kbd>}
             <span className="picker-check">{all && <CheckIcon className="check" />}</span>
           </button>
         </div>
@@ -2407,6 +2440,7 @@ export function AskChat({
   account,
   compact,
   saved,
+  landed,
   onKeep,
   onSend,
   onClose,
@@ -2415,6 +2449,8 @@ export function AskChat({
   account: Account
   compact?: boolean
   saved?: AskState
+  /** What the review has done with the comment this held, so the card can say so. */
+  landed?: 'held' | 'posted' | 'gone'
   onKeep?: (a: AskState) => void
   /** The draft went into the request: on its line, posted or held. */
   onSend?: (line: number, body: string, held: boolean) => void
@@ -2422,7 +2458,9 @@ export function AskChat({
 }) {
   const [agent, setAgent] = useState<(typeof AGENTS)[number]>(saved?.agent ?? 'Claude')
   // What became of the draft: posted at once, or held in the pending review until it's finished.
-  const [sent, setSent] = useState<'posted' | 'held' | undefined>(saved?.sent)
+  const [held, setSent] = useState<'posted' | 'held' | undefined>(saved?.sent)
+  // A held draft is in the review until the review is sent (then it's posted) or the comment is deleted from it.
+  const sent = held === 'held' && landed === 'posted' ? 'posted' : held === 'held' && landed === 'gone' ? undefined : held
   const posted = sent !== undefined
   const [editing, setEditing] = useState(saved?.editing ?? false)
   const file = review.files[0]
@@ -2431,6 +2469,9 @@ export function AskChat({
   const [draft, setDraft] = useState(
     saved?.draft ?? review.draftComment ?? `Is anything else in the project still calling this the old way? If so, it needs the same change before this merges.`,
   )
+  useEffect(() => {
+    if (sent !== held) setSent(sent)
+  }, [sent, held])
   useEffect(() => {
     onKeep?.({ agent, sent, draft, editing })
   }, [agent, sent, draft, editing])
@@ -2497,7 +2538,7 @@ export function AskChat({
               Draft comment · On {name} line {line}
             </span>
             <span className="spacer" />
-            <span className="quiet">{sent === 'held' ? 'In your review' : sent ? 'Posted' : 'Not posted'}</span>
+            <span className="quiet">{sent === 'held' ? 'In your review' : sent ? `Posted to ${account.name}` : 'Not posted'}</span>
           </p>
           {editing ? (
             <textarea ref={box} aria-label="Comment" value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} />
