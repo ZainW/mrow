@@ -183,7 +183,9 @@ Start site, pnpm).
 - `src/data/insights.rs` counts the queue already in memory four ways (how long reviews have waited
   on me, who is waiting, where my own stand, my reviews per day) against a clock it's handed, and
   writes each finding as a sentence; `src/ui/insights.rs` sets them beside rune-kit's `BarChart` and
-  `LineChart` in a sheet. Experimental: behind Settings → Experimental → Insights
+  `LineChart` in a sheet. The charts are ink (`insights::ink`); clay is only what a chart's sentence
+  counts, which `marks()` beside each `headline` says, laid over the kit's bars and line where the
+  last layout put them (the kit colours a whole series at once). Experimental: behind Settings → Experimental → Insights
   (`prefs.experimental_insights`), opened by the Insights command. It never asks a forge, and its
   colophon says what the loaded queue can't show.
 - A thread under a line of the Changes tab hangs from it (`src/ui/detail/threads.rs`): a mark in the line's gutter (the slot `diff::gutter` leaves at its right end, `MARK_ROOM`), a rule down from it, and the card starting at the line's code (`diff::gutter_width` says where that is, so a gutter's widths live in one place). In Split it hangs in the column of its side. The Conversation tab's cards stay as they were.

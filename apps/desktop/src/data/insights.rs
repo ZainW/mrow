@@ -139,6 +139,12 @@ impl Ages {
         Age::ALL.iter().zip(self.counts).filter(|(age, _)| age.stale()).map(|(_, n)| n).sum()
     }
 
+    /// The bars the headline counts, for the chart to set apart from the rest: the waits of
+    /// three days or more, by their place in `Age::ALL`. None when nothing has waited that long.
+    pub fn marks(&self) -> Vec<usize> {
+        Age::ALL.iter().zip(self.counts).enumerate().filter(|(_, (age, n))| age.stale() && *n > 0).map(|(i, _)| i).collect()
+    }
+
     /// The finding, or None when nothing waits (the view says that its own way).
     pub fn headline(&self, noun: &str) -> Option<String> {
         let (total, stale) = (self.total(), self.stale());
@@ -225,6 +231,15 @@ impl Authors {
         }
     }
 
+    /// The bar the headline names, for the chart to set apart: the first person's, when they
+    /// are the only one or out in front. A tie names nobody, so it marks nothing.
+    pub fn marks(&self) -> Vec<usize> {
+        match self.top.first() {
+            Some(first) if self.people == 1 || first.count > self.runner_up => vec![0],
+            _ => Vec::new(),
+        }
+    }
+
     /// The finding, or None when nothing waits.
     pub fn headline(&self, noun: &str) -> Option<String> {
         let first = self.top.first()?;
@@ -270,6 +285,11 @@ impl Standings {
     /// How many are my move: ready to merge, or needing work.
     pub fn on_me(&self) -> usize {
         self.counts.iter().filter(|(s, _)| s.on_me()).map(|(_, n)| n).sum()
+    }
+
+    /// The bars the headline counts, for the chart to set apart: the standings that are my move.
+    pub fn marks(&self) -> Vec<usize> {
+        self.counts.iter().enumerate().filter(|(_, (standing, _))| standing.on_me()).map(|(i, _)| i).collect()
     }
 
     /// The finding, or None when I have nothing open.
@@ -329,6 +349,13 @@ impl Pace {
             (Some(day), None) => Some(*day),
             _ => None,
         }
+    }
+
+    /// The day the headline names, for the chart to set apart, by its place in `days`: the
+    /// busiest, when it holds only some of the reviews.
+    pub fn marks(&self) -> Vec<usize> {
+        let named = self.busiest().filter(|(_, n)| *n < self.total());
+        named.and_then(|(day, _)| self.days.iter().position(|(at, _)| *at == day)).into_iter().collect()
     }
 
     /// The finding, or None when no review of mine falls in the window.
@@ -659,6 +686,47 @@ mod tests {
         assert_eq!(said(&[1, 30, 31, 32]), "You reviewed four merge requests in the last 14 days, three of them on 15 December.");
         let spread: Vec<i64> = (0..10).map(|i| 1 + 24 * (i % 8)).chain([2]).collect();
         assert_eq!(said(&spread), "You reviewed 11 merge requests in the last 14 days, 3 of them on 16 December.");
+    }
+
+    /// A chart draws in the accent only what its sentence is about, so the two can't disagree:
+    /// the marks add up to the number the sentence gives, or name the one it names.
+    #[test]
+    fn what_a_chart_sets_apart_is_what_its_headline_counts() {
+        let day = 24;
+        let items = queue(&[MAYA; 9]);
+        // Waits: the three days or more, however many bars they fall in.
+        let read = waits(&items, &[1, 1, day, day, 2 * day, 3 * day, 5 * day, 8 * day, 20 * day]);
+        assert_eq!(read.headline("merge request").unwrap(), "Four of the nine merge requests waiting on you have waited three days or more.");
+        assert_eq!(read.marks(), [2, 3, 4]);
+        assert_eq!(read.marks().iter().map(|&i| read.counts[i]).sum::<usize>(), 4);
+        assert_eq!(waits(&items, &[1, day, 4 * day]).marks(), [2], "an empty bar is not marked");
+        assert!(waits(&items, &[1, day, 2 * day]).marks().is_empty(), "nothing has waited long, so nothing is set apart");
+
+        // Who: the one person named, and nobody in a tie.
+        let who = |people: &[(&'static str, &'static str)], most| authors(&asked(&queue(people)), most).marks();
+        assert_eq!(who(&[MAYA, MAYA], 6), [0], "everything is from one person");
+        assert_eq!(who(&[MAYA, DEV, MAYA, MAYA], 6), [0], "one out in front");
+        assert!(who(&[MAYA, DEV, SAM], 6).is_empty());
+        assert!(who(&[MAYA, DEV, MAYA, DEV, SAM], 6).is_empty());
+        assert!(who(&[MAYA, DEV, MAYA, DEV, SAM, SAM], 2).is_empty());
+        assert!(who(&[], 6).is_empty());
+
+        // My own: the standings that are my move.
+        use Standing::*;
+        let mine = standings(&[Waiting, Draft, Ready, Waiting, NeedsYou, Quiet, Ready]);
+        assert_eq!(mine.headline("merge request").unwrap(), "Three of your seven open merge requests are your move.");
+        assert_eq!(mine.marks(), [0, 1]);
+        assert_eq!(mine.marks().iter().map(|&i| mine.counts[i].1).sum::<usize>(), 3);
+        assert!(standings(&[Waiting, Draft]).marks().is_empty());
+
+        // The pace: the day the sentence names, and none when it names none.
+        let days = |hours: &[i64]| pace(hours.iter().map(|h| hours_ago(*h)), 14, &now()).unwrap();
+        let named = days(&[1, 30, 31, 32]);
+        assert!(named.headline("merge request").unwrap().ends_with("three of them on 15 December."));
+        assert_eq!(named.marks().iter().map(|&i| named.days[i]).collect::<Vec<_>>(), [(now().date_naive().pred_opt().unwrap(), 3)]);
+        for none in [&[1][..], &[1, 30, 60], &[1, 2, 30, 31], &[1, 2, 3]] {
+            assert!(days(none).marks().is_empty(), "{none:?}");
+        }
     }
 
     #[test]
