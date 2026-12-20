@@ -278,21 +278,32 @@ fn mode_bar(s: &App, p: &Pal) -> El {
     let mut r = row().key("modes").w_full().px(inset).gap(gap).center_y().flex_wrap();
     for (index, (mode, count)) in entries.into_iter().enumerate() {
         let title = if count > 0 && mode != QueueMode::Done { format!("{} {count}", mode.title()) } else { mode.title().to_string() };
-        let b = ChromeButton::new(format!("mode-{index}"), title)
-            .shown(drawn[index].clone())
-            .style(Chrome::Text)
-            .pad(pad)
-            .on(store.mode == mode)
-            .build(p)
-            .tip_if_keys(mode.title(), &format!("mode-{index}"))
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                // Switched often, from the keyboard too: the list changes at once.
-                tx.instant();
-                s.store.set_mode(mode);
-            });
+        let b = ChromeButton::new(format!("mode-{index}"), title).shown(drawn[index].clone()).style(Chrome::Text).pad(pad).on(store.mode == mode).build(p);
+        let command = format!("mode-{index}");
+        let b = match your_move(mode, count) {
+            // Said to a screen reader whether or not the tab has keys for the tip to carry it.
+            Some(counted) => Tip::new(mode.title()).command(&command).row(counted.clone()).on(b.description(counted)),
+            None => b.tip_if_keys(mode.title(), &command),
+        };
+        let b = b.on_press(move |s: &mut App, tx: &mut Tx| {
+            // Switched often, from the keyboard too: the list changes at once.
+            tx.instant();
+            s.store.set_mode(mode);
+        });
         r = r.child(b);
     }
     r
+}
+
+/// What Mine's number counts, for its tip: not how many the list holds, which the marks under
+/// the tabs count by standing, but the ones in the list's "Your move" section (`Store::count`).
+/// The other lists' numbers are how many they hold, and say nothing more.
+fn your_move(mode: QueueMode, count: usize) -> Option<String> {
+    match (mode, count) {
+        (QueueMode::Mine, 1) => Some("1 is your move".into()),
+        (QueueMode::Mine, n) if n > 1 => Some(format!("{n} are your move")),
+        _ => None,
+    }
 }
 
 /// Empties the filter and the list's own copy of it.
@@ -2204,6 +2215,40 @@ mod tests {
         assert_eq!(rt.state.store.author_filter, None, "Return clears the author, as a click does");
         let rt = window(crate::scene_mine);
         assert!(keyed(&rt, "ask-again").is_some_and(|e| e.focusable));
+    }
+
+    /// Mine's number is the requests that are my move, fewer than the marks under it add up to:
+    /// its tip and what a screen reader hears say what it counts, in the list's own words.
+    #[test]
+    fn the_mine_tab_says_what_its_number_counts() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_mine);
+        let count = rt.state.store.count(QueueMode::Mine);
+        let listed = rt.state.store.mine_view().into_iter().filter(|m| m.is_open()).count();
+        assert!(count > 1 && count < listed, "the fixture's number is not how many are listed: {count} of {listed}");
+        let counted = format!("{count} are your move");
+        assert!(texts_in(&rt, "queue").iter().any(|t| t == "Your move"), "the section the number counts is titled so");
+        let heard = |rt: &Runtime<App>, key: &str| {
+            let tree = rt.accessibility_tree();
+            let node = tree.nodes.iter().map(|(_, n)| n).find(|n| n.author_id() == Some(key)).unwrap_or_else(|| panic!("no node {key}"));
+            (node.label().map(str::to_string), node.description().map(str::to_string))
+        };
+        assert_eq!(heard(&rt, "mode-2"), (Some(format!("Mine {count}")), Some(counted.clone())));
+        // The other tabs' numbers are how many their lists hold: nothing more to say.
+        assert_eq!(heard(&rt, "mode-0").1, None);
+        assert_eq!(heard(&rt, "mode-1").1, None);
+        // Under the pointer: the tab's name with its keys, then what the number counts.
+        let at = rt.find("mode-2").expect("the Mine tab");
+        rt.pointer_move(at.0, at.1);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let tip = rt.help_tooltip().map(|(words, _)| words.to_string()).expect("its tip");
+        assert!(tip.starts_with("Mine") && tip.ends_with(&counted), "{tip}");
+
+        assert_eq!(your_move(QueueMode::Mine, 0), None, "no number, nothing to explain");
+        assert_eq!(your_move(QueueMode::Mine, 1).as_deref(), Some("1 is your move"));
+        assert_eq!(your_move(QueueMode::ToReview, 3), None);
     }
 
     #[test]
