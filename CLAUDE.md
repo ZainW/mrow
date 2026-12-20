@@ -318,6 +318,11 @@ Start site, pnpm).
   one window's keys never find another's rows, and
   `windows::on_screen` is every request some window shows, for anything that lets go of what's
   off screen (`ui::rest`). The saved window frame is the main window's alone.
+- The header's Search field (`ui::search_button`) is the pointer's way into the command palette: a
+  200-point field at wide sizes, its icon in a compact window, with the palette's keys on its face
+  or in its tip and a tip that says what it finds. It never filters: ⌘K and ⌘F are the queue's
+  filter (and Find in a review), whose field is the sidebar's. It stays enabled on the first-run
+  card, where the palette still runs commands.
 - The header's tabs are `src/ui/tabs.rs`: a hand-drawn row made a tab list by Rune's headless
   `aria_tab_list`/`aria_tab` (arrows move focus, Return opens: showing a request marks it read). It
   squeezes tabs to 88 points, and only when they still don't fit becomes a scroller with faded edges.
