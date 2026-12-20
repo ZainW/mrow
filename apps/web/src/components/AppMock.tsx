@@ -921,7 +921,9 @@ const freshState = (r: Review): ReviewState => ({ tab: 'overview', viewed: new S
 function addAsked(r: Review, s: ReviewState, line: number, body: string, held: boolean): Partial<ReviewState> {
   const comment: Comment = { author: 'You', when: held ? '' : 'just now', body, pending: held }
   const fi = r.files.length > 0 ? 0 : -1
-  const li = r.files[0]?.lines.findIndex((l) => (l.new ?? l.old) === line) ?? -1
+  // The line a draft was written for is a line of the new code: on the new side, where a deleted line and the
+  // one that replaced it share a number, it's the added one (or a line left as it was), never the deletion.
+  const li = r.files[0]?.lines.findIndex((l) => l.kind !== 'del' && l.new === line) ?? -1
   const id = fi >= 0 && li >= 0 ? `${fi}-${li}` : undefined
   const there = s.threads.find((t) => t.id === id)
   if (there) return { threads: s.threads.map((t) => (t === there ? { ...t, comments: [...t.comments, comment] } : t)) }
