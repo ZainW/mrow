@@ -7,6 +7,7 @@ import { ArrowIcon, CheckIcon, GitHubIcon, RssIcon } from './icons'
 import { AskArt, MemoryArt, MoveArt, PaletteArt, StackArt, TabsArt, TokenArt } from './featureArt'
 import { CatMark } from './Layout'
 import { formatDate } from '../lib/changelog'
+import { MEASURED_MB, MEASURED_ON } from '../lib/memory'
 import { LATEST } from '../lib/releases'
 import { REPO } from '../lib/site'
 
@@ -74,7 +75,8 @@ export function Features() {
             until you post it.
           </Feature>
           <Feature size={2} title="Lighter than one GitHub tab" art={<MemoryArt />} link={<More to="/" hash="memory">The measurements</More>}>
-            Written in Rust and drawn on your graphics card, with no browser engine inside.
+            Written in Rust and drawn on your graphics card, with no browser engine inside. Measured on {MEASURED_ON}, the
+            whole app used {MEASURED_MB.mrow} MB; one pull request in a Chrome tab used {MEASURED_MB.tab} MB.
           </Feature>
           <Feature size={2} title="A review in three tabs" art={<TabsArt />} link={<More to="/reviewing">How reviewing works</More>}>
             Overview, Changes and Conversation. Start Reading takes you in; reread your pending comments, then approve
@@ -86,8 +88,8 @@ export function Features() {
           <Feature size={2} title="Your token stays in gh" art={<TokenArt />} link={<More to="/privacy">What it connects to</More>}>
             Mrow reaches GitHub through gh and never reads your token. GitHub Enterprise and self-hosted GitLab work too.
           </Feature>
-          <Feature size={3} title="Every action has a key" art={<PaletteArt />} link={<More to="/keys">All shortcuts</More>}>
-            Can’t remember one? The command palette runs any command, or jumps to a request by title or number.
+          <Feature size={3} title="Run a command by name" art={<PaletteArt />} link={<More to="/keys">All shortcuts</More>}>
+            The command palette runs any command, or jumps to a request by title or number. The ones you use most have keys.
           </Feature>
           <Feature size={3} title="Stacks stay together" art={<StackArt />} link={<More to="/mine" hash="stacks">How stacks work</More>}>
             Requests that target each other’s branches show as one group, bottom first. Merge the Stack lands them in order.
@@ -152,8 +154,9 @@ export function Memory() {
           <h2 id="memory-title">Lighter than one GitHub tab.</h2>
           <p>
             Mrow is written in Rust and drawn on your graphics card with Rune, with no browser engine and no Electron.
-            With a 40-file, 12,000-line diff open, the whole app used 33 MB; one pull request in a Chrome tab used 157 MB,
-            before counting the browser around it.
+            Measured on {MEASURED_ON} with a 40-file, 12,000-line diff open, the whole app used {MEASURED_MB.mrow} MB; one pull
+            request in a Chrome tab used {MEASURED_MB.tab} MB, before counting the browser around it. Mrow has changed
+            since, and the numbers haven’t been measured again.
           </p>
         </header>
         <div className="memory-plate">

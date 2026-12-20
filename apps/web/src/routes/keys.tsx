@@ -117,12 +117,13 @@ const GROUPS: { title: string; note?: string; keys: [string[], string][] }[] = [
 function KeysPage() {
   return (
     <Page>
-      <PageHead title="Every action has a key">
+      <PageHead title="The common actions have keys">
         <p>
-          You can work through a morning’s reviews without touching the trackpad, and <Keys keys={['⇧⌘P']} /> finds any
-          command whose key you’ve forgotten. On Linux, Ctrl stands in for ⌘ and
-          Alt for ⌥, and switching accounts is Alt+1, Alt+2 and Alt+0. The keys below are written for the computer
-          you’re reading this on.
+          You can work through a morning’s reviews without touching the trackpad. <Keys keys={['⇧⌘P']} /> opens the command
+          palette, which finds a command by name, shows its key if it has one and runs it either way. With Custom
+          shortcuts switched on in Settings → Experimental, Settings → Shortcuts lets you give the rest keys of your own. On
+          Linux, Ctrl stands in for ⌘ and Alt for ⌥, and switching accounts is Alt+1, Alt+2 and Alt+0. The keys below are
+          written for the computer you’re reading this on.
         </p>
       </PageHead>
       <div className="chapter keys-chapter">

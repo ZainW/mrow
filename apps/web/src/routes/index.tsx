@@ -8,6 +8,7 @@ import { ChangelogTeaser, ClosingCard, Features, Memory, OutOfBrowser } from '..
 import { ArrowIcon } from '../components/icons'
 import { Page } from '../components/Layout'
 import { LATEST } from '../lib/releases'
+import { MEASURED_IN } from '../lib/memory'
 import { seo } from '../lib/site'
 
 export const Route = createFileRoute('/')({
@@ -16,13 +17,15 @@ export const Route = createFileRoute('/')({
       path: '/',
       title: 'Mrow: the inbox for pull requests',
       description:
-        'A free, native app for the pull requests waiting on your review and the ones you opened. It asks the agent you already use, keeps your token in gh, and uses less memory than one GitHub tab. macOS and Linux; GitLab too.',
+        `A free, native app for the pull requests waiting on your review and the ones you opened. It asks the agent you already use and keeps your token in gh. Measured in ${MEASURED_IN}, it used less memory than one GitHub tab. macOS and Linux; GitLab too.`,
     }),
   component: Home,
 })
 
 function Home() {
   const [provider, setProvider] = useState<Provider>('github')
+  // With both accounts in one list the app says "requests", the noun that fits either.
+  const [combined, setCombined] = useState(false)
   useIntroPlayed()
   return (
     <Page>
@@ -35,7 +38,7 @@ function Home() {
             <ArrowIcon className="release-pill-arrow" />
           </Link>
           <h1 id="hero-title">
-            The inbox for <Swap word={`${accounts[provider].noun}s`} />.
+            The inbox for <Swap word={`${combined ? 'request' : accounts[provider].noun}s`} />.
           </h1>
           <p className="lede">
             The pull requests waiting on your review, and the ones you opened, sorted by whose move it is. A native app for
@@ -50,7 +53,7 @@ function Home() {
           />
         </div>
         <div className="hero-window">
-          <AppMock provider={provider} onProvider={setProvider} />
+          <AppMock provider={provider} onProvider={setProvider} combined={combined} onCombined={setCombined} />
           <p className="caption">
             It works. Switch lists, switch to the GitLab account or put both in one list, open the bell, press Start
             Reading, or double-click a row to keep it in a tab. The people and projects are made up.

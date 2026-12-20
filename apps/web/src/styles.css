@@ -725,6 +725,15 @@ main {
 .picker-name {
   font-weight: 600;
 }
+/* The account's key, then a slot for the check, so the keys line up whether or not one is shown. */
+.picker-item kbd {
+  flex: none;
+}
+.picker-check {
+  display: grid;
+  flex: none;
+  width: 12px;
+}
 .picker-handle {
   color: var(--text-2);
   font-weight: 400;
@@ -750,7 +759,7 @@ main {
   position: absolute;
   z-index: 3;
   left: 0;
-  width: max(100%, 240px);
+  width: max(100%, 290px);
   top: calc(100% + 4px);
   padding: 5px;
   border-radius: var(--radius-card);
@@ -1350,7 +1359,10 @@ button.inbox-row {
 .pane[hidden] {
   display: none;
 }
-.pane:focus-visible {
+.pane:focus-visible,
+.page-file:focus-visible,
+.next-step:focus-visible,
+.draft:focus-visible {
   outline-offset: -2px;
 }
 .page-ref {
@@ -2056,6 +2068,9 @@ button.thread-where {
   background: none;
   font-weight: 600;
   cursor: pointer;
+}
+.chat-agent select:focus-visible {
+  outline-offset: 0;
 }
 
 .chat-log {
@@ -4021,6 +4036,9 @@ button.thread-where {
   border-radius: 3px;
   background: var(--added-line);
 }
+.rel-rows li.rel-code .rel-row-mono.quiet {
+  color: var(--text-2);
+}
 /* What happened to a request, as the inbox's glyph for it. */
 .rel-event {
   width: 12px;
@@ -4047,18 +4065,50 @@ button.thread-where {
   font-size: 11px;
   line-height: 1.4;
 }
+/* It wraps, as the box does, with the caret after the last word. */
 .rel-draft span {
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
-.rel-draft::after {
+.rel-draft span::after {
   content: '';
-  flex: none;
+  display: inline-block;
   width: 1px;
   height: 12px;
-  margin-left: -6px;
+  margin-left: 1px;
   background: var(--accent);
+  vertical-align: text-bottom;
+}
+/* A row that gives its last part a line of its own when they don't fit side by side. */
+.rel-rows li.rel-wrap {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.rel-wrap .rel-row-main {
+  flex: 1 0 auto;
+}
+.rel-rows li.rel-end {
+  justify-content: flex-end;
+}
+/* The inbox's row: what happened, with the request it's on under it. */
+.rel-rows li:has(.rel-two) {
+  align-items: flex-start;
+}
+.rel-two {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.3;
+}
+.rel-two .rel-row-mono {
+  line-height: 1.3;
+}
+.rel-two + .rel-event,
+.rel-event + .rel-two {
+  margin-top: 0;
+}
+.rel-rows li:has(.rel-two) .rel-event {
+  margin-top: 2px;
 }
 
 /* The Shape tab's ledger: a projection open on a file, another below it. */
@@ -4190,11 +4240,14 @@ button.thread-where {
     align-items: baseline;
     gap: 12px;
   }
+}
+/* On a phone the picture is a 120-pixel column: everything in it stays, set a little smaller, with what
+   won't fit on a line (the hunk marker's @@, a second button) on its own line or left out. */
+@media (max-width: 560px) {
   .led-row {
     grid-template-columns: 120px minmax(0, 1fr);
   }
-  /* A thumb this narrow keeps the first thing on each row of its picture, set a little smaller. */
-  .led-thumb .rel-wide {
+  .led-thumb .rel-at {
     display: none;
   }
   .led-thumb .feat-art:has(.rel-rows) {
@@ -4205,6 +4258,10 @@ button.thread-where {
   }
   .led-thumb .rel-rows li {
     gap: 5px;
+  }
+  .led-thumb .rel-row-mono,
+  .led-thumb .rel-act {
+    font-size: 10px;
   }
   .led-thumb .rel-rows li.rel-hunk {
     gap: 4px;
@@ -4620,6 +4677,11 @@ button.thread-where {
   .picker-btn:hover,
   .picker-item:hover {
     background: var(--hover);
+  }
+  /* The faintest ink falls under 4.5:1 on a hover tint, as it does on a selected row's. */
+  .picker-btn:hover .picker-host,
+  .row:hover :is(.row-age:not(.stale), .row-sub, .row-ref) {
+    color: var(--text-2);
   }
   .list-bar-item:hover {
     color: var(--text);
