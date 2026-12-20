@@ -4,6 +4,7 @@ import { StandingMark } from './AppMock'
 import { reviews } from './mockData'
 import type { Review } from './mockData'
 import type { Visual } from '../lib/changelog'
+import { MEASURED_MB, MEASURED_MONTH, MEASURED_ON } from '../lib/memory'
 
 // Small illustrations for the home page's feature cards, drawn from the same fictional queue as the window.
 const github = reviews.github
@@ -56,26 +57,26 @@ export function AskArt() {
 
 export function MemoryArt() {
   return (
-    <Art label="Memory in use: Mrow, the whole app with a 12,000-line diff open, 33 megabytes. One GitHub tab, 157 megabytes. Same scale.">
+    <Art label={`Memory in use, measured on ${MEASURED_ON}: Mrow, the whole app with a 12,000-line diff open, ${MEASURED_MB.mrow} megabytes. One GitHub tab, ${MEASURED_MB.tab} megabytes. Same scale.`}>
       <div className="art-mem">
         <p className="art-mem-num">
-          33 <span>MB</span>
+          {MEASURED_MB.mrow} <span>MB</span>
         </p>
-        <p className="art-mem-what">the whole app, a 12,000-line diff open</p>
+        <p className="art-mem-what">the whole app, a 12,000-line diff open, measured in {MEASURED_MONTH}</p>
         <div className="art-bars">
           <div className="art-bar-row">
             <span>Mrow</span>
             <span className="art-bar">
-              <span className="art-bar-fill ours" style={{ width: `${(33 / 157) * 100}%` }} />
+              <span className="art-bar-fill ours" style={{ width: `${(MEASURED_MB.mrow / MEASURED_MB.tab) * 100}%` }} />
             </span>
-            <span className="mono">33 MB</span>
+            <span className="mono">{MEASURED_MB.mrow} MB</span>
           </div>
           <div className="art-bar-row">
             <span>One GitHub tab</span>
             <span className="art-bar">
               <span className="art-bar-fill" style={{ width: '100%' }} />
             </span>
-            <span className="mono">157 MB</span>
+            <span className="mono">{MEASURED_MB.tab} MB</span>
           </div>
         </div>
       </div>

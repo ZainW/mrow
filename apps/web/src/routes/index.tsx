@@ -8,6 +8,7 @@ import { ChangelogTeaser, ClosingCard, Features, Memory, OutOfBrowser } from '..
 import { ArrowIcon } from '../components/icons'
 import { Page } from '../components/Layout'
 import { LATEST } from '../lib/releases'
+import { MEASURED_IN } from '../lib/memory'
 import { seo } from '../lib/site'
 
 export const Route = createFileRoute('/')({
@@ -16,7 +17,7 @@ export const Route = createFileRoute('/')({
       path: '/',
       title: 'Mrow: the inbox for pull requests',
       description:
-        'A free, native app for the pull requests waiting on your review and the ones you opened. It asks the agent you already use, keeps your token in gh, and uses less memory than one GitHub tab. macOS and Linux; GitLab too.',
+        `A free, native app for the pull requests waiting on your review and the ones you opened. It asks the agent you already use and keeps your token in gh. Measured in ${MEASURED_IN}, it used less memory than one GitHub tab. macOS and Linux; GitLab too.`,
     }),
   component: Home,
 })
