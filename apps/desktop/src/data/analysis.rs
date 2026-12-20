@@ -3,7 +3,7 @@ use super::models::FileDiff;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Range {
@@ -18,20 +18,29 @@ impl Range {
     }
 }
 
+const BUDGET: usize = 12_000_000;
+const TOO_LARGE: &str = "This comparison exceeds the 12 MB analysis budget.";
+const UNREADABLE: &str = "Couldn’t read both revisions. Fetch them in your local clone and try again.";
+
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    run_git(dir, args, None, BUDGET)
+}
+
+fn run_git(dir: &Path, args: &[&str], input: Option<&[u8]>, cap: usize) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
     cmd.current_dir(dir)
         .args(args)
         .env("PATH", super::paths::child_path())
         .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    match super::cli::run_within(&mut cmd, None, Duration::from_secs(15)) {
-        Ok((Some(status), out, _)) if status.success() => Ok(out),
+    match super::cli::run_capped(&mut cmd, input, Duration::from_secs(15), cap) {
+        Ok((_, _, _, true)) => Err(TOO_LARGE.into()),
+        Ok((Some(status), out, _, false)) if status.success() => Ok(out),
         Ok((None, ..)) => Err("Git timed out. Try again with a smaller comparison.".into()),
-        _ => Err("Couldn’t read both revisions. Fetch them in your local clone and try again.".into()),
+        _ => Err(UNREADABLE.into()),
     }
 }
 
@@ -49,60 +58,148 @@ pub struct Note {
     pub caller: bool,
 }
 
+/// `git diff --raw -z --no-renames` gives one header and one literal path per file.
+/// Only object IDs go through cat-file's line protocol: paths can contain newlines.
+struct Change<'a> {
+    path: &'a str,
+    ids: [&'a str; 2],
+    type_change: bool,
+}
+
+fn changes(raw: &[u8]) -> Result<Vec<Change<'_>>, String> {
+    let raw = std::str::from_utf8(raw).map_err(|_| "This comparison contains a non-UTF-8 path.")?;
+    let mut fields = raw.split_terminator('\0');
+    let mut changes = Vec::new();
+    while let Some(header) = fields.next() {
+        if changes.len() == 100 {
+            return Err("This comparison touches over 100 files. Choose a closer checkpoint.".into());
+        }
+        let mut parts = header.split_ascii_whitespace().skip(2);
+        let ids = [parts.next().ok_or(UNREADABLE)?, parts.next().ok_or(UNREADABLE)?];
+        let type_change = parts.next().ok_or(UNREADABLE)? == "T";
+        changes.push(Change { path: fields.next().ok_or(UNREADABLE)?, ids, type_change });
+    }
+    Ok(changes)
+}
+
+impl<'a> Change<'a> {
+    fn objects(&self) -> impl Iterator<Item = (usize, &'a str)> {
+        self.ids.into_iter().enumerate().filter(|(_, id)| !id.bytes().all(|b| b == b'0'))
+    }
+}
+
 pub fn compare(dir: &Path, range: &Range) -> Result<Comparison, String> {
     for sha in [&range.from, &range.to] {
         if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
             return Err("Missing a complete commit ID. Refresh the request.".into());
         }
     }
-    let paths = git(dir, &["diff", "--name-only", "-z", "--no-renames", &range.from, &range.to, "--"])?;
-    let paths = std::str::from_utf8(&paths).map_err(|_| "This comparison contains a non-UTF-8 path.")?;
-    let paths: Vec<_> = paths.split_terminator('\0').collect();
-    if paths.len() > 100 {
-        return Err("This comparison touches over 100 files. Choose a closer checkpoint.".into());
+    let raw = git(dir, &["diff", "--raw", "--no-abbrev", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", &range.from, &range.to, "--"])?;
+    let changes = changes(&raw)?;
+    if changes.is_empty() {
+        return Ok(Comparison::default());
     }
+    let started = Instant::now();
+    let patches =
+        git(dir, &["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--submodule=short", "--unified=3", &range.from, &range.to, "--"])?;
+    let patch_bytes = patches.len();
     let mut report = Report::default();
-    let mut budget = 12_000_000usize;
-    let started = std::time::Instant::now();
-    for path in paths {
-        if started.elapsed() > Duration::from_secs(45) {
-            return Err("Local comparison took too long. Choose a closer checkpoint.".into());
-        }
-        let patch = git(
-            dir,
-            &["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--unified=3", &range.from, &range.to, "--", path],
-        )?;
-        budget = budget.checked_sub(patch.len()).ok_or("This comparison exceeds the 12 MB analysis budget.")?;
-        let patch = String::from_utf8_lossy(&patch);
-        report.patch(path, &patch)?;
-        if report.hunks > 200 {
-            return Err("More than 200 hunks. Choose a closer checkpoint.".into());
-        }
-        let Some(language) = language(path) else { continue };
-        for (side, sha) in [&range.from, &range.to].into_iter().enumerate() {
-            if side == 0 && patch.lines().nth(1).is_some_and(|s| s.starts_with("new file mode "))
-                || side == 1 && patch.lines().nth(1).is_some_and(|s| s.starts_with("deleted file mode "))
-            {
-                continue;
-            }
-            let object = format!("{sha}:{path}");
-            let size = git(dir, &["cat-file", "-s", &object])?;
-            let len = String::from_utf8_lossy(&size).trim().parse::<usize>().unwrap_or(usize::MAX);
-            if len > 1_000_000 || len > budget {
-                report.skipped += 1;
-                continue;
-            }
-            budget -= len;
-            let bytes = git(dir, &["cat-file", "blob", &object])?;
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                report.skipped += 1;
-                continue;
-            };
-            report.parse(side, path, text, &language);
-        }
+    let sources = report.patches(changes, &patches)?;
+    drop(patches);
+    if !sources.is_empty() {
+        parse_sources(dir, &mut report, sources, patch_bytes, started)?;
     }
     Ok(report.finish())
 }
+
+struct Source<'a> {
+    path: &'a str,
+    side: usize,
+    id: &'a str,
+    lang: tree_sitter::Language,
+    patch_end: usize,
+}
+
+impl Report {
+    fn patches<'a>(&mut self, changes: Vec<Change<'a>>, patches: &[u8]) -> Result<Vec<Source<'a>>, String> {
+        // Only headers start this way: every hunk line has a prefix. Git emits a deletion
+        // and an addition for a type change, both belonging to the same raw record.
+        let header = b"\ndiff --git ";
+        let mut ends = patches.windows(header.len()).enumerate().filter_map(|(i, w)| (w == header).then_some(i + 1)).chain([patches.len()]);
+        let mut start = 0;
+        let mut sources = Vec::new();
+        for change in changes {
+            let end = ends.nth(usize::from(change.type_change)).ok_or(UNREADABLE)?;
+            let patch = &patches[start..end];
+            if !patch.starts_with(b"diff --git ") {
+                return Err(UNREADABLE.into());
+            }
+            start = end;
+            self.patch(change.path, &String::from_utf8_lossy(patch))?;
+            if self.hunks > 200 {
+                return Err("More than 200 hunks. Choose a closer checkpoint.".into());
+            }
+            if let Some(lang) = language(change.path) {
+                for (side, id) in change.objects() {
+                    sources.push(Source { path: change.path, side, id, lang: lang.clone(), patch_end: end });
+                }
+            }
+        }
+        if ends.next().is_some() {
+            return Err(UNREADABLE.into());
+        }
+        Ok(sources)
+    }
+}
+
+fn parse_sources(dir: &Path, report: &mut Report, sources: Vec<Source<'_>>, patch_bytes: usize, started: Instant) -> Result<(), String> {
+    let ids: String = sources.iter().map(|s| format!("{}\n", s.id)).collect();
+    let sizes = run_git(dir, &["cat-file", "--batch-check=%(objectsize)"], Some(ids.as_bytes()), BUDGET)?;
+    let mut sizes = std::str::from_utf8(&sizes).map_err(|_| UNREADABLE)?.lines();
+    let mut requests = String::new();
+    let mut selected = Vec::new();
+    let mut bytes = 0;
+    let mut response_bytes = 0;
+    for source in sources {
+        let len = sizes.next().and_then(|s| s.parse::<usize>().ok()).ok_or(UNREADABLE)?;
+        // Charge each patch before its two blobs, in the same order as the review.
+        if len > 1_000_000 || len + bytes + source.patch_end > BUDGET {
+            report.skipped += 1;
+            continue;
+        }
+        bytes += len;
+        requests.push_str(source.id);
+        requests.push('\n');
+        let header = format!("{} blob {len}\n", source.id);
+        response_bytes += header.len() + len + 1;
+        selected.push((source, header, len));
+    }
+    if bytes + patch_bytes > BUDGET {
+        return Err(TOO_LARGE.into());
+    }
+    if selected.is_empty() {
+        return Ok(());
+    }
+    // The default batch response is "<id> blob <size>\n<bytes>\n" per request.
+    let data = run_git(dir, &["cat-file", "--batch", "--buffer"], Some(requests.as_bytes()), response_bytes)?;
+    let mut rest = data.as_slice();
+    let mut blobs = Vec::new();
+    for (source, header, len) in selected {
+        let (blob, tail) = rest.strip_prefix(header.as_bytes()).and_then(|r| r.split_at_checked(len)).ok_or(UNREADABLE)?;
+        rest = tail.strip_prefix(b"\n").ok_or(UNREADABLE)?;
+        match std::str::from_utf8(blob) {
+            Ok(text) => blobs.push((source, text)),
+            Err(_) => report.skipped += 1,
+        }
+    }
+    if !rest.is_empty() {
+        return Err(UNREADABLE.into());
+    }
+    report.parse_blobs(&blobs, started)
+}
+
+const FUNCTIONS: usize = 10_000;
+const CALLS: usize = 25_000;
 
 fn language(path: &str) -> Option<tree_sitter::Language> {
     Some(match path.rsplit_once('.')?.1 {
@@ -136,6 +233,41 @@ struct Location {
     line: i64,
 }
 impl Report {
+    fn parse_blobs(&mut self, blobs: &[(Source<'_>, &str)], started: Instant) -> Result<(), String> {
+        let workers = std::thread::available_parallelism().map_or(1, usize::from).min(6);
+        let mut serial = workers == 1;
+        // Bound the number of partial reports in memory. Merge in Git order, not completion order.
+        for batch in blobs.chunks(12) {
+            if started.elapsed() > Duration::from_secs(45) {
+                return Err("Local comparison took too long. Choose a closer checkpoint.".into());
+            }
+            if serial || batch.len() == 1 {
+                for (source, text) in batch {
+                    self.parse(source.side, source.path, text, &source.lang);
+                }
+                continue;
+            }
+            let parts = super::cli::parallel_map(batch, workers, |(source, text)| {
+                let mut part = Report::default();
+                part.parse(source.side, source.path, text, &source.lang);
+                part
+            });
+            for ((source, text), mut part) in batch.iter().zip(parts) {
+                let side = source.side;
+                // At either global limit, traversal order decides which declarations and calls fit.
+                serial |= self.functions[side].len() + part.functions[side].len() >= FUNCTIONS || self.calls.len() + part.calls.len() >= CALLS;
+                if serial {
+                    self.parse(side, source.path, text, &source.lang);
+                } else {
+                    self.functions[side].append(&mut part.functions[side]);
+                    self.calls.append(&mut part.calls);
+                    self.skipped += part.skipped;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn patch(&mut self, path: &str, patch: &str) -> Result<(), String> {
         if patch.lines().any(|line| line.len() > 16_384) {
             return Err("A patch line exceeds 16 KB. Inspect this range in Git.".into());
@@ -180,7 +312,7 @@ impl Report {
         }
         let mut stack = vec![tree.root_node()];
         while let Some(node) = stack.pop() {
-            if self.functions[side].len() >= 10_000 || self.calls.len() >= 25_000 {
+            if self.functions[side].len() >= FUNCTIONS || self.calls.len() >= CALLS {
                 self.skipped += 1;
                 break;
             }
@@ -331,24 +463,64 @@ pub fn sample() -> Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn compares_committed_blobs_and_ignores_dirty_worktree() {
+
+    fn repository() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("mrow-analysis-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap()));
         std::fs::create_dir(&dir).unwrap();
-        let run = |args: &[&str]| String::from_utf8(git(&dir, args).unwrap()).unwrap().trim().to_string();
-        run(&["init", "-q"]);
-        let commit = || {
-            run(&["add", "-A"]);
-            run(&["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture"]);
-            run(&["rev-parse", "HEAD"])
+        git(&dir, &["init", "-q"]).unwrap();
+        dir
+    }
+
+    fn commit(dir: &Path) -> String {
+        git(dir, &["add", "-A"]).unwrap();
+        git(dir, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture"]).unwrap();
+        String::from_utf8(git(dir, &["rev-parse", "HEAD"]).unwrap()).unwrap().trim().to_string()
+    }
+
+    #[test]
+    #[ignore = "a measurement: run it on an optimized build with --nocapture"]
+    fn time_checkpoint_comparison() {
+        let dir = repository();
+        let revision = |limit| {
+            for i in 0..24 {
+                let mut source = format!("pub fn batch_{i}(n: usize) -> usize {{\n    n.min({limit})\n}}\n");
+                for j in 0..20 {
+                    source += &format!("fn read_{j}(n: usize) -> usize {{\n    n + {j}\n}}\n");
+                }
+                source += &format!("fn run() {{ batch_{i}(10); }}\n");
+                std::fs::write(dir.join(format!("job_{i}.rs")), source).unwrap();
+            }
+            commit(&dir)
         };
+        let range = Range { id: "test".into(), from: revision(100), to: revision(200) };
+        let start = Instant::now();
+        let result = compare(&dir, &range).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(result.skipped, 0);
+        assert_eq!(result.files.len(), 24);
+        for i in 0..24 {
+            let path = format!("job_{i}.rs");
+            let file = result.files.iter().find(|file| file.path() == path).unwrap();
+            assert!(file.diff.contains("-    n.min(100)\n+    n.min(200)"));
+            let notes = &result.notes[&path];
+            assert_eq!(notes.len(), 2);
+            assert_eq!(notes[0].label, format!("Changed batch_{i}"));
+            assert_eq!(notes[1].label, format!("batch_{i} called from {path}:64"));
+        }
+        eprintln!("24 files, 48 notes: {:.2} ms", elapsed.as_secs_f64() * 1e3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn compares_committed_blobs_and_ignores_dirty_worktree() {
+        let dir = repository();
         std::fs::write(dir.join("old.rs"), "pub fn load(x: i32) -> i32 { x + 10 }\n").unwrap();
-        let from = commit();
+        let from = commit(&dir);
         std::fs::remove_file(dir.join("old.rs")).unwrap();
         std::fs::write(dir.join("new file.rs"), "pub fn fetch(x: i32) -> i32 { x + 10 }\n").unwrap();
         std::fs::write(dir.join("caller.rs"), "fn test() { fetch(1); }\n").unwrap();
         std::fs::write(dir.join("api.ts"), "export function setup() { return 42; }\n").unwrap();
-        let to = commit();
+        let to = commit(&dir);
         std::fs::write(dir.join("caller.rs"), "uncommitted").unwrap();
         let mut range = Range { id: "test".into(), from, to };
         let result = compare(&dir, &range).unwrap();
@@ -362,6 +534,53 @@ mod tests {
         range.from = "--help".into();
         assert!(compare(&dir, &range).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn keeps_patches_and_blobs_with_their_paths_across_skipped_files() {
+        let dir = repository();
+        let path = "a\nliteral [1].rs";
+        let large = "// unchanged\n".repeat(80_000);
+        std::fs::write(dir.join(path), "fn count() -> usize { 1 }\n").unwrap();
+        std::fs::write(dir.join("big.rs"), format!("{large}fn before() {{}}\n")).unwrap();
+        std::fs::write(dir.join("link"), "old\n").unwrap();
+        let from = commit(&dir);
+        std::fs::write(dir.join(path), "fn count() -> usize { 2 }").unwrap();
+        std::fs::write(dir.join("big.rs"), format!("{large}fn after() {{}}\n")).unwrap();
+        std::fs::write(dir.join("binary.ts"), b"\0\xff\n").unwrap();
+        std::fs::remove_file(dir.join("link")).unwrap();
+        std::os::unix::fs::symlink(path, dir.join("link")).unwrap();
+        std::fs::write(dir.join("patch.txt"), "diff --git a/x b/x\n").unwrap();
+        std::fs::write(dir.join("run.rs"), "fn run() { count(); }\n").unwrap();
+        let to = commit(&dir);
+        let result = compare(&dir, &Range { id: "test".into(), from, to }).unwrap();
+        assert_eq!(result.files.len(), 6);
+        let file = |name| result.files.iter().find(|file| file.path() == name).unwrap();
+        assert!(file(path).diff.contains("+fn count() -> usize { 2 }"));
+        assert!(file("big.rs").diff.contains("+fn after()"));
+        assert!(file("binary.ts").diff.is_empty());
+        assert!(file("patch.txt").diff.contains("+diff --git a/x b/x"));
+        assert!(file("run.rs").new_file);
+        assert_eq!(result.skipped, 3);
+        assert_eq!(result.notes[path][0].label, "Changed count");
+        assert_eq!(result.notes[path][1].label, "count called from run.rs:1");
+        assert_eq!(result.notes["run.rs"][0].label, "Added run");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn call_limit_applies_in_file_order_even_when_parsed_together() {
+        let mut report = Report::default();
+        report.calls.resize_with(CALLS - 2, || (String::new(), Location { file: String::new(), line: 1 }));
+        let source = |path| Source { path, side: 1, id: "", lang: language(path).unwrap(), patch_end: 0 };
+        let blobs =
+            [(source("first.rs"), "fn a() { first(); }"), (source("second.rs"), "fn b() { second(); second(); }"), (source("third.rs"), "fn c() { third(); }")];
+        report.parse_blobs(&blobs, Instant::now()).unwrap();
+        assert_eq!(report.calls.len(), CALLS);
+        assert_eq!(report.calls[CALLS - 2].0, "first");
+        assert_eq!(report.calls[CALLS - 1].0, "second");
+        assert_eq!(report.skipped, 2);
+        assert_eq!(report.functions[1].len(), 2);
     }
 
     #[test]
