@@ -62,7 +62,7 @@ pub struct Note {
 /// Only object IDs go through cat-file's line protocol: paths can contain newlines.
 struct Change<'a> {
     path: &'a str,
-    ids: [&'a str; 2],
+    blobs: [Option<&'a str>; 2],
     type_change: bool,
 }
 
@@ -74,18 +74,20 @@ fn changes(raw: &[u8]) -> Result<Vec<Change<'_>>, String> {
         if changes.len() == 100 {
             return Err("This comparison touches over 100 files. Choose a closer checkpoint.".into());
         }
-        let mut parts = header.split_ascii_whitespace().skip(2);
-        let ids = [parts.next().ok_or(UNREADABLE)?, parts.next().ok_or(UNREADABLE)?];
+        let mut parts = header.strip_prefix(':').ok_or(UNREADABLE)?.split_ascii_whitespace();
+        let modes = [parts.next().ok_or(UNREADABLE)?, parts.next().ok_or(UNREADABLE)?];
+        let mut blobs = [None; 2];
+        for (mode, blob) in modes.into_iter().zip(&mut blobs) {
+            let id = parts.next().ok_or(UNREADABLE)?;
+            // Absent sides and submodule commits have no blob in this repository.
+            if !matches!(mode, "000000" | "160000") {
+                *blob = Some(id);
+            }
+        }
         let type_change = parts.next().ok_or(UNREADABLE)? == "T";
-        changes.push(Change { path: fields.next().ok_or(UNREADABLE)?, ids, type_change });
+        changes.push(Change { path: fields.next().ok_or(UNREADABLE)?, blobs, type_change });
     }
     Ok(changes)
-}
-
-impl<'a> Change<'a> {
-    fn objects(&self) -> impl Iterator<Item = (usize, &'a str)> {
-        self.ids.into_iter().enumerate().filter(|(_, id)| !id.bytes().all(|b| b == b'0'))
-    }
 }
 
 pub fn compare(dir: &Path, range: &Range) -> Result<Comparison, String> {
@@ -140,7 +142,8 @@ impl Report {
                 return Err("More than 200 hunks. Choose a closer checkpoint.".into());
             }
             if let Some(lang) = language(change.path) {
-                for (side, id) in change.objects() {
+                for (side, id) in change.blobs.into_iter().enumerate() {
+                    let Some(id) = id else { continue };
                     sources.push(Source { path: change.path, side, id, lang: lang.clone(), patch_end: end });
                 }
             }
@@ -473,6 +476,10 @@ mod tests {
 
     fn commit(dir: &Path) -> String {
         git(dir, &["add", "-A"]).unwrap();
+        commit_index(dir)
+    }
+
+    fn commit_index(dir: &Path) -> String {
         git(dir, &["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture"]).unwrap();
         String::from_utf8(git(dir, &["rev-parse", "HEAD"]).unwrap()).unwrap().trim().to_string()
     }
@@ -533,6 +540,29 @@ mod tests {
         assert!(compare(&dir, &range).unwrap().files.is_empty());
         range.from = "--help".into();
         assert!(compare(&dir, &range).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn source_replaced_by_a_submodule_keeps_the_regular_side_and_other_files() {
+        let dir = repository();
+        std::fs::write(dir.join("vendor.ts"), "export function vendor() { return 42; }\n").unwrap();
+        let from = commit(&dir);
+        std::fs::write(dir.join("worker.rs"), "fn work() {}\n").unwrap();
+        git(&dir, &["add", "worker.rs"]).unwrap();
+        // A submodule's commit need not exist in the parent repository.
+        let external = "a".repeat(from.len());
+        git(&dir, &["update-index", "--cacheinfo", "160000", &external, "vendor.ts"]).unwrap();
+        let to = commit_index(&dir);
+        let mut range = Range { id: "test".into(), from, to };
+        for (vendor, worker) in [("Removed vendor", "Added work"), ("Added vendor", "Removed work")] {
+            let result = compare(&dir, &range).unwrap();
+            assert_eq!(result.files.len(), 2);
+            assert!(result.files.iter().any(|f| f.path() == "vendor.ts" && f.diff.contains("Subproject commit")));
+            assert_eq!(result.notes["vendor.ts"][0].label, vendor);
+            assert_eq!(result.notes["worker.rs"][0].label, worker);
+            std::mem::swap(&mut range.from, &mut range.to);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
