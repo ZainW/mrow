@@ -2995,7 +2995,7 @@ fn viewed_toggle(p: &Pal, page: &Page, f: usize, state: Viewed) -> El {
     let item = page.item.clone();
     let file = page.files[f].clone();
     let on = state == Viewed::Yes;
-    let mark = if on { filled_mark(&I::ROUNDED_FILL, &I::SMALL_CHECK, p.accent, p.paper, 13.0) } else { icon(&I::SQUARE, 13.0).color(p.tertiary) };
+    let mark = viewed_check(p, on);
     // Three states: viewed, not, and viewed before it changed, which a checkbox calls mixed.
     let said = if state == Viewed::Changed { "Changed since viewed" } else { "Viewed" };
     let b = row().key("viewed").role("checkbox").label(said);
@@ -3024,13 +3024,21 @@ fn viewed_toggle(p: &Pal, page: &Page, f: usize, state: Viewed) -> El {
             let now = guide::viewed(s, &file, &item) != Viewed::Yes;
             set_viewed(s, &item, &file, now);
         });
-    if on {
-        b = b.fill(p.accent_soft);
-    } else {
-        b = b.hover(p.hover);
-    }
+    b = viewed_ground(p, b, on);
     let tip = Tip::new(if on { "Mark as not viewed" } else { "Mark as viewed and fold the file" }).command("toggle-viewed");
     reach(p, down_the_page(tip, b))
+}
+
+/// The box of a Viewed checkbox, on a file's header and on a commit's. Ticked, it's the green a
+/// viewed file's mark has in the list (`viewed_mark`), its check knocked out the same way: every
+/// "viewed" in a review is one colour, and clay stays for unread, pending and action.
+pub(super) fn viewed_check(p: &Pal, on: bool) -> El {
+    if on { filled_mark(&I::ROUNDED_FILL, &I::SMALL_CHECK, p.green, p.paper, 13.0) } else { icon(&I::SQUARE, 13.0).color(p.tertiary) }
+}
+
+/// What a Viewed checkbox stands on: ticked, the neutral fill of anything switched on.
+pub(super) fn viewed_ground(p: &Pal, checkbox: El, on: bool) -> El {
+    if on { checkbox.fill(p.hover) } else { checkbox.hover(p.hover) }
 }
 
 /// A tip on a stop every file or thread has (Viewed, a thread's place): the pointer's alone, as
@@ -5023,6 +5031,47 @@ mod tests {
         assert!(rt.find("threads-loading").is_none());
         assert!(says(&rt, "Couldn’t load the conversation: no network."));
         assert!(rt.elements().iter().any(|e| e.role == "alert"));
+    }
+
+    /// Viewed is one colour wherever a review says it: the mark in the list, the checkbox on a
+    /// file's header and the one on a commit's are the same green. Clay is for unread, pending
+    /// and action, so a ticked box has none of it, in its mark or under it.
+    #[test]
+    fn every_viewed_mark_is_the_same_green() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        let p = Pal::new(true);
+        let near = |a: rune::Color, b: rune::Color| (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() + (a.a - b.a).abs() < 0.004;
+        // A commit's checkbox, then a file's: each scene has one ticked and its mark in the list.
+        for scene in [crate::scene_commits as fn(&mut App), crate::scene_start_file] {
+            prefs::set_ephemeral(Some(prefs::Prefs::default()));
+            let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+            rt.update(|s, _| scene(s));
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            let all = rt.elements();
+            let boxes: Vec<&rune::ElementInfo> = all.iter().filter(|e| e.key.as_deref() == Some("viewed") && e.role == "checkbox").collect();
+            let ticked: Vec<&&rune::ElementInfo> = boxes.iter().filter(|b| b.fill.a > 0.0).collect();
+            assert!(ticked.len() == 1 && boxes.len() > 1, "one ticked box among {}", boxes.len());
+            let ticked = ticked[0];
+            assert!(near(ticked.fill, p.hover), "it stands on the neutral fill: {:?}", ticked.fill);
+            let inks = |within: &str| all.iter().filter(|e| e.role == "icon" && e.path.starts_with(within)).filter_map(|e| e.text_color).collect::<Vec<_>>();
+            let mark = inks(&ticked.path);
+            assert!(near(mark[0], p.green), "its box is green: {mark:?}");
+            assert!(!mark.iter().any(|ink| near(*ink, p.accent)) && !near(ticked.fill, p.accent_soft), "and nothing of it is clay");
+            // The same green as the mark the list gives what's viewed.
+            let elsewhere = all
+                .iter()
+                .filter(|e| e.role == "icon" && !e.path.starts_with(&ticked.path))
+                .filter_map(|e| e.text_color)
+                .filter(|ink| near(*ink, mark[0]))
+                .count();
+            assert!(elsewhere > 0, "the list marks it in the same green");
+            // A box not ticked is the quiet square it was.
+            let open = boxes.iter().find(|b| b.fill.a == 0.0).expect("one not viewed");
+            assert!(inks(&open.path).iter().all(|ink| near(*ink, p.tertiary)));
+        }
     }
 
     #[test]
