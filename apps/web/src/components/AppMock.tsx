@@ -56,18 +56,27 @@ const word: Record<Standing, string> = {
 }
 
 /**
- * The interactive window on the home page. Everything in it is made up. The page owns the account,
- * so the headline can follow it.
+ * The interactive window on the home page. Everything in it is made up. The page owns the account, and
+ * whether both are in one list, so the headline can follow them.
  */
-export function AppMock({ provider, onProvider }: { provider: Provider; onProvider: (p: Provider) => void }) {
+export function AppMock({
+  provider,
+  onProvider,
+  combined,
+  onCombined,
+}: {
+  provider: Provider
+  onProvider: (p: Provider) => void
+  /** All accounts is chosen: both accounts' requests in every list, over the account the page is on. */
+  combined: boolean
+  onCombined: (all: boolean) => void
+}) {
   const [list, setList] = useState<ListId>('review')
   const [selectedId, setSelectedId] = useState(() => reviews[provider].find((r) => r.list === 'review' && shown(r))?.id ?? '')
   const [tabs, setTabs] = useState<string[]>([])
   const [chatOpen, setChatOpen] = useState(false)
   const [inboxOpen, setInboxOpen] = useState(false)
   const [events, setEvents] = useState(inboxData)
-  // All accounts: both accounts' requests in every list, over the account the page is on.
-  const [combined, setCombined] = useState(false)
   const [read, setRead] = useState<Set<string>>(() => new Set())
   const [approved, setApproved] = useState<Set<string>>(() => new Set())
   const [filter, setFilter] = useState<Filter>('all')
@@ -133,14 +142,14 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
     setArrived(true)
   }
   function showAll() {
-    setCombined(true)
+    onCombined(true)
     setInboxOpen(false)
   }
   function switchAccount(next: Provider) {
     setInboxOpen(false)
     // The account already on show: nothing moves, least of all what's open.
     if (next === provider && !combined) return
-    setCombined(false)
+    onCombined(false)
     onProvider(next)
     // Leaving All Accounts keeps the request on show when it's from the account chosen.
     const stays = selected && providerOf(selected) === next ? selected : undefined

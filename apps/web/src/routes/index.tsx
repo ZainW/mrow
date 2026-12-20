@@ -24,6 +24,8 @@ export const Route = createFileRoute('/')({
 
 function Home() {
   const [provider, setProvider] = useState<Provider>('github')
+  // With both accounts in one list the app says "requests", the noun that fits either.
+  const [combined, setCombined] = useState(false)
   useIntroPlayed()
   return (
     <Page>
@@ -36,7 +38,7 @@ function Home() {
             <ArrowIcon className="release-pill-arrow" />
           </Link>
           <h1 id="hero-title">
-            The inbox for <Swap word={`${accounts[provider].noun}s`} />.
+            The inbox for <Swap word={`${combined ? 'request' : accounts[provider].noun}s`} />.
           </h1>
           <p className="lede">
             The pull requests waiting on your review, and the ones you opened, sorted by whose move it is. A native app for
@@ -51,7 +53,7 @@ function Home() {
           />
         </div>
         <div className="hero-window">
-          <AppMock provider={provider} onProvider={setProvider} />
+          <AppMock provider={provider} onProvider={setProvider} combined={combined} onCombined={setCombined} />
           <p className="caption">
             It works. Switch lists, switch to the GitLab account or put both in one list, open the bell, press Start
             Reading, or double-click a row to keep it in a tab. The people and projects are made up.
