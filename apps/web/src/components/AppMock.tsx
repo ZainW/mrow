@@ -598,6 +598,7 @@ export function AppMock({
               account={accounts[providerOf(selected)]}
               compact
               saved={asks[selected.id]}
+              landed={landedOf(stateOf?.threads ?? [])}
               onKeep={(a) => setAsks((prev) => ({ ...prev, [selected.id]: a }))}
               onSend={(line, body, held) => patchState(selected, (s) => addAsked(selected, s, line, body, held))}
               onClose={() => setChatOpen(false)}
@@ -937,7 +938,7 @@ const freshState = (r: Review): ReviewState => ({ tab: 'overview', viewed: new S
  * on the request when that line isn't in the diff. Held, it waits for Finish Review.
  */
 function addAsked(r: Review, s: ReviewState, line: number, body: string, held: boolean): Partial<ReviewState> {
-  const comment: Comment = { author: 'You', when: held ? '' : 'just now', body, pending: held }
+  const comment: Comment = { author: 'You', when: held ? '' : 'just now', body, pending: held, asked: true }
   const fi = r.files.length > 0 ? 0 : -1
   // The line a draft was written for is a line of the new code: on the new side, where a deleted line and the
   // one that replaced it share a number, it's the added one (or a line left as it was), never the deletion.
@@ -950,6 +951,15 @@ function addAsked(r: Review, s: ReviewState, line: number, body: string, held: b
       ? { id, file: r.files[0].path, fileIndex: fi, at: li, line, comments: [comment], resolvable: false, resolved: false }
       : { id: `n${s.serial}`, comments: [comment], resolvable: false, resolved: false }
   return { threads: [...s.threads, thread], serial: s.serial + (id ? 0 : 1) }
+}
+
+/**
+ * What became of the comment Ask drafted and held, as the review says: still held, sent with the
+ * review (its pending mark gone), or deleted from it.
+ */
+function landedOf(threads: Thread[]): 'held' | 'posted' | 'gone' {
+  const c = threads.flatMap((t) => t.comments).find((x) => x.asked)
+  return !c ? 'gone' : c.pending ? 'held' : 'posted'
 }
 
 /** A review's threads, those on lines first, as the Conversation tab lists them. */
@@ -2430,6 +2440,7 @@ export function AskChat({
   account,
   compact,
   saved,
+  landed,
   onKeep,
   onSend,
   onClose,
@@ -2438,6 +2449,8 @@ export function AskChat({
   account: Account
   compact?: boolean
   saved?: AskState
+  /** What the review has done with the comment this held, so the card can say so. */
+  landed?: 'held' | 'posted' | 'gone'
   onKeep?: (a: AskState) => void
   /** The draft went into the request: on its line, posted or held. */
   onSend?: (line: number, body: string, held: boolean) => void
@@ -2445,7 +2458,9 @@ export function AskChat({
 }) {
   const [agent, setAgent] = useState<(typeof AGENTS)[number]>(saved?.agent ?? 'Claude')
   // What became of the draft: posted at once, or held in the pending review until it's finished.
-  const [sent, setSent] = useState<'posted' | 'held' | undefined>(saved?.sent)
+  const [held, setSent] = useState<'posted' | 'held' | undefined>(saved?.sent)
+  // A held draft is in the review until the review is sent (then it's posted) or the comment is deleted from it.
+  const sent = held === 'held' && landed === 'posted' ? 'posted' : held === 'held' && landed === 'gone' ? undefined : held
   const posted = sent !== undefined
   const [editing, setEditing] = useState(saved?.editing ?? false)
   const file = review.files[0]
@@ -2454,6 +2469,9 @@ export function AskChat({
   const [draft, setDraft] = useState(
     saved?.draft ?? review.draftComment ?? `Is anything else in the project still calling this the old way? If so, it needs the same change before this merges.`,
   )
+  useEffect(() => {
+    if (sent !== held) setSent(sent)
+  }, [sent, held])
   useEffect(() => {
     onKeep?.({ agent, sent, draft, editing })
   }, [agent, sent, draft, editing])
@@ -2520,7 +2538,7 @@ export function AskChat({
               Draft comment · On {name} line {line}
             </span>
             <span className="spacer" />
-            <span className="quiet">{sent === 'held' ? 'In your review' : sent ? 'Posted' : 'Not posted'}</span>
+            <span className="quiet">{sent === 'held' ? 'In your review' : sent ? `Posted to ${account.name}` : 'Not posted'}</span>
           </p>
           {editing ? (
             <textarea ref={box} aria-label="Comment" value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} />

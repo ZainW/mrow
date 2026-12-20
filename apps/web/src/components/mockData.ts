@@ -7,7 +7,7 @@ export type Group = 'Today' | 'Yesterday' | 'This week' | 'Older'
 export type Standing = 'ready' | 'needs' | 'waiting' | 'quiet' | 'held' | 'draft' | 'merged'
 
 /** `pending`: held in your review, seen by nobody else until you submit it. */
-export type Comment = { author: string; body: string; when: string; unseen?: boolean; pending?: boolean }
+export type Comment = { author: string; body: string; when: string; unseen?: boolean; pending?: boolean; /** Ask drafted it; its card follows it. */ asked?: boolean }
 export type Line = {
   kind: 'ctx' | 'add' | 'del'
   old?: number
