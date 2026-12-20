@@ -509,6 +509,28 @@ fn scene_approve_waits(s: &mut App) {
     s.tip_held = Some("approve");
 }
 
+/// A draft with nothing pending in my review: Approve is there and works, but isn't the filled
+/// button, and its tip (held open) says why.
+fn scene_approve_draft(s: &mut App) {
+    fixture(s);
+    let Some(draft) = s.store.visible_items().into_iter().find(|item| item.iid == "301") else { return };
+    s.store.select(Some(draft.id.clone()));
+    s.store.diffs.insert(draft.id.clone(), data::store::Loadable::Loaded(std::rc::Rc::new(fixtures::filter_files(&["src/a.rs"]))));
+    s.store.discussions.insert(draft.id, data::store::Loadable::Loaded(Default::default()));
+    s.tip_held = Some("approve");
+}
+
+/// The same once it's no draft and its pipeline has failed.
+fn scene_approve_failed(s: &mut App) {
+    scene_approve_draft(s);
+    for account in s.store.accounts.values_mut() {
+        for item in account.open.iter_mut().filter(|item| item.iid == "301") {
+            item.draft = false;
+            item.title = item.title.trim_start_matches("Draft: ").to_string();
+        }
+    }
+}
+
 /// The Changes tab with a comment that was being written on a line the author has since
 /// rewritten: it's on no line, in a row under the bar, to copy or discard.
 fn scene_unplaced_draft(s: &mut App) {
@@ -2125,6 +2147,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("head-moved", scene_head_moved),
     ("unplaced-draft", scene_unplaced_draft),
     ("approve-waits", scene_approve_waits),
+    ("approve-draft", scene_approve_draft),
+    ("approve-failed", scene_approve_failed),
     ("start-file", scene_start_file),
     ("thread-line", scene_thread_line),
     ("thread-line-inline", scene_thread_line_inline),

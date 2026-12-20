@@ -26,7 +26,7 @@ use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
 use crate::data::file_category::{Filtered, Hide};
 use crate::data::file_tree::FileTree;
-use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, Note, ReviewState, Verdict};
+use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, Note, PipelineStatus, ReviewState, Verdict};
 use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed, relative};
 use crate::ui::components::{
@@ -2316,9 +2316,11 @@ fn is_open(thread: &Discussion) -> bool {
 /// Approve, or Revoke Approval once approved, as the `room` allows: written out, then Revoke
 /// for short, then their icons alone, named in full in their labels and tips.
 fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
-    // With comments pending the filled button is Review's; Approve waits as a neutral one.
+    // With comments pending the filled button is Review's; Approve waits as a neutral one. So
+    // it does where approving is rarely the next step, and its tip says which.
     let pending = s.store.pending_count(item);
-    let prominent = pending == 0;
+    let quiet = approve_is_quiet(item).filter(|_| pending == 0);
+    let prominent = pending == 0 && quiet.is_none();
     let idle = s.store.busy.is_none();
     if i_approved(s, item) {
         let it = item.clone();
@@ -2354,12 +2356,30 @@ fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
             Room::Narrow if pending > 0 => action_button(p, APPROVE_BUTTON, None, title, prominent, idle),
             _ => action_button(p, APPROVE_BUTTON, Some(&I::CHECK), title, prominent, idle),
         };
-        let approve = match pending {
-            0 => approve.tip_if_keys("Approve", "approve"),
-            1 => approve.tip_for("Opens your review, to send your pending comment with the approval", "approve"),
+        let approve = match (pending, quiet) {
+            // Its name and keys, then why it isn't the filled button; said to a screen reader
+            // whether or not it has keys for the tip to carry it.
+            (0, Some(why)) => Tip::new("Approve").command("approve").row(why).on(approve.description(why)),
+            (0, None) => approve.tip_if_keys("Approve", "approve"),
+            (1, _) => approve.tip_for("Opens your review, to send your pending comment with the approval", "approve"),
             _ => approve.tip_for("Opens your review, to send your pending comments with the approval", "approve"),
         };
-        approve.on_press(actions::approve)
+        // A scene holds its tip open, to draw it.
+        approve.help_open(s.tip_held == Some(APPROVE_BUTTON)).on_press(actions::approve)
+    }
+}
+
+/// Why Approve isn't the filled button on a request with nothing pending: it's still a draft,
+/// or its pipeline failed, and approving is rarely what comes next. The button is as it is
+/// with comments pending, neutral and working, so the loudest thing on screen isn't the step
+/// least likely to be right.
+pub(super) fn approve_is_quiet(item: &MergeRequest) -> Option<&'static str> {
+    if item.draft {
+        Some("Still a draft")
+    } else if item.pipeline == Some(PipelineStatus::Failed) {
+        Some("Its pipeline failed")
+    } else {
+        None
     }
 }
 
@@ -5125,6 +5145,99 @@ mod tests {
         assert!(on_changes.contains("changes-rows") && on_changes.contains("thread-t1"), "{on_changes}");
         let in_talk = caret(crate::scene_discussion, Some((Tab::Conversation, "t1")), "r");
         assert!(in_talk.contains("conversation-rows") && in_talk.contains("thread-t1"), "{in_talk}");
+    }
+
+    /// Approve is the filled button only where approving is the likely next step. On a draft,
+    /// or under a failed pipeline, it's the neutral button it is with comments pending: still
+    /// there, still approving when pressed, and its tip says why it's quiet.
+    #[test]
+    fn approve_is_not_the_filled_button_on_a_draft_or_under_a_failed_pipeline() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        let p = Pal::new(true);
+        let near = |a: rune::Color, b: rune::Color| (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() + (a.a - b.a).abs() < 0.004;
+        // The first review, with nothing pending unless `pending`, as `shape` leaves it.
+        let window = |pending: bool, shape: fn(&mut MergeRequest)| {
+            prefs::set_ephemeral(Some(prefs::Prefs::default()));
+            let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+            rt.update(|s, _| {
+                crate::fixture(s);
+                let id = s.store.selected_id.clone().expect("a review");
+                if !pending {
+                    s.store.discussions.insert(id.clone(), Loadable::Loaded(Default::default()));
+                }
+                for item in s.store.accounts.values_mut().flat_map(|account| account.open.iter_mut()).filter(|item| item.id == id) {
+                    shape(item);
+                }
+            });
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            rt
+        };
+        let button =
+            |rt: &rune::Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"));
+        let why = |rt: &rune::Runtime<App>| {
+            let tree = rt.accessibility_tree();
+            tree.nodes.iter().map(|(_, n)| n).find(|n| n.author_id() == Some(APPROVE_BUTTON)).and_then(|n| n.description().map(str::to_string))
+        };
+
+        // Ready to approve: the filled clay action, with nothing more to say.
+        let rt = window(false, |item| (item.draft, item.pipeline) = (false, Some(PipelineStatus::Success)));
+        let approve = button(&rt, APPROVE_BUTTON);
+        assert!(near(approve.fill, p.accent) && !approve.disabled, "{:?}", approve.fill);
+        assert_eq!((approve.accessible_name.as_deref(), why(&rt)), (Some("Approve"), None));
+
+        let quiet: [(fn(&mut MergeRequest), &str); 3] = [
+            (|item| (item.draft, item.pipeline) = (true, Some(PipelineStatus::Success)), "Still a draft"),
+            (|item| (item.draft, item.pipeline) = (false, Some(PipelineStatus::Failed)), "Its pipeline failed"),
+            // Both: a draft is the reason that comes first.
+            (|item| (item.draft, item.pipeline) = (true, Some(PipelineStatus::Failed)), "Still a draft"),
+        ];
+        for (shape, said) in quiet {
+            let mut rt = window(false, shape);
+            let approve = button(&rt, APPROVE_BUTTON);
+            assert!(near(approve.fill, p.elevated), "{said}: neutral, as it is beside a filled Review: {:?}", approve.fill);
+            assert!(!approve.disabled && approve.focusable, "{said}: and still there to press");
+            assert_eq!((approve.accessible_name.as_deref(), why(&rt).as_deref()), (Some("Approve"), Some(said)));
+            // Its tip names it, with its keys, and then says why.
+            let at = rt.find(APPROVE_BUTTON).expect("on screen");
+            rt.pointer_move(at.0, at.1);
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+            }
+            let tip = rt.help_tooltip().map(|(words, _)| words.to_string()).expect("its tip");
+            assert!(tip.starts_with("Approve") && tip.ends_with(said), "{tip}");
+            // Pressed, it approves as it always did.
+            let id = rt.state.store.selected_id.clone().unwrap();
+            rt.update(|s, _| {
+                s.store
+                    .diff_refs
+                    .insert(id.clone(), crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) });
+                s.store.answer = Some(Ok(()));
+            });
+            press(&mut rt, APPROVE_BUTTON);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(rt.state.store.item(&id).map(|item| item.my_state), Some(ReviewState::Approved), "{said}");
+        }
+
+        // With comments pending the bar is as it was, draft or not: Review is the filled one,
+        // and Approve says it opens the review, not why it's quiet.
+        let rt = window(true, |item| (item.draft, item.pipeline) = (true, Some(PipelineStatus::Failed)));
+        let (review, approve) = (button(&rt, REVIEW_BUTTON), button(&rt, APPROVE_BUTTON));
+        assert!(near(review.fill, p.accent) && near(approve.fill, p.elevated));
+        assert_eq!(approve.accessible_name.as_deref(), Some("Approve…"));
+        assert!(why(&rt).is_some_and(|said| said.starts_with("Opens your review")));
+
+        // The rule itself: nothing else quiets it.
+        let (accounts, ..) = crate::fixtures::load();
+        let mut item = accounts.values().next().unwrap().open[0].clone();
+        for pipeline in [None, Some(PipelineStatus::Success), Some(PipelineStatus::Running), Some(PipelineStatus::Pending), Some(PipelineStatus::Canceled)] {
+            (item.draft, item.pipeline) = (false, pipeline);
+            assert_eq!(approve_is_quiet(&item), None, "{pipeline:?}");
+        }
     }
 
     #[test]
