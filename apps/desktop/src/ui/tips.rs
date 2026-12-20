@@ -66,8 +66,17 @@ pub fn keycaps_of(k: &Kit, caps: &[&str]) -> El {
     Keybind::new(caps).build(k).a11y_hidden()
 }
 
+/// How wide [`keycaps`] draws `keys`, for a face that shows them only where there's room: each
+/// cap its label and the kit's padding, no narrower than it is tall, two points apart.
+pub fn keycaps_width(k: &Kit, keys: &Shortcut) -> f32 {
+    let m = k.metrics.keybind.unwrap_or_else(|| KeybindMetrics::kit(k));
+    let caps = caps(keys);
+    let wide: f32 = caps.iter().map(|cap| (rune::text::measure(cap, &[], m.label, None).0 + 2.0 * m.padding_x).max(m.height)).sum();
+    wide + 2.0 * caps.len().saturating_sub(1) as f32
+}
+
 /// The same keys in a line, as a menu writes them ("⇧⌘A", "Ctrl+Shift+A"), for a screen reader.
-fn written(keys: &Shortcut) -> String {
+pub fn written(keys: &Shortcut) -> String {
     caps(keys).join(if cfg!(target_os = "macos") { "" } else { "+" })
 }
 
