@@ -13,6 +13,7 @@ use crate::ui::actions::{self, Binding};
 use crate::ui::components::{ChromeButton, action_button};
 use crate::ui::icons as I;
 use crate::ui::theme::{LineHeight, MEDIUM, Pal, SEMIBOLD, ui};
+use crate::ui::tips;
 
 /// The recorder's field, wide enough for four keys' caps.
 const RECORDER_WIDTH: f32 = 190.0;
@@ -76,7 +77,7 @@ fn recorder_key(id: &str) -> String {
 /// Under a recorder that refused keys: what already answers to them, in a sentence.
 fn refusal(holder: Option<&str>, error: &rune::ShortcutError, keys: Option<&Shortcut>) -> String {
     match (holder, keys) {
-        (Some(holder), Some(keys)) => format!("{} already runs {holder}.", keys.menu_display()),
+        (Some(holder), Some(keys)) => format!("{} already runs {holder}.", tips::menu_written(keys)),
         _ => shortcut_error_message(error, keys),
     }
 }
@@ -110,7 +111,7 @@ fn binding_row(s: &App, p: &Pal, b: &Binding) -> El {
         .build(&refusing(p));
     let recorder = kept(id, recorder);
     let reset = if b.changed() {
-        let to = b.own.as_ref().map_or_else(|| "no shortcut".to_string(), Shortcut::menu_display);
+        let to = b.own.as_ref().map_or_else(|| "no shortcut".to_string(), tips::menu_written);
         ChromeButton::new(format!("shortcut-reset-{id}"), format!("Reset {} to {to}", b.title))
             .icon(&I::UNDO, 13.0)
             .build(p)
@@ -164,7 +165,7 @@ fn kept(id: &str, recorder: El) -> El {
 
 /// A review letter: its title and its key, which isn't mine to change.
 fn fixed_row(p: &Pal, k: &Kit, b: &Binding) -> El {
-    let caps = b.keys.as_ref().map(Shortcut::menu_keycaps).unwrap_or_default();
+    let caps = b.keys.as_ref().map(tips::menu_caps).unwrap_or_default();
     row()
         .key(format!("shortcut-row-{}", b.id))
         .w_full()
@@ -228,7 +229,7 @@ fn reset_all(p: &Pal, armed: bool, any: bool) -> El {
 pub(super) fn pane(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     let bindings = actions::bindings(s);
     let any = bindings.iter().any(Binding::changed);
-    let how = if cfg!(target_os = "macos") {
+    let how = if crate::platform::keys_as_mac() {
         "Click a shortcut, then press the new keys. Delete takes its keys away; Esc leaves them as they were."
     } else {
         "Click a shortcut, then press the new keys. Backspace takes its keys away; Esc leaves them as they were."

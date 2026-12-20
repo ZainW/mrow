@@ -36,7 +36,7 @@ const MOST_REQUESTS: usize = 20;
 /// Return does is said of the row the keyboard is on: it runs a command and opens a request.
 fn footer(on_request: bool) -> [(&'static [&'static str], &'static str); 3] {
     let does = if on_request { "to open" } else { "to run" };
-    if cfg!(target_os = "macos") {
+    if crate::platform::keys_as_mac() {
         [(&["↑", "↓"], "to choose"), (&["↩"], does), (&["esc"], "to close")]
     } else {
         [(&["↑", "↓"], "to choose"), (&["Enter"], does), (&["Esc"], "to close")]
@@ -306,7 +306,7 @@ fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool, reference_width: f32) ->
                 r = r.child(tips::keycaps(if on { &look.picked } else { k }, keys));
             }
             let label = match &c.keys {
-                Some(keys) => format!("{}, {}", c.title, keys.menu_display()),
+                Some(keys) => format!("{}, {}", c.title, tips::menu_written(keys)),
                 None => c.title.clone(),
             };
             (label, r)

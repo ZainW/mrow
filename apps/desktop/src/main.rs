@@ -2602,6 +2602,10 @@ fn main() {
     let headless = args.iter().any(|a| matches!(a.as_str(), "--snap" | "--tree" | "--script" | "--list-scenes" | "--strip"));
     HEADLESS.store(headless, Ordering::Relaxed);
     SCENE.store(args.iter().any(|a| a == "--scene"), Ordering::Relaxed);
+    // `MROW_SCENE_KEYS=mac` writes key names as a Mac does (⇧⌘R for Ctrl+Shift+R) in what a
+    // headless run draws: the release's demo is recorded with it wherever it's recorded. Rune
+    // says whether the run is headless, so a window never hears it, a scene's window included.
+    platform::scene_keys(rune::is_headless(), std::env::var("MROW_SCENE_KEYS").ok().as_deref());
     if headless {
         // Snapshots draw from default settings and never write the person's.
         let mut p = prefs::Prefs::default();

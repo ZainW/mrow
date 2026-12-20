@@ -13,9 +13,15 @@
 # which moment is the poster, the binary says (`--demo-timing`) from the beats the sheet plays
 # (src/ui/whats_new/demo.rs), so a new demo needs nothing changed here.
 #
+# Keys are drawn as a Mac writes them (⇧⌘↩, ⌃0) on whatever machine records: release media is
+# always for the public, who know Mrow's keys that way from its site and its docs. That is
+# MROW_SCENE_KEYS=mac, set below, which only a headless run hears. Their glyphs are in the Inter
+# the binary carries, so no font of the machine's is drawn.
+#
 # Needs jq and ffmpeg, and on Linux a Vulkan driver (mesa-vulkan-drivers; Mesa 24+ lavapipe works
 # without a GPU).
 set -euo pipefail
+export MROW_SCENE_KEYS=mac
 
 usage="usage: scripts/whats-new-demo.sh <mrow binary> <out.gif>|--web <dir> [version]"
 bin="${1:?$usage}"

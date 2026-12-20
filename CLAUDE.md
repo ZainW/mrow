@@ -37,7 +37,10 @@ Start site, pnpm).
     diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
     `toast-stack` (one toast; three stacked, two offering Undo), `toast-over-sheet` and `toast-over-panel` (the stack over Settings and over the inbox), `hover-reference` and
     `hover-person` (the experimental hover cards: a request named in a comment, a reviewer), `queue-loading` (the queue's outline on a first load), `slowed-down` (the footer once a forge has asked Mrow to slow down), `first-run` and `first-run-one` (the card before any account works: neither tool signed in; one missing and one signed out; draw them at `--size 1240x820` and `760x820`), `all-accounts`, `all-accounts-mine`, `all-accounts-palette` and `all-accounts-offline` (both accounts in one list, Mine with a stack on each forge, the palette finding a request in any list of either, and one account down)). `MROW_SCENE_THEME=<rex theme id>` draws one in
-    that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
+    that theme. `MROW_SCENE_KEYS=mac` writes its keys as a Mac does (⇧⌘R for Ctrl+Shift+R, ⌃0 for
+    Alt+0) on any platform, which `scripts/whats-new-demo.sh` sets for release media; only a
+    headless run hears it, and it changes no key's meaning. Rune's own controls (the recorders of
+    Settings → Shortcuts, a drawn menu's keys) keep the platform's names. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
     The header's tabs have three more: `tabs-overflow` (more tabs than fit; draw it at `--size 900x700`),
     and `tabs-reorder` and `tabs-reorder-overflow` (the same on the experimental strip that reorders).
@@ -139,7 +142,9 @@ Start site, pnpm).
 - Platform differences live in `src/data/paths.rs` (folders, tool lookup) and `src/platform.rs`
   (Dock badge, appearance, notifications through `rune-notify` on every platform). Commands and their keys are one table, `COMMANDS` in
   `src/ui/actions.rs`: the macOS menu bar on macOS, `on_key` elsewhere. Write shortcut hints with
-  Mac glyphs through `components::keys`, which relabels them off macOS.
+  Mac glyphs through `components::keys`, which relabels them off macOS. Whatever writes a key for
+  a person to read asks `platform::keys_as_mac()` and never `cfg!(target_os = "macos")`: a
+  shortcut through `tips::keycaps` or `tips::menu_written`, a hint through `components::keys`.
 - The Changes tab's file list is rows of the page's one virtual list, so no element stands around
   it: `src/ui/detail/files.rs` roves focus over the rows instead (one Tab stop, rune-kit's headless
   tree keys and `treeitem` semantics). Which rows there are is still `src/data/file_tree.rs`'s;

@@ -47,11 +47,75 @@ pub fn keys(accelerator: &str) -> Option<Shortcut> {
     Shortcut::parse_on(accelerator, KeyPlatform::current()).ok()
 }
 
-/// A shortcut's keycaps, one a key: glyphs on macOS, names elsewhere. They are Rune's menu
-/// keycaps, but for the Return key off macOS, which the rest of Mrow calls Enter ("Ctrl+Enter to
-/// post", the palette's own keys).
+/// A shortcut's keycaps as a menu has them, one a key: glyphs on macOS, names elsewhere. They
+/// are Rune's menu keycaps, which are this platform's. A scene drawn as a Mac writes keys
+/// (`platform::keys_as_mac`) off macOS gets the Mac's instead: the keys a Mac has there
+/// (`actions::on_a_mac`), in a Mac's glyphs.
+pub fn menu_caps(keys: &Shortcut) -> Vec<String> {
+    if cfg!(not(target_os = "macos")) && crate::platform::keys_as_mac() {
+        return mac_caps(&crate::ui::actions::on_a_mac(keys));
+    }
+    keys.menu_keycaps()
+}
+
+/// The keys in a line, as a menu writes them ("⇧⌘A", "Ctrl+Shift+A"): what Rune's
+/// `Shortcut::menu_display` says, through [`menu_caps`].
+pub fn menu_written(keys: &Shortcut) -> String {
+    menu_caps(keys).join(if crate::platform::keys_as_mac() { "" } else { "+" })
+}
+
+/// A Mac's keycaps for `keys`, which are a Mac's own (⌘ is its `super`): the modifiers in
+/// Apple's order, then the key as Rune labels it on macOS. Rune's own labels are the platform's
+/// it was built for, so this is how a Mac's are written anywhere else.
+fn mac_caps(keys: &Shortcut) -> Vec<String> {
+    let said = keys.to_string();
+    let mut names: Vec<&str> = said.split('+').collect();
+    let key = names.pop().unwrap_or_default();
+    let mods = names.into_iter().map(|name| match name {
+        "ctrl" => "⌃",
+        "alt" => "⌥",
+        "shift" => "⇧",
+        _ => "⌘",
+    });
+    let key = match key {
+        "enter" => "↩",
+        "tab" => "⇥",
+        "escape" => "⎋",
+        "backspace" => "⌫",
+        "delete" => "⌦",
+        "home" => "↖",
+        "end" => "↘",
+        "pageup" => "⇞",
+        "pagedown" => "⇟",
+        "left" => "←",
+        "right" => "→",
+        "up" => "↑",
+        "down" => "↓",
+        "space" => "Space",
+        "insert" => "Insert",
+        "printscreen" => "Print Screen",
+        "minus" => "-",
+        "equal" => "=",
+        "comma" => ",",
+        "period" => ".",
+        "slash" => "/",
+        "semicolon" => ";",
+        "quote" => "'",
+        "bracketleft" => "[",
+        "bracketright" => "]",
+        "backslash" => "\\",
+        "backquote" => "`",
+        // A letter, a digit or a function key.
+        key => return mods.map(str::to_string).chain([key.to_uppercase()]).collect(),
+    };
+    mods.chain([key]).map(str::to_string).collect()
+}
+
+/// A shortcut's keycaps, one a key: glyphs on macOS, names elsewhere. They are the menu's
+/// ([`menu_caps`]), but for the Return key off macOS, which the rest of Mrow calls Enter
+/// ("Ctrl+Enter to post", the palette's own keys).
 fn caps(keys: &Shortcut) -> Vec<String> {
-    keys.menu_keycaps().into_iter().map(|cap| if cap == "Return" { "Enter".to_string() } else { cap }).collect()
+    menu_caps(keys).into_iter().map(|cap| if cap == "Return" { "Enter".to_string() } else { cap }).collect()
 }
 
 /// A shortcut drawn as keycaps, for a hint on a control's own face (a field's keys at its end, a
@@ -68,7 +132,7 @@ pub fn keycaps_of(k: &Kit, caps: &[&str]) -> El {
 
 /// The same keys in a line, as a menu writes them ("⇧⌘A", "Ctrl+Shift+A"), for a screen reader.
 fn written(keys: &Shortcut) -> String {
-    caps(keys).join(if cfg!(target_os = "macos") { "" } else { "+" })
+    caps(keys).join(if crate::platform::keys_as_mac() { "" } else { "+" })
 }
 
 /// One line of a tip: its words, then the keys that do it.
@@ -695,6 +759,81 @@ mod tests {
             assert_eq!(keys_said("alt+enter").as_deref(), Some("Alt+Enter"));
         }
         assert_eq!(keys("not a key"), None);
+    }
+
+    /// A scene as a recording asks for it with `MROW_SCENE_KEYS`, until this is dropped: a test
+    /// run on one thread leaves the next test's keys as the platform's.
+    #[cfg(not(target_os = "macos"))]
+    struct SceneKeys;
+
+    #[cfg(not(target_os = "macos"))]
+    impl SceneKeys {
+        fn asked(headless: bool, value: &str) -> SceneKeys {
+            crate::platform::scene_keys(headless, Some(value));
+            SceneKeys
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    impl Drop for SceneKeys {
+        fn drop(&mut self) {
+            crate::platform::scene_keys(false, None);
+        }
+    }
+
+    /// Release media is recorded wherever the release is made, and is always for the public,
+    /// who know the keys as a Mac writes them.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_headless_scene_asked_to_writes_keys_as_a_mac_does_and_answers_to_the_same_ones() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_to_review);
+        assert_eq!(heard(&rt, "review-button").1.as_deref(), Some("Ctrl+Shift+R"), "as this platform writes them, unasked");
+        assert_eq!(element(&rt, "refresh").help.as_deref(), Some("Refresh Ctrl R"));
+        let answers = actions::keys_for("review");
+
+        let _keys = SceneKeys::asked(true, "mac");
+        let mut rt = window(crate::scene_to_review);
+        assert_eq!(heard(&rt, "review-button").1.as_deref(), Some("⇧⌘R"));
+        assert_eq!(element(&rt, "refresh").help.as_deref(), Some("Refresh ⌘ R"), "a tip's keycaps");
+        assert_eq!(actions::keys_label("approve"), "⇧⌘A");
+        assert_eq!(crate::ui::components::keys("⌘↩ to post"), "⌘↩ to post", "a hint written by hand");
+        // The keys a Mac has, which aren't always this platform's with ⌘ for Ctrl.
+        assert_eq!(actions::keys_label("account-all"), "⌃0", "Alt+0 here");
+        assert_eq!(actions::keys_label("mode-0"), "⌘1", "Ctrl+1 here, which is an account's on a Mac");
+        let of = |accelerator: &str| caps(&keys(accelerator).expect("keys"));
+        assert_eq!(of("mod+shift+enter"), ["⇧", "⌘", "↩"], "Approve, in a review");
+        assert_eq!(of("alt+enter"), ["⌥", "↩"]);
+        assert_eq!(of("ctrl+tab"), ["⌃", "⇥"], "Mrow keeps ⌃Tab on a Mac too");
+        assert_eq!(of("ctrl+alt+comma"), ["⌥", "⌘", ","], "keys of my own trade Ctrl for ⌘");
+        assert_eq!(
+            (of("escape"), of("backspace"), of("shift+n"), of("v")),
+            (vec!["⎋".to_string()], vec!["⌫".to_string()], vec!["⇧".to_string(), "N".to_string()], vec!["V".to_string()])
+        );
+
+        // Only the writing: the command answers to the keys it did, and Ctrl+S still runs it.
+        assert_eq!(actions::keys_for("review"), answers);
+        let shown = rt.state.sidebar_visible;
+        rt.key(KeyEvent { key: Key::Text("s".into()), mods: rune::Mods { ctrl: true, cmd: true, ..Default::default() } });
+        wait(&mut rt, 0.5);
+        assert_eq!(rt.state.sidebar_visible, !shown, "Ctrl+S, whatever the picture says");
+    }
+
+    /// A window a person works in must show the keys it answers to, whatever its environment.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn only_a_headless_run_asking_for_a_macs_keys_gets_them() {
+        let _serial = crate::test_support::serial();
+        for (headless, value) in [(false, "mac"), (true, "linux"), (true, "")] {
+            let _keys = SceneKeys::asked(headless, value);
+            assert!(!crate::platform::keys_as_mac(), "{headless} {value:?}");
+            let rt = window(crate::scene_to_review);
+            assert_eq!(heard(&rt, "review-button").1.as_deref(), Some("Ctrl+Shift+R"), "{headless} {value:?}");
+            assert_eq!(element(&rt, "refresh").help.as_deref(), Some("Refresh Ctrl R"), "{headless} {value:?}");
+            assert_eq!(actions::keys_label("account-all"), "Alt+0", "{headless} {value:?}");
+        }
+        crate::platform::scene_keys(false, None);
+        assert!(!crate::platform::keys_as_mac(), "nor a run that asked for nothing");
     }
 
     /// A tip on each kind of name, for what the reader is told.
