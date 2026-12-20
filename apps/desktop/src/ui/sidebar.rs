@@ -2217,6 +2217,34 @@ mod tests {
         assert!(keyed(&rt, "ask-again").is_some_and(|e| e.focusable));
     }
 
+    /// "To review" is drawn as "Review" in a narrow sidebar, a letter from "Reviewed". That is
+    /// for the eye, which has the open tab's fill to go by: a screen reader is given each tab's
+    /// whole name and its count at every width, and the short form nowhere in the window.
+    #[test]
+    fn a_screen_reader_is_never_given_a_shortened_tab_name() {
+        let _serial = crate::test_support::serial();
+        let whole = ["To review 3", "Reviewed 1", "Mine 4", "Done"];
+        let mut shortened = 0;
+        for scene in [crate::scene_to_review as fn(&mut App), crate::scene_mine] {
+            for (window, width) in [(760.0, 200.0), (760.0, 240.0), (760.0, 250.0), (1240.0, 240.0), (1240.0, 300.0), (1240.0, 520.0)] {
+                let rt = window_at(window, width, scene);
+                let drawn = texts_in(&rt, "mode-0").join(" ");
+                shortened += usize::from(drawn.starts_with("Review "));
+                let tree = rt.accessibility_tree();
+                let nodes: Vec<_> = tree.nodes.iter().map(|(_, node)| node).collect();
+                for (index, name) in whole.into_iter().enumerate() {
+                    let key = format!("mode-{index}");
+                    let tab = nodes.iter().find(|n| n.author_id() == Some(key.as_str())).unwrap_or_else(|| panic!("width {width}: no {key}"));
+                    assert_eq!(tab.label(), Some(name), "width {width}: {key} as it's read out, drawn as {drawn:?}");
+                    assert_eq!(tab.children().len(), 0, "width {width}: nothing under {key} is read in its place");
+                }
+                let short = |said: Option<&str>| said.is_some_and(|said| said == "Review" || said.starts_with("Review "));
+                assert!(!nodes.iter().any(|n| short(n.label()) || short(n.value())), "width {width}: the short form is read nowhere");
+            }
+        }
+        assert!(shortened >= 6, "the narrow widths did draw the short form: {shortened}");
+    }
+
     /// Mine's number is the requests that are my move, fewer than the marks under it add up to:
     /// its tip and what a screen reader hears say what it counts, in the list's own words.
     #[test]
