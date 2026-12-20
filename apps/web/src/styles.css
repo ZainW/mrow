@@ -725,6 +725,15 @@ main {
 .picker-name {
   font-weight: 600;
 }
+/* The account's key, then a slot for the check, so the keys line up whether or not one is shown. */
+.picker-item kbd {
+  flex: none;
+}
+.picker-check {
+  display: grid;
+  flex: none;
+  width: 12px;
+}
 .picker-handle {
   color: var(--text-2);
   font-weight: 400;
@@ -750,7 +759,7 @@ main {
   position: absolute;
   z-index: 3;
   left: 0;
-  width: max(100%, 240px);
+  width: max(100%, 290px);
   top: calc(100% + 4px);
   padding: 5px;
   border-radius: var(--radius-card);

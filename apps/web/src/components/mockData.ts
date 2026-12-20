@@ -92,6 +92,9 @@ export const accounts: Record<Provider, Account> = {
   gitlab: { provider: 'gitlab', name: 'GitLab', host: 'gitlab.com', handle: '@robin', noun: 'merge request', cli: 'glab' },
 }
 
+/** The switcher's order, as the app's: with both on, account 1 (⌃1) is GitLab and account 2 (⌃2) is GitHub (`Forge::ALL`). */
+export const accountOrder: Provider[] = ['gitlab', 'github']
+
 export const listLabels: Record<ListId, string> = {
   review: 'To review',
   reviewed: 'Reviewed',

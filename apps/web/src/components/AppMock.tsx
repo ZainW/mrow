@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } 
 import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 import { highlight } from '../lib/highlight'
 import { useKeyLabel } from '../lib/keys'
-import { accounts, inbox as inboxData, listLabels, reviews, shortRef } from './mockData'
+import { accountOrder, accounts, inbox as inboxData, listLabels, reviews, shortRef } from './mockData'
 import type { Account, Check, Comment, DiffFile, InboxEvent, ListId, Provider, Review, Standing } from './mockData'
 
 const GROUP_ORDER = ['Today', 'Yesterday', 'This week', 'Older'] as const
@@ -66,6 +66,8 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
   const [chatOpen, setChatOpen] = useState(false)
   const [inboxOpen, setInboxOpen] = useState(false)
   const [events, setEvents] = useState(inboxData)
+  // All accounts: both accounts' requests in every list, over the account the page is on.
+  const [combined, setCombined] = useState(false)
   const [read, setRead] = useState<Set<string>>(() => new Set())
   const [approved, setApproved] = useState<Set<string>>(() => new Set())
   const [filter, setFilter] = useState<Filter>('all')
@@ -74,8 +76,6 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
   const [confirm, setConfirm] = useState<Confirm>()
   const [walking, setWalking] = useState<Set<string>>(() => new Set())
   const [folds, setFolds] = useState<Set<FoldId>>(() => new Set())
-  // All accounts: both accounts' requests in every list, over the account the page is on.
-  const [combined, setCombined] = useState(false)
   // What's been done to each request (files viewed, comments, a summary, the tab it was left on) stays
   // with the request while another is on show, and while the inbox sends you to the one you're on.
   const [states, setStates] = useState<Record<string, ReviewState>>({})
@@ -2060,7 +2060,8 @@ export function AccountPicker({
 }) {
   const [open, setOpen] = useState(false)
   const isOpen = forceOpen || open
-  const list = Object.values(accounts) as Account[]
+  const list = accountOrder.map((p) => accounts[p])
+  const keyLabel = useKeyLabel()
   const root = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   // Opening the menu puts the keyboard on the account that's chosen; choosing, or Escape, gives it back to the button.
@@ -2113,7 +2114,7 @@ export function AccountPicker({
       </button>
       {isOpen && (
         <div className="picker-menu" role="menu" aria-label="Accounts" onKeyDown={onMenuKey}>
-          {list.map((a) => (
+          {list.map((a, i) => (
             <button
               key={a.provider}
               role="menuitemradio"
@@ -2130,7 +2131,8 @@ export function AccountPicker({
                   {a.host}, through {a.cli}
                 </span>
               </span>
-              {!all && a.provider === account.provider && <CheckIcon className="check" />}
+              <kbd>{keyLabel(`⌃${i + 1}`)}</kbd>
+              <span className="picker-check">{!all && a.provider === account.provider && <CheckIcon className="check" />}</span>
             </button>
           ))}
           <button
@@ -2144,7 +2146,8 @@ export function AccountPicker({
               <span className="picker-name">All Accounts</span>
               <span className="picker-host">Both in one list</span>
             </span>
-            {all && <CheckIcon className="check" />}
+            <kbd>{keyLabel('⌃0')}</kbd>
+            <span className="picker-check">{all && <CheckIcon className="check" />}</span>
           </button>
         </div>
       )}
