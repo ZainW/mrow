@@ -64,6 +64,16 @@ fn search_query(mine: bool) -> String {
     )
 }
 
+/// A review comment's number under the name that holds 64 bits. GitHub Enterprise Server 3.12
+/// and older know it only as `databaseId` (github.com gained `fullDatabaseId` on 2024-02-09,
+/// Enterprise Server with 3.13), so there the queries that ask for it go again by the old name.
+const COMMENT_NUMBER: &str = "fullDatabaseId";
+
+/// `query`, asking for a comment's number by the name the host has.
+fn with_comment_number(query: &str, lacking: &[&str]) -> String {
+    if lacking.contains(&COMMENT_NUMBER) { query.replace(COMMENT_NUMBER, "databaseId") } else { query.to_string() }
+}
+
 const REVIEW_THREADS: &str = "query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) {
@@ -922,11 +932,14 @@ fn resolved_threads(item: &MergeRequest) -> Option<HashMap<i64, (String, bool)>>
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct CommentT {
+        #[serde(alias = "databaseId")]
         full_database_id: Value,
     }
     let (owner, name) = item.project_path.split_once('/')?;
     let number: i64 = item.iid.parse().ok()?;
-    let payload: Payload = item.cli().graphql(REVIEW_THREADS, &[("owner", Some(owner.into())), ("name", Some(name.into()))], &[("number", number)]).ok()?;
+    let vars = [("owner", Some(owner.into())), ("name", Some(name.into()))];
+    let payload: Payload =
+        item.cli().graphql_sparing(&[COMMENT_NUMBER], |lacking| with_comment_number(REVIEW_THREADS, lacking), &vars, &[("number", number)]).ok()?;
     let threads = payload.repository?.pull_request?.review_threads.nodes;
     Some(threads.into_iter().filter_map(|t| Some((database_id(&t.comments.nodes.first()?.full_database_id)?, (t.id, t.is_resolved)))).collect())
 }
@@ -1144,9 +1157,13 @@ pub fn draft_reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Resu
             data["addPullRequestReview"]["pullRequestReview"]["id"].as_str().ok_or("GitHub didn’t return the new review’s ID.")?.to_string()
         }
     };
-    let data: Value = cli.graphql(DRAFT_REPLY, &[("review", Some(review)), ("thread", Some(thread)), ("body", Some(body.into()))], &[])?;
+    let vars = [("review", Some(review)), ("thread", Some(thread)), ("body", Some(body.into()))];
+    // A schema without the field refuses the mutation before running it, so going again by the
+    // older name never holds the reply twice.
+    let data: Value = cli.graphql_sparing(&[COMMENT_NUMBER], |lacking| with_comment_number(DRAFT_REPLY, lacking), &vars, &[])?;
     let comment = &data["addPullRequestReviewThreadReply"]["comment"];
-    match (database_id(&comment["fullDatabaseId"]), comment["id"].as_str()) {
+    let number = database_id(&comment[COMMENT_NUMBER]).or_else(|| database_id(&comment["databaseId"]));
+    match (number, comment["id"].as_str()) {
         (Some(id), Some(node)) => Ok((id, node.to_string())),
         _ => Err("GitHub didn’t return the pending reply’s ID. Refresh before trying again.".into()),
     }

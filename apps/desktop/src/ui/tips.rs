@@ -715,7 +715,7 @@ mod tests {
         assert_eq!(heard(&rt, "refresh"), (None, keys("refresh")));
         assert_eq!(heard(&rt, "toggle-sidebar"), (None, keys("sidebar")));
         // Written out, with their keys on their face or in their tip.
-        assert_eq!(heard(&rt, "find"), (None, keys("filter")));
+        assert_eq!(heard(&rt, "search"), (Some("Find a merge request or run a command".into()), keys("palette")));
         assert_eq!(heard(&rt, "mode-0"), (None, keys("mode-0")));
         assert_eq!(heard(&rt, "review-button"), (None, keys("review")));
         assert_eq!(heard(&rt, "tab-1"), (None, keys("go-changes")));

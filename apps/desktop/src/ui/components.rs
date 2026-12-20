@@ -28,6 +28,7 @@ pub struct ChromeButton {
     icon_size: f32,
     title: String,
     shown: Option<String>,
+    says: Option<String>,
     style: Chrome,
     keys: Option<rune::Shortcut>,
     on: bool,
@@ -49,6 +50,7 @@ impl ChromeButton {
             icon_size: 14.0,
             title: title.into(),
             shown: None,
+            says: None,
             style: Chrome::Icon,
             keys: None,
             on: false,
@@ -126,6 +128,13 @@ impl ChromeButton {
         self
     }
 
+    /// What the tip says when that's more than the title: what a press finds or leads to. A
+    /// button written out, which otherwise has no tip, gets one for these words.
+    pub fn says(mut self, words: impl Into<String>) -> Self {
+        self.says = Some(words.into());
+        self
+    }
+
     pub fn build(self, p: &Pal) -> El {
         let k = p.kit();
         let field = self.style == Chrome::Field;
@@ -148,7 +157,7 @@ impl ChromeButton {
         let weight = if on && self.strong { SEMIBOLD } else { MEDIUM };
         let skin = skin(fill, if field { p.selected } else { p.hover }, p.hover, rest);
         // An icon alone needs its title said, with its keys; a button written out has said it.
-        let (title, keys) = (self.title.clone(), self.keys);
+        let (title, keys) = (self.says.clone().unwrap_or_else(|| self.title.clone()), self.keys);
         let glyph = self.icon.map(|i| {
             let glyph = icon(i, self.icon_size).color(rest).group_color(hovered);
             if self.spinning { glyph.key("spin").looping(rune::LoopSpec::rotation(1.0)) } else { glyph }
@@ -220,8 +229,12 @@ impl ChromeButton {
                 }
                 let b = b.build(&k).gap(7.0).px(self.pad);
                 // Its keys are on its face, so no tip repeats them; a screen reader still hears them.
-                match hint {
+                let b = match hint {
                     Some(h) => b.shortcut_hint(h),
+                    None => b,
+                };
+                match self.says {
+                    Some(words) => b.tip(words.clone(), None).description(words),
                     None => b,
                 }
             }

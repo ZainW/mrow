@@ -4770,10 +4770,11 @@ mod finishing_a_review {
         assert_eq!(app.drafts[&key].text, "First thought. And 日本");
     }
 
-    /// Taking the sent words out of a box is an edit like any other: what was typed since can
-    /// still be undone, and redone.
+    /// What a send posted is public. Once it lands, undo stops at the box as the landing left
+    /// it: going further back would put the posted words in the box again, and sending that
+    /// posts them a second time. The price is the undo of the few words typed while it was sent.
     #[test]
-    fn a_send_landing_keeps_the_undo_of_what_was_typed_since() {
+    fn no_undo_brings_back_words_that_were_posted() {
         let _serial = crate::test_support::serial();
         let (mut app, item) = reviewing("");
         let key = DraftKey::Comment(item.id.clone());
@@ -4782,18 +4783,30 @@ mod finishing_a_review {
         app.post(key.clone());
         let edit = app.draft_mut(&key);
         edit.set_caret(edit.text.len());
-        for word in [" ", "And", " ", "a", " ", "second."] {
-            edit.key(&rune::KeyEvent::from(rune::Key::Text(word.into())), None);
-        }
+        let typed = |edit: &mut rune::TextEdit, words: &[&str]| {
+            for word in words {
+                edit.key(&rune::KeyEvent::from(rune::Key::Text((*word).into())), None);
+            }
+        };
+        typed(edit, &[" ", "And", " ", "a", " ", "second."]);
         land(&mut app);
         let edit = app.draft_mut(&key);
         assert_eq!((edit.text.as_str(), edit.focus), ("And a second.", "And a second.".len()), "the sent words are out, the caret where it was");
-        assert!(edit.history_len().0 > 0, "what was typed since is still there to undo");
-        // The removal is part of the typing it followed: undoing that typing is the box as it
-        // was before it, which is the words as they were sent.
-        edit.undo();
-        assert_eq!(edit.text, "First thought.");
-        edit.redo();
+        for step in 0..rune::TextEdit::MAX_HISTORY_STEPS {
+            edit.undo();
+            assert_eq!(edit.text, "And a second.", "undo {step} went back past the landing");
+        }
+        for step in 0..rune::TextEdit::MAX_HISTORY_STEPS {
+            edit.redo();
+            assert_eq!(edit.text, "And a second.", "redo {step}");
+        }
+        // What's typed from here on is undone as ever, down to what the landing left.
+        typed(edit, &[" ", "Maybe."]);
+        assert_eq!(edit.text, "And a second. Maybe.");
+        for _ in 0..rune::TextEdit::MAX_HISTORY_STEPS {
+            edit.undo();
+            assert!(!edit.text.contains("First thought"), "{:?}", edit.text);
+        }
         assert_eq!(edit.text, "And a second.");
     }
 
@@ -4949,5 +4962,176 @@ mod finishing_a_review {
             panic!("B was never read, so there is something since the review");
         };
         assert_eq!(update.files.get("src/c.rs").and_then(|f| f.patch), Some(Patch::New));
+    }
+}
+
+/// A forge older than a field Mrow asks for rejects the whole query, naming the field. The tape
+/// plays that forge: the query goes again without the field, and only for that answer.
+mod an_older_forge {
+    use crate::data::cli::{REPLIES, TAPE};
+    use crate::data::forge::Forge;
+    use crate::data::github;
+    use crate::data::models::MergeRequest;
+    use crate::data::prefs;
+    use crate::data::store::Store;
+
+    /// What graphql-ruby, which both forges run, says of a field its schema lacks, as each CLI
+    /// prints it.
+    fn unknown(cli: &str, field: &str, on: &str) -> String {
+        format!("{cli}: Field '{field}' doesn't exist on type '{on}'")
+    }
+
+    /// One page of GitLab's queue holding one merge request, with whatever `more` adds to it.
+    fn page(more: &str) -> String {
+        format!(
+            r#"{{"data":{{"currentUser":{{"username":"zain","name":"Zain","list":{{"pageInfo":{{"hasNextPage":false}},"nodes":[{{
+                "id":"gid://gitlab/MergeRequest/1","iid":"7","title":"Round totals once","webUrl":"https://gitlab.example/fieldnotes/ledger/-/merge_requests/7",
+                "createdAt":"2026-03-01T09:00:00Z","updatedAt":"2026-03-02T09:00:00Z","state":"opened","draft":false,
+                "sourceBranch":"round-once","targetBranch":"main"{more},
+                "reviewers":{{"nodes":[]}},"notes":{{"nodes":[]}}
+            }}]}}}}}}}}"#
+        )
+    }
+
+    const HAS_BOTH: &str = r#","diffHeadSha":"abc123","project":{"fullPath":"fieldnotes/ledger","name":"ledger","repository":{"rootRef":"main"}}"#;
+    const NO_HEAD: &str = r#","project":{"fullPath":"fieldnotes/ledger","name":"ledger","repository":{"rootRef":"main"}}"#;
+    const NEITHER: &str = r#","project":{"fullPath":"fieldnotes/ledger","name":"ledger"}"#;
+
+    /// Asks `host` for GitLab's queue with each call answered by the first of `replies` whose
+    /// marker its words contain, and says what came back and what was asked.
+    fn queue(host: &str, replies: Vec<(&'static str, Result<String, String>)>) -> (Result<Vec<MergeRequest>, String>, Vec<String>) {
+        prefs::set_ephemeral(Some(prefs::Prefs { hostname: host.into(), ..Default::default() }));
+        *REPLIES.lock().unwrap() = replies;
+        *TAPE.lock().unwrap() = Some(Vec::new());
+        let found = Forge::Gitlab.queue(30).map(|queue| queue.open);
+        REPLIES.lock().unwrap().clear();
+        let calls = TAPE.lock().unwrap().take().unwrap_or_default().into_iter().map(|(_, said)| said).collect();
+        (found, calls)
+    }
+
+    #[test]
+    fn a_gitlab_without_the_head_commit_still_loads_its_queue() {
+        let _serial = crate::test_support::serial();
+        let old = || vec![("diffHeadSha", Err(unknown("glab", "diffHeadSha", "MergeRequest"))), ("currentUser", Ok(page(NO_HEAD)))];
+        let (found, calls) = queue("gitlab.old.example", old());
+        let open = found.expect("the queue loads without the field");
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].head_sha, None, "which commit it stands at is unknown");
+        assert_eq!(open[0].default_branch.as_deref(), Some("main"), "and everything else is as it came");
+        assert!(calls.iter().any(|c| c.contains("diffHeadSha")), "it was asked for first: {calls:#?}");
+        assert!(calls.iter().any(|c| c.contains("currentUser") && !c.contains("diffHeadSha") && c.contains("rootRef")), "then left out alone: {calls:#?}");
+
+        // For as long as the app runs, that host isn't asked for it again.
+        let (found, calls) = queue("gitlab.old.example", old());
+        assert_eq!(found.map(|open| open.len()), Ok(1));
+        assert!(!calls.iter().any(|c| c.contains("diffHeadSha")), "{calls:#?}");
+        assert_eq!(calls.len(), 4, "one call for each list: {calls:#?}");
+
+        // Another host is asked for everything, and says which commit each stands at.
+        let (found, calls) = queue("gitlab.new.example", vec![("currentUser", Ok(page(HAS_BOTH)))]);
+        assert_eq!(found.expect("a current GitLab")[0].head_sha.as_deref(), Some("abc123"));
+        assert!(calls.iter().all(|c| c.contains("diffHeadSha")) && calls.len() == 4, "{calls:#?}");
+    }
+
+    #[test]
+    fn a_gitlab_without_either_new_field_loads_without_both() {
+        let _serial = crate::test_support::serial();
+        let (found, calls) = queue(
+            "gitlab.older.example",
+            vec![
+                ("diffHeadSha", Err(unknown("glab", "diffHeadSha", "MergeRequest"))),
+                ("rootRef", Err(unknown("glab", "rootRef", "Repository"))),
+                ("currentUser", Ok(page(NEITHER))),
+            ],
+        );
+        let open = found.expect("the queue loads without either");
+        assert_eq!((open[0].head_sha.as_deref(), open[0].default_branch.as_deref()), (None, None));
+        assert!(calls.iter().any(|c| c.contains("currentUser") && !c.contains("diffHeadSha") && !c.contains("rootRef")), "{calls:#?}");
+    }
+
+    #[test]
+    fn any_other_failure_of_the_queue_is_said_as_it_came_and_not_asked_again() {
+        let _serial = crate::test_support::serial();
+        for said in [
+            // A field the queue can't do without.
+            unknown("glab", "detailedMergeStatus", "MergeRequest"),
+            "glab: HTTP 500".to_string(),
+            // Words about the field that aren't the schema lacking it.
+            "glab: diffHeadSha timed out".to_string(),
+        ] {
+            let (found, calls) = queue("gitlab.broken.example", vec![("currentUser", Err(said.clone()))]);
+            assert_eq!(found.err(), Some(said.clone()));
+            assert_eq!(calls.len(), 4, "{said}: one call for each list, none again: {calls:#?}");
+            assert!(calls.iter().all(|c| c.contains("diffHeadSha")), "{said}: nothing was left out: {calls:#?}");
+        }
+    }
+
+    /// The fixture's pull request 42, as fetched from `host`.
+    fn pull(host: &str) -> MergeRequest {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let (accounts, _, _) = crate::fixtures::load();
+        let mut store = Store::default();
+        store.load_fixture(accounts, Default::default(), Default::default());
+        let mut item = store.item_by_iid(Forge::Github, "42").expect("the fixture's pull request");
+        item.host = Some(host.into());
+        item
+    }
+
+    fn scripted<T>(replies: &[(&'static str, Result<&str, String>)], act: impl FnOnce() -> T) -> (T, Vec<String>) {
+        *REPLIES.lock().unwrap() = replies.iter().map(|(marker, reply)| (*marker, reply.clone().map(str::to_owned))).collect();
+        *TAPE.lock().unwrap() = Some(Vec::new());
+        let out = act();
+        REPLIES.lock().unwrap().clear();
+        (out, TAPE.lock().unwrap().take().unwrap_or_default().into_iter().map(|(_, said)| said).collect())
+    }
+
+    /// GitHub Enterprise Server 3.12 and older have a review comment's `databaseId` and no
+    /// `fullDatabaseId`: threads there still say whether they're resolved.
+    #[test]
+    fn an_older_github_still_says_which_threads_are_resolved() {
+        let _serial = crate::test_support::serial();
+        let item = pull("ghe.old.example");
+        let line = r#"[{"id":77,"body":"Twice?","user":{"login":"mara"},"created_at":"2026-03-01T09:00:00Z","path":"src/a.rs","line":3,"side":"RIGHT","node_id":"C_77"}]"#;
+        let threads =
+            r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"T_1","isResolved":true,"comments":{"nodes":[{"databaseId":77}]}}]}}}}}"#;
+        let replies = [
+            ("fullDatabaseId", Err(unknown("gh", "fullDatabaseId", "PullRequestReviewComment"))),
+            ("reviewThreads", Ok(threads)),
+            ("issues/42/comments", Ok("[]")),
+            ("pulls/42/comments", Ok(line)),
+            ("pulls/42/reviews", Ok("[]")),
+        ];
+        for round in 0..2 {
+            let (found, calls) = scripted(&replies, || Forge::Github.discussions(&item));
+            let (found, _) = found.expect("the threads load");
+            let thread = found.iter().find(|t| t.notes.iter().any(|n| n.body == "Twice?")).expect("the line's thread");
+            assert_eq!((thread.node_id.as_deref(), thread.notes[0].resolved), (Some("T_1"), Some(true)), "round {round}");
+            let asked = calls.iter().filter(|c| c.contains("reviewThreads")).count();
+            assert_eq!(asked, if round == 0 { 2 } else { 1 }, "asked again once, then never for the missing field: {calls:#?}");
+        }
+    }
+
+    /// A reply held in a pending review comes back with its number under the older name. The
+    /// schema refuses the first mutation before running it, so asking again posts nothing twice.
+    #[test]
+    fn an_older_github_still_holds_a_reply() {
+        let _serial = crate::test_support::serial();
+        let item = pull("ghe.older.example");
+        let thread = crate::data::models::Discussion { id: "t".into(), individual_note: false, notes: vec![], node_id: Some("T_1".into()) };
+        let replies = [
+            ("fullDatabaseId", Err(unknown("gh", "fullDatabaseId", "PullRequestReviewComment"))),
+            ("addPullRequestReviewThreadReply", Ok(r#"{"data":{"addPullRequestReviewThreadReply":{"comment":{"id":"C_9","databaseId":9}}}}"#)),
+            ("reviews(states: PENDING", Ok(r#"{"data":{"node":{"reviews":{"nodes":[{"id":"R_1"}]}}}}"#)),
+        ];
+        let (held, calls) = scripted(&replies, || github::draft_reply(&item, &thread, "Once is enough."));
+        assert_eq!(held, Ok((9, "C_9".to_string())));
+        assert_eq!(calls.iter().filter(|c| c.contains("addPullRequestReviewThreadReply")).count(), 2, "{calls:#?}");
+
+        // Any other refusal is said as it came, and the reply isn't sent a second time.
+        let item = pull("ghe.down.example");
+        let replies = [("addPullRequestReviewThreadReply", Err("gh: HTTP 502".to_string())), replies[2].clone()];
+        let (held, calls) = scripted(&replies, || github::draft_reply(&item, &thread, "Once is enough."));
+        assert_eq!(held, Err("gh: HTTP 502".to_string()));
+        assert_eq!(calls.iter().filter(|c| c.contains("addPullRequestReviewThreadReply")).count(), 1, "{calls:#?}");
     }
 }

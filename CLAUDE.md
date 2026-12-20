@@ -19,7 +19,7 @@ Start site, pnpm).
     device, a surface it couldn't replace), which a window launcher from the dock has no console to
     show. Headless runs fail on duplicate sibling keys; `RUNE_STRICT_KEYS=1` does the same live.
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
-    include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `approve-waits` (Approve switched off while the changes load, its tip saying why), `unplaced-draft` (a comment that was being written on a line that has since changed, in its row under the bar), `start-file` and `thread-line`
+    include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `approve-waits` (Approve switched off while the changes load, its tip saying why), `approve-draft` and `approve-failed` (Approve drawn neutral on a draft and under a failed pipeline, its tip saying why), `unplaced-draft` (a comment that was being written on a line that has since changed, in its row under the bar), `start-file` and `thread-line`
     (jumps into the Changes tab; `thread-line-inline` and `thread-line-split` are the same in those views; `thread-fold`, `thread-fold-inline` and `thread-fold-split` have a resolved thread folded to its row over an open one), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-review` (my held comments attached to Ask, "Check my review" typed and unsent), `hunk-ask` (a hunk's Ask and Explain, with Ask open beside it; they shrink to icons there, and `changes` at 1500 wide shows them written out), `ask-comment` (drafted comments with Add to Review, since the fixture's review holds comments), `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four pending comments, one on a line that has changed, and how much was viewed; `review-outbox-earlier` is the panel after an approval that wasn't sent because the pending comments were written on another commit, `review-outbox-many` has fifteen, so its list scrolls, `review-outbox-one` a single one, `review-outbox-mine` is the panel on a request of my own, where Comment is the only verdict, and `review-outbox-mine-summary` is that panel once the comments have gone out and the summary hasn't: nothing pending, and still there for the summary), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `hunk-mark` and `hunk-mark-split` (the hunk H and L are on),
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
@@ -188,7 +188,9 @@ Start site, pnpm).
 - `src/data/insights.rs` counts the queue already in memory four ways (how long reviews have waited
   on me, who is waiting, where my own stand, my reviews per day) against a clock it's handed, and
   writes each finding as a sentence; `src/ui/insights.rs` sets them beside rune-kit's `BarChart` and
-  `LineChart` in a sheet. Experimental: behind Settings → Experimental → Insights
+  `LineChart` in a sheet. The charts are ink (`insights::ink`); clay is only what a chart's sentence
+  counts, which `marks()` beside each `headline` says, laid over the kit's bars and line where the
+  last layout put them (the kit colours a whole series at once). Experimental: behind Settings → Experimental → Insights
   (`prefs.experimental_insights`), opened by the Insights command. It never asks a forge, and its
   colophon says what the loaded queue can't show.
 - A thread under a line of the Changes tab hangs from it (`src/ui/detail/threads.rs`): a mark in the line's gutter (the slot `diff::gutter` leaves at its right end, `MARK_ROOM`), a rule down from it, and the card starting at the line's code (`diff::gutter_width` says where that is, so a gutter's widths live in one place). In Split it hangs in the column of its side. The Conversation tab's cards stay as they were.
@@ -323,6 +325,11 @@ Start site, pnpm).
   one window's keys never find another's rows, and
   `windows::on_screen` is every request some window shows, for anything that lets go of what's
   off screen (`ui::rest`). The saved window frame is the main window's alone.
+- The header's Search field (`ui::search_button`) is the pointer's way into the command palette: a
+  200-point field at wide sizes, its icon in a compact window, with the palette's keys on its face
+  or in its tip and a tip that says what it finds. It never filters: ⌘K and ⌘F are the queue's
+  filter (and Find in a review), whose field is the sidebar's. It stays enabled on the first-run
+  card, where the palette still runs commands.
 - The header's tabs are `src/ui/tabs.rs`: a hand-drawn row made a tab list by Rune's headless
   `aria_tab_list`/`aria_tab` (arrows move focus, Return opens: showing a request marks it read). It
   squeezes tabs to 88 points, and only when they still don't fit becomes a scroller with faded edges.

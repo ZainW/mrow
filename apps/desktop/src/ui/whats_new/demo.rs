@@ -374,11 +374,11 @@ fn commits_view(p: &Pal, k: &Kit, mode: DiffMode, open: usize, viewed: usize) ->
 
 fn commit_header(p: &Pal, sha: &str, title: &str, read: bool) -> El {
     let mark = if read { filled_mark(&I::DISC, &I::SMALL_CHECK, p.green, p.paper, 12.0) } else { icon(&I::PLAIN_CIRCLE, 12.0).color(p.tertiary) };
-    let check = if read { filled_mark(&I::ROUNDED_FILL, &I::SMALL_CHECK, p.accent, p.paper, 13.0) } else { icon(&I::SQUARE, 13.0).color(p.tertiary) };
+    let check = if read { filled_mark(&I::ROUNDED_FILL, &I::SMALL_CHECK, p.green, p.paper, 13.0) } else { icon(&I::SQUARE, 13.0).color(p.tertiary) };
     let mut viewed =
         row().h(22.0).px(6.0).gap(5.0).center_y().radius(6.0).child(check).child(text("Viewed").font(ui(12.0, MEDIUM)).color(p.secondary).single_line());
     if read {
-        viewed = viewed.fill(p.accent_soft);
+        viewed = viewed.fill(p.hover);
     }
     row()
         .w_full()

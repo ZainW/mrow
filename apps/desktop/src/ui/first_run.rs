@@ -238,6 +238,21 @@ mod tests {
         assert_eq!(clipboard.text().map(|t| t.to_string()).as_deref(), Some("gh auth login"));
     }
 
+    /// There's no list to filter yet, but the palette still runs commands, Settings among them:
+    /// the header's Search stays within reach.
+    #[test]
+    fn the_headers_search_still_opens_the_palette_with_no_account() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_first_run);
+        assert!(rt.find("first-run").is_some());
+        assert!(rt.find_by_role("button", "Search").is_ok_and(|search| !search.disabled), "Search is there to press");
+        click(&mut rt, "search");
+        assert!(rt.state.palette.open);
+        let offered: Vec<String> = crate::ui::actions::listed(&rt.state).into_iter().map(|c| c.title).collect();
+        assert!(offered.iter().any(|title| title.starts_with("Settings")), "Settings can be run from it: {offered:?}");
+        assert!(!offered.iter().any(|title| title == "Filter the List"), "and what needs a list is left out: {offered:?}");
+    }
+
     #[test]
     fn the_view_goes_as_soon_as_one_account_works() {
         let _serial = crate::test_support::serial();
