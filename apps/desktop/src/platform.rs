@@ -16,6 +16,30 @@ pub fn set_handle(handle: AppHandle<App>) {
     let _ = HANDLE.set(handle);
 }
 
+thread_local! {
+    /// Whether what this thread draws writes keys as a Mac does ([`keys_as_mac`]). A scene is
+    /// drawn on the thread that asked for it, so a test that draws one this way leaves the tests
+    /// running beside it as they were.
+    static SCENE_KEYS_AS_MAC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether keys are written as a Mac writes them (⇧⌘R, ⌃0, ↩): always on macOS, and elsewhere
+/// only in a headless scene or recording that asked for it ([`scene_keys`]). Everything that
+/// writes a key for a person to read asks this, and nothing else does: which keys do what is
+/// the platform's own whatever the answer, so a picture drawn off macOS with ⇧⌘R in it still
+/// answers to Ctrl+Shift+R.
+pub fn keys_as_mac() -> bool {
+    cfg!(target_os = "macos") || SCENE_KEYS_AS_MAC.get()
+}
+
+/// What `MROW_SCENE_KEYS` asked of this run, `asked` being its value: `mac` draws key names as
+/// a Mac writes them, for release media recorded off macOS, which is always for the public.
+/// Only a `headless` run hears it, one Rune draws no window for, so no window a person works in
+/// can be made to show keys it doesn't answer to.
+pub fn scene_keys(headless: bool, asked: Option<&str>) {
+    SCENE_KEYS_AS_MAC.set(headless && asked == Some("mac"));
+}
+
 /// Builds the menu bar again from the commands as they are now, after a key or an experiment
 /// changed. The window's handle only queues it (Rune's `update_if` pushes the closure and wakes
 /// the loop), so the menu is read on a later turn, from settings already saved. Ask once the

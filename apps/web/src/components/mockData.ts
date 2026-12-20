@@ -7,7 +7,7 @@ export type Group = 'Today' | 'Yesterday' | 'This week' | 'Older'
 export type Standing = 'ready' | 'needs' | 'waiting' | 'quiet' | 'held' | 'draft' | 'merged'
 
 /** `pending`: held in your review, seen by nobody else until you submit it. */
-export type Comment = { author: string; body: string; when: string; unseen?: boolean; pending?: boolean }
+export type Comment = { author: string; body: string; when: string; unseen?: boolean; pending?: boolean; /** Ask drafted it; its card follows it. */ asked?: boolean }
 export type Line = {
   kind: 'ctx' | 'add' | 'del'
   old?: number
@@ -91,6 +91,9 @@ export const accounts: Record<Provider, Account> = {
   github: { provider: 'github', name: 'GitHub', host: 'github.com', handle: '@robin-o', noun: 'pull request', cli: 'gh' },
   gitlab: { provider: 'gitlab', name: 'GitLab', host: 'gitlab.com', handle: '@robin', noun: 'merge request', cli: 'glab' },
 }
+
+/** The switcher's order, as the app's: with both on, account 1 (⌃1) is GitLab and account 2 (⌃2) is GitHub (`Forge::ALL`). */
+export const accountOrder: Provider[] = ['gitlab', 'github']
 
 export const listLabels: Record<ListId, string> = {
   review: 'To review',

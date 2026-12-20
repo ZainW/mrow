@@ -97,6 +97,9 @@ pub enum Visual {
     Inbox,
     /// A line of a diff with a half-written comment in the box under it.
     KeptComment,
+    /// The header's Search field with its keys, over two requests the palette found, one from
+    /// each forge, with the list each is in.
+    Search,
 }
 
 /// Every entry, parsed once from `releases.json`, which the site's /changelog reads too.

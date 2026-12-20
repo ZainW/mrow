@@ -390,7 +390,7 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
 fn viewed_box(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>) -> El {
     let (item, sha) = (item.clone(), sha.to_string());
     let on = mark == Some(CommitMark::Viewed);
-    let box_ = if on { filled_mark(&I::ROUNDED_FILL, &I::SMALL_CHECK, p.accent, p.paper, 13.0) } else { icon(&I::SQUARE, 13.0).color(p.tertiary) };
+    let box_ = super::viewed_check(p, on);
     let b = row()
         .key("viewed")
         .role("checkbox")
@@ -405,7 +405,7 @@ fn viewed_box(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>)
         .child(text("Viewed").font(ui(12.0, MEDIUM)).color(p.secondary).single_line())
         .on_press(move |s: &mut App| toggle_mark(s, &item, &sha, CommitMark::Viewed));
     let tip = Tip::new(if on { "Mark as not viewed" } else { "Mark as viewed and fold the commit" }).command("toggle-viewed");
-    reach(p, down_the_page(tip, if on { b.fill(p.accent_soft) } else { b.hover(p.hover) }))
+    reach(p, down_the_page(tip, super::viewed_ground(p, b, on)))
 }
 
 /// A file of a commit: its name and kind of change, and its lines. It doesn't fold.

@@ -36,7 +36,7 @@ const MOST_REQUESTS: usize = 20;
 /// Return does is said of the row the keyboard is on: it runs a command and opens a request.
 fn footer(on_request: bool) -> [(&'static [&'static str], &'static str); 3] {
     let does = if on_request { "to open" } else { "to run" };
-    if cfg!(target_os = "macos") {
+    if crate::platform::keys_as_mac() {
         [(&["↑", "↓"], "to choose"), (&["↩"], does), (&["esc"], "to close")]
     } else {
         [(&["↑", "↓"], "to choose"), (&["Enter"], does), (&["Esc"], "to close")]
@@ -306,7 +306,7 @@ fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool, reference_width: f32) ->
                 r = r.child(tips::keycaps(if on { &look.picked } else { k }, keys));
             }
             let label = match &c.keys {
-                Some(keys) => format!("{}, {}", c.title, keys.menu_display()),
+                Some(keys) => format!("{}, {}", c.title, tips::menu_written(keys)),
                 None => c.title.clone(),
             };
             (label, r)
@@ -757,6 +757,39 @@ mod tests {
         let rows = rt.elements();
         assert!(rows.iter().any(|e| e.key.as_deref() == Some("caption-go-to")), "requests sit under Go to");
         assert!(rows.iter().any(|e| e.key.as_deref() == Some("caption-commands")));
+    }
+
+    /// The header's Search field is the way in for the pointer: a press opens the palette with
+    /// the caret in its field, at every width, and the queue's own filter keeps ⌘K.
+    #[test]
+    fn the_headers_search_field_opens_the_palette() {
+        let _serial = crate::test_support::serial();
+        for width in [1240.0, 760.0] {
+            crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+            crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+            let mut rt = crate::window_app().headless_runtime((width, 820.0), rune::Env::new(true, 1.0));
+            rt.update(|s, _| crate::fixture(s));
+            frames(&mut rt);
+            let button = rt.find_by_role("button", "Search").expect("the header's Search");
+            assert_eq!(button.key.as_deref(), Some("search"), "{width}");
+            let at = rt.find("search").expect("it's drawn");
+            rt.pointer_down(at.0, at.1);
+            rt.pointer_up(at.0, at.1);
+            frames(&mut rt);
+            assert!(rt.state.palette.open && field_has_the_caret(&rt), "{width}: a press opens the palette, ready to type in");
+            // What's typed there finds a request and a command alike.
+            rt.key(KeyEvent::from(Key::Text("214".into())));
+            frames(&mut rt);
+            assert!(entries(&rt.state).iter().any(|e| matches!(e, Entry::Request { reference, .. } if reference.contains("214"))), "{width}");
+            rt.key(KeyEvent::from(Key::Escape));
+            frames(&mut rt);
+            assert!(!rt.state.palette.open, "{width}");
+            // The queue's filter is still its own keys' business, not this button's.
+            rt.update(|s, tx| actions::dispatch(s, tx, "filter", actions::focus_filter));
+            frames(&mut rt);
+            assert!(!rt.state.palette.open, "{width}: ⌘K doesn't open the palette");
+            assert!(rt.find_by_role("textbox", "Filter merge requests").is_ok_and(|field| field.focused), "{width}: it puts the caret in the queue's filter");
+        }
     }
 
     #[test]

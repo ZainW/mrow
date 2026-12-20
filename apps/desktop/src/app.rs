@@ -624,11 +624,12 @@ impl App {
     /// typed in while the send was on its way, and what was typed then was never sent, so it's
     /// never thrown away. With nothing typed since, the box empties. With more typed after what
     /// was sent, the sent words go (they're posted: left in, the next send would post them
-    /// again) and the rest stays as typed. Where the sent words themselves were changed there's
-    /// no telling new from old, so everything stays, as it does while an input method is
-    /// composing in the box; and an edit's box is its comment's whole text, which saving again
-    /// only replaces. True when words are left in the box, which then stays open, and the
-    /// person is told (`TYPED_SINCE`).
+    /// again) and the rest stays as typed, with nothing before that moment left to undo: an undo
+    /// that crossed it would put the posted words back. Where the sent words themselves were
+    /// changed there's no telling new from old, so everything stays, as it does while an input
+    /// method is composing in the box; and an edit's box is its comment's whole text, which
+    /// saving again only replaces. True when words are left in the box, which then stays open,
+    /// and the person is told (`TYPED_SINCE`).
     fn take_sent(&mut self, key: &DraftKey, sent: Option<&str>) -> bool {
         let now = self.draft_text(key);
         let Some(sent) = sent.filter(|sent| *sent != now && !now.is_empty()) else {
@@ -641,12 +642,15 @@ impl App {
         // A box an input method is composing in is left whole: rewriting the text under a
         // composition risks the characters being composed. The message says what it holds.
         if let (Some(more), Some(edit)) = (more, self.drafts.get_mut(key).filter(|edit| !edit.is_composing())) {
-            // Up to where the words typed since begin, in the box as it is. Taken out as part
-            // of the last edit made there, so the caret keeps its place in what's left and what
-            // was typed since can still be undone.
+            // Up to where the words typed since begin, in the box as it is. Taken out as an
+            // amendment, so the caret keeps its place in what's left.
             let cut = edit.text.trim_end().len() - more;
             let kept = edit.text[cut..].to_string();
             edit.amend_text(kept);
+            // Every step of the history from before now leads back to a box holding the posted
+            // words, and Rune has no way to keep the newer steps without them (its history can
+            // be cleared or saved whole, not cut at a point). So undo starts over from here.
+            edit.clear_history();
         }
         self.store.show(TYPED_SINCE);
         true

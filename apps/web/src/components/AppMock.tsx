@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactNode, RefObject } from 'react'
 import { highlight } from '../lib/highlight'
 import { useKeyLabel } from '../lib/keys'
-import { accounts, inbox as inboxData, listLabels, reviews, shortRef } from './mockData'
+import { useLocalBuild } from '../lib/platform'
+import { accountOrder, accounts, inbox as inboxData, listLabels, reviews, shortRef } from './mockData'
 import type { Account, Check, Comment, DiffFile, InboxEvent, ListId, Provider, Review, Standing } from './mockData'
 
 const GROUP_ORDER = ['Today', 'Yesterday', 'This week', 'Older'] as const
@@ -56,10 +57,21 @@ const word: Record<Standing, string> = {
 }
 
 /**
- * The interactive window on the home page. Everything in it is made up. The page owns the account,
- * so the headline can follow it.
+ * The interactive window on the home page. Everything in it is made up. The page owns the account, and
+ * whether both are in one list, so the headline can follow them.
  */
-export function AppMock({ provider, onProvider }: { provider: Provider; onProvider: (p: Provider) => void }) {
+export function AppMock({
+  provider,
+  onProvider,
+  combined,
+  onCombined,
+}: {
+  provider: Provider
+  onProvider: (p: Provider) => void
+  /** All accounts is chosen: both accounts' requests in every list, over the account the page is on. */
+  combined: boolean
+  onCombined: (all: boolean) => void
+}) {
   const [list, setList] = useState<ListId>('review')
   const [selectedId, setSelectedId] = useState(() => reviews[provider].find((r) => r.list === 'review' && shown(r))?.id ?? '')
   const [tabs, setTabs] = useState<string[]>([])
@@ -74,14 +86,25 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
   const [confirm, setConfirm] = useState<Confirm>()
   const [walking, setWalking] = useState<Set<string>>(() => new Set())
   const [folds, setFolds] = useState<Set<FoldId>>(() => new Set())
-  // All accounts: both accounts' requests in every list, over the account the page is on.
-  const [combined, setCombined] = useState(false)
-  // Where a click in the inbox lands: the tab the thing that changed is on.
-  const [landing, setLanding] = useState<{ id: string; tab: ReviewTab }>()
+  // What's been done to each request (files viewed, comments, a summary, the tab it was left on) stays
+  // with the request while another is on show, and while the inbox sends you to the one you're on.
+  const [states, setStates] = useState<Record<string, ReviewState>>({})
+  const [asks, setAsks] = useState<Record<string, AskState>>({})
+  // Set when a press sent you to a request (the inbox, a stack, "Go to"): its tab bar takes the keyboard.
+  const [arrived, setArrived] = useState(false)
   const queueRef = useRef<HTMLDivElement>(null)
   const refocus = useRef<string | undefined>(undefined)
   const bellRef = useRef<HTMLButtonElement>(null)
+  const askRef = useRef<HTMLButtonElement>(null)
+  const chatRef = useRef<HTMLDivElement>(null)
+  const stripRef = useRef<HTMLDivElement>(null)
+  // Where the keyboard goes once a tab has gone from the strip: the one at this place, or the one on show.
+  const stripFocus = useRef<{ at: number } | 'shown' | undefined>(undefined)
   const keyLabel = useKeyLabel()
+  // ⌃1, ⌃2 and ⌃0 switch account while the window has the keyboard, on a Mac. Elsewhere the browser keeps the
+  // combination (Chromium and Firefox take Alt+1 to 9 for tabs on Linux and Ctrl+1 to 9 on Windows, and a page
+  // can't stop them), so the menu doesn't show a key it couldn't take.
+  const mac = !!useLocalBuild()?.startsWith('macos')
 
   const all = useMemo(
     () => (combined ? EVERY_REVIEW : reviews[provider]).map((r) => ({ ...r, ...changes[r.id] })),
@@ -104,7 +127,6 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
 
   function select(r: Review) {
     setSelectedId(r.id)
-    setLanding(undefined)
     setConfirm(undefined)
     setRead((prev) => new Set(prev).add(r.id))
   }
@@ -118,16 +140,27 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
     if (r.stack) setUnfolded((prev) => new Set(prev).add(r.stack ?? ''))
     select(r)
   }
+  /** Opens a request that a press elsewhere named, with the keyboard on its tab bar and, if given, on that tab. */
+  function arrive(r: Review, tab?: ReviewTab) {
+    open(r)
+    if (tab) patchState(r, { tab })
+    setArrived(true)
+  }
   function showAll() {
-    setCombined(true)
+    onCombined(true)
     setInboxOpen(false)
   }
   function switchAccount(next: Provider) {
-    setCombined(false)
-    onProvider(next)
     setInboxOpen(false)
-    const first = reviews[next].find((r) => r.list === list && shown(r))
-    if (first) select(first)
+    // The account already on show: nothing moves, least of all what's open.
+    if (next === provider && !combined) return
+    onCombined(false)
+    onProvider(next)
+    // Leaving All Accounts keeps the request on show when it's from the account chosen.
+    const stays = selected && providerOf(selected) === next ? selected : undefined
+    const first = reviews[next].map((r) => ({ ...r, ...changes[r.id] })).find((r) => r.list === list && shown(r))
+    const target = stays ?? first
+    if (target) select(target)
   }
   function switchList(next: ListId) {
     setList(next)
@@ -167,6 +200,33 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
     queueRef.current?.querySelector<HTMLButtonElement>(`[data-id="${refocus.current}"]`)?.focus()
     refocus.current = undefined
   })
+
+  // A tab that's gone from the strip takes the keyboard with it: it goes on to the next one.
+  useEffect(() => {
+    const to = stripFocus.current
+    if (!to) return
+    stripFocus.current = undefined
+    const els = [...(stripRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])]
+    const el = to === 'shown' ? els.find((e) => e.getAttribute('aria-selected') === 'true') : els[Math.min(to.at, els.length - 1)]
+    ;(el ?? queueRef.current?.querySelector<HTMLElement>('.row.active'))?.focus()
+  })
+
+  // Opening Ask puts the keyboard in it, as the app does; closing it gives the keyboard back to the button.
+  const asked = useRef(false)
+  useEffect(() => {
+    if (chatOpen) chatRef.current?.querySelector<HTMLElement>('select')?.focus()
+    else if (asked.current) askRef.current?.focus()
+    asked.current = chatOpen
+  }, [chatOpen])
+
+  const patchState = useCallback((r: Review, p: Partial<ReviewState> | ((s: ReviewState) => Partial<ReviewState>)) => {
+    setStates((prev) => {
+      const s = prev[r.id] ?? freshState(r)
+      return { ...prev, [r.id]: { ...s, ...(typeof p === 'function' ? p(s) : p) } }
+    })
+  }, [])
+  const initial = useMemo(() => (selected ? freshState(selected) : undefined), [selected?.id])
+  const stateOf = selected ? (states[selected.id] ?? initial) : undefined
 
   // The rows in the order they're drawn, for j and k.
   const lines = useMemo(() => {
@@ -241,14 +301,27 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
   const preview = selected && !tabs.includes(selected.id) ? selected : undefined
 
   return (
-    <figure className="window" aria-label="An interactive illustration of the Mrow window, filled with made-up requests">
+    <figure
+      className="window"
+      aria-label="An interactive illustration of the Mrow window, filled with made-up requests"
+      onKeyDown={(e) => {
+        if (!mac || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.defaultPrevented) return
+        const at = ['Digit1', 'Digit2'].indexOf(e.code)
+        if (at < 0 && e.code !== 'Digit0') return
+        e.preventDefault()
+        if (at >= 0) switchAccount(accountOrder[at] ?? provider)
+        else showAll()
+        // The row or button that had the keyboard may be gone with the old account's list.
+        e.currentTarget.querySelector<HTMLElement>('.picker-btn')?.focus()
+      }}
+    >
       <div className="window-bar">
         <span className="lights" aria-hidden="true">
           <i />
           <i />
           <i />
         </span>
-        <div className="tabstrip" role="tablist" aria-label="Open reviews">
+        <div className="tabstrip" role="tablist" aria-label="Open reviews" ref={stripRef}>
           {openTabs.map((r) => (
             <span key={r.id} className={r.id === selected?.id ? 'tab on' : 'tab'}>
               <button role="tab" aria-selected={r.id === selected?.id} onClick={() => open(r)}>
@@ -257,21 +330,36 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
               <button
                 className="tab-close"
                 aria-label={`Close ${r.number}`}
-                onClick={() => setTabs((prev) => prev.filter((id) => id !== r.id))}
+                onClick={() => {
+                  stripFocus.current = { at: tabs.indexOf(r.id) }
+                  setTabs((prev) => prev.filter((id) => id !== r.id))
+                }}
               >
                 <CloseIcon />
               </button>
             </span>
           ))}
           {preview && (
-            <span className="tab on preview" title="A preview. Double-click a row or this tab to keep it.">
-              <button role="tab" aria-selected="true" onDoubleClick={() => keep(preview)} onClick={() => {}}>
+            <span className="tab on preview" title="A preview. Double-click a row or this tab, or press Return on this tab, to keep it.">
+              <button
+                role="tab"
+                aria-selected="true"
+                onDoubleClick={() => keep(preview)}
+                onClick={() => {}}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter') return
+                  e.preventDefault()
+                  stripFocus.current = 'shown'
+                  keep(preview)
+                }}
+              >
                 <b>{preview.number}</b> {preview.title}
               </button>
             </span>
           )}
         </div>
         <button
+          ref={askRef}
           className={chatOpen ? 'bar-btn on' : 'bar-btn'}
           aria-pressed={chatOpen}
           onClick={() => setChatOpen((v) => !v)}
@@ -285,7 +373,7 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
       <div className={chatOpen ? 'window-body with-chat' : 'window-body'}>
         <aside className="sidebar">
           <div className="sidebar-head">
-            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} />
+            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} keys={mac} />
             <button
               ref={bellRef}
               className={inboxOpen ? 'bell on' : 'bell'}
@@ -445,9 +533,9 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
               const seen = (rows: InboxEvent[]) => rows.map((x) => (x.id === e.id ? { ...x, fresh: false } : x))
               setEvents((prev) => ({ github: seen(prev.github), gitlab: seen(prev.gitlab) }))
               setInboxOpen(false)
-              if (r) open(r)
-              // After `open`, which clears it: the row opens the thing that changed.
-              setLanding(r && e.opens ? { id: r.id, tab: e.opens } : undefined)
+              // The row opens the thing that changed, on the request that's open or the one it names.
+              if (r) arrive(r, e.opens)
+              else bellRef.current?.focus()
             }}
             onDoneAll={() => setEvents((prev) => (combined ? { github: [], gitlab: [] } : { ...prev, [provider]: [] }))}
             onClose={(refocus) => {
@@ -458,12 +546,15 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
           />
         )}
 
-        {selected && (
+        {selected && stateOf && (
           <Detail
-            key={landing?.id === selected.id ? `${selected.id}:${landing.tab}` : selected.id}
+            key={selected.id}
             review={selected}
             all={all}
-            startTab={landing?.id === selected.id ? landing.tab : undefined}
+            state={stateOf}
+            patch={(p) => patchState(selected, p)}
+            arrived={arrived}
+            onArrived={() => setArrived(false)}
             account={accounts[providerOf(selected)]}
             approved={approved.has(selected.id)}
             onApprove={() =>
@@ -495,13 +586,23 @@ export function AppMock({ provider, onProvider }: { provider: Provider; onProvid
               change(selected.id, { step: on ? `Auto-merge on · ${lower(step)}` : step })
             }}
             onReady={() => change(selected.id, { standing: 'waiting', step: 'No reviewers yet', draft: false, why: 'Ask someone to review it.' })}
-            onGo={(r) => open(r)}
+            onGo={(r) => arrive(r)}
           />
         )}
 
         {chatOpen && selected && (
-          <div className="window-chat">
-            <AskChat key={selected.id} review={selected} account={accounts[providerOf(selected)]} compact onClose={() => setChatOpen(false)} />
+          <div className="window-chat" ref={chatRef}>
+            <AskChat
+              key={selected.id}
+              review={selected}
+              account={accounts[providerOf(selected)]}
+              compact
+              saved={asks[selected.id]}
+              landed={landedOf(stateOf?.threads ?? [])}
+              onKeep={(a) => setAsks((prev) => ({ ...prev, [selected.id]: a }))}
+              onSend={(line, body, held) => patchState(selected, (s) => addAsked(selected, s, line, body, held))}
+              onClose={() => setChatOpen(false)}
+            />
           </div>
         )}
       </div>
@@ -639,6 +740,7 @@ export function StackGroup({
   row: (r: Review) => ReactNode
 }) {
   const hidden = parts.filter((p) => !shown.includes(p))
+  const head = useRef<HTMLButtonElement>(null)
   const tally = Object.entries(
     hidden.reduce<Record<string, number>>((acc, p) => {
       const w = word[p.standing ?? 'waiting']
@@ -650,7 +752,7 @@ export function StackGroup({
     .join(', ')
   return (
     <div className="stack">
-      <button className="stack-head" aria-expanded={open} onClick={onToggle}>
+      <button ref={head} className="stack-head" aria-expanded={open} onClick={onToggle}>
         <Chevron className={open ? 'chev open' : 'chev'} />
         <span className="stack-name">{name}</span>
         <span className="stack-of">stack of {parts.length}</span>
@@ -658,7 +760,14 @@ export function StackGroup({
       <div className="stack-parts">
         {shown.map(row)}
         {!open && hidden.length > 0 && (
-          <button className="stack-more" onClick={onToggle}>
+          <button
+            className="stack-more"
+            onClick={() => {
+              onToggle()
+              // It's gone once the rest are showing.
+              head.current?.focus()
+            }}
+          >
             {hidden.length} more · {tally}
           </button>
         )}
@@ -686,6 +795,7 @@ function Inbox({
   bell: RefObject<HTMLButtonElement | null>
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const closer = useRef<HTMLButtonElement>(null)
   const close = useRef(onClose)
   useEffect(() => {
     close.current = onClose
@@ -712,11 +822,18 @@ function Inbox({
       <div className="inbox-head">
         <span>Inbox</span>
         {events.length > 0 && (
-          <button className="quiet-btn" onClick={onDoneAll}>
+          <button
+            className="quiet-btn"
+            onClick={() => {
+              // It's gone once there's nothing left to mark.
+              closer.current?.focus()
+              onDoneAll()
+            }}
+          >
             Mark All Done
           </button>
         )}
-        <button className="icon-btn" aria-label="Close the inbox" onClick={() => onClose(true)}>
+        <button ref={closer} className="icon-btn" aria-label="Close the inbox" onClick={() => onClose(true)}>
           <CloseIcon />
         </button>
       </div>
@@ -793,7 +910,7 @@ export function InboxList({
 export type ReviewTab = 'overview' | 'changes' | 'conversation'
 export type Verdict = 'Comment' | 'Request Changes' | 'Approve'
 /** A thread on a line of a file, or a comment on the whole request. */
-export type Thread = { id: string; file?: string; fileIndex?: number; line?: number; comments: Comment[]; resolvable: boolean; resolved: boolean }
+export type Thread = { id: string; file?: string; fileIndex?: number; /** Where the line stands in its file's lines. */ at?: number; line?: number; comments: Comment[]; resolvable: boolean; resolved: boolean }
 
 const TABS: [ReviewTab, string][] = [
   ['overview', 'Overview'],
@@ -802,12 +919,55 @@ const TABS: [ReviewTab, string][] = [
 ]
 const VERDICTS: Verdict[] = ['Comment', 'Request Changes', 'Approve']
 
+/** What a visitor has done to one request. It outlasts the request being on show. */
+type ReviewState = {
+  tab: ReviewTab
+  viewed: Set<string>
+  threads: Thread[]
+  /** The Finish Review summary, and the comment box's text, not yet sent. */
+  summary: string
+  composing: string
+  askedChanges: boolean
+  /** Numbers the threads added, so one never takes the id of another that was deleted. */
+  serial: number
+}
+const freshState = (r: Review): ReviewState => ({ tab: 'overview', viewed: new Set(), threads: threadsOf(r), summary: '', composing: '', askedChanges: false, serial: 0 })
+
+/**
+ * A comment Ask drafted, put in the request as the app puts it: on the line it was written for, or
+ * on the request when that line isn't in the diff. Held, it waits for Finish Review.
+ */
+function addAsked(r: Review, s: ReviewState, line: number, body: string, held: boolean): Partial<ReviewState> {
+  const comment: Comment = { author: 'You', when: held ? '' : 'just now', body, pending: held, asked: true }
+  const fi = r.files.length > 0 ? 0 : -1
+  // The line a draft was written for is a line of the new code: on the new side, where a deleted line and the
+  // one that replaced it share a number, it's the added one (or a line left as it was), never the deletion.
+  const li = r.files[0]?.lines.findIndex((l) => l.kind !== 'del' && l.new === line) ?? -1
+  const id = fi >= 0 && li >= 0 ? `${fi}-${li}` : undefined
+  const there = s.threads.find((t) => t.id === id)
+  if (there) return { threads: s.threads.map((t) => (t === there ? { ...t, comments: [...t.comments, comment] } : t)) }
+  const thread: Thread =
+    id && r.files[0]
+      ? { id, file: r.files[0].path, fileIndex: fi, at: li, line, comments: [comment], resolvable: false, resolved: false }
+      : { id: `n${s.serial}`, comments: [comment], resolvable: false, resolved: false }
+  return { threads: [...s.threads, thread], serial: s.serial + (id ? 0 : 1) }
+}
+
+/**
+ * What became of the comment Ask drafted and held, as the review says: still held, sent with the
+ * review (its pending mark gone), or deleted from it.
+ */
+function landedOf(threads: Thread[]): 'held' | 'posted' | 'gone' {
+  const c = threads.flatMap((t) => t.comments).find((x) => x.asked)
+  return !c ? 'gone' : c.pending ? 'held' : 'posted'
+}
+
 /** A review's threads, those on lines first, as the Conversation tab lists them. */
 export function threadsOf(r: Review): Thread[] {
   const out: Thread[] = []
   r.files.forEach((f, fi) =>
     f.lines.forEach((l, li) => {
-      if (l.thread) out.push({ id: `${fi}-${li}`, file: f.path, fileIndex: fi, line: l.new ?? l.old, comments: l.thread, resolvable: true, resolved: !!l.resolved })
+      if (l.thread) out.push({ id: `${fi}-${li}`, file: f.path, fileIndex: fi, at: li, line: l.new ?? l.old, comments: l.thread, resolvable: true, resolved: !!l.resolved })
     }),
   )
   r.conversation.forEach((c, i) => out.push({ id: `c${i}`, comments: [c], resolvable: false, resolved: false }))
@@ -818,7 +978,10 @@ export const pendingIn = (threads: Thread[]) => threads.reduce((n, t) => n + t.c
 function Detail({
   review,
   all,
-  startTab,
+  state,
+  patch,
+  arrived,
+  onArrived,
   account,
   approved,
   onApprove,
@@ -834,8 +997,12 @@ function Detail({
 }: {
   review: Review
   all: Review[]
-  /** The tab to open on, when the inbox sent us to the thing that changed. */
-  startTab?: ReviewTab
+  /** What's been done here, kept by the window so it outlasts this being on show. */
+  state: ReviewState
+  patch: (p: Partial<ReviewState> | ((s: ReviewState) => Partial<ReviewState>)) => void
+  /** A press elsewhere sent you here: the tab bar takes the keyboard, once. */
+  arrived: boolean
+  onArrived: () => void
   account: Account
   approved: boolean
   onApprove: () => void
@@ -850,23 +1017,61 @@ function Detail({
   onGo: (r: Review) => void
 }) {
   const id = useId()
-  const [tab, setTab] = useState<ReviewTab>(startTab ?? 'overview')
-  const [viewed, setViewed] = useState<Set<string>>(() => new Set())
-  const [threads, setThreads] = useState(() => threadsOf(review))
+  const { tab, viewed, threads, summary, askedChanges } = state
   const [panel, setPanel] = useState(false)
-  const [summary, setSummary] = useState('')
-  const [askedChanges, setAskedChanges] = useState(false)
   // The file J and K are on, and a jump to make once the Changes tab is showing.
   const [file, setFile] = useState<number>()
   const [jump, setJump] = useState<{ file: number }>()
+  // A held comment whose editor is to open, once it's on screen (see `editHeld`).
+  const [editing, setEditing] = useState<{ thread: string; index: number; n: number }>()
+  const [reveal, setReveal] = useState<{ file: number; line: number; n: number }>()
   const changesRef = useRef<HTMLDivElement>(null)
   const reviewRef = useRef<HTMLButtonElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const edits = useRef(0)
+
+  // Where the keyboard goes once the screen has changed under it: a press that moves to another tab
+  // or closes the panel it was in leaves focus on nothing, so it's put on what came of it.
+  const [, render] = useReducer((n: number) => n + 1, 0)
+  const next = useRef<'tab' | 'pane' | 'review' | { file: number } | undefined>(undefined)
+  const focusAfter = (to: 'tab' | 'pane' | 'review' | { file: number }) => {
+    next.current = to
+    render()
+  }
+  useEffect(() => {
+    const to = next.current
+    if (!to) return
+    next.current = undefined
+    const root = rootRef.current
+    const bar = () => root?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+    const el =
+      to === 'tab'
+        ? bar()
+        : to === 'pane'
+          ? document.getElementById(`${id}-${tab}`)
+          : to === 'review'
+            ? (root?.querySelector<HTMLElement>('.review-btn') ?? root?.querySelector<HTMLElement>('.approve-btn') ?? bar())
+            : root?.querySelector<HTMLElement>(`[data-file="${to.file}"]`)
+    el?.focus({ preventScroll: typeof to === 'object' })
+  })
+  useEffect(() => {
+    if (!arrived) return
+    onArrived()
+    focusAfter('tab')
+  }, [arrived])
 
   const mine = review.list === 'mine'
   const open = review.list !== 'done' && review.standing !== 'merged'
   const pending = pendingIn(threads)
   const reviews = open && (!mine || pending > 0)
   const approves = open && !mine
+
+  const setTab = (t: ReviewTab) => patch({ tab: t })
+  /** Shows a tab from something that was pressed on another one, which is hidden now, and so can't keep the keyboard. */
+  const showTab = (t: ReviewTab) => {
+    setTab(t)
+    focusAfter('pane')
+  }
 
   useEffect(() => {
     const pane = changesRef.current
@@ -878,31 +1083,58 @@ function Detail({
     setTab('changes')
     setFile(i)
     setJump({ file: i })
+    focusAfter({ file: i })
   }
   function closePanel(refocus: boolean) {
     setPanel(false)
-    if (refocus) reviewRef.current?.focus()
+    if (refocus) focusAfter('review')
   }
   function approve() {
     if (pending > 0) setPanel(true)
     else onApprove()
   }
   function edit(threadId: string, fn: (t: Thread) => Thread | undefined) {
-    setThreads((prev) => prev.flatMap((t) => (t.id === threadId ? (fn(t) ?? []) : [t])))
+    patch((s) => ({ threads: s.threads.flatMap((t) => (t.id === threadId ? (fn(t) ?? []) : [t])) }))
   }
   function add(body: string, held: boolean) {
-    setThreads((prev) => [...prev, { id: `n${prev.length}`, comments: [{ author: 'You', when: held ? '' : 'just now', body, pending: held }], resolvable: false, resolved: false }])
+    patch((s) => ({
+      threads: [...s.threads, { id: `n${s.serial}`, comments: [{ author: 'You', when: held ? '' : 'just now', body, pending: held }], resolvable: false, resolved: false }],
+      serial: s.serial + 1,
+      composing: '',
+    }))
   }
   function submit(verdict: Verdict) {
     const said = summary.trim()
-    setThreads((prev) => {
-      const sent = prev.map((t) => ({ ...t, comments: t.comments.map((c) => (c.pending ? { ...c, pending: false, when: 'just now' } : c)) }))
-      return said ? [...sent, { id: `n${sent.length}`, comments: [{ author: 'You', when: 'just now', body: said }], resolvable: false, resolved: false }] : sent
+    patch((s) => {
+      const sent = s.threads.map((t) => ({ ...t, comments: t.comments.map((c) => (c.pending ? { ...c, pending: false, when: 'just now' } : c)) }))
+      return {
+        threads: said ? [...sent, { id: `n${s.serial}`, comments: [{ author: 'You', when: 'just now', body: said }], resolvable: false, resolved: false }] : sent,
+        serial: said ? s.serial + 1 : s.serial,
+        summary: '',
+        askedChanges: s.askedChanges || verdict === 'Request Changes',
+      }
     })
     if (verdict === 'Approve' && !approved) onApprove()
-    if (verdict === 'Request Changes') setAskedChanges(true)
-    setSummary('')
     closePanel(true)
+  }
+  /**
+   * Goes to a held comment where it stands and opens its editor with the caret in it: on its line in
+   * Changes, or in Conversation when it's on the request.
+   */
+  function editHeld(h: Held) {
+    const t = threads.find((x) => x.id === h.thread)
+    edits.current += 1
+    setPanel(false)
+    setEditing({ thread: h.thread, index: h.index, n: edits.current })
+    if (t?.fileIndex !== undefined && t.at !== undefined) {
+      const path = review.files[t.fileIndex]?.path
+      // A viewed file keeps its lines folded away; the comment's in them.
+      if (path) patch((s) => ({ viewed: new Set([...s.viewed].filter((v) => v !== path)) }))
+      setReveal({ file: t.fileIndex, line: t.at, n: edits.current })
+      setFile(t.fileIndex)
+      setJump({ file: t.fileIndex })
+      setTab('changes')
+    } else setTab('conversation')
   }
 
   function onKey(e: KeyboardEvent<HTMLDivElement>) {
@@ -910,6 +1142,8 @@ function Detail({
     if (e.altKey && (e.metaKey || e.ctrlKey) && digit >= 0) {
       e.preventDefault()
       setTab(TABS[digit]?.[0] ?? 'overview')
+      // From a tab of the bar the keyboard stays there; from inside the page it follows the page.
+      if (!(e.target as HTMLElement).closest('[role="tab"]')) focusAfter('pane')
       return
     }
     if (e.key === 'Escape' && panel) return closePanel(true)
@@ -917,9 +1151,9 @@ function Detail({
     const step = e.key === 'j' ? 1 : e.key === 'k' ? -1 : 0
     if (!step) return
     e.preventDefault()
-    const next = Math.min(Math.max((file ?? -1) + step, 0), review.files.length - 1)
-    setFile(next)
-    setJump({ file: next })
+    const to = Math.min(Math.max((file ?? -1) + step, 0), review.files.length - 1)
+    setFile(to)
+    setJump({ file: to })
   }
 
   const stack = review.stack ? all.filter((r) => r.stack === review.stack) : []
@@ -931,23 +1165,29 @@ function Detail({
   const left = review.files.length - viewed.size
   const openThreads = threads.filter((t) => t.resolvable && !t.resolved).length
   const toggleViewed = (path: string) =>
-    setViewed((prev) => {
-      const next = new Set(prev)
+    patch((s) => {
+      const next = new Set(s.viewed)
       if (next.has(path)) next.delete(path)
       else next.add(path)
-      return next
+      return { viewed: next }
     })
-  const threadProps = (t: Thread) => ({
+  // Under its line a thread stays as it is when it's resolved, as in the app: the press that resolves it is on it.
+  const threadProps = (t: Thread, fold?: ThreadFold, shows?: boolean) => ({
     thread: t,
     live: open,
-    onResolve: () => edit(t.id, (x) => ({ ...x, resolved: !x.resolved })),
+    editing: shows && editing?.thread === t.id ? editing : undefined,
+    onEditing: () => setEditing(undefined),
+    onResolve: () => {
+      fold?.onPin()
+      edit(t.id, (x) => ({ ...x, resolved: !x.resolved }))
+    },
     onDelete: (j: number) => edit(t.id, (x) => (x.comments.length > 1 ? { ...x, comments: x.comments.filter((_, k) => k !== j) } : undefined)),
     onSave: (j: number, body: string) => edit(t.id, (x) => ({ ...x, comments: x.comments.map((c, k) => (k === j ? { ...c, body } : c)) })),
   })
   const pane = (t: ReviewTab) => ({ id: `${id}-${t}`, role: 'tabpanel', 'aria-labelledby': `${id}-${t}-tab`, hidden: tab !== t, tabIndex: 0, className: 'pane' })
 
   return (
-    <div className="detail" onKeyDown={onKey}>
+    <div className="detail" onKeyDown={onKey} ref={rootRef}>
       <article className="card" aria-label={`${review.number} ${review.title}`}>
         <ReviewBar
           id={id}
@@ -974,12 +1214,9 @@ function Detail({
             mine={mine}
             noun={account.noun}
             summary={summary}
-            onSummary={setSummary}
+            onSummary={(v) => patch({ summary: v })}
             onSubmit={submit}
-            onEdit={() => {
-              closePanel(false)
-              setTab('conversation')
-            }}
+            onEdit={editHeld}
             onDelete={(h) => edit(h.thread, (x) => (x.comments.length > 1 ? { ...x, comments: x.comments.filter((_, k) => k !== h.index) } : undefined))}
             onClose={closePanel}
             anchor={reviewRef}
@@ -1038,7 +1275,7 @@ function Detail({
               onAutoMerge={onAutoMerge}
               onReady={onReady}
               onGo={onGo}
-              onThreads={() => setTab('conversation')}
+              onThreads={() => showTab('conversation')}
             />
           )}
 
@@ -1086,7 +1323,7 @@ function Detail({
               openThreads={openThreads}
               // Its author pushed after you asked for changes: the card leads with what to read again.
               status={review.turn === 'came' && !review.movedBack && left > 0 ? `${left === 1 ? '1 file' : `${left} files`} to revisit since your review.` : undefined}
-              onGo={() => (unviewed >= 0 ? goFile(unviewed) : setTab('changes'))}
+              onGo={() => (unviewed >= 0 ? goFile(unviewed) : showTab('changes'))}
             />
           )}
 
@@ -1111,7 +1348,7 @@ function Detail({
                 <Checklist
                   checks={review.checks}
                   onGo={(c) => {
-                    if (c.label === 'Threads') setTab('conversation')
+                    if (c.label === 'Threads') showTab('conversation')
                     if (c.label === 'Stack' && below) onGo(below)
                   }}
                 />
@@ -1123,15 +1360,16 @@ function Detail({
         <div {...pane('changes')} ref={changesRef}>
           <FileList files={review.files} viewed={viewed} onGo={goFile} />
           {review.files.map((f, i) => (
-            <div key={f.path} data-file={i} className="page-file">
+            <div key={f.path} data-file={i} className="page-file" role="group" aria-label={f.path} tabIndex={-1}>
               <DiffView
                 file={f.path}
                 lines={f.lines}
                 viewed={viewed.has(f.path)}
                 onToggleViewed={() => toggleViewed(f.path)}
+                reveal={reveal?.file === i ? reveal : undefined}
                 threadAt={(li, fold) => {
                   const t = threads.find((x) => x.id === `${i}-${li}`)
-                  return t && <ThreadView {...threadProps(t)} fold={fold} />
+                  return t && <ThreadView {...threadProps(t, fold, tab === 'changes')} fold={fold} />
                 }}
               />
             </div>
@@ -1141,10 +1379,12 @@ function Detail({
         <div {...pane('conversation')}>
           {threads.length === 0 && <p className="page-sub">No comments yet.</p>}
           {threads.map((t) => (
-            <ThreadView key={t.id} {...threadProps(t)} flat onWhere={t.fileIndex !== undefined ? () => goFile(t.fileIndex ?? 0) : undefined} />
+            <ThreadView key={t.id} {...threadProps(t, undefined, tab === 'conversation')} flat onWhere={t.fileIndex !== undefined ? () => goFile(t.fileIndex ?? 0) : undefined} />
           ))}
           {open && (
             <Composer
+              text={state.composing}
+              onText={(v) => patch({ composing: v })}
               holds={account.provider === 'gitlab'}
               reviewing={account.provider === 'gitlab' && pending > 0}
               onPost={(body) => add(body, false)}
@@ -1340,9 +1580,19 @@ export function ReviewPanel({
   const keyLabel = useKeyLabel()
   const ref = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
+  // After a comment is deleted its row is gone: the keyboard goes to the one that took its place, or the summary.
+  const deleted = useRef<number | undefined>(undefined)
   useEffect(() => {
     close.current = onClose
   })
+  useEffect(() => {
+    const at = deleted.current
+    if (at === undefined) return
+    deleted.current = undefined
+    const rows = ref.current?.querySelectorAll<HTMLElement>('.outbox li')
+    const row = rows?.[Math.min(at, rows.length - 1)]
+    ;(row?.querySelector<HTMLElement>('button') ?? ref.current?.querySelector<HTMLElement>('textarea'))?.focus()
+  }, [held.length])
   useEffect(() => {
     if (!onClose) return
     if (!window.matchMedia('(pointer: coarse)').matches) ref.current?.querySelector('textarea')?.focus()
@@ -1368,7 +1618,7 @@ export function ReviewPanel({
         <p className="review-panel-note">{note}</p>
         {pending > 0 && (
           <ul className="outbox" aria-label="Comments in your review">
-            {held.map((h) => (
+            {held.map((h, at) => (
               <li key={`${h.thread}-${h.index}`}>
                 <span className="outbox-main">
                   <span className={h.where ? 'outbox-where mono' : 'outbox-where'}>{h.where ?? `On the ${noun}`}</span>
@@ -1379,7 +1629,15 @@ export function ReviewPanel({
                     <button className="icon-btn small" aria-label="Edit this comment" title="Edit" onClick={() => onEdit?.(h)}>
                       <PencilIcon />
                     </button>
-                    <button className="icon-btn small" aria-label="Delete from Review" title="Delete from Review" onClick={() => onDelete(h)}>
+                    <button
+                      className="icon-btn small"
+                      aria-label="Delete from Review"
+                      title="Delete from Review"
+                      onClick={() => {
+                        deleted.current = at
+                        onDelete(h)
+                      }}
+                    >
                       <TrashIcon />
                     </button>
                   </span>
@@ -1483,24 +1741,41 @@ export function FileList({
 }
 
 /** The comment box at the end of the conversation. Once a review is started, ⌘↩ adds to it. */
-function Composer({ holds, reviewing, onPost, onHold }: { holds: boolean; reviewing: boolean; onPost: (b: string) => void; onHold: (b: string) => void }) {
+function Composer({
+  text,
+  onText,
+  holds,
+  reviewing,
+  onPost,
+  onHold,
+}: {
+  /** What's typed and not sent, kept by the review: it's still there on coming back to it. */
+  text: string
+  onText: (t: string) => void
+  holds: boolean
+  reviewing: boolean
+  onPost: (b: string) => void
+  onHold: (b: string) => void
+}) {
   const keyLabel = useKeyLabel()
-  const [text, setText] = useState('')
   const ready = text.trim() !== ''
+  const box = useRef<HTMLTextAreaElement>(null)
   const send = (held: boolean) => {
     if (!ready) return
     if (held) onHold(text.trim())
     else onPost(text.trim())
-    setText('')
+    // The buttons under the box change with what was sent: the keyboard stays in the box, ready for the next.
+    box.current?.focus()
   }
   return (
     <div className="composer">
       <textarea
+        ref={box}
         aria-label="Comment"
         placeholder="Leave a comment. Markdown works."
         rows={3}
         value={text}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => onText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault()
@@ -1542,6 +1817,8 @@ export function ThreadView({
   live,
   flat,
   fold,
+  editing,
+  onEditing,
   onWhere,
   onResolve,
   onDelete,
@@ -1553,6 +1830,10 @@ export function ThreadView({
   flat?: boolean
   /** Under its line in Changes a thread folds to one row; Conversation's cards never do. */
   fold?: ThreadFold
+  /** A comment of this thread whose editor is to open, once. */
+  editing?: { index: number; n: number }
+  /** The editor has opened: the request is done with. */
+  onEditing?: () => void
   onWhere?: () => void
   onResolve?: () => void
   onDelete?: (j: number) => void
@@ -1608,8 +1889,10 @@ export function ThreadView({
       )}
       {thread.comments.map((c, j) => (
         <CommentView
-          key={`${j}-${c.body}`}
+          key={j}
           comment={c}
+          edit={editing?.index === j ? editing.n : undefined}
+          onEditing={onEditing}
           onDelete={live && onDelete ? () => onDelete(j) : undefined}
           onSave={live && onSave ? (body) => onSave(j, body) : undefined}
         />
@@ -1674,12 +1957,28 @@ export function NextStep({
 }) {
   const s = review.standing ?? 'waiting'
   const auto = review.step?.startsWith('Auto-merge on')
+  // A press here swaps the buttons it was on for others, or for none: the keyboard goes to the first
+  // of what's there now, or to the card when it has none (a merge, once it's done).
+  const card = useRef<HTMLDivElement>(null)
+  const acted = useRef(false)
+  useEffect(() => {
+    if (!acted.current) return
+    acted.current = false
+    const el = card.current
+    ;(el?.querySelector<HTMLElement>('.actions button') ?? el)?.focus()
+  })
+  const act =
+    <A extends unknown[]>(fn: (...a: A) => void) =>
+    (...a: A) => {
+      acted.current = true
+      fn(...a)
+    }
   let note: ReactNode = review.why
   let actions: ReactNode = null
   if (walking) {
     note = 'Merging the stack: each part merges as soon as it’s ready. Keep Mrow open until it’s done.'
     actions = (
-      <button className="act" onClick={onStopWalk}>
+      <button className="act" onClick={act(onStopWalk)}>
         Stop
       </button>
     )
@@ -1690,10 +1989,10 @@ export function NextStep({
         : `Merge ${review.number} into ${review.target}?`
     actions = (
       <>
-        <button className="act primary" onClick={() => onMerge(confirm)}>
+        <button className="act primary" onClick={act(() => onMerge(confirm))}>
           <MergeIcon /> {confirm === 'stack' ? 'Merge the Stack' : 'Merge'}
         </button>
-        <button className="act" onClick={onCancel}>
+        <button className="act" onClick={act(onCancel)}>
           Cancel
         </button>
       </>
@@ -1701,11 +2000,11 @@ export function NextStep({
   } else if (s === 'ready') {
     actions = (
       <>
-        <button className="act primary" onClick={() => onAsk('merge')}>
+        <button className="act primary" onClick={act(() => onAsk('merge'))}>
           <MergeIcon /> Merge
         </button>
         {above && (
-          <button className="act" onClick={() => onAsk('stack')}>
+          <button className="act" onClick={act(() => onAsk('stack'))}>
             Merge the Stack…
           </button>
         )}
@@ -1727,19 +2026,19 @@ export function NextStep({
     )
   } else if (s === 'waiting' || s === 'quiet') {
     actions = (
-      <button className="act" onClick={() => onAutoMerge(!auto)} title={`${account.name} merges it by itself once everything passes`}>
+      <button className="act" onClick={act(() => onAutoMerge(!auto))} title={`${account.name} merges it by itself once everything passes`}>
         {auto ? 'Turn Auto-Merge Off' : <><MergeIcon /> Merge When Ready</>}
       </button>
     )
   } else if (s === 'draft') {
     actions = (
-      <button className="act" onClick={onReady}>
+      <button className="act" onClick={act(onReady)}>
         <CheckIcon /> Mark Ready
       </button>
     )
   }
   return (
-    <div className="next-step">
+    <div className="next-step" ref={card} tabIndex={-1}>
       <p className="next-head">
         <StandingMark standing={s} /> {review.step}
       </p>
@@ -1790,6 +2089,7 @@ export function AccountPicker({
   onChange,
   onAll,
   forceOpen,
+  keys = forceOpen,
 }: {
   account: Account
   /** All accounts is chosen: both accounts' requests in every list. */
@@ -1797,13 +2097,56 @@ export function AccountPicker({
   onChange?: (p: Provider) => void
   onAll?: () => void
   forceOpen?: boolean
+  /** Show each account's key. The figure of the menu does; the window's does where it can take them. */
+  keys?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const isOpen = forceOpen || open
-  const list = Object.values(accounts) as Account[]
+  const list = accountOrder.map((p) => accounts[p])
+  const keyLabel = useKeyLabel()
+  const root = useRef<HTMLDivElement>(null)
+  const button = useRef<HTMLButtonElement>(null)
+  // Opening the menu puts the keyboard on the account that's chosen; choosing, or Escape, gives it back to the button.
+  useEffect(() => {
+    if (!open) return
+    const items = root.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]')
+    ;(root.current?.querySelector<HTMLElement>('[aria-checked="true"]') ?? items?.[0])?.focus()
+    const away = (e: PointerEvent) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', away)
+    return () => document.removeEventListener('pointerdown', away)
+  }, [open])
+  const choose = (go?: () => void) => () => {
+    go?.()
+    setOpen(false)
+    button.current?.focus()
+  }
+  function onMenuKey(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.key === 'Escape') {
+      e.stopPropagation()
+      setOpen(false)
+      button.current?.focus()
+      return
+    }
+    const to = { ArrowDown: 1, ArrowUp: -1, Home: 'first', End: 'last' }[e.key]
+    if (to === undefined) return
+    e.preventDefault()
+    const items = [...(root.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])]
+    const at = items.indexOf(document.activeElement as HTMLElement)
+    const next = to === 'first' ? 0 : to === 'last' ? items.length - 1 : (at + (to as number) + items.length) % items.length
+    items[next]?.focus()
+  }
   return (
-    <div className="picker">
-      <button className="picker-btn" aria-expanded={isOpen} aria-haspopup="menu" onClick={() => !forceOpen && setOpen((v) => !v)}>
+    <div
+      className="picker"
+      ref={root}
+      onBlur={(e) => {
+        // Tabbing out of the menu closes it.
+        if (open && !root.current?.contains(e.relatedTarget as Node | null)) setOpen(false)
+      }}
+    >
+      <button ref={button} className="picker-btn" aria-expanded={isOpen} aria-haspopup="menu" onClick={() => !forceOpen && setOpen((v) => !v)}>
         {all ? <BothMarks /> : <ProviderMark provider={account.provider} />}
         <span className="picker-text">
           <span className="picker-name">{all ? 'All accounts' : account.name}</span>
@@ -1812,17 +2155,14 @@ export function AccountPicker({
         <Chevron className="chev" />
       </button>
       {isOpen && (
-        <div className="picker-menu" role="menu">
-          {list.map((a) => (
+        <div className="picker-menu" role="menu" aria-label="Accounts" onKeyDown={onMenuKey}>
+          {list.map((a, i) => (
             <button
               key={a.provider}
               role="menuitemradio"
               aria-checked={!all && a.provider === account.provider}
               className="picker-item"
-              onClick={() => {
-                onChange?.(a.provider)
-                setOpen(false)
-              }}
+              onClick={choose(() => onChange?.(a.provider))}
             >
               <ProviderMark provider={a.provider} />
               <span className="picker-text">
@@ -1833,24 +2173,23 @@ export function AccountPicker({
                   {a.host}, through {a.cli}
                 </span>
               </span>
-              {!all && a.provider === account.provider && <CheckIcon className="check" />}
+              {keys && <kbd>{keyLabel(`⌃${i + 1}`)}</kbd>}
+              <span className="picker-check">{!all && a.provider === account.provider && <CheckIcon className="check" />}</span>
             </button>
           ))}
           <button
             role="menuitemradio"
             aria-checked={!!all}
             className="picker-item"
-            onClick={() => {
-              onAll?.()
-              setOpen(false)
-            }}
+            onClick={choose(onAll)}
           >
             <BothMarks />
             <span className="picker-text">
               <span className="picker-name">All Accounts</span>
               <span className="picker-host">Both in one list</span>
             </span>
-            {all && <CheckIcon className="check" />}
+            {keys && <kbd>{keyLabel('⌃0')}</kbd>}
+            <span className="picker-check">{all && <CheckIcon className="check" />}</span>
           </button>
         </div>
       )}
@@ -1863,27 +2202,49 @@ export function DiffView({
   lines,
   viewed,
   onToggleViewed,
+  reveal,
   threadAt,
 }: {
   file: string
   lines: Line2[]
   viewed?: boolean
   onToggleViewed?: () => void
+  /** A line whose thread is to be open, once, however it was left. */
+  reveal?: { line: number; n: number }
   /** The thread under a line, drawn by the review it's in; without it, the line's own, as a still. */
   threadAt?: (line: number, fold: ThreadFold) => ReactNode
 }) {
   // Which threads are open, by line, once a mark or a folded row has been pressed. Until then a
   // thread is open unless it's resolved with nothing new in it, as in the app.
   const [opened, setOpened] = useState<Record<number, boolean>>({})
+  const root = useRef<HTMLDivElement>(null)
+  // A thread folded to a row is gone once it's opened: the keyboard goes to its mark, which stays.
+  const toMark = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (reveal) setOpened((prev) => ({ ...prev, [reveal.line]: true }))
+  }, [reveal?.n])
+  useEffect(() => {
+    const i = toMark.current
+    if (i === undefined) return
+    toMark.current = undefined
+    root.current?.querySelector<HTMLElement>(`[data-mark="${i}"]`)?.focus()
+  })
   const foldOf = (i: number, l: Line2): ThreadFold => {
     const open = opened[i] ?? !(l.resolved && !l.thread?.some((c) => c.unseen || c.pending))
-    return { open, onToggle: () => setOpened((prev) => ({ ...prev, [i]: !open })) }
+    return {
+      open,
+      onToggle: () => {
+        toMark.current = i
+        setOpened((prev) => ({ ...prev, [i]: !open }))
+      },
+      onPin: () => setOpened((prev) => ({ ...prev, [i]: true })),
+    }
   }
   const adds = lines.filter((l) => l.kind === 'add').length
   const dels = lines.filter((l) => l.kind === 'del').length
   const threads = lines.filter((l) => l.thread).length
   return (
-    <div className={viewed ? 'diff is-viewed' : 'diff'}>
+    <div className={viewed ? 'diff is-viewed' : 'diff'} ref={root}>
       <div className="diff-head">
         <span className="diff-file">{file}</span>
         <span className="spacer" />
@@ -1922,6 +2283,7 @@ export function DiffView({
                   <span className="tmark">
                     {thread && (
                       <button
+                        data-mark={i}
                         className={l.thread?.some((c) => c.unseen || c.pending) ? 'tmark-btn new' : 'tmark-btn'}
                         aria-label={fold.open ? 'Fold the thread on this line' : 'Open the thread on this line'}
                         aria-expanded={fold.open}
@@ -1944,11 +2306,48 @@ export function DiffView({
 }
 type Line2 = Review['files'][number]['lines'][number]
 /** Whether a thread under a line is open, and the press that folds or opens it. */
-type ThreadFold = { open: boolean; onToggle: () => void }
+type ThreadFold = { open: boolean; onToggle: () => void; /** Keeps it open, as pressing Resolve on it does. */ onPin: () => void }
 
-function CommentView({ comment, onDelete, onSave }: { comment: Comment; onDelete?: () => void; onSave?: (body: string) => void }) {
+function CommentView({
+  comment,
+  edit,
+  onEditing,
+  onDelete,
+  onSave,
+}: {
+  comment: Comment
+  /** Changes when something asks for the editor to open on this comment. */
+  edit?: number
+  onEditing?: () => void
+  onDelete?: () => void
+  onSave?: (body: string) => void
+}) {
   const [editing, setEditing] = useState<string>()
+  const area = useRef<HTMLTextAreaElement>(null)
+  const pencil = useRef<HTMLButtonElement>(null)
+  const done = useRef(false)
   const tools = comment.pending && (onDelete || onSave)
+  useEffect(() => {
+    if (edit === undefined || !onSave) return
+    setEditing(comment.body)
+    onEditing?.()
+  }, [edit])
+  // The editor takes the caret, at the end of what's there; when it closes the pencil takes it back.
+  const open = editing !== undefined
+  useEffect(() => {
+    if (open) {
+      const a = area.current
+      a?.focus()
+      a?.setSelectionRange(a.value.length, a.value.length)
+    } else if (done.current) {
+      done.current = false
+      pencil.current?.focus()
+    }
+  }, [open])
+  const close = () => {
+    done.current = true
+    setEditing(undefined)
+  }
   return (
     <div className={comment.pending ? 'comment pending' : 'comment'}>
       <Avatar name={comment.author} />
@@ -1966,7 +2365,7 @@ function CommentView({ comment, onDelete, onSave }: { comment: Comment; onDelete
           {tools && editing === undefined && (
             <span className="comment-tools">
               {onSave && (
-                <button className="icon-btn small" aria-label="Edit" title="Edit" onClick={() => setEditing(comment.body)}>
+                <button ref={pencil} className="icon-btn small" aria-label="Edit" title="Edit" onClick={() => setEditing(comment.body)}>
                   <PencilIcon />
                 </button>
               )}
@@ -1981,23 +2380,26 @@ function CommentView({ comment, onDelete, onSave }: { comment: Comment; onDelete
         {editing !== undefined ? (
           <div className="composer">
             <textarea
+              ref={area}
               aria-label="Edit your comment"
               rows={2}
               value={editing}
-              autoFocus
               onChange={(e) => setEditing(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Escape') setEditing(undefined)
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  close()
+                }
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && editing.trim()) {
                   e.preventDefault()
                   onSave?.(editing.trim())
-                  setEditing(undefined)
+                  close()
                 }
               }}
             />
             <div className="composer-foot">
               <span className="spacer" />
-              <button className="act" onClick={() => setEditing(undefined)}>
+              <button className="act" onClick={close}>
                 Cancel
               </button>
               <button
@@ -2005,7 +2407,7 @@ function CommentView({ comment, onDelete, onSave }: { comment: Comment; onDelete
                 disabled={!editing.trim()}
                 onClick={() => {
                   onSave?.(editing.trim())
-                  setEditing(undefined)
+                  close()
                 }}
               >
                 Save
@@ -2029,22 +2431,77 @@ function Avatar({ name }: { name: string }) {
   )
 }
 
+/** What's become of Ask's draft on a request: kept by the window so it's there on coming back to the request. */
+type AskState = { agent: (typeof AGENTS)[number]; sent?: 'posted' | 'held'; draft: string; editing: boolean }
+
 /** The chat beside a review, with a comment the agent drafted and you haven't posted. */
-export function AskChat({ review, account, compact, onClose }: { review: Review; account: Account; compact?: boolean; onClose?: () => void }) {
-  const [agent, setAgent] = useState<(typeof AGENTS)[number]>('Claude')
+export function AskChat({
+  review,
+  account,
+  compact,
+  saved,
+  landed,
+  onKeep,
+  onSend,
+  onClose,
+}: {
+  review: Review
+  account: Account
+  compact?: boolean
+  saved?: AskState
+  /** What the review has done with the comment this held, so the card can say so. */
+  landed?: 'held' | 'posted' | 'gone'
+  onKeep?: (a: AskState) => void
+  /** The draft went into the request: on its line, posted or held. */
+  onSend?: (line: number, body: string, held: boolean) => void
+  onClose?: () => void
+}) {
+  const [agent, setAgent] = useState<(typeof AGENTS)[number]>(saved?.agent ?? 'Claude')
   // What became of the draft: posted at once, or held in the pending review until it's finished.
-  const [sent, setSent] = useState<'posted' | 'held'>()
+  const [held, setSent] = useState<'posted' | 'held' | undefined>(saved?.sent)
+  // A held draft is in the review until the review is sent (then it's posted) or the comment is deleted from it.
+  const sent = held === 'held' && landed === 'posted' ? 'posted' : held === 'held' && landed === 'gone' ? undefined : held
   const posted = sent !== undefined
-  const [editing, setEditing] = useState(false)
+  const [editing, setEditing] = useState(saved?.editing ?? false)
   const file = review.files[0]
   const line = review.draftLine ?? file?.lines.find((l) => l.kind === 'add')?.new ?? 1
   const name = file?.path.split('/').pop() ?? ''
   const [draft, setDraft] = useState(
-    review.draftComment ?? `Is anything else in the project still calling this the old way? If so, it needs the same change before this merges.`,
+    saved?.draft ?? review.draftComment ?? `Is anything else in the project still calling this the old way? If so, it needs the same change before this merges.`,
   )
+  useEffect(() => {
+    if (sent !== held) setSent(sent)
+  }, [sent, held])
+  useEffect(() => {
+    onKeep?.({ agent, sent, draft, editing })
+  }, [agent, sent, draft, editing])
+  // A press that swaps the buttons it was on leaves the keyboard on nothing: it goes to what's there now.
+  const card = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLTextAreaElement>(null)
+  const edit = useRef<HTMLButtonElement>(null)
+  const moved = useRef<'edit' | 'done' | 'sent' | undefined>(undefined)
+  useEffect(() => {
+    const to = moved.current
+    if (!to) return
+    moved.current = undefined
+    if (to === 'edit') box.current?.focus()
+    else if (to === 'done') edit.current?.focus()
+    else card.current?.focus()
+  }, [editing, sent])
+  const send = (how: 'posted' | 'held') => {
+    moved.current = 'sent'
+    setEditing(false)
+    setSent(how)
+    onSend?.(line, draft.trim(), how === 'held')
+  }
   const threads = review.files.flatMap((f) => f.lines.filter((l) => l.thread)).length + review.conversation.length
   return (
-    <div className={compact ? 'chat compact' : 'chat'}>
+    <div
+      className={compact ? 'chat compact' : 'chat'}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && onClose && !(e.target as HTMLElement).closest('textarea')) onClose()
+      }}
+    >
       <div className="chat-head">
         <ChatIcon />
         <label className="chat-agent">
@@ -2074,43 +2531,36 @@ export function AskChat({ review, account, compact, onClose }: { review: Review;
         </div>
         <p className="chat-tool">Read {name}</p>
         <p className="msg agent">One worth raising, on the line that changed:</p>
-        <div className={posted ? 'draft posted' : 'draft'}>
+        <div className={posted ? 'draft posted' : 'draft'} ref={card} tabIndex={-1}>
           <p className="draft-head">
             <ChatIcon />
             <span>
               Draft comment · On {name} line {line}
             </span>
             <span className="spacer" />
-            <span className="quiet">{sent === 'held' ? 'In your review' : sent ? 'Posted' : 'Not posted'}</span>
+            <span className="quiet">{sent === 'held' ? 'In your review' : sent ? `Posted to ${account.name}` : 'Not posted'}</span>
           </p>
           {editing ? (
-            <textarea aria-label="Comment" value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} />
+            <textarea ref={box} aria-label="Comment" value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} />
           ) : (
             <p className="draft-body">{draft}</p>
           )}
           {!posted && (
             <div className="actions end">
-              <button className="act" onClick={() => setEditing((v) => !v)}>
+              <button
+                ref={edit}
+                className="act"
+                onClick={() => {
+                  moved.current = editing ? 'done' : 'edit'
+                  setEditing((v) => !v)
+                }}
+              >
                 {editing ? 'Done' : 'Edit'}
               </button>
-              <button
-                className="act"
-                disabled={draft.trim() === ''}
-                onClick={() => {
-                  setEditing(false)
-                  setSent('held')
-                }}
-              >
+              <button className="act" disabled={draft.trim() === ''} onClick={() => send('held')}>
                 Start a Review
               </button>
-              <button
-                className="act primary"
-                disabled={draft.trim() === ''}
-                onClick={() => {
-                  setEditing(false)
-                  setSent('posted')
-                }}
-              >
+              <button className="act primary" disabled={draft.trim() === ''} onClick={() => send('posted')}>
                 Post
               </button>
             </div>
@@ -2205,7 +2655,7 @@ function BothMarks() {
   )
 }
 
-function SearchIcon() {
+export function SearchIcon() {
   return (
     <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
       <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.5" />

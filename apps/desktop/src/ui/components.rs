@@ -28,6 +28,7 @@ pub struct ChromeButton {
     icon_size: f32,
     title: String,
     shown: Option<String>,
+    says: Option<String>,
     style: Chrome,
     keys: Option<rune::Shortcut>,
     on: bool,
@@ -49,6 +50,7 @@ impl ChromeButton {
             icon_size: 14.0,
             title: title.into(),
             shown: None,
+            says: None,
             style: Chrome::Icon,
             keys: None,
             on: false,
@@ -126,6 +128,13 @@ impl ChromeButton {
         self
     }
 
+    /// What the tip says when that's more than the title: what a press finds or leads to. A
+    /// button written out, which otherwise has no tip, gets one for these words.
+    pub fn says(mut self, words: impl Into<String>) -> Self {
+        self.says = Some(words.into());
+        self
+    }
+
     pub fn build(self, p: &Pal) -> El {
         let k = p.kit();
         let field = self.style == Chrome::Field;
@@ -148,7 +157,7 @@ impl ChromeButton {
         let weight = if on && self.strong { SEMIBOLD } else { MEDIUM };
         let skin = skin(fill, if field { p.selected } else { p.hover }, p.hover, rest);
         // An icon alone needs its title said, with its keys; a button written out has said it.
-        let (title, keys) = (self.title.clone(), self.keys);
+        let (title, keys) = (self.says.clone().unwrap_or_else(|| self.title.clone()), self.keys);
         let glyph = self.icon.map(|i| {
             let glyph = icon(i, self.icon_size).color(rest).group_color(hovered);
             if self.spinning { glyph.key("spin").looping(rune::LoopSpec::rotation(1.0)) } else { glyph }
@@ -202,16 +211,10 @@ impl ChromeButton {
                     }
                     None => face.child(dotted(words)),
                 };
-                let hint = keys.as_ref().map(|keys| keys.menu_display());
+                let hint = keys.as_ref().map(crate::ui::tips::menu_written);
                 // Its keys at its end, as keycaps: the one way keys are shown to the eye.
                 if let Some(keys) = &keys {
-                    // On light's field a cap's own fill is the field's, a shade apart: there a
-                    // hairline gives the caps their edge. Dark's stand out as they are.
-                    let mut caps = (*k).clone();
-                    if field && !p.dark {
-                        let metrics = caps.metrics.keybind.unwrap_or_else(|| rune_kit::KeybindMetrics::kit(&caps));
-                        caps.metrics.keybind = Some(rune_kit::KeybindMetrics { border_width: 1.0, border_color: p.strong_line, ..metrics });
-                    }
+                    let caps = if field { field_caps(p) } else { (*k).clone() };
                     face = face.grow(1.0).child(el().grow(1.0).min_w(14.0)).child(crate::ui::tips::keycaps(&caps, keys));
                 }
                 let mut b = Button::new(self.title).label_with(move |_, _| face).skin(skin).disabled(!self.enabled).press_on_return(true);
@@ -220,8 +223,12 @@ impl ChromeButton {
                 }
                 let b = b.build(&k).gap(7.0).px(self.pad);
                 // Its keys are on its face, so no tip repeats them; a screen reader still hears them.
-                match hint {
+                let b = match hint {
                     Some(h) => b.shortcut_hint(h),
+                    None => b,
+                };
+                match self.says {
+                    Some(words) => b.tip(words.clone(), None).description(words),
                     None => b,
                 }
             }
@@ -233,6 +240,18 @@ impl ChromeButton {
         // The kit's sizes are its own bars'; the chrome's row is a little taller and rounder.
         reach(p, b.key(self.key).h(CHROME_HEIGHT).radius(7.0).hover_group())
     }
+}
+
+/// The kit that draws the keycaps on a field's face (the header's Search, the queue's filter).
+/// On light's field a cap's own fill is the field's, a shade apart: there a hairline gives the
+/// caps their edge. Dark's stand out as they are.
+pub fn field_caps(p: &Pal) -> rune_kit::Kit {
+    let mut caps = (*p.kit()).clone();
+    if !p.dark {
+        let metrics = caps.metrics.keybind.unwrap_or_else(|| rune_kit::KeybindMetrics::kit(&caps));
+        caps.metrics.keybind = Some(rune_kit::KeybindMetrics { border_width: 1.0, border_color: p.strong_line, ..metrics });
+    }
+    caps
 }
 
 /// A button's colours as rune-kit paints them: its fill, what lies over that under the pointer
@@ -283,9 +302,10 @@ fn pill(p: &Pal, count: &str, size: f32, fill: Color, ink: Color) -> El {
 
 /// A shortcut hint written with the Mac's glyphs ("⇧⌘A", "⌘↩ to post"), as this platform labels
 /// it: unchanged on macOS, "Ctrl+Shift+A" and "Ctrl+Enter to post" elsewhere, where Ctrl stands
-/// in for both ⌘ and ⌃ (see `actions::COMMANDS`).
+/// in for both ⌘ and ⌃ (see `actions::COMMANDS`). A scene drawn as a Mac writes keys
+/// (`platform::keys_as_mac`) keeps the glyphs anywhere.
 pub fn keys(mac: &str) -> String {
-    if cfg!(target_os = "macos") { mac.to_string() } else { off_mac(mac) }
+    if crate::platform::keys_as_mac() { mac.to_string() } else { off_mac(mac) }
 }
 
 fn off_mac(mac: &str) -> String {

@@ -1,4 +1,7 @@
 import { useState } from 'react'
+import type { ReactNode } from 'react'
+import { Link } from '@tanstack/react-router'
+import { MEASURED_MB, MEASURED_MONTH, MEASURED_ON } from '../lib/memory'
 import { CopyButton } from './CopyButton'
 import {
   AccountPicker,
@@ -456,12 +459,12 @@ export function FlowFigure() {
   )
 }
 
-/** Memory in use, measured 2026-11-19 (the figure's note says how). Whole megabytes. */
+/** Memory in use as measured on `MEASURED_ON` (the figure's note says how), in whole megabytes. */
 const MEMORY: { who: string; what: string; mb: number; upTo?: number; ours?: boolean }[] = [
-  { who: 'Mrow', what: 'The whole app, a 40-file, 12,000-line diff open', mb: 33, upTo: 79, ours: true },
-  { who: 'One GitHub tab', what: 'A pull request’s changes, in Chrome', mb: 157 },
-  { who: 'Five GitHub tabs', what: 'Five pull requests, a tab each', mb: 444 },
-  { who: 'Chrome, with those five', what: 'The tabs and the browser around them', mb: 903 },
+  { who: 'Mrow', what: 'The whole app, a 40-file, 12,000-line diff open', mb: MEASURED_MB.mrow, upTo: MEASURED_MB.mrowUpTo, ours: true },
+  { who: 'One GitHub tab', what: 'A pull request’s changes, in Chrome', mb: MEASURED_MB.tab },
+  { who: 'Five GitHub tabs', what: 'Five pull requests, a tab each', mb: MEASURED_MB.fiveTabs },
+  { who: 'Chrome, with those five', what: 'The tabs and the browser around them', mb: MEASURED_MB.chrome },
 ]
 
 /** Mrow's memory beside GitHub's in Chrome. A table, so it reads without the bars. */
@@ -498,8 +501,8 @@ export function MemoryFigure() {
         </tbody>
       </table>
       <figcaption className="memory-how">
-        Memory in use (proportional set size), measured on 19 November 2026 on Linux, with an AMD Ryzen AI Max+ 395 and
-        Radeon 8060S graphics. Mrow is a release build in a window, showing a made-up review; it reached 79 MB on runs
+        Memory in use (proportional set size), measured on {MEASURED_ON} on Linux, with an AMD Ryzen AI Max+ 395 and
+        Radeon 8060S graphics. Mrow is a release build in a window, showing a made-up review; it reached {MEASURED_MB.mrowUpTo} MB on runs
         where the graphics stack also loaded NVIDIA’s driver. Chrome is Chrome for Testing 158 with a fresh profile,
         signed out of GitHub, each tab scrolled until every file’s diff had loaded. The pull requests were
         facebook/react #38278, #38135 and #38172, which measured 151 to 158 MB, then #38209 and #38215 for five. A tab
@@ -509,9 +512,23 @@ export function MemoryFigure() {
   )
 }
 
-const COMPARE: { row: string; mrow: string; github: string; hosted: string }[] = [
+/** Says when a memory figure was measured, and leads to how. */
+function MeasuredIn() {
+  return (
+    <Link to="/" hash="memory">
+      measured in {MEASURED_MONTH}
+    </Link>
+  )
+}
+
+const COMPARE: { row: string; mrow: ReactNode; github: ReactNode; hosted: string }[] = [
   { row: 'What it is', mrow: 'An app on your computer', github: 'A tab in your browser', hosted: 'A website in your browser' },
-  { row: 'Memory', mrow: 'About 33 MB for everything', github: 'About 157 MB per pull request', hosted: 'A browser tab per review' },
+  {
+    row: 'Memory',
+    mrow: <>About {MEASURED_MB.mrow} MB for everything, <MeasuredIn /></>,
+    github: <>About {MEASURED_MB.tab} MB per pull request, <MeasuredIn /></>,
+    hosted: 'A browser tab per review',
+  },
   {
     row: 'Your token',
     mrow: 'Stays in gh or glab; Mrow never reads it',

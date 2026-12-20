@@ -18,7 +18,7 @@ const TAB_MIN: f32 = 88.0;
 const TAB_GAP: f32 = 3.0;
 /// How far the strip fades at an edge it has scrolled past.
 const TAB_FADE: f32 = 24.0;
-/// What the strip keeps clear before the filter field.
+/// What the strip keeps clear before the Search field.
 const STRIP_END: f32 = 12.0;
 /// The widest tab: a title of 200 points between the glyph and the tab's end.
 const TAB_MAX: f32 = 238.0;
@@ -56,7 +56,7 @@ pub fn strip(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {
 /// The strip as Mrow draws it: a row of tabs that squeezes, then scrolls.
 fn drawn(p: &Pal, tabs: &[Tab], selected: Option<&str>, cx: &Cx<App>) -> El {
     let count = tabs.len();
-    // Squeezed, tabs give up their titles instead of running under the filter field. Once every
+    // Squeezed, tabs give up their titles instead of running under the Search field. Once every
     // one of them is down to its glyph and reference and they still don't fit, the strip scrolls.
     let room = cx.layout_size("header/tabs").map(|size| size[0] - STRIP_END);
     let least = count as f32 * TAB_MIN + count.saturating_sub(1) as f32 * TAB_GAP;
@@ -583,8 +583,8 @@ mod tests {
             let tabs = rt.state.store.tabs.clone();
             assert!(tabs.len() > 6, "the scene opens every request: {}", tabs.len());
             let view = element(&rt, strip.scroll()).rect;
-            let filter = element(&rt, "find").rect;
-            assert!(view[0] + view[2] <= filter[0], "{strip:?}: the tabs stop short of the filter field");
+            let filter = element(&rt, "search").rect;
+            assert!(view[0] + view[2] <= filter[0], "{strip:?}: the tabs stop short of the Search field");
             for id in &tabs {
                 let width = element(&rt, &strip.key(id)).rect[2];
                 assert!((width - TAB_MIN).abs() < 0.5, "{strip:?}: every tab is down to its glyph and its reference: {width}");
@@ -611,7 +611,7 @@ mod tests {
         let rt = window(WINDOW, Strip::Drawn, three_tabs);
         assert!(rt.find("tab-scroll").is_none(), "three tabs have room: the row is as it always was");
         let strip = element(&rt, "tabs").rect;
-        let filter = element(&rt, "find").rect;
+        let filter = element(&rt, "search").rect;
         assert!(strip[0] + strip[2] <= filter[0] + 0.5);
     }
 
@@ -632,7 +632,7 @@ mod tests {
         // A press on the header beside the tabs still moves the window.
         let list = element(&rt, strip.list()).rect;
         let (x, y) = (list[0] + list[2] + 40.0, list[1] + list[3] / 2.0);
-        assert!(x < element(&rt, "find").rect[0], "there is bare header after the last tab");
+        assert!(x < element(&rt, "search").rect[0], "there is bare header after the last tab");
         rt.pointer_down(x, y);
         rt.pointer_move(x + 30.0, y + 10.0);
         rt.frame(1.0 / 60.0);

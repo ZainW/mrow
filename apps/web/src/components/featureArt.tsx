@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
 import { Keys } from './Chapter'
-import { StandingMark } from './AppMock'
+import { SearchIcon, StandingMark } from './AppMock'
 import { reviews } from './mockData'
 import type { Review } from './mockData'
 import type { Visual } from '../lib/changelog'
+import { MEASURED_MB, MEASURED_MONTH, MEASURED_ON } from '../lib/memory'
 
 // Small illustrations for the home page's feature cards, drawn from the same fictional queue as the window.
 const github = reviews.github
@@ -56,26 +57,26 @@ export function AskArt() {
 
 export function MemoryArt() {
   return (
-    <Art label="Memory in use: Mrow, the whole app with a 12,000-line diff open, 33 megabytes. One GitHub tab, 157 megabytes. Same scale.">
+    <Art label={`Memory in use, measured on ${MEASURED_ON}: Mrow, the whole app with a 12,000-line diff open, ${MEASURED_MB.mrow} megabytes. One GitHub tab, ${MEASURED_MB.tab} megabytes. Same scale.`}>
       <div className="art-mem">
         <p className="art-mem-num">
-          33 <span>MB</span>
+          {MEASURED_MB.mrow} <span>MB</span>
         </p>
-        <p className="art-mem-what">the whole app, a 12,000-line diff open</p>
+        <p className="art-mem-what">the whole app, a 12,000-line diff open, measured in {MEASURED_MONTH}</p>
         <div className="art-bars">
           <div className="art-bar-row">
             <span>Mrow</span>
             <span className="art-bar">
-              <span className="art-bar-fill ours" style={{ width: `${(33 / 157) * 100}%` }} />
+              <span className="art-bar-fill ours" style={{ width: `${(MEASURED_MB.mrow / MEASURED_MB.tab) * 100}%` }} />
             </span>
-            <span className="mono">33 MB</span>
+            <span className="mono">{MEASURED_MB.mrow} MB</span>
           </div>
           <div className="art-bar-row">
             <span>One GitHub tab</span>
             <span className="art-bar">
               <span className="art-bar-fill" style={{ width: '100%' }} />
             </span>
-            <span className="mono">157 MB</span>
+            <span className="mono">{MEASURED_MB.tab} MB</span>
           </div>
         </div>
       </div>
@@ -234,8 +235,8 @@ const SHAPE = [
 
 // Two hunks of a diff with the keys that move between them; the reader is on the second.
 const HUNKS = [
-  { old: '@@ −12,8', now: ' +12,9', key: 'H', on: false },
-  { old: '@@ −27,6', now: ' +28,9', key: 'L', on: true },
+  { range: '−12,8 +12,9', key: 'H', on: false },
+  { range: '−27,6 +28,9', key: 'L', on: true },
 ]
 
 // Rows of the inbox, a request each: what happened to it, and which it is.
@@ -245,7 +246,40 @@ const INBOX = [
   { kind: 'reply', glyph: '↩', what: 'Ines replied to you', reference: 'cli#42' },
 ]
 
+// What the palette found, from the header's Search field: a request of each forge, and the list it's in.
+const FOUND = [
+  { forge: 'GL', reference: '!214', title: 'Stream ledger exports', list: 'To review' },
+  { forge: 'GH', reference: '#39', title: 'Export the config', list: 'Done' },
+]
+
 export function ReleaseArt({ visual }: { visual: Visual }) {
+  if (visual === 'search') {
+    return (
+      <Art label="The header's Search field, with the command palette's keys on it. Under it, two requests the palette found: !214 on GitLab, Stream ledger exports, in To review, which is picked, and #39 on GitHub, Export the config, in Done.">
+        <div className="rel-search">
+          <p className="rel-field">
+            <SearchIcon />
+            <span>Search</span>
+            <Keys keys={['⇧⌘P']} />
+          </p>
+          <ul className="rel-rows rel-found">
+            {FOUND.map((f, i) => (
+              <li key={f.reference} className={i === 0 ? 'on' : undefined}>
+                <span className="forge-tag">{f.forge}</span>
+                <span className="rel-two">
+                  <span className="rel-row-main">{f.title}</span>
+                  <span className="rel-found-where">
+                    <span className="rel-row-mono">{f.reference}</span>
+                    {f.list}
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </Art>
+    )
+  }
   if (visual === 'hunk-keys') {
     return (
       <Art label="Two hunks of a diff, the reader on the second. H is beside the first and L beside the second, the keys that move between them, and Go Back has its own key.">
@@ -253,8 +287,8 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
           {HUNKS.map((h) => (
             <li key={h.key} className={h.on ? 'rel-hunk on' : 'rel-hunk'}>
               <span className="rel-row-mono rel-row-main">
-                {h.old}
-                <span className="rel-wide">{h.now}</span>
+                <span className="rel-at">@@ </span>
+                {h.range}
               </span>
               <Keys keys={[h.key]} />
             </li>
@@ -272,17 +306,19 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
       <Art label="A hunk's header with Ask and Explain at its end, over line 28 of the hunk. Under it, Check My Review, with 2 comments pending.">
         <ul className="rel-rows">
           <li>
-            <span className="rel-row-mono quiet rel-row-main">@@ −27,6</span>
+            <span className="rel-row-mono quiet rel-row-main">
+              <span className="rel-at">@@ </span>−27,6
+            </span>
             <span className="rel-act">Ask</span>
-            <span className="rel-act rel-wide">Explain</span>
+            <span className="rel-act">Explain</span>
           </li>
           <li className="rel-code">
             <span className="rel-row-mono quiet">28</span>
-            <span className="rel-row-mono rel-row-main">while let Some(rows)</span>
+            <span className="rel-row-mono rel-row-main">flush(rows)</span>
           </li>
-          <li>
+          <li className="rel-wrap">
             <span className="rel-row-main">Check My Review</span>
-            <span className="rel-row-note rel-wide">2 pending</span>
+            <span className="rel-row-note">2 pending</span>
           </li>
         </ul>
       </Art>
@@ -297,8 +333,10 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
               <span className={`rel-event ${e.kind}`} aria-hidden="true">
                 {e.glyph}
               </span>
-              <span className="rel-row-main">{e.what}</span>
-              <span className="rel-row-mono quiet rel-wide">{e.reference}</span>
+              <span className="rel-two">
+                <span className="rel-row-main">{e.what}</span>
+                <span className="rel-row-mono quiet">{e.reference}</span>
+              </span>
             </li>
           ))}
         </ul>
@@ -311,14 +349,13 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
         <ul className="rel-rows">
           <li className="rel-code">
             <span className="rel-row-mono quiet">28</span>
-            <span className="rel-row-mono rel-row-main">while let Some(rows)</span>
+            <span className="rel-row-mono rel-row-main">flush(rows)</span>
           </li>
           <li className="rel-draft">
             <span>Should the flush be optional, or</span>
           </li>
-          <li>
-            <span className="rel-row-main" />
-            <span className="rel-verdict rel-wide">Start a Review</span>
+          <li className="rel-wrap rel-end">
+            <span className="rel-verdict">Start a Review</span>
             <span className="rel-verdict on">Comment</span>
           </li>
         </ul>

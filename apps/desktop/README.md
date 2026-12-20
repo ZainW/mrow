@@ -65,7 +65,8 @@ badge is macOS-only for now.
   the top of the sidebar flips between them or chooses **All accounts**, which puts both queues in
   every list and marks each row with its forge. Both refresh together, so the badge and
   notifications cover both. Turn either off, or point it at a self-hosted or Enterprise host, in
-  Settings. The command palette's **Go to** finds a request in any list of either account.
+  Settings. The command palette's **Go to** finds a request in any list of either account; the
+  **Search** field in the window's header opens it, as ⇧⌘P does.
 - **Four lists**: *To review* (your turn), *Reviewed* (you approved, commented or asked for
   changes, still open), *Mine* (the ones you opened) and *Done* (merged or closed recently). The
   review lists are grouped by when you were asked: Today, Yesterday, This week, This month, Older.
@@ -224,7 +225,7 @@ On Linux, Ctrl stands in for ⌘, and the account switch is Alt+1 / Alt+2 / Alt+
 | ⌘1 ⌘2 ⌘3 ⌘4 | To review, Reviewed, Mine, Done |
 | → ← | In Mine: show every part of a stack, fold it again |
 | ⌥⌘1 ⌥⌘2 ⌥⌘3 | The Overview, Changes and Conversation tabs |
-| ⇧⌘P | Command palette |
+| ⇧⌘P, or the header's Search field | Command palette: run a command, or go to a request in any list |
 | J K | Next / previous file in Changes |
 | L H | Next / previous hunk in Changes |
 | ⌘[ | Go back to the place before a jump in this review |

@@ -51,7 +51,7 @@ use crate::ui::motion::DISCLOSURE;
 use crate::ui::theme::{CARD_RADIUS, GUTTER, HEADER_HEIGHT, Pal, SEMIBOLD, TRAFFIC_LIGHTS_WIDTH, serif, ui};
 
 /// Below this window width the layout is compact: the sidebar shows no wider than
-/// `COMPACT_SIDEBAR` (the width chosen is kept for wide windows), and the header's Filter field
+/// `COMPACT_SIDEBAR` (the width chosen is kept for wide windows), and the header's Search field
 /// folds to its icon.
 pub const COMPACT_BELOW: f32 = 900.0;
 pub const COMPACT_SIDEBAR: f32 = 250.0;
@@ -253,7 +253,7 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
                 .on_press(actions::refresh),
         )
         .child(tabs::strip(s, p, tab_kit, cx).ml((card_start - buttons_end).max(10.0)).motion(DISCLOSURE).grow(1.0).shrink().min_w(0.0))
-        .child(filter_button(s, p))
+        .child(search_button(s, p))
         .child(
             ChromeButton::new("open", open_title)
                 .icon(&I::OPEN_EXTERNAL, 15.0)
@@ -276,16 +276,16 @@ fn header(s: &App, p: &Pal, tab_kit: &Kit, cx: &Cx<App>) -> El {
         .child(ChromeButton::new("more", "More").icon(&I::ELLIPSIS, 15.0).build(p).help_open(held("more")).on_press(menus::more))
 }
 
-/// The header's Filter field; in a compact window its icon alone, with the shortcut in its tip,
-/// so the review's title keeps the room.
-fn filter_button(s: &App, p: &Pal) -> El {
-    // With no account working there's no list, and no field in the sidebar to put the caret in.
-    let button =
-        ChromeButton::new("find", "Filter").icon(&I::SEARCH, 12.0).keys(actions::keys_for("filter")).enabled(crate::data::first_run::rows(&s.store).is_none());
-    if s.compact.get() {
-        return button.build(p).mr(6.0).on_press(actions::focus_filter);
-    }
-    button.style(Chrome::Field).width(200.0).build(p).mr(6.0).on_press(actions::focus_filter)
+/// The header's Search field, the way into the command palette; in a compact window its icon
+/// alone, with the palette's keys in its tip, so the review's title keeps the room. It's there
+/// on the first-run card too: the palette runs commands (Settings, Refresh) before there's a list.
+fn search_button(s: &App, p: &Pal) -> El {
+    let button = ChromeButton::new("search", "Search")
+        .says(format!("Find a {} or run a command", s.store.noun()))
+        .icon(&I::SEARCH, 12.0)
+        .keys(actions::keys_for("palette"));
+    let button = if s.compact.get() { button } else { button.style(Chrome::Field).width(200.0) };
+    button.build(p).mr(6.0).help_open(s.tip_held == Some("search")).on_press(crate::ui::palette::toggle)
 }
 
 fn card(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {

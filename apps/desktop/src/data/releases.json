@@ -1,5 +1,23 @@
 [
   {
+    "version": "0.7.1",
+    "headline": "Search from the header",
+    "hero": null,
+    "features": [
+      {
+        "title": "Find any request, or run a command",
+        "body": "Search in the window’s header opens the command palette, as ⇧⌘P does. Type there to find a request in any list of either account, or to run a command. ⌘K still filters the list, and the filter field now shows its keys.",
+        "visual": "search"
+      }
+    ],
+    "also": [
+      "GitHub Enterprise 3.12 and older keep resolved threads and held replies.",
+      "Approve is quiet on a draft or a failed pipeline, and still approves.",
+      "Undo in a comment box can’t bring back words that were already posted.",
+      "Viewed marks are green everywhere, and Insights draws its charts in ink."
+    ]
+  },
+  {
     "version": "0.7.0",
     "headline": "Pick a review up where you left it",
     "hero": {

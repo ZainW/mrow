@@ -5,10 +5,14 @@
 //! already holds, lays each reading out as claim and evidence, and says at the foot what the
 //! numbers can and cannot see. Nothing here asks a forge.
 //!
+//! The charts are drawn in a neutral ink. Clay is kept for the part of each that its sentence
+//! counts (`marks` beside each `headline`): the long waits, the one person out in front, the
+//! standings that are my move, the day the pace names.
+//!
 //! Behind Settings → Experimental → Insights, so the command does nothing for anyone else.
 
 use chrono::{DateTime, Local};
-use rune::{El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
 use rune_kit::{BarChart, Dialog, Kit, LineChart};
 
 use crate::app::App;
@@ -170,10 +174,21 @@ fn included(r: &Reading) -> String {
 
 // MARK: Sheet
 
+/// The minute the sheet reads the queue at. A self-test hands it one (`tests::at`): the waits
+/// and the pace are counted in calendar days, so what's drawn would otherwise turn with the
+/// hour and the zone the test happens to run in.
+fn now() -> DateTime<Local> {
+    #[cfg(test)]
+    if let Some(at) = tests::NOW.get() {
+        return at.with_timezone(&Local);
+    }
+    Local::now()
+}
+
 /// The scrim and the sheet, as layers over the window: the same sheet Settings and What's New
 /// are (`overlay::sheet`), which brings the scrim, the focus trap, Escape and a press outside.
 pub fn sheet(s: &App, p: &Pal, k: &Kit, sheet: &Sheet) -> Vec<El> {
-    let r = read(&s.store, &Local::now());
+    let r = read(&s.store, &now());
     let subtitle = match r.updated {
         Some(at) => format!("{} · {}", r.account, updated(at)),
         None => r.account.to_string(),
@@ -308,13 +323,21 @@ const COUNT_GAP: f32 = 2.0;
 /// theirs: a count nobody has to hover for. The kit draws no such label, so they're laid over
 /// its plot, found where the last layout put it (so they follow whatever width its axis takes).
 /// They draw and nothing more: the pointer goes through them to the chart.
-fn counted(k: &Kit, key: &str, chart: El, counts: &[usize], top: usize) -> El {
+fn counted(p: &Pal, k: &Kit, key: &str, chart: El, counts: &[usize], top: usize, marks: &[usize]) -> El {
     let font = chart_font(k);
     let room = font.line_height + COUNT_GAP;
     let outer = format!("{key}-counted");
     // The room a count needs over a bar that reaches the top of the plot.
     let mut wrap = el().key(outer.clone()).w_full().pt(room).child(chart);
     if let (Some(wrap_at), Some(plot)) = (rune::memo::layout(&outer), rune::memo::layout(&format!("{key}-plot"))) {
+        // The kit's bars stand in the middle 70% of their bands, from the plot's foot.
+        let band = plot[2] / counts.len().max(1) as f32;
+        for &i in marks.iter().filter(|&&i| i < counts.len()) {
+            let tall = counts[i] as f32 / top.max(1) as f32 * plot[3];
+            let (x, y) = (plot[0] - wrap_at[0] + (i as f32 + 0.15) * band, plot[1] - wrap_at[1] + plot[3] - tall);
+            let at = [x - MARK_EDGE, y - MARK_EDGE, 0.7 * band + 2.0 * MARK_EDGE, tall + MARK_EDGE];
+            wrap = wrap.child(mark(format!("{key}-mark-{i}"), at, p.accent));
+        }
         let mut labels =
             row().key(format!("{key}-counts")).absolute(plot[0] - wrap_at[0], plot[1] - wrap_at[1] - room).w(plot[2]).h(plot[3] + room).inert().a11y_hidden();
         for (i, &count) in counts.iter().enumerate() {
@@ -323,6 +346,76 @@ fn counted(k: &Kit, key: &str, chart: El, counts: &[usize], top: usize) -> El {
             labels = labels.child(col().w_frac(1.0 / counts.len().max(1) as f32).h_full().items_center().child(el().h(clear)).child(label));
         }
         wrap = wrap.child(labels);
+    }
+    wrap
+}
+
+/// The colour the charts draw their numbers in: a neutral ink. Clay means unread, pending and
+/// action, so a chart keeps it for the part its sentence is about (`insights`' `marks`), laid
+/// over the ink where the last layout put the bar or the point. The kit's charts take one
+/// colour for a whole series, which is why the mark is Mrow's own.
+fn ink(p: &Pal) -> Color {
+    p.secondary
+}
+
+/// How far a mark reaches past the bar it covers on the sides the bar ends at, so none of the
+/// ink under it shows where the two are smoothed against the surface. The side a bar grows
+/// from is the axis, and there the mark stops where the bar does.
+const MARK_EDGE: f32 = 0.5;
+
+/// One bar drawn again in `color`, over the kit's own at `at` (x, y, width, height from the
+/// corner of what it's a child of). It draws and nothing more: the pointer goes through it to
+/// the chart, and a screen reader has the sentence.
+fn mark(key: String, at: [f32; 4], color: Color) -> El {
+    el().key(key).absolute(at[0], at[1]).w(at[2]).h(at[3]).fill(color).inert().a11y_hidden()
+}
+
+/// The room between a bar on its side and the count at its row's end, as the kit sets it.
+const VALUE_GAP: f32 = 6.0;
+
+/// The kit's bars on their side with the rows in `marks` drawn in clay. A row is its bar, then
+/// its count at the row's end: the bar's room is the row less the count, and the bar itself
+/// the middle 70% of the row's height. With another row under the pointer the kit thins every
+/// other bar to 45%, and so does a mark, mixed with the sheet's surface so that the thinned
+/// ink under it doesn't show through.
+fn marked(p: &Pal, k: &Kit, key: &str, chart: El, counts: &[usize], most: usize, marks: &[usize], hovered: Option<usize>) -> El {
+    let outer = format!("{key}-marked");
+    let mut wrap = el().key(outer.clone()).w_full().child(chart);
+    let Some(wrap_at) = rune::memo::layout(&outer) else { return wrap };
+    for &i in marks.iter().filter(|&&i| i < counts.len()) {
+        let Some(line) = rune::memo::layout(&format!("{key}-band-{i}")) else { continue };
+        let room = line[2] - VALUE_GAP - width_of(k, &counts[i].to_string());
+        let long = counts[i] as f32 / most.max(1) as f32 * room.max(0.0);
+        let at = [line[0] - wrap_at[0], line[1] - wrap_at[1] + 0.15 * line[3] - MARK_EDGE, long + MARK_EDGE, 0.7 * line[3] + 2.0 * MARK_EDGE];
+        let thinned = hovered.is_some_and(|h| h != i && h < counts.len());
+        wrap = wrap.child(mark(format!("{key}-mark-{i}"), at, if thinned { mixed(p.elevated, p.accent, 0.45) } else { p.accent }));
+    }
+    wrap
+}
+
+/// `over` at `share` on `under`, as the one opaque colour the two blend to on screen. A colour
+/// holds linear light and the screen blends what's encoded for it, so the mixing is done there.
+fn mixed(under: Color, over: Color, share: f32) -> Color {
+    let encoded = |v: f32| if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    let linear = |v: f32| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let mix = |a: f32, b: f32| linear(encoded(a) + (encoded(b) - encoded(a)) * share);
+    Color { r: mix(under.r, over.r), g: mix(under.g, over.g), b: mix(under.b, over.b), a: 1.0 }
+}
+
+/// A dot across the line at each day in `marks`, in clay, ringed in the sheet's surface so it
+/// stands off the line it sits on.
+const POINT: f32 = 9.0;
+
+fn pointed(p: &Pal, key: &str, chart: El, days: &[usize], top: usize, marks: &[usize]) -> El {
+    let outer = format!("{key}-pointed");
+    let mut wrap = el().key(outer.clone()).w_full().child(chart);
+    if let (Some(wrap_at), Some(plot)) = (rune::memo::layout(&outer), rune::memo::layout(&format!("{key}-plot"))) {
+        for &i in marks.iter().filter(|&&i| i < days.len()) {
+            let x = plot[0] - wrap_at[0] + (i as f32 + 0.5) / days.len() as f32 * plot[2];
+            let y = plot[1] - wrap_at[1] + (1.0 - days[i] as f32 / top.max(1) as f32) * plot[3];
+            let dot = el().key(format!("{key}-mark-{i}")).absolute(x - POINT / 2.0, y - POINT / 2.0).size(POINT, POINT).radius(POINT / 2.0);
+            wrap = wrap.child(dot.fill(p.accent).border(1.5, p.elevated).inert().a11y_hidden());
+        }
     }
     wrap
 }
@@ -351,10 +444,11 @@ fn waiting(p: &Pal, k: &Kit, r: &Reading) -> Option<El> {
         .bars(Age::ALL.iter().zip(r.ages.counts).map(|(age, n)| (age.label(), n as f32)))
         .range(0.0, top as f32)
         .height(PLOT_HEIGHT)
+        .color(ink(p))
         .format(whole)
         .build(k)
         .description(figures(Age::ALL.iter().map(|age| age.label()).zip(r.ages.counts)));
-    let chart = counted(k, Chart::Ages.key(), chart.instant_changes(), &r.ages.counts, top);
+    let chart = counted(p, k, Chart::Ages.key(), chart.instant_changes(), &r.ages.counts, top, &r.ages.marks());
     Some(section(p, "insights-waiting", about, finding, None, None, Some(chart)))
 }
 
@@ -369,11 +463,14 @@ fn who(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>, names: f32) -> Opt
         .bars(people.into_iter().zip(r.who.top.iter().map(|a| a.count as f32)))
         .horizontal()
         .range(0.0, most as f32)
+        .color(ink(p))
         .format(whole)
         .hovered(hovered)
         .on_hover(hover(Chart::Authors))
         .build(k)
         .description(figures(r.who.top.iter().map(|a| (a.person.name.as_str(), a.count))));
+    let counts: Vec<usize> = r.who.top.iter().map(|a| a.count).collect();
+    let chart = marked(p, k, Chart::Authors.key(), chart.instant_changes(), &counts, most, &r.who.marks(), hovered);
     // The one person out in front gets a way to their requests; a tie has nobody to pick.
     let follow = r.who.leader().map(|leader| {
         let username = leader.person.username.clone();
@@ -386,7 +483,7 @@ fn who(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>, names: f32) -> Opt
             },
         )
     });
-    Some(section(p, "insights-who", about, finding, r.who.rest_line(), follow, Some(chart.instant_changes())))
+    Some(section(p, "insights-who", about, finding, r.who.rest_line(), follow, Some(chart)))
 }
 
 fn mine(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>, names: f32) -> Option<El> {
@@ -405,12 +502,15 @@ fn mine(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>, names: f32) -> Op
         .bars(standings.into_iter().zip(r.mine.counts.iter().map(|(_, n)| *n as f32)))
         .horizontal()
         .range(0.0, most as f32)
+        .color(ink(p))
         .format(whole)
         .hovered(hovered)
         .on_hover(hover(Chart::Mine))
         .build(k)
         .description(figures(r.mine.counts.iter().map(|(standing, n)| (standing.label(), *n))));
-    Some(section(p, "insights-mine-row", about, finding, None, None, Some(chart.instant_changes())))
+    let counts: Vec<usize> = r.mine.counts.iter().map(|(_, n)| *n).collect();
+    let chart = marked(p, k, Chart::Mine.key(), chart.instant_changes(), &counts, most, &r.mine.marks(), hovered);
+    Some(section(p, "insights-mine-row", about, finding, None, None, Some(chart)))
 }
 
 fn pace(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
@@ -430,7 +530,7 @@ fn pace(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
         .labels(pace.days.iter().map(|(day, _)| day.format("%a %-d %b").to_string()))
         // Few enough to sit apart before the plot has been measured; every day is in the readout.
         .max_x_labels(5)
-        .series("Reviewed", pace.days.iter().map(|(_, n)| *n as f32).collect::<Vec<f32>>())
+        .series_colored("Reviewed", pace.days.iter().map(|(_, n)| *n as f32).collect::<Vec<f32>>(), ink(p))
         .range(0.0, insights::axis_top(most) as f32)
         .height(PLOT_HEIGHT)
         .format(whole)
@@ -452,6 +552,8 @@ fn pace(p: &Pal, k: &Kit, r: &Reading, hovered: Option<usize>) -> Option<El> {
         printed = printed.child(pair);
     }
     let chart = chart.instant_changes().description(figures(said));
+    let days: Vec<usize> = pace.days.iter().map(|(_, n)| *n).collect();
+    let chart = pointed(p, Chart::Pace.key(), chart, &days, insights::axis_top(most), &pace.marks());
     Some(section(p, "insights-pace-row", about, finding, None, None, Some(col().w_full().gap(8.0).child(chart).child(printed))))
 }
 
@@ -476,6 +578,68 @@ mod tests {
     use super::*;
     use crate::data::forge::Forge;
     use crate::data::prefs::Prefs;
+
+    thread_local! {
+        /// The instant the sheet reads the queue at while a test holds [`at`]'s guard.
+        pub(super) static NOW: std::cell::Cell<Option<Date>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Hands the sheet its clock back when a test is done with it.
+    struct Clock;
+
+    impl Drop for Clock {
+        fn drop(&mut self) {
+            NOW.set(None);
+        }
+    }
+
+    /// Has the sheet read the queue at `instant` for as long as the guard is held, and `now()`
+    /// here answer the same: what's drawn and what a test reads are counted at one moment, so
+    /// no midnight can fall between them.
+    fn at(instant: Date) -> Clock {
+        NOW.set(Some(instant));
+        Clock
+    }
+
+    /// Noon UTC on Wednesday 16 December 2026: the instant `scene_fixed` is read at.
+    fn noon() -> Date {
+        chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 16, 12, 0, 0).unwrap()
+    }
+
+    /// The Insights scene with every date the sheet counts set against `noon`, far enough from
+    /// any midnight that the readings come out the same in every time zone: of seven requests
+    /// waiting, four have waited three days or more (two in 3–6 days, one in 7–13, one older)
+    /// and Maya has two of them; of five reviews, three were given at one instant two days
+    /// back, and the other two on days of their own. `scene_insights` dates everything from
+    /// the minute it's built, so which day is its busiest turns with the hour.
+    fn scene_fixed(s: &mut App) {
+        use chrono::Duration;
+        crate::scene_insights(s);
+        let (hour, day) = (Duration::hours(1), Duration::days(1));
+        let waits = [
+            ("226", hour),
+            ("221", hour),
+            ("223", day + hour * 12),
+            ("205", day * 4 + hour * 12),
+            ("199", day * 5 + hour * 12),
+            ("162", day * 10),
+            ("118", day * 20),
+        ];
+        let reviews = [("207", day * 2), ("203", day * 2), ("201", day * 2), ("198", day * 5), ("196", day * 8)];
+        let account = s.store.accounts.get_mut(&Forge::Gitlab).expect("the fixture's GitLab");
+        account.last_refreshed = Some(noon());
+        account.open.retain(|m| waits.iter().any(|(iid, _)| m.iid == *iid));
+        account.done.retain(|m| reviews.iter().any(|(iid, _)| m.iid == *iid));
+        assert_eq!((account.open.len(), account.done.len()), (waits.len(), reviews.len()), "the fixture still has these requests");
+        for m in &mut account.open {
+            let asked = noon() - waits.iter().find(|(iid, _)| m.iid == *iid).unwrap().1;
+            (m.requested_at, m.first_requested_at, m.created_at, m.updated_at) = (asked, asked, asked, asked);
+            (m.my_review_at, m.pushed_since_review) = (None, None);
+        }
+        for m in &mut account.done {
+            m.my_review_at = Some(noon() - reviews.iter().find(|(iid, _)| m.iid == *iid).unwrap().1);
+        }
+    }
 
     fn settle(rt: &mut Runtime<App>) {
         for _ in 0..40 {
@@ -539,11 +703,100 @@ mod tests {
         assert!(!is_open(&rt.state));
     }
 
+    /// Clay is for one thing a chart: what its sentence counts. Every other bar, and the line,
+    /// is ink, and each mark lies on the bar or the day it's for.
+    #[test]
+    fn a_chart_is_ink_but_for_what_its_sentence_is_about() {
+        let _serial = crate::test_support::serial();
+        let _clock = at(noon());
+        let rt = window_sized(scene_fixed, (1240.0, 1100.0));
+        let p = Pal::new(true);
+        let r = read(&rt.state.store, &now());
+        let near = |a: Color, b: Color| (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() + (a.a - b.a).abs() < 0.004;
+        assert!(!near(ink(&p), p.accent));
+        let marks = |chart: Chart| -> Vec<(usize, rune::ElementInfo)> {
+            let lead = format!("{}-mark-", chart.key());
+            let found = rt.elements().into_iter().filter_map(|e| Some((e.key.as_deref()?.strip_prefix(&lead)?.parse().ok()?, e)));
+            found.collect()
+        };
+        let places = |chart: Chart| marks(chart).iter().map(|(i, _)| *i).collect::<Vec<usize>>();
+        // The readings, which no hour or zone changes: each has something to set apart.
+        assert_eq!((r.ages.total(), r.ages.stale(), r.who.top[0].count, r.who.runner_up), (7, 4, 2, 1));
+        let pace = r.pace.as_ref().expect("a pace");
+        let busiest = (noon() - chrono::Duration::days(2)).with_timezone(&Local).date_naive();
+        assert_eq!((pace.total(), pace.busiest()), (5, Some((busiest, 3))), "three of five reviews on one day, wherever midnight falls");
+        // And the marks are those.
+        assert_eq!(places(Chart::Ages), [2, 3, 4]);
+        assert_eq!(places(Chart::Authors), [0]);
+        assert_eq!(places(Chart::Mine), r.mine.marks());
+        assert_eq!(places(Chart::Pace), [pace.days.iter().position(|(day, _)| *day == busiest).expect("the day is in the window")]);
+        assert_eq!((places(Chart::Ages), places(Chart::Authors), places(Chart::Pace)), (r.ages.marks(), r.who.marks(), pace.marks()));
+        assert!(!marks(Chart::Mine).is_empty(), "the fixture's own requests have some that are my move, at any hour");
+        for chart in [Chart::Ages, Chart::Authors, Chart::Mine, Chart::Pace] {
+            for (i, mark) in marks(chart) {
+                assert!(near(mark.fill, p.accent) && mark.inert, "{chart:?} {i}: clay, and nothing to press: {:?}", mark.fill);
+            }
+        }
+
+        // An upright bar's mark stands in its band, from the plot's foot, as tall as its count.
+        let plot = rect(&rt, "insights-ages-plot");
+        let top = insights::axis_top(r.ages.counts.iter().copied().max().unwrap_or(0));
+        for (i, mark) in marks(Chart::Ages) {
+            let band = rect(&rt, &format!("insights-ages-band-{i}"));
+            let at = mark.rect;
+            assert!(at[0] > band[0] && at[0] + at[2] < band[0] + band[2], "{i}: inside its band: {at:?} in {band:?}");
+            assert!((at[1] + at[3] - (plot[1] + plot[3])).abs() < 0.01, "{i}: it stops at the axis: {at:?}");
+            let tall = r.ages.counts[i] as f32 / top as f32 * plot[3];
+            assert!((at[3] - tall - MARK_EDGE).abs() < 0.01, "{i}: {} of {top} is {tall} tall, drawn {}", r.ages.counts[i], at[3]);
+        }
+        // One on its side starts where its row does and is as long as its count: the leader's
+        // runs to the count at the row's end.
+        let (_, leader) = marks(Chart::Authors).remove(0);
+        let row = rect(&rt, "insights-authors-band-0");
+        assert!((leader.rect[0] - row[0]).abs() < 0.01 && leader.rect[1] > row[1] && leader.rect[1] + leader.rect[3] < row[1] + row[3]);
+        let k = p.kit();
+        let ends = row[0] + row[2] - VALUE_GAP - width_of(&k, &r.who.top[0].count.to_string());
+        assert!((leader.rect[0] + leader.rect[2] - ends - MARK_EDGE).abs() < 0.01, "{:?} ends at {ends}", leader.rect);
+        // The day the sentence names has its dot on that day's place along the plot.
+        let (day, dot) = marks(Chart::Pace).remove(0);
+        let band = rect(&rt, &format!("insights-pace-band-{day}"));
+        let centre = dot.rect[0] + dot.rect[2] / 2.0;
+        assert!((centre - (band[0] + band[2] / 2.0)).abs() < 0.01, "{:?} over {band:?}", dot.rect);
+
+        // A queue whose sentences name nothing has nothing in clay.
+        let rt = window_sized(crate::scene_insights_quiet, (1240.0, 1100.0));
+        assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.contains("-mark-"))));
+    }
+
+    /// With another row under the pointer the kit thins every other bar, and a mark with them.
+    #[test]
+    fn a_mark_thins_with_the_bars_around_it_when_another_is_pointed_at() {
+        let _serial = crate::test_support::serial();
+        let _clock = at(noon());
+        let mut rt = window_sized(scene_fixed, (1240.0, 1100.0));
+        let p = Pal::new(true);
+        let fill = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).fill;
+        let clay = fill(&rt, "insights-mine-mark-0");
+        rt.update(|s, _| s.insights = Some(Sheet { hover: Some((Chart::Mine, 3)) }));
+        settle(&mut rt);
+        let thinned = fill(&rt, "insights-mine-mark-0");
+        assert!(thinned != clay && thinned.a == 1.0, "thinner, and still covering the ink under it: {thinned:?}");
+        assert_eq!(thinned, mixed(p.elevated, p.accent, 0.45));
+        // Its own row under the pointer, it's whole; and another chart's hover isn't its business.
+        rt.update(|s, _| s.insights = Some(Sheet { hover: Some((Chart::Mine, 0)) }));
+        settle(&mut rt);
+        assert_eq!(fill(&rt, "insights-mine-mark-0"), clay);
+        assert_ne!(fill(&rt, "insights-mine-mark-1"), clay);
+        assert_eq!(fill(&rt, "insights-authors-mark-0"), clay);
+    }
+
     #[test]
     fn each_chart_reads_out_its_finding_and_every_bar() {
         let _serial = crate::test_support::serial();
+        // Drawn and read at one instant: the counts turn at midnight.
+        let _clock = at(chrono::Utc::now());
         let rt = window(crate::scene_insights);
-        let r = read(&rt.state.store, &Local::now());
+        let r = read(&rt.state.store, &now());
         // The fixture's ages move with the hour it's drawn at, so the counts are read, not fixed.
         assert_eq!(r.ages.total(), 10);
         let finding = r.ages.headline("merge request").unwrap();
@@ -586,8 +839,10 @@ mod tests {
     #[test]
     fn nothing_a_chart_shows_needs_the_pointer() {
         let _serial = crate::test_support::serial();
+        // Drawn and read at one instant: the counts turn at midnight.
+        let _clock = at(chrono::Utc::now());
         let rt = window(crate::scene_insights);
-        let r = read(&rt.state.store, &Local::now());
+        let r = read(&rt.state.store, &now());
         let said: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
         // The line's most, fewest and last day are printed under it.
         let pace = r.pace.as_ref().unwrap();

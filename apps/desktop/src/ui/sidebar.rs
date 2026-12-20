@@ -19,12 +19,14 @@ use crate::ui::components::{
 };
 use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
-use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, ui};
+use crate::ui::theme::{CHROME_HEIGHT, MEDIUM, Pal, SEMIBOLD, mono, ui};
 use crate::ui::tips::{self, Tip, Tipped};
 use crate::ui::{actions, menus};
 
 /// The list's key: it holds the keyboard while the keys move through its rows.
 const LIST: &str = "queue";
+/// The keys on the face of the queue's filter.
+const FILTER_KEYS: &str = "filter-keys";
 /// How tall the list takes a row to be before it's measured, and how tall each row of the outline
 /// a first load draws is: the list is as long either way, and a page of it as many rows.
 const ROW_HEIGHT: f32 = 68.0;
@@ -58,10 +60,11 @@ pub fn sidebar(s: &App, p: &Pal, k: &Kit, dark: bool) -> El {
     c = c.child(el().px(8.0).pt(2.0).pb(6.0).child(top));
     c = c.child(mode_bar(s, p));
     let oldest = prefs::read(|p| p.oldest_first);
-    let mut filter_row = row().key("filter-row").gap(2.0).pl(10.0).pr(6.0).pt(10.0).center_y().child(filter_box(s, p, k));
     // Mine is all one author, sorted by whose move it is: it filters by standing instead.
-    if store.mode == QueueMode::Mine {
-        c = c.child(filter_row.pr(10.0)).child(el().px(10.0).pt(8.0).child(crate::ui::mine::filters(store, p)));
+    let mine = store.mode == QueueMode::Mine;
+    let mut filter_row = row().key("filter-row").gap(FILTER_GAP).pl(FILTER_INSET).pr(FILTER_END).pt(10.0).center_y().child(filter_box(s, p, k, filter_room(s)));
+    if mine {
+        c = c.child(filter_row.pr(FILTER_INSET)).child(el().px(10.0).pt(8.0).child(crate::ui::mine::filters(store, p)));
     } else {
         filter_row = filter_row.child(author_menu(store, p)).child(
             ChromeButton::new("sort", if oldest { "Oldest first. Click for newest first" } else { "Newest first. Click for oldest first" })
@@ -278,21 +281,32 @@ fn mode_bar(s: &App, p: &Pal) -> El {
     let mut r = row().key("modes").w_full().px(inset).gap(gap).center_y().flex_wrap();
     for (index, (mode, count)) in entries.into_iter().enumerate() {
         let title = if count > 0 && mode != QueueMode::Done { format!("{} {count}", mode.title()) } else { mode.title().to_string() };
-        let b = ChromeButton::new(format!("mode-{index}"), title)
-            .shown(drawn[index].clone())
-            .style(Chrome::Text)
-            .pad(pad)
-            .on(store.mode == mode)
-            .build(p)
-            .tip_if_keys(mode.title(), &format!("mode-{index}"))
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                // Switched often, from the keyboard too: the list changes at once.
-                tx.instant();
-                s.store.set_mode(mode);
-            });
+        let b = ChromeButton::new(format!("mode-{index}"), title).shown(drawn[index].clone()).style(Chrome::Text).pad(pad).on(store.mode == mode).build(p);
+        let command = format!("mode-{index}");
+        let b = match your_move(mode, count) {
+            // Said to a screen reader whether or not the tab has keys for the tip to carry it.
+            Some(counted) => Tip::new(mode.title()).command(&command).row(counted.clone()).on(b.description(counted)),
+            None => b.tip_if_keys(mode.title(), &command),
+        };
+        let b = b.on_press(move |s: &mut App, tx: &mut Tx| {
+            // Switched often, from the keyboard too: the list changes at once.
+            tx.instant();
+            s.store.set_mode(mode);
+        });
         r = r.child(b);
     }
     r
+}
+
+/// What Mine's number counts, for its tip: not how many the list holds, which the marks under
+/// the tabs count by standing, but the ones in the list's "Your move" section (`Store::count`).
+/// The other lists' numbers are how many they hold, and say nothing more.
+fn your_move(mode: QueueMode, count: usize) -> Option<String> {
+    match (mode, count) {
+        (QueueMode::Mine, 1) => Some("1 is your move".into()),
+        (QueueMode::Mine, n) if n > 1 => Some(format!("{n} are your move")),
+        _ => None,
+    }
 }
 
 /// Empties the filter and the list's own copy of it.
@@ -301,15 +315,49 @@ fn clear_filter(s: &mut App) {
     s.store.filter.clear();
 }
 
-fn filter_box(s: &App, p: &Pal, k: &Kit) -> El {
+/// The filter row's inset from the sidebar's edge, its end beside the buttons after the field,
+/// and the gap between its parts.
+const FILTER_INSET: f32 = 10.0;
+const FILTER_END: f32 = 6.0;
+const FILTER_GAP: f32 = 2.0;
+/// The filter's own type, and the side of the glyph before its words.
+const FILTER_FONT: f32 = 13.0;
+const FILTER_GLYPH: f32 = 12.0;
+/// The least clear space between the field's words and the keys after them. Under it the keys
+/// go: the words say what the field is, and the keys are a hint.
+const FILTER_KEYS_CLEAR: f32 = 12.0;
+
+/// How wide the filter's row leaves its field: the sidebar less the row's insets and, beside
+/// every list but Mine, the two buttons after it.
+fn filter_room(s: &App) -> f32 {
+    let after = if s.store.mode == QueueMode::Mine { FILTER_INSET } else { FILTER_END + 2.0 * (FILTER_GAP + CHROME_HEIGHT) };
+    s.sidebar_shown() - FILTER_INSET - after
+}
+
+/// The keys that put the caret in the filter (⌘K, or my own), for its face: while it's empty
+/// and the caret is elsewhere, and only in a field `room` wide enough to show its words whole
+/// with the keys clear of them. A narrow sidebar keeps the words.
+fn filter_keys(s: &App, k: &Kit, words: &str, room: f32) -> Option<rune::Shortcut> {
+    let keys = actions::keys_for("filter").filter(|_| s.filter.text.is_empty() && !s.filter.focused)?;
+    // The kit's field: its padding, the glyph, six points, the words, then what trails them
+    // eight points on, and the padding again.
+    let pad = k.metrics.field.map_or(8.0, |field| field.padding_x);
+    let words = rune::text::measure(words, &[], ui(FILTER_FONT, 400.0), None).0;
+    let needed = pad + FILTER_GLYPH + 6.0 + words + FILTER_KEYS_CLEAR.max(8.0) + tips::keycaps_width(k, &keys) + pad;
+    (needed <= room).then_some(keys)
+}
+
+fn filter_box(s: &App, p: &Pal, k: &Kit, room: f32) -> El {
     let noun = if s.store.combined() { "requests".to_string() } else { s.store.forge.plural_noun() };
+    let words = format!("Filter {noun}");
+    let keys = filter_keys(s, k, &words, room);
     let mut input = TextInput::new(&s.filter)
         .width(None)
         .height(28.0)
-        .text_style(ui(13.0, 400.0))
+        .text_style(ui(FILTER_FONT, 400.0))
         .leading_icon(&I::FILTER)
-        .leading_icon_size(12.0)
-        .placeholder(format!("Filter {noun}"))
+        .leading_icon_size(FILTER_GLYPH)
+        .placeholder(words)
         .on_edit(|s: &mut App| &mut s.filter)
         .on_change(|s: &mut App, _: &mut Tx| {
             s.store.filter = s.filter.text.clone();
@@ -334,6 +382,16 @@ fn filter_box(s: &App, p: &Pal, k: &Kit) -> El {
             clear_filter(s);
             tx.focus("filter", false);
         });
+    }
+    // For the eye alone, and nothing to press: a press on the keys lands on the field under
+    // them, as one anywhere else on it does.
+    if let Some(keys) = &keys {
+        input = input.trailing(tips::keycaps(&crate::ui::components::field_caps(p), keys).key(FILTER_KEYS).inert());
+    }
+    // A screen reader is told the keys whether or not they're drawn. The kit's field has no
+    // shortcut of its own to give its editor, so they're what describes it.
+    if let Some(keys) = actions::keys_for("filter") {
+        input = input.description(tips::written(&keys));
     }
     // The sidebar's quiet well rather than the kit's box, which is a card with an edge: the field
     // draws plain inside it, icon and clear button included, and the well takes the ring the
@@ -2204,6 +2262,188 @@ mod tests {
         assert_eq!(rt.state.store.author_filter, None, "Return clears the author, as a click does");
         let rt = window(crate::scene_mine);
         assert!(keyed(&rt, "ask-again").is_some_and(|e| e.focusable));
+    }
+
+    /// "To review" is drawn as "Review" in a narrow sidebar, a letter from "Reviewed". That is
+    /// for the eye, which has the open tab's fill to go by: a screen reader is given each tab's
+    /// whole name and its count at every width, and the short form nowhere in the window.
+    #[test]
+    fn a_screen_reader_is_never_given_a_shortened_tab_name() {
+        let _serial = crate::test_support::serial();
+        let whole = ["To review 3", "Reviewed 1", "Mine 4", "Done"];
+        let mut shortened = 0;
+        for scene in [crate::scene_to_review as fn(&mut App), crate::scene_mine] {
+            for (window, width) in [(760.0, 200.0), (760.0, 240.0), (760.0, 250.0), (1240.0, 240.0), (1240.0, 300.0), (1240.0, 520.0)] {
+                let rt = window_at(window, width, scene);
+                let drawn = texts_in(&rt, "mode-0").join(" ");
+                shortened += usize::from(drawn.starts_with("Review "));
+                let tree = rt.accessibility_tree();
+                let nodes: Vec<_> = tree.nodes.iter().map(|(_, node)| node).collect();
+                for (index, name) in whole.into_iter().enumerate() {
+                    let key = format!("mode-{index}");
+                    let tab = nodes.iter().find(|n| n.author_id() == Some(key.as_str())).unwrap_or_else(|| panic!("width {width}: no {key}"));
+                    assert_eq!(tab.label(), Some(name), "width {width}: {key} as it's read out, drawn as {drawn:?}");
+                    assert_eq!(tab.children().len(), 0, "width {width}: nothing under {key} is read in its place");
+                }
+                let short = |said: Option<&str>| said.is_some_and(|said| said == "Review" || said.starts_with("Review "));
+                assert!(!nodes.iter().any(|n| short(n.label()) || short(n.value())), "width {width}: the short form is read nowhere");
+            }
+        }
+        assert!(shortened >= 6, "the narrow widths did draw the short form: {shortened}");
+    }
+
+    /// Mine's number is the requests that are my move, fewer than the marks under it add up to:
+    /// its tip and what a screen reader hears say what it counts, in the list's own words.
+    #[test]
+    fn the_mine_tab_says_what_its_number_counts() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_mine);
+        let count = rt.state.store.count(QueueMode::Mine);
+        let listed = rt.state.store.mine_view().into_iter().filter(|m| m.is_open()).count();
+        assert!(count > 1 && count < listed, "the fixture's number is not how many are listed: {count} of {listed}");
+        let counted = format!("{count} are your move");
+        assert!(texts_in(&rt, "queue").iter().any(|t| t == "Your move"), "the section the number counts is titled so");
+        let heard = |rt: &Runtime<App>, key: &str| {
+            let tree = rt.accessibility_tree();
+            let node = tree.nodes.iter().map(|(_, n)| n).find(|n| n.author_id() == Some(key)).unwrap_or_else(|| panic!("no node {key}"));
+            (node.label().map(str::to_string), node.description().map(str::to_string))
+        };
+        assert_eq!(heard(&rt, "mode-2"), (Some(format!("Mine {count}")), Some(counted.clone())));
+        // The other tabs' numbers are how many their lists hold: nothing more to say.
+        assert_eq!(heard(&rt, "mode-0").1, None);
+        assert_eq!(heard(&rt, "mode-1").1, None);
+        // Under the pointer: the tab's name with its keys, then what the number counts.
+        let at = rt.find("mode-2").expect("the Mine tab");
+        rt.pointer_move(at.0, at.1);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let tip = rt.help_tooltip().map(|(words, _)| words.to_string()).expect("its tip");
+        assert!(tip.starts_with("Mine") && tip.ends_with(&counted), "{tip}");
+
+        assert_eq!(your_move(QueueMode::Mine, 0), None, "no number, nothing to explain");
+        assert_eq!(your_move(QueueMode::Mine, 1).as_deref(), Some("1 is your move"));
+        assert_eq!(your_move(QueueMode::ToReview, 3), None);
+    }
+
+    /// ⌘K is one of the keys used most, and the filter's own face is where it's shown: at the
+    /// field's end while it's empty and the caret is elsewhere, for the eye alone.
+    #[test]
+    fn the_filters_keys_are_on_its_face_while_it_is_empty_and_the_caret_is_elsewhere() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window_at(1240.0, 300.0, crate::scene_to_review);
+        let keys = actions::keys_for("filter").expect("the filter has keys");
+        let caps = |rt: &Runtime<App>| keyed(rt, FILTER_KEYS).map(|_| texts_in(rt, FILTER_KEYS));
+        // The command's own keys, a cap each, as the keycap helper names them here.
+        let drawn = caps(&rt).expect("the keys are on the field's face");
+        assert_eq!((drawn.len(), drawn.last().map(String::as_str)), (keys.menu_keycaps().len(), Some("K")), "{drawn:?}");
+        let shown = keyed(&rt, FILTER_KEYS).unwrap();
+        let field = keyed(&rt, "filter").unwrap();
+        assert!(shown.rect[0] + shown.rect[2] <= field.rect[0] + field.rect[2] && shown.rect[0] > field.rect[0] + field.rect[2] / 2.0, "at the field's end");
+        // Nothing to Tab to or press, in it or under it.
+        let parts: Vec<rune::ElementInfo> = rt.elements().into_iter().filter(|e| e.path.starts_with(&shown.path)).collect();
+        assert!(parts.iter().all(|e| e.inert && !e.focusable && e.role != "button"), "{parts:?}");
+        // A screen reader passes the caps by and hears the keys once, as what describes the field.
+        let said = tips::written(&keys);
+        let heard = |rt: &Runtime<App>| {
+            let tree = rt.accessibility_tree();
+            let nodes: Vec<_> = tree.nodes.iter().map(|(_, node)| node).collect();
+            let named = |words: &str| nodes.iter().filter(|n| n.label() == Some(words) || n.value() == Some(words)).count();
+            let cap_nodes: usize = drawn.iter().map(|cap| named(cap)).sum::<usize>() + named(&said);
+            let in_tree = nodes.iter().any(|n| n.author_id() == Some(FILTER_KEYS));
+            let field = nodes.iter().find(|n| n.label() == Some("Filter merge requests")).expect("the field");
+            (cap_nodes, in_tree, field.description().map(str::to_string))
+        };
+        assert_eq!(heard(&rt), (0, false, Some(said.clone())));
+
+        // A press on the keys is a press on the field: the caret goes in, and the keys go.
+        rt.pointer_down(shown.rect[0] + shown.rect[2] / 2.0, shown.rect[1] + shown.rect[3] / 2.0);
+        rt.pointer_up(shown.rect[0] + shown.rect[2] / 2.0, shown.rect[1] + shown.rect[3] / 2.0);
+        frames(&mut rt);
+        assert!(filtering(&rt), "the field took the press");
+        assert_eq!(caps(&rt), None, "with the caret in it, its end is clear");
+        // Back in the list, they're back; and ⌘K itself takes them away again.
+        press(&mut rt, Key::Escape);
+        assert!(!filtering(&rt) && caps(&rt).is_some());
+        rt.update(actions::focus_filter);
+        frames(&mut rt);
+        assert!(filtering(&rt) && caps(&rt).is_none());
+        // Typed in and left, the field shows what was typed and its clear button, and no keys.
+        rt.key(KeyEvent::from(Key::Text("export".into())));
+        frames(&mut rt);
+        rt.update(|_, tx| tx.focus(LIST, false));
+        frames(&mut rt);
+        assert!(!filtering(&rt) && rt.state.filter.text == "export");
+        assert_eq!(caps(&rt), None, "nothing sits over what's typed");
+        assert!(rt.find_by_role("button", "Clear the filter").is_ok(), "the clear button has that place");
+        assert_eq!(heard(&rt).2, Some(said), "a screen reader is told the keys whatever shows");
+    }
+
+    /// The keys give way before they crowd: a field too narrow for its words and the keys clear
+    /// of them keeps the words. Every list has the same field, with more room in Mine, where
+    /// no buttons follow it, and shorter words in All accounts.
+    #[test]
+    fn the_filters_keys_go_where_the_field_has_no_room_for_them() {
+        let _serial = crate::test_support::serial();
+        let all_accounts: fn(&mut App) = |s| {
+            crate::fixture(s);
+            crate::fixtures::github_extras(&mut s.store.accounts);
+            s.store.all_accounts = true;
+        };
+        let k = Pal::new(true).kit();
+        let keys = actions::keys_for("filter").expect("the filter has keys");
+        let mut seen = [0, 0];
+        for (name, scene, words) in [
+            ("To review", crate::scene_to_review as fn(&mut App), "Filter merge requests"),
+            ("Mine", crate::scene_mine, "Filter merge requests"),
+            ("All accounts", all_accounts, "Filter requests"),
+        ] {
+            for (window, width) in [(760.0, 240.0), (760.0, 250.0), (1240.0, 240.0), (1240.0, 250.0), (1240.0, 300.0), (1240.0, 360.0), (1240.0, 520.0)] {
+                let rt = window_at(window, width, scene);
+                let at = format!("{name} at {width}");
+                let field = keyed(&rt, "filter").unwrap_or_else(|| panic!("{at}: no field")).rect;
+                assert!((field[2] - filter_room(&rt.state)).abs() < 0.5, "{at}: the room the row leaves is what's laid out: {field:?}");
+                let ends = field[0] + 8.0 + FILTER_GLYPH + 6.0 + rune::text::measure(words, &[], ui(FILTER_FONT, 400.0), None).0;
+                assert!(rt.find_by_role("textbox", words).is_ok(), "{at}: the field says {words}");
+                let fits = filter_keys(&rt.state, &k, words, field[2]).is_some();
+                seen[usize::from(fits)] += 1;
+                match keyed(&rt, FILTER_KEYS) {
+                    Some(shown) => {
+                        assert!(fits, "{at}: drawn where it was said not to fit");
+                        assert!((shown.rect[2] - tips::keycaps_width(&k, &keys)).abs() < 0.5, "{at}: as wide as it was counted: {:?}", shown.rect);
+                        assert!(shown.rect[0] - ends >= FILTER_KEYS_CLEAR - 0.5, "{at}: clear of the words, which end at {ends}: {:?}", shown.rect);
+                        assert!(shown.rect[0] + shown.rect[2] <= field[0] + field[2], "{at}: and inside the field");
+                    }
+                    None => {
+                        assert!(!fits, "{at}: there was room");
+                        // The words keep the room the keys would have taken.
+                        assert!(ends <= field[0] + field[2], "{at}: the words fit whole: they end at {ends} in {field:?}");
+                    }
+                }
+            }
+        }
+        assert!(seen[0] > 0 && seen[1] > 0, "both happen across these widths: {seen:?}");
+        // The default sidebar shows them beside every list, and the narrowest beside none but Mine's wider field.
+        for scene in [crate::scene_to_review as fn(&mut App), crate::scene_mine, all_accounts] {
+            assert!(keyed(&window_at(1240.0, 300.0, scene), FILTER_KEYS).is_some());
+        }
+        assert!(keyed(&window_at(760.0, 250.0, crate::scene_to_review), FILTER_KEYS).is_none(), "a compact window's sidebar has no room beside the buttons");
+
+        // My own keys are what's drawn; longer ones need more room, and none leaves the field bare.
+        let window = |keys: &str, width: f64, scene: fn(&mut App)| {
+            crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+            let shortcuts = [("filter".to_string(), keys.to_string())].into_iter().collect();
+            prefs::set_ephemeral(Some(prefs::Prefs { experimental_shortcuts: true, shortcuts, sidebar_width: width, ..prefs::Prefs::default() }));
+            let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+            rt.update(|s, _| scene(s));
+            frames(&mut rt);
+            rt
+        };
+        let rt = window("ctrl+alt+shift+u", 400.0, crate::scene_mine);
+        let drawn = texts_in(&rt, FILTER_KEYS);
+        assert_eq!((drawn.len(), drawn.last().map(String::as_str)), (4, Some("U")), "{drawn:?}");
+        assert!(keyed(&window("ctrl+alt+shift+u", 300.0, crate::scene_to_review), FILTER_KEYS).is_none(), "four caps don't fit beside the buttons");
+        assert!(keyed(&window("", 400.0, crate::scene_mine), FILTER_KEYS).is_none(), "no keys, nothing to show");
     }
 
     #[test]

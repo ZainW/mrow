@@ -19,7 +19,7 @@ Start site, pnpm).
     device, a surface it couldn't replace), which a window launcher from the dock has no console to
     show. Headless runs fail on duplicate sibling keys; `RUNE_STRICT_KEYS=1` does the same live.
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
-    include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `approve-waits` (Approve switched off while the changes load, its tip saying why), `unplaced-draft` (a comment that was being written on a line that has since changed, in its row under the bar), `start-file` and `thread-line`
+    include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `approve-waits` (Approve switched off while the changes load, its tip saying why), `approve-draft` and `approve-failed` (Approve drawn neutral on a draft and under a failed pipeline, its tip saying why), `unplaced-draft` (a comment that was being written on a line that has since changed, in its row under the bar), `start-file` and `thread-line`
     (jumps into the Changes tab; `thread-line-inline` and `thread-line-split` are the same in those views; `thread-fold`, `thread-fold-inline` and `thread-fold-split` have a resolved thread folded to its row over an open one), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-review` (my held comments attached to Ask, "Check my review" typed and unsent), `hunk-ask` (a hunk's Ask and Explain, with Ask open beside it; they shrink to icons there, and `changes` at 1500 wide shows them written out), `ask-comment` (drafted comments with Add to Review, since the fixture's review holds comments), `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four pending comments, one on a line that has changed, and how much was viewed; `review-outbox-earlier` is the panel after an approval that wasn't sent because the pending comments were written on another commit, `review-outbox-many` has fifteen, so its list scrolls, `review-outbox-one` a single one, `review-outbox-mine` is the panel on a request of my own, where Comment is the only verdict, and `review-outbox-mine-summary` is that panel once the comments have gone out and the summary hasn't: nothing pending, and still there for the summary), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `hunk-mark` and `hunk-mark-split` (the hunk H and L are on),
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
@@ -37,7 +37,10 @@ Start site, pnpm).
     diagram), `lightbox` and `lightbox-diagram` (a picture or diagram open in the viewer), `toast` and
     `toast-stack` (one toast; three stacked, two offering Undo), `toast-over-sheet` and `toast-over-panel` (the stack over Settings and over the inbox), `hover-reference` and
     `hover-person` (the experimental hover cards: a request named in a comment, a reviewer), `queue-loading` (the queue's outline on a first load), `slowed-down` (the footer once a forge has asked Mrow to slow down), `first-run` and `first-run-one` (the card before any account works: neither tool signed in; one missing and one signed out; draw them at `--size 1240x820` and `760x820`), `all-accounts`, `all-accounts-mine`, `all-accounts-palette` and `all-accounts-offline` (both accounts in one list, Mine with a stack on each forge, the palette finding a request in any list of either, and one account down)). `MROW_SCENE_THEME=<rex theme id>` draws one in
-    that theme. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
+    that theme. `MROW_SCENE_KEYS=mac` writes its keys as a Mac does (⇧⌘R for Ctrl+Shift+R, ⌃0 for
+    Alt+0) on any platform, which `scripts/whats-new-demo.sh` sets for release media; only a
+    headless run hears it, and it changes no key's meaning. Rune's own controls (the recorders of
+    Settings → Shortcuts, a drawn menu's keys) keep the platform's names. Headless runs stay offline; set `MROW_ONLINE_IMAGES=1` to fetch avatars and pictures. Write these to a scratch
     dir, never into the repo.
     The header's tabs have three more: `tabs-overflow` (more tabs than fit; draw it at `--size 900x700`),
     and `tabs-reorder` and `tabs-reorder-overflow` (the same on the experimental strip that reorders).
@@ -139,7 +142,9 @@ Start site, pnpm).
 - Platform differences live in `src/data/paths.rs` (folders, tool lookup) and `src/platform.rs`
   (Dock badge, appearance, notifications through `rune-notify` on every platform). Commands and their keys are one table, `COMMANDS` in
   `src/ui/actions.rs`: the macOS menu bar on macOS, `on_key` elsewhere. Write shortcut hints with
-  Mac glyphs through `components::keys`, which relabels them off macOS.
+  Mac glyphs through `components::keys`, which relabels them off macOS. Whatever writes a key for
+  a person to read asks `platform::keys_as_mac()` and never `cfg!(target_os = "macos")`: a
+  shortcut through `tips::keycaps` or `tips::menu_written`, a hint through `components::keys`.
 - The Changes tab's file list is rows of the page's one virtual list, so no element stands around
   it: `src/ui/detail/files.rs` roves focus over the rows instead (one Tab stop, rune-kit's headless
   tree keys and `treeitem` semantics). Which rows there are is still `src/data/file_tree.rs`'s;
@@ -183,7 +188,9 @@ Start site, pnpm).
 - `src/data/insights.rs` counts the queue already in memory four ways (how long reviews have waited
   on me, who is waiting, where my own stand, my reviews per day) against a clock it's handed, and
   writes each finding as a sentence; `src/ui/insights.rs` sets them beside rune-kit's `BarChart` and
-  `LineChart` in a sheet. Experimental: behind Settings → Experimental → Insights
+  `LineChart` in a sheet. The charts are ink (`insights::ink`); clay is only what a chart's sentence
+  counts, which `marks()` beside each `headline` says, laid over the kit's bars and line where the
+  last layout put them (the kit colours a whole series at once). Experimental: behind Settings → Experimental → Insights
   (`prefs.experimental_insights`), opened by the Insights command. It never asks a forge, and its
   colophon says what the loaded queue can't show.
 - A thread under a line of the Changes tab hangs from it (`src/ui/detail/threads.rs`): a mark in the line's gutter (the slot `diff::gutter` leaves at its right end, `MARK_ROOM`), a rule down from it, and the card starting at the line's code (`diff::gutter_width` says where that is, so a gutter's widths live in one place). In Split it hangs in the column of its side. The Conversation tab's cards stay as they were.
@@ -262,6 +269,10 @@ Start site, pnpm).
   head is a real button (`sidebar::head`) the arrows focus, so a new kind of head needs a `Stop`.
   The inbox's list (`src/ui/inbox.rs`) takes the same keys with the keyboard on a request's row.
   A first load draws `sidebar::loading`, rune-kit `Skeleton` rows as tall as the list's row estimate.
+  The filter over it shows its keys on its own face (`sidebar::filter_keys`): the command's keycaps at the
+  field's end while it's empty and the caret is elsewhere, inert and hidden from a screen reader, which
+  hears them as the field's description. They show only where the field (`filter_room`) holds its
+  placeholder whole with 12 points clear of them, so a narrow sidebar keeps the words.
 - Unsent comments are kept in `drafts.json` (`src/data/drafts.rs`). A draft on a line belongs to
   that line: it's kept with the line's own text and the head (`Mark`), and whenever the diff under
   it is another one (a launch, a push, a reload) `find_line` puts it where the line is now, or on
@@ -318,6 +329,11 @@ Start site, pnpm).
   one window's keys never find another's rows, and
   `windows::on_screen` is every request some window shows, for anything that lets go of what's
   off screen (`ui::rest`). The saved window frame is the main window's alone.
+- The header's Search field (`ui::search_button`) is the pointer's way into the command palette: a
+  200-point field at wide sizes, its icon in a compact window, with the palette's keys on its face
+  or in its tip and a tip that says what it finds. It never filters: ⌘K and ⌘F are the queue's
+  filter (and Find in a review), whose field is the sidebar's. It stays enabled on the first-run
+  card, where the palette still runs commands.
 - The header's tabs are `src/ui/tabs.rs`: a hand-drawn row made a tab list by Rune's headless
   `aria_tab_list`/`aria_tab` (arrows move focus, Return opens: showing a request marks it read). It
   squeezes tabs to 88 points, and only when they still don't fit becomes a scroller with faded edges.
