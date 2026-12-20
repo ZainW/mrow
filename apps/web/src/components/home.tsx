@@ -88,8 +88,8 @@ export function Features() {
           <Feature size={2} title="Your token stays in gh" art={<TokenArt />} link={<More to="/privacy">What it connects to</More>}>
             Mrow reaches GitHub through gh and never reads your token. GitHub Enterprise and self-hosted GitLab work too.
           </Feature>
-          <Feature size={3} title="Every action has a key" art={<PaletteArt />} link={<More to="/keys">All shortcuts</More>}>
-            Can’t remember one? The command palette runs any command, or jumps to a request by title or number.
+          <Feature size={3} title="Run a command by name" art={<PaletteArt />} link={<More to="/keys">All shortcuts</More>}>
+            The command palette runs any command, or jumps to a request by title or number. The ones you use most have keys.
           </Feature>
           <Feature size={3} title="Stacks stay together" art={<StackArt />} link={<More to="/mine" hash="stacks">How stacks work</More>}>
             Requests that target each other’s branches show as one group, bottom first. Merge the Stack lands them in order.
