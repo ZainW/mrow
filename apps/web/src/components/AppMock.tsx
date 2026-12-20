@@ -957,10 +957,12 @@ function addAsked(r: Review, s: ReviewState, line: number, body: string, held: b
  * What became of the comment Ask drafted and held, as the review says: still held, sent with the
  * review (its pending mark gone), or deleted from it.
  */
-function landedOf(threads: Thread[]): 'held' | 'posted' | 'gone' {
+function landedOf(threads: Thread[]): Landed {
   const c = threads.flatMap((t) => t.comments).find((x) => x.asked)
-  return !c ? 'gone' : c.pending ? 'held' : 'posted'
+  return { state: !c ? 'gone' : c.pending ? 'held' : 'posted', body: c?.body }
 }
+/** `body` is the comment's words now, which Finish Review may have edited. */
+type Landed = { state: 'held' | 'posted' | 'gone'; body?: string }
 
 /** A review's threads, those on lines first, as the Conversation tab lists them. */
 export function threadsOf(r: Review): Thread[] {
@@ -2450,7 +2452,7 @@ export function AskChat({
   compact?: boolean
   saved?: AskState
   /** What the review has done with the comment this held, so the card can say so. */
-  landed?: 'held' | 'posted' | 'gone'
+  landed?: Landed
   onKeep?: (a: AskState) => void
   /** The draft went into the request: on its line, posted or held. */
   onSend?: (line: number, body: string, held: boolean) => void
@@ -2460,7 +2462,7 @@ export function AskChat({
   // What became of the draft: posted at once, or held in the pending review until it's finished.
   const [held, setSent] = useState<'posted' | 'held' | undefined>(saved?.sent)
   // A held draft is in the review until the review is sent (then it's posted) or the comment is deleted from it.
-  const sent = held === 'held' && landed === 'posted' ? 'posted' : held === 'held' && landed === 'gone' ? undefined : held
+  const sent = held === 'held' && landed?.state === 'posted' ? 'posted' : held === 'held' && landed?.state === 'gone' ? undefined : held
   const posted = sent !== undefined
   const [editing, setEditing] = useState(saved?.editing ?? false)
   const file = review.files[0]
@@ -2543,7 +2545,7 @@ export function AskChat({
           {editing ? (
             <textarea ref={box} aria-label="Comment" value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} />
           ) : (
-            <p className="draft-body">{draft}</p>
+            <p className="draft-body">{posted && landed?.state !== 'gone' && landed?.body !== undefined ? landed.body : draft}</p>
           )}
           {!posted && (
             <div className="actions end">
