@@ -2069,6 +2069,9 @@ button.thread-where {
   font-weight: 600;
   cursor: pointer;
 }
+.chat-agent select:focus-visible {
+  outline-offset: 0;
+}
 
 .chat-log {
   flex: 1;
@@ -4033,6 +4036,9 @@ button.thread-where {
   border-radius: 3px;
   background: var(--added-line);
 }
+.rel-rows li.rel-code .rel-row-mono.quiet {
+  color: var(--text-2);
+}
 /* What happened to a request, as the inbox's glyph for it. */
 .rel-event {
   width: 12px;
@@ -4671,6 +4677,11 @@ button.thread-where {
   .picker-btn:hover,
   .picker-item:hover {
     background: var(--hover);
+  }
+  /* The faintest ink falls under 4.5:1 on a hover tint, as it does on a selected row's. */
+  .picker-btn:hover .picker-host,
+  .row:hover :is(.row-age:not(.stale), .row-sub, .row-ref) {
+    color: var(--text-2);
   }
   .list-bar-item:hover {
     color: var(--text);
