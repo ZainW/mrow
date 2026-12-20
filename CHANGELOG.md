@@ -1,6 +1,27 @@
 # Changelog
 
 What changed in each release of the Mrow app.
+## 0.7.1 (2026-12-20)
+
+### New
+
+- The Search field in the window's header opens the command palette, which finds a request in any list or runs a command; ⌘K still filters the list
+- The Mine tab's tip says what its number counts: the requests that are your move
+- Approve is no longer the bright button on a draft or a request whose pipeline failed; it still approves, and its tip says why it's quiet
+- Insights draws its charts in ink and keeps clay for what each sentence counts: the long waits, who has the most waiting, what's your move, the day you reviewed most
+- The list's filter field shows its keys on its face while it's empty, since the header's field now opens the palette; a narrow sidebar keeps the field's words
+
+### Fixed
+
+- Skip submodule commits when reading checkpoint source blobs
+- A GitLab or GitHub Enterprise too old for a field 0.7.0 asks for keeps working: the queue, a thread's resolved state and a reply held in your review are asked for again without it
+- Undo in a comment box stops where a send landed, so it can never bring back words that were already posted and send them twice
+- A viewed commit's checkbox, and a viewed file's, is the green check the file list gives what you've viewed, no longer clay
+
+### Faster
+
+- Batch Git reads and parse checkpoint changes in parallel
+
 ## 0.7.0 (2026-12-19)
 
 ### New
