@@ -174,10 +174,21 @@ fn included(r: &Reading) -> String {
 
 // MARK: Sheet
 
+/// The minute the sheet reads the queue at. A self-test hands it one (`tests::at`): the waits
+/// and the pace are counted in calendar days, so what's drawn would otherwise turn with the
+/// hour and the zone the test happens to run in.
+fn now() -> DateTime<Local> {
+    #[cfg(test)]
+    if let Some(at) = tests::NOW.get() {
+        return at.with_timezone(&Local);
+    }
+    Local::now()
+}
+
 /// The scrim and the sheet, as layers over the window: the same sheet Settings and What's New
 /// are (`overlay::sheet`), which brings the scrim, the focus trap, Escape and a press outside.
 pub fn sheet(s: &App, p: &Pal, k: &Kit, sheet: &Sheet) -> Vec<El> {
-    let r = read(&s.store, &Local::now());
+    let r = read(&s.store, &now());
     let subtitle = match r.updated {
         Some(at) => format!("{} · {}", r.account, updated(at)),
         None => r.account.to_string(),
@@ -568,6 +579,68 @@ mod tests {
     use crate::data::forge::Forge;
     use crate::data::prefs::Prefs;
 
+    thread_local! {
+        /// The instant the sheet reads the queue at while a test holds [`at`]'s guard.
+        pub(super) static NOW: std::cell::Cell<Option<Date>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Hands the sheet its clock back when a test is done with it.
+    struct Clock;
+
+    impl Drop for Clock {
+        fn drop(&mut self) {
+            NOW.set(None);
+        }
+    }
+
+    /// Has the sheet read the queue at `instant` for as long as the guard is held, and `now()`
+    /// here answer the same: what's drawn and what a test reads are counted at one moment, so
+    /// no midnight can fall between them.
+    fn at(instant: Date) -> Clock {
+        NOW.set(Some(instant));
+        Clock
+    }
+
+    /// Noon UTC on Wednesday 16 December 2026: the instant `scene_fixed` is read at.
+    fn noon() -> Date {
+        chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 12, 16, 12, 0, 0).unwrap()
+    }
+
+    /// The Insights scene with every date the sheet counts set against `noon`, far enough from
+    /// any midnight that the readings come out the same in every time zone: of seven requests
+    /// waiting, four have waited three days or more (two in 3–6 days, one in 7–13, one older)
+    /// and Maya has two of them; of five reviews, three were given at one instant two days
+    /// back, and the other two on days of their own. `scene_insights` dates everything from
+    /// the minute it's built, so which day is its busiest turns with the hour.
+    fn scene_fixed(s: &mut App) {
+        use chrono::Duration;
+        crate::scene_insights(s);
+        let (hour, day) = (Duration::hours(1), Duration::days(1));
+        let waits = [
+            ("226", hour),
+            ("221", hour),
+            ("223", day + hour * 12),
+            ("205", day * 4 + hour * 12),
+            ("199", day * 5 + hour * 12),
+            ("162", day * 10),
+            ("118", day * 20),
+        ];
+        let reviews = [("207", day * 2), ("203", day * 2), ("201", day * 2), ("198", day * 5), ("196", day * 8)];
+        let account = s.store.accounts.get_mut(&Forge::Gitlab).expect("the fixture's GitLab");
+        account.last_refreshed = Some(noon());
+        account.open.retain(|m| waits.iter().any(|(iid, _)| m.iid == *iid));
+        account.done.retain(|m| reviews.iter().any(|(iid, _)| m.iid == *iid));
+        assert_eq!((account.open.len(), account.done.len()), (waits.len(), reviews.len()), "the fixture still has these requests");
+        for m in &mut account.open {
+            let asked = noon() - waits.iter().find(|(iid, _)| m.iid == *iid).unwrap().1;
+            (m.requested_at, m.first_requested_at, m.created_at, m.updated_at) = (asked, asked, asked, asked);
+            (m.my_review_at, m.pushed_since_review) = (None, None);
+        }
+        for m in &mut account.done {
+            m.my_review_at = Some(noon() - reviews.iter().find(|(iid, _)| m.iid == *iid).unwrap().1);
+        }
+    }
+
     fn settle(rt: &mut Runtime<App>) {
         for _ in 0..40 {
             if !rt.frame(1.0 / 60.0) {
@@ -635,9 +708,10 @@ mod tests {
     #[test]
     fn a_chart_is_ink_but_for_what_its_sentence_is_about() {
         let _serial = crate::test_support::serial();
-        let rt = window_sized(crate::scene_insights, (1240.0, 1100.0));
+        let _clock = at(noon());
+        let rt = window_sized(scene_fixed, (1240.0, 1100.0));
         let p = Pal::new(true);
-        let r = read(&rt.state.store, &Local::now());
+        let r = read(&rt.state.store, &now());
         let near = |a: Color, b: Color| (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() + (a.a - b.a).abs() < 0.004;
         assert!(!near(ink(&p), p.accent));
         let marks = |chart: Chart| -> Vec<(usize, rune::ElementInfo)> {
@@ -646,12 +720,18 @@ mod tests {
             found.collect()
         };
         let places = |chart: Chart| marks(chart).iter().map(|(i, _)| *i).collect::<Vec<usize>>();
-        // The fixture's readings each have something to set apart, and the marks are those.
-        assert_eq!(places(Chart::Ages), r.ages.marks());
+        // The readings, which no hour or zone changes: each has something to set apart.
+        assert_eq!((r.ages.total(), r.ages.stale(), r.who.top[0].count, r.who.runner_up), (7, 4, 2, 1));
+        let pace = r.pace.as_ref().expect("a pace");
+        let busiest = (noon() - chrono::Duration::days(2)).with_timezone(&Local).date_naive();
+        assert_eq!((pace.total(), pace.busiest()), (5, Some((busiest, 3))), "three of five reviews on one day, wherever midnight falls");
+        // And the marks are those.
+        assert_eq!(places(Chart::Ages), [2, 3, 4]);
         assert_eq!(places(Chart::Authors), [0]);
         assert_eq!(places(Chart::Mine), r.mine.marks());
-        assert_eq!(places(Chart::Pace), r.pace.as_ref().expect("a pace").marks());
-        assert!([Chart::Ages, Chart::Authors, Chart::Mine, Chart::Pace].into_iter().all(|chart| !marks(chart).is_empty()));
+        assert_eq!(places(Chart::Pace), [pace.days.iter().position(|(day, _)| *day == busiest).expect("the day is in the window")]);
+        assert_eq!((places(Chart::Ages), places(Chart::Authors), places(Chart::Pace)), (r.ages.marks(), r.who.marks(), pace.marks()));
+        assert!(!marks(Chart::Mine).is_empty(), "the fixture's own requests have some that are my move, at any hour");
         for chart in [Chart::Ages, Chart::Authors, Chart::Mine, Chart::Pace] {
             for (i, mark) in marks(chart) {
                 assert!(near(mark.fill, p.accent) && mark.inert, "{chart:?} {i}: clay, and nothing to press: {:?}", mark.fill);
@@ -692,7 +772,8 @@ mod tests {
     #[test]
     fn a_mark_thins_with_the_bars_around_it_when_another_is_pointed_at() {
         let _serial = crate::test_support::serial();
-        let mut rt = window_sized(crate::scene_insights, (1240.0, 1100.0));
+        let _clock = at(noon());
+        let mut rt = window_sized(scene_fixed, (1240.0, 1100.0));
         let p = Pal::new(true);
         let fill = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).fill;
         let clay = fill(&rt, "insights-mine-mark-0");
@@ -712,8 +793,10 @@ mod tests {
     #[test]
     fn each_chart_reads_out_its_finding_and_every_bar() {
         let _serial = crate::test_support::serial();
+        // Drawn and read at one instant: the counts turn at midnight.
+        let _clock = at(chrono::Utc::now());
         let rt = window(crate::scene_insights);
-        let r = read(&rt.state.store, &Local::now());
+        let r = read(&rt.state.store, &now());
         // The fixture's ages move with the hour it's drawn at, so the counts are read, not fixed.
         assert_eq!(r.ages.total(), 10);
         let finding = r.ages.headline("merge request").unwrap();
@@ -756,8 +839,10 @@ mod tests {
     #[test]
     fn nothing_a_chart_shows_needs_the_pointer() {
         let _serial = crate::test_support::serial();
+        // Drawn and read at one instant: the counts turn at midnight.
+        let _clock = at(chrono::Utc::now());
         let rt = window(crate::scene_insights);
-        let r = read(&rt.state.store, &Local::now());
+        let r = read(&rt.state.store, &now());
         let said: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
         // The line's most, fewest and last day are printed under it.
         let pace = r.pace.as_ref().unwrap();
