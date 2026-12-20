@@ -30,9 +30,18 @@ const MINE_FIELDS: &str = "
     resolvableDiscussionsCount resolvedDiscussionsCount autoMergeEnabled
     headPipeline { jobs(statuses: FAILED, first: 3) { nodes { name } } }";
 
-/// The queue's query: the merge requests I'm asked to review, or (`mine`) the ones I wrote.
-fn queue_query(mine: bool) -> String {
+/// The fields of `MR_FIELDS` the queue can do without, each with the words that ask for it: what
+/// 0.7.0 added, which no release before it needed. GitLab's source has had `diffHeadSha` since
+/// 11.0 and `rootRef` since 12.0, older than the rest of the query, but a schema without one
+/// would reject the whole query and with it the queue. Without them `head_sha` and
+/// `default_branch` are unknown, which the app already takes as "can't tell".
+const OPTIONAL: &[(&str, &str)] = &[("diffHeadSha", " diffHeadSha"), ("rootRef", " repository { rootRef }")];
+
+/// The queue's query: the merge requests I'm asked to review, or (`mine`) the ones I wrote,
+/// without the optional fields the host is `lacking`.
+fn queue_query(mine: bool, lacking: &[&str]) -> String {
     let (list, extra) = if mine { ("authoredMergeRequests", MINE_FIELDS) } else { ("reviewRequestedMergeRequests", "") };
+    let fields = OPTIONAL.iter().filter(|(field, _)| lacking.contains(field)).fold(MR_FIELDS.to_string(), |fields, (_, asks)| fields.replace(asks, ""));
     format!(
         "query($state: MergeRequestState!, $after: String, $updatedAfter: Time) {{
       currentUser {{
@@ -41,7 +50,7 @@ fn queue_query(mine: bool) -> String {
           state: $state, first: 40, after: $after, updatedAfter: $updatedAfter, sort: UPDATED_DESC
         ) {{
           pageInfo {{ hasNextPage endCursor }}
-          nodes {{ {MR_FIELDS} {extra} }}
+          nodes {{ {fields} {extra} }}
         }}
       }}
     }}"
@@ -279,10 +288,11 @@ fn fetch(cli: &Cli, state: &str, since: Option<Date>, pages: usize, mine: bool) 
     let mut user = None;
     let mut nodes = Vec::new();
     let mut cursor: Option<String> = None;
-    let query = queue_query(mine);
+    let optional: Vec<&str> = OPTIONAL.iter().map(|(field, _)| *field).collect();
     for _ in 0..pages {
-        let payload: QueuePayload = cli.graphql(
-            &query,
+        let payload: QueuePayload = cli.graphql_sparing(
+            &optional,
+            |lacking| queue_query(mine, lacking),
             &[
                 ("state", Some(state.to_string())),
                 ("after", cursor.clone()),

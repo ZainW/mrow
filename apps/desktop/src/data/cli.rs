@@ -41,6 +41,18 @@ pub(crate) static TAPE: Mutex<Option<Vec<(&'static str, String)>>> = Mutex::new(
 #[cfg(test)]
 pub(crate) static REPLIES: Mutex<Vec<(&'static str, Result<String, String>)>> = Mutex::new(Vec::new());
 
+/// The fields each host's schema has been found without (see `Cli::graphql_sparing`), by CLI and
+/// host, for as long as the app runs. An upgraded forge is asked for them again at the next launch.
+static LACKING: LazyLock<Mutex<std::collections::HashSet<(&'static str, String, &'static str)>>> = LazyLock::new(Default::default);
+
+/// Whether a GraphQL error is the schema saying it has no `field`. Both forges run graphql-ruby,
+/// whose validation rejects the whole query with "Field 'x' doesn't exist on type 'Y'"
+/// (`lib/graphql/static_validation/rules/fields_are_defined_on_type.rb`) before running any of
+/// it, and both CLIs print that message as it came.
+fn is_unknown_field(error: &str, field: &str) -> bool {
+    error.contains(&format!("Field '{field}' doesn't exist on type"))
+}
+
 /// Longer than any sane request; a stuck CLI (network, keychain prompt) is stopped after this.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -211,6 +223,35 @@ impl Cli {
                 Err(super::limits::recognize(&said).map_or(said, |hit| self.slowed_down(hit)))
             }
             _ => Err(format!("{} returned no data.", self.service)),
+        }
+    }
+
+    /// `graphql` for a query that asks for fields an older forge may not have. A schema without
+    /// one rejects the whole query, so `query` is given the `optional` fields this host is known
+    /// to lack and writes the query without them. When the answer is that one more is unknown,
+    /// that's remembered and the query goes again; any other error is the answer.
+    pub fn graphql_sparing<T: DeserializeOwned>(
+        &self,
+        optional: &[&'static str],
+        query: impl Fn(&[&'static str]) -> String,
+        vars: &[(&str, Option<String>)],
+        numbers: &[(&str, i64)],
+    ) -> Result<T, String> {
+        let host = self.host();
+        loop {
+            let lacking: Vec<&'static str> = {
+                let known = LACKING.lock().unwrap_or_else(|e| e.into_inner());
+                optional.iter().copied().filter(|field| known.contains(&(self.name, host.clone(), field))).collect()
+            };
+            let error = match self.graphql(&query(&lacking), vars, numbers) {
+                Err(error) => error,
+                ok => return ok,
+            };
+            // Each turn leaves out one more field, so this ends.
+            match optional.iter().find(|field| !lacking.contains(field) && is_unknown_field(&error, field)) {
+                Some(field) => LACKING.lock().unwrap_or_else(|e| e.into_inner()).insert((self.name, host.clone(), field)),
+                None => return Err(error),
+            };
         }
     }
 
@@ -451,6 +492,9 @@ mod tests {
             "GitHub rejected gh’s token. Run `gh auth login` in a terminal, then refresh."
         );
         assert_eq!(gh.tidy("", 7), "gh exited with status 7.");
+        // A schema's refusal of a field keeps the words `graphql_sparing` knows it by.
+        let said = Cli::glab().tidy("glab: Field 'diffHeadSha' doesn't exist on type 'MergeRequest'\n", 1);
+        assert!(is_unknown_field(&said, "diffHeadSha") && !is_unknown_field(&said, "draft"), "{said}");
         // Each tool's own words for having no sign-in say the same thing.
         let signed_out = "GitLab rejected glab’s token. Run `glab auth login` in a terminal, then refresh.";
         for said in [
