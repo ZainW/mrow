@@ -202,7 +202,7 @@ impl ChromeButton {
                     }
                     None => face.child(dotted(words)),
                 };
-                let hint = keys.as_ref().map(|keys| keys.menu_display());
+                let hint = keys.as_ref().map(crate::ui::tips::menu_written);
                 // Its keys at its end, as keycaps: the one way keys are shown to the eye.
                 if let Some(keys) = &keys {
                     // On light's field a cap's own fill is the field's, a shade apart: there a
@@ -283,9 +283,10 @@ fn pill(p: &Pal, count: &str, size: f32, fill: Color, ink: Color) -> El {
 
 /// A shortcut hint written with the Mac's glyphs ("⇧⌘A", "⌘↩ to post"), as this platform labels
 /// it: unchanged on macOS, "Ctrl+Shift+A" and "Ctrl+Enter to post" elsewhere, where Ctrl stands
-/// in for both ⌘ and ⌃ (see `actions::COMMANDS`).
+/// in for both ⌘ and ⌃ (see `actions::COMMANDS`). A scene drawn as a Mac writes keys
+/// (`platform::keys_as_mac`) keeps the glyphs anywhere.
 pub fn keys(mac: &str) -> String {
-    if cfg!(target_os = "macos") { mac.to_string() } else { off_mac(mac) }
+    if crate::platform::keys_as_mac() { mac.to_string() } else { off_mac(mac) }
 }
 
 fn off_mac(mac: &str) -> String {

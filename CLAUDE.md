@@ -139,7 +139,9 @@ Start site, pnpm).
 - Platform differences live in `src/data/paths.rs` (folders, tool lookup) and `src/platform.rs`
   (Dock badge, appearance, notifications through `rune-notify` on every platform). Commands and their keys are one table, `COMMANDS` in
   `src/ui/actions.rs`: the macOS menu bar on macOS, `on_key` elsewhere. Write shortcut hints with
-  Mac glyphs through `components::keys`, which relabels them off macOS.
+  Mac glyphs through `components::keys`, which relabels them off macOS. Whatever writes a key for
+  a person to read asks `platform::keys_as_mac()` and never `cfg!(target_os = "macos")`: a
+  shortcut through `tips::keycaps` or `tips::menu_written`, a hint through `components::keys`.
 - The Changes tab's file list is rows of the page's one virtual list, so no element stands around
   it: `src/ui/detail/files.rs` roves focus over the rows instead (one Tab stop, rune-kit's headless
   tree keys and `treeitem` semantics). Which rows there are is still `src/data/file_tree.rs`'s;

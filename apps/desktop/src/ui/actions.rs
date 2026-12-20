@@ -679,7 +679,26 @@ pub fn keys_for(id: &str) -> Option<rune::Shortcut> {
 
 /// The command's keys as this platform writes them ("⇧⌘A", "Ctrl+Shift+A"); empty with none.
 pub fn keys_label(id: &str) -> String {
-    keys_for(id).map(|keys| keys.menu_display()).unwrap_or_default()
+    keys_for(id).map(|keys| crate::ui::tips::menu_written(&keys)).unwrap_or_default()
+}
+
+/// The keys a Mac has where this platform has `keys`, for a scene that writes keys as a Mac does
+/// (`platform::keys_as_mac`) off macOS. A command's own keys are the ones it has there, which
+/// aren't always these with ⌘ for Ctrl (All Accounts is Alt+0 here and ⌃0 there), and so are
+/// the keys Mrow keeps (⌃Tab stays ⌃Tab). Any others, mine among them, trade Ctrl for ⌘ as the
+/// commands' own do. Only for writing them: nothing answers to what this returns.
+pub fn on_a_mac(keys: &rune::Shortcut) -> rune::Shortcut {
+    static THERE: std::sync::OnceLock<Vec<(rune::Shortcut, rune::Shortcut)>> = std::sync::OnceLock::new();
+    let (here, mac) = (rune::KeyPlatform::current(), rune::KeyPlatform::Mac);
+    let there = THERE.get_or_init(|| {
+        let own = COMMANDS.iter().filter_map(|c| Some((own_keys(c, here)?, own_keys(c, mac)?)));
+        let kept = KEPT.iter().filter_map(|(kept, _)| Some((rune::Shortcut::parse_on(kept, here).ok()?, rune::Shortcut::parse_on(kept, mac).ok()?)));
+        own.chain(kept).collect()
+    });
+    match there.iter().find(|(ours, _)| ours == keys) {
+        Some((_, theirs)) => theirs.clone(),
+        None => rune::Shortcut::parse_on(&keys.to_string().replace("ctrl", "super"), mac).unwrap_or_else(|_| keys.clone()),
+    }
 }
 
 /// The command that shows a detail tab, whose keys the tab's tip draws.
