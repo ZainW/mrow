@@ -105,6 +105,8 @@ export function AppMock({
   // combination (Chromium and Firefox take Alt+1 to 9 for tabs on Linux and Ctrl+1 to 9 on Windows, and a page
   // can't stop them), so the menu doesn't show a key it couldn't take.
   const mac = !!useLocalBuild()?.startsWith('macos')
+  // Bumped when a key picks an account, so the menu it was pressed over closes as a press on an item does.
+  const [shut, setShut] = useState(0)
 
   const all = useMemo(
     () => (combined ? EVERY_REVIEW : reviews[provider]).map((r) => ({ ...r, ...changes[r.id] })),
@@ -309,6 +311,7 @@ export function AppMock({
         const at = ['Digit1', 'Digit2'].indexOf(e.code)
         if (at < 0 && e.code !== 'Digit0') return
         e.preventDefault()
+        setShut((n) => n + 1)
         if (at >= 0) switchAccount(accountOrder[at] ?? provider)
         else showAll()
         // The row or button that had the keyboard may be gone with the old account's list.
@@ -373,7 +376,7 @@ export function AppMock({
       <div className={chatOpen ? 'window-body with-chat' : 'window-body'}>
         <aside className="sidebar">
           <div className="sidebar-head">
-            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} keys={mac} />
+            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} keys={mac} shut={shut} />
             <button
               ref={bellRef}
               className={inboxOpen ? 'bell on' : 'bell'}
@@ -957,10 +960,12 @@ function addAsked(r: Review, s: ReviewState, line: number, body: string, held: b
  * What became of the comment Ask drafted and held, as the review says: still held, sent with the
  * review (its pending mark gone), or deleted from it.
  */
-function landedOf(threads: Thread[]): 'held' | 'posted' | 'gone' {
+function landedOf(threads: Thread[]): Landed {
   const c = threads.flatMap((t) => t.comments).find((x) => x.asked)
-  return !c ? 'gone' : c.pending ? 'held' : 'posted'
+  return { state: !c ? 'gone' : c.pending ? 'held' : 'posted', body: c?.body }
 }
+/** `body` is the comment's words now, which Finish Review may have edited. */
+type Landed = { state: 'held' | 'posted' | 'gone'; body?: string }
 
 /** A review's threads, those on lines first, as the Conversation tab lists them. */
 export function threadsOf(r: Review): Thread[] {
@@ -2090,6 +2095,7 @@ export function AccountPicker({
   onAll,
   forceOpen,
   keys = forceOpen,
+  shut,
 }: {
   account: Account
   /** All accounts is chosen: both accounts' requests in every list. */
@@ -2099,8 +2105,11 @@ export function AccountPicker({
   forceOpen?: boolean
   /** Show each account's key. The figure of the menu does; the window's does where it can take them. */
   keys?: boolean
+  /** Closes the menu whenever it changes. */
+  shut?: number
 }) {
   const [open, setOpen] = useState(false)
+  useEffect(() => setOpen(false), [shut])
   const isOpen = forceOpen || open
   const list = accountOrder.map((p) => accounts[p])
   const keyLabel = useKeyLabel()
@@ -2450,7 +2459,7 @@ export function AskChat({
   compact?: boolean
   saved?: AskState
   /** What the review has done with the comment this held, so the card can say so. */
-  landed?: 'held' | 'posted' | 'gone'
+  landed?: Landed
   onKeep?: (a: AskState) => void
   /** The draft went into the request: on its line, posted or held. */
   onSend?: (line: number, body: string, held: boolean) => void
@@ -2460,7 +2469,7 @@ export function AskChat({
   // What became of the draft: posted at once, or held in the pending review until it's finished.
   const [held, setSent] = useState<'posted' | 'held' | undefined>(saved?.sent)
   // A held draft is in the review until the review is sent (then it's posted) or the comment is deleted from it.
-  const sent = held === 'held' && landed === 'posted' ? 'posted' : held === 'held' && landed === 'gone' ? undefined : held
+  const sent = held === 'held' && landed?.state === 'posted' ? 'posted' : held === 'held' && landed?.state === 'gone' ? undefined : held
   const posted = sent !== undefined
   const [editing, setEditing] = useState(saved?.editing ?? false)
   const file = review.files[0]
@@ -2543,7 +2552,7 @@ export function AskChat({
           {editing ? (
             <textarea ref={box} aria-label="Comment" value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} />
           ) : (
-            <p className="draft-body">{draft}</p>
+            <p className="draft-body">{posted && landed?.state !== 'gone' && landed?.body !== undefined ? landed.body : draft}</p>
           )}
           {!posted && (
             <div className="actions end">
