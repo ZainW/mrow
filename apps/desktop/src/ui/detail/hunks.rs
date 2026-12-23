@@ -25,6 +25,11 @@ impl Cursor {
         *self = Self::default();
     }
 
+    pub(super) fn follow(&mut self, to: impl Fn(Place) -> Option<Place>) {
+        self.top = self.top.and_then(&to);
+        self.aim = self.aim.and_then(|(place, user_turn)| Some((to(place)?, user_turn)));
+    }
+
     pub(super) fn restore(&mut self, place: Option<Place>, user_turn: u64) {
         self.clear();
         self.aim = place.map(|place| (place, user_turn));

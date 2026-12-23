@@ -146,6 +146,20 @@ pub struct Spy {
     thread: [Option<Picked<String>>; 2],
 }
 
+impl Spy {
+    /// Moves its marks from their files' places among `was` to those files' places among `now`.
+    fn follow(&mut self, was: &[FileDiff], now: &[FileDiff]) {
+        let to = |f: usize| {
+            let id = was.get(f)?.id();
+            now.iter().position(|file| file.id() == id)
+        };
+        self.top = self.top.and_then(to);
+        self.aimed = self.aimed.and_then(to);
+        self.file = self.file.take().and_then(|picked| Some(Picked { what: to(picked.what)?, ..picked }));
+        self.hunks.follow(|(f, l)| Some((to(f).filter(|&to| now[to].digest == was[f].digest)?, l)));
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Picked<T> {
     what: T,
@@ -1103,6 +1117,10 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
     if matches!(jump, Jump::File(Some(_))) && commits::on() {
         prefs::update(|p| p.commits_mode = false);
     }
+    if jump.tab() == Tab::Changes {
+        // Before any mark is set: it moves those there are to the files now shown.
+        diff_view::sync(s, tx, &id);
+    }
     let files = s.store.review_files(&id).and_then(Loadable::value).cloned().unwrap_or_default();
     match jump {
         Jump::Tab(_) => {}
@@ -1168,6 +1186,7 @@ fn open_diff_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>,
         prefs::update(|p| p.commits_mode = false);
     }
     s.detail_tabs.insert(id.to_owned(), Tab::Changes);
+    diff_view::sync(s, tx, id);
     show_line(s, tx, id, files, f, l);
 }
 

@@ -306,4 +306,48 @@ pub(super) mod tests {
             assert_eq!((commits::on(), rt.state.store.scoped(&id(&rt))), (commits, !commits), "and back to where it was");
         }
     }
+
+    #[test]
+    fn go_back_into_a_comparison_leaves_no_file_marked_by_its_place_in_all_changes() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| {
+            compared(s, &[2, 0]);
+            let mut short: Vec<FileDiff> = s.store.scoped_files.as_ref().and_then(Loadable::value).unwrap().as_ref().clone();
+            for file in &mut short {
+                file.lines.truncate(5);
+            }
+            s.store.scoped_files = Some(Loadable::Loaded(Rc::new(short)));
+        });
+        rt.update(|s, tx| {
+            let jump = pick(s, &s.store.selected_id.clone().unwrap(), Tab::Changes, "on-3");
+            go(s, tx, jump);
+        });
+        frames(&mut rt);
+        assert_eq!(marked(&rt).as_deref(), Some("src/b.test.ts"));
+        rt.update(history::back);
+        frames(&mut rt);
+        assert!(rt.state.store.scoped(&id(&rt)));
+        assert_eq!(marked(&rt), None);
+    }
+
+    #[test]
+    fn a_marked_file_stays_marked_when_a_push_adds_one_before_it() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(scene);
+        rt.update(|s, tx| go(s, tx, Jump::File(Some(2))));
+        frames(&mut rt);
+        assert_eq!(marked(&rt).as_deref(), Some("src/c.rs"));
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let mut files = files();
+            let mut added = files[0].clone();
+            (added.old_path, added.new_path) = ("src/a0.rs".into(), "src/a0.rs".into());
+            files.insert(0, added);
+            s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+        });
+        frames(&mut rt);
+        assert_eq!((at_top(&rt).as_str(), marked(&rt).as_deref()), ("src/c.rs", Some("src/c.rs")));
+        key(&mut rt, "j");
+        assert_eq!(marked(&rt).as_deref(), Some("src/d.png"), "J goes on from it");
+    }
 }

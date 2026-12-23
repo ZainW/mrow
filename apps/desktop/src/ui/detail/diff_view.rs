@@ -358,6 +358,11 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let Some(shown) = diff_view.shown.get_mut(id) else { return false };
     let mut changed = false;
     let moved = !Rc::ptr_eq(&shown.files, &files) || !(Rc::ptr_eq(&shown.entries, &entries) || shown.entries == entries);
+    if !Rc::ptr_eq(&shown.files, &files)
+        && let Some(spy) = spies.get_mut(id)
+    {
+        spy.follow(&shown.files, &files);
+    }
     if moved {
         let set = store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
         let key = |f: usize| set.map_or_else(|| FoldKey::shown(store, id, &files[f].id()), |set| commits::fold_key(&item, set, f));

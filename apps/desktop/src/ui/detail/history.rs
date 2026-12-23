@@ -82,12 +82,7 @@ pub(crate) fn back(s: &mut App, tx: &mut Tx) {
     }
     s.store.scope = place.scope;
     go_untracked(s, tx, Jump::Tab(place.tab));
-    let key = if place.tab == Tab::Changes {
-        diff_view::sync(s, tx, &id);
-        diff_view::scroll_key(&id)
-    } else {
-        scroll_key(&id, place.tab)
-    };
+    let key = if place.tab == Tab::Changes { diff_view::scroll_key(&id) } else { scroll_key(&id, place.tab) };
     let user_turn = s.review_history.user_turn(&id);
     s.spies.entry(id).or_default().hunks.restore(place.hunk, user_turn);
     tx.scroll_to_instant(key, place.offset[0], place.offset[1]);
