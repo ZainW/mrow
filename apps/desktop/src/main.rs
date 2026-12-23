@@ -772,6 +772,11 @@ fn scene_find_discussion(s: &mut App) {
     ui::detail::find::scene(s, Tab::Conversation, "the", 1);
 }
 
+fn scene_files_hidden(s: &mut App) {
+    scene_changes_stacked(s);
+    prefs::set_ephemeral(Some(prefs::Prefs { files_hidden: true, ..prefs::get() }));
+}
+
 fn scene_line_range(s: &mut App) {
     scene_changes(s);
     let mut p = prefs::get();
@@ -1834,6 +1839,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("tabs-reorder-overflow", scene_tabs_reorder_overflow),
     ("line-comment", scene_line_comment),
     ("composer-spellcheck", scene_composer_spellcheck),
+    ("files-hidden", scene_files_hidden),
     ("line-range", scene_line_range),
     ("line-range-thread", scene_line_range_thread),
     ("reviewed", scene_reviewed),

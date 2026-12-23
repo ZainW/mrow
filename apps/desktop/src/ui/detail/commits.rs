@@ -90,16 +90,19 @@ pub(super) fn head(s: &App, p: &Pal, page: &Page) -> El {
             text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line().truncate().shrink().min_w(0.0),
         )
         .child(progress_bar(p, if total == 0 { 0.0 } else { reviewed as f32 / total as f32 }, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
-    let toolbar = row()
-        .min_h(34.0)
-        .px(12.0)
-        .gap(if narrow { 8.0 } else { 12.0 })
-        .center_y()
-        .flex_wrap()
-        .child(mode_switch(&page.look.k, true))
-        .child(progress)
-        .child(row().grow(1.0).justify_end().child(if narrow { diff_menu(p) } else { diff_switch(&page.look.k) }));
-    let edge = list_edge(p, true).child(toolbar).child(el().w_full().px(12.0).pt(4.0).pb(4.0).child(rule(p)));
+    let toolbar =
+        row().min_h(34.0).px(12.0).gap(if narrow { 8.0 } else { 12.0 }).center_y().flex_wrap().child(mode_switch(&page.look.k, true)).child(progress).child(
+            row().grow(1.0).gap(4.0).center_y().justify_end().children(list_toggle(p, page, narrow)).child(if narrow {
+                diff_menu(p)
+            } else {
+                diff_switch(&page.look.k)
+            }),
+        );
+    let edge = list_edge(p, true).child(toolbar);
+    if list_hidden(page) {
+        return edge;
+    }
+    let edge = edge.child(el().w_full().px(12.0).pt(4.0).pb(4.0).child(rule(p)));
     match set.cut {
         Some(cut) => edge.child(row().h(26.0).px(12.0).center_y().child(quiet(p, cut_said(cut, total)))),
         None => edge,

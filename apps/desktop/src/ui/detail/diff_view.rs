@@ -8,7 +8,7 @@ use rune_kit::diff::{self as kit, Annotation, DiffAction, DiffLook, DiffRowKind,
 
 use super::{
     CHANGES_INSET, CHANGES_TOP, Head, PAGE_WIDTH, Page, PageRows, Row, Tab, changed_files, commits, composer, exports, file_bar, find, guide, hunks,
-    image_diff, is_here, page_rows, ranges, row_content, show_diff, slot, takes_replies, thread_card, threads, unshown, waits_for_click, walk,
+    image_diff, is_here, list_hidden, page_rows, ranges, row_content, show_diff, slot, takes_replies, thread_card, threads, unshown, waits_for_click, walk,
 };
 use crate::app::{App, DraftKey};
 use crate::data::diff::DiffMode;
@@ -692,7 +692,15 @@ pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Opt
         walk::watch(files, &id, Tab::Changes)
     };
     let row_at = |i: usize| el().key(lists.keys[i].clone()).w_full().child(row_content(s, page, Tab::Changes, &rows, i));
-    let body = col().w_full().max_w(PAGE_WIDTH).grow(1.0).min_h(0.0).children((0..list.start).map(row_at)).child(files).child(row_at(end)).child(card(s, page));
+    let body = col()
+        .w_full()
+        .max_w(PAGE_WIDTH)
+        .grow(1.0)
+        .min_h(0.0)
+        .children((0..list.start).map(row_at))
+        .children((!list_hidden(page)).then_some(files))
+        .child(row_at(end))
+        .child(card(s, page));
     let body = row().w_full().grow(1.0).min_h(0.0).px(CHANGES_INSET).pt(CHANGES_TOP).pb(CHANGES_TOP).justify_center().child(body);
     if open != Tab::Changes {
         return Some(panel.hidden(true).child(body));
@@ -1122,13 +1130,17 @@ mod tests {
     use super::*;
     use crate::data::diff::LineKind;
 
-    fn window(scene: fn(&mut App)) -> Runtime<App> {
+    fn window_at(width: f32, scene: fn(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, Ordering::Relaxed);
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
-        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        let mut rt = crate::window_app().headless_runtime((width, 820.0), Env::new(true, 1.0));
         rt.update(move |s, _| scene(s));
         frames(&mut rt);
         rt
+    }
+
+    fn window(scene: fn(&mut App)) -> Runtime<App> {
+        window_at(1240.0, scene)
     }
 
     fn frames(rt: &mut Runtime<App>) {
@@ -1205,6 +1217,31 @@ mod tests {
         let code = text_at(&rt, "pub struct ExportJob").expect("the first file's code");
         assert!(list[1] < code[1]);
         assert!(rt.elements().iter().any(|e| e.role == "checkbox" && e.label.as_deref() == Some("Viewed")));
+    }
+
+    #[test]
+    fn the_list_folds_to_its_toolbar_and_the_diff_takes_its_room() {
+        let _serial = crate::test_support::serial();
+        for (scene, hide, show) in [(crate::scene_changes as fn(&mut App), "Hide Files", "Show Files"), (crate::scene_commits, "Hide Commits", "Show Commits")]
+        {
+            for width in [1240.0, 760.0] {
+                let mut rt = window_at(width, scene);
+                let toggle = |rt: &Runtime<App>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("list-toggle")).expect("the button");
+                let card = |rt: &Runtime<App>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(CARD)).expect("the diff").rect;
+                let was = (toggle(&rt), card(&rt));
+                assert_eq!((was.0.role, was.0.accessible_name.as_deref(), was.0.focusable), ("button", Some(hide), true));
+                rt.update(|_, tx| tx.focus("list-toggle", true));
+                press(&mut rt, Key::Enter);
+                assert!(prefs::read(|p| p.files_hidden) && !has_key(&rt, FILES));
+                let now = (toggle(&rt), card(&rt));
+                assert_eq!((now.0.accessible_name.as_deref(), now.0.focused), (Some(show), true), "the keyboard stays on it");
+                assert_eq!(now.0.rect[1], was.0.rect[1], "the toolbar is where it was");
+                assert!(now.1[3] > was.1[3] + 50.0, "{:?} {:?}", was.1, now.1);
+                press(&mut rt, Key::Enter);
+                assert!(!prefs::read(|p| p.files_hidden) && has_key(&rt, FILES));
+                assert_eq!(card(&rt), was.1);
+            }
+        }
     }
 
     #[test]

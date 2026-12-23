@@ -36,7 +36,7 @@ use crate::ui::icons as I;
 use crate::ui::markdown::{self, Doc};
 use crate::ui::overlay::{Arrival, Panel};
 use crate::ui::theme::LineHeight as _;
-use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, serif, ui};
+use crate::ui::theme::{CHROME_HEIGHT, MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, serif, ui};
 use crate::ui::tips::{Tip, Tipped};
 use crate::ui::{Look, actions, look};
 
@@ -448,11 +448,15 @@ fn chips_on_toolbar(s: &App, page: &Page) -> Option<OnToolbar> {
     let room = (s.card_width.get() - 2.0 * CHANGES_INSET).min(PAGE_WIDTH) - 2.0 - 2.0 * 12.0;
     let measure = |words: &str, font: rune::TextStyle| rune::text::measure(words, &[], font, None).0;
     let mut held = MODE_SWITCH + TOOLBAR_GAP + measure(&viewed_status(s, page, false).1, status_font()) + TOOLBAR_GAP + DIFF_SWITCH;
-    if files::on() && !page.files.is_empty() {
+    if files::on() && !page.files.is_empty() && !list_hidden(page) {
         held += files::FIELD_WIDTH + TOOLBAR_GAP;
     }
     held += filter::chips_width(page) + TOOLBAR_GAP;
-    let menu = |short| guide::order_menu_width(s, page, short).filter(|_| since::marks_files(page.since.as_deref())).map_or(0.0, |menu| menu + 4.0);
+    let menu = |short| {
+        let order = guide::order_menu_width(s, page, short).filter(|_| since::marks_files(page.since.as_deref()));
+        let toggle = if short { CHROME_HEIGHT } else { measure(list_toggle_name(page), ui(13.0, MEDIUM)) + 2.0 * 10.0 };
+        order.map_or(0.0, |menu| menu + 4.0) + toggle + 4.0
+    };
     if held + PROGRESS_GAP + PROGRESS_BAR + menu(false) <= room {
         Some(OnToolbar::Whole)
     } else if held + menu(true) <= room {
@@ -1859,6 +1863,38 @@ fn i_approved(s: &App, item: &MergeRequest) -> bool {
     item.approved_by.iter().any(|a| a.eq_ignore_ascii_case(&me.username))
 }
 
+fn list_hidden(page: &Page) -> bool {
+    !page.entries.is_empty() && prefs::read(|p| p.files_hidden)
+}
+
+fn list_toggle_name(page: &Page) -> &'static str {
+    match (list_hidden(page), page.commits.is_some()) {
+        (false, false) => "Hide Files",
+        (true, false) => "Show Files",
+        (false, true) => "Hide Commits",
+        (true, true) => "Show Commits",
+    }
+}
+
+fn list_toggle(p: &Pal, page: &Page, short: bool) -> Option<El> {
+    if page.entries.is_empty() {
+        return None;
+    }
+    let button = ChromeButton::new("list-toggle", list_toggle_name(page));
+    let button = if short { button.icon(&I::LIST, 14.0) } else { button.style(Chrome::Text) };
+    let tip = match (list_hidden(page), page.commits.is_some()) {
+        (false, false) => "Fold the files away to give the diff more room",
+        (true, false) => "Show the files over the diff again",
+        (false, true) => "Fold the commits away to give the diff more room",
+        (true, true) => "Show the commits over the diff again",
+    };
+    let toggle = button.build(p).help(tip).focusable(true).press_on_return().on_press(|_: &mut App, tx: &mut Tx| {
+        tx.instant();
+        prefs::update(|p| p.files_hidden = !p.files_hidden);
+    });
+    Some(toggle)
+}
+
 fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     let files = &page.files;
     let narrow = page.room != Room::Wide;
@@ -1880,11 +1916,15 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
         .flex_wrap()
         .child(commits::mode_switch(&page.look.k, false))
         .child(progress)
-        .children(files::field(s, p, &page.look.k, page))
+        .children((!list_hidden(page)).then(|| files::field(s, p, &page.look.k, page)).flatten())
         .children(inline.and_then(|_| filter::chips(p, page)));
     let mode = if narrow { diff_menu(p) } else { diff_switch(&page.look.k) };
-    let toolbar = toolbar.child(row().grow(1.0).gap(4.0).center_y().justify_end().children(order).child(mode));
+    let toggle = list_toggle(p, page, narrow || tight);
+    let toolbar = toolbar.child(row().grow(1.0).gap(4.0).center_y().justify_end().children(order).children(toggle).child(mode));
     let mut head = list_edge(p, true).child(toolbar);
+    if list_hidden(page) {
+        return head;
+    }
     if guide::local_tools(s, &page.item) {
         head = head.child(guide::toolbar(s, p, page));
     }
