@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# usage:
+#   scripts/release.sh            # next patch version
+#   scripts/release.sh minor      # or major
+#   scripts/release.sh 1.4.0      # an exact version
 #   scripts/release.sh --preview  # print the changelog the next release would get (needs git-cliff)
 set -euo pipefail
 
