@@ -428,6 +428,14 @@ impl Forge {
         }
     }
 
+    /// The request's description on its host right now.
+    pub fn description(self, item: &MergeRequest) -> Result<String, String> {
+        match self {
+            Forge::Gitlab => gitlab::description(item),
+            Forge::Github => github::description(item),
+        }
+    }
+
     /// People who can review in the request's project, matching `query` (blank for the first 100).
     pub fn find_people(self, item: &MergeRequest, query: &str) -> Result<Vec<Person>, String> {
         match self {

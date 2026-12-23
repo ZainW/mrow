@@ -426,6 +426,8 @@ pub struct Store {
     requests: HashMap<String, u64>,
     /// Finished actions whose result a view is waiting for (a comment box clears on success).
     pub finished: HashMap<u64, bool>,
+    /// What a save of a description found the forge had instead, by its ticket, where it did.
+    pub overtaken: HashMap<u64, Arc<OnceLock<String>>>,
     next_ticket: u64,
     pub bg: Bg<Msg>,
     /// Short messages the window hasn't taken yet (see `show`).
@@ -520,6 +522,7 @@ impl Default for Store {
             host_says: None,
             requests: HashMap::new(),
             finished: HashMap::new(),
+            overtaken: HashMap::new(),
             next_ticket: 0,
             bg: Bg::default(),
             said: Vec::new(),
@@ -3127,6 +3130,24 @@ impl Store {
     }
 }
 
+/// A request's title, without a GitLab draft's prefix, and its description.
+#[derive(Clone, Debug, Default)]
+pub struct Written {
+    pub title: String,
+    pub description: String,
+}
+
+/// Whether two descriptions read the same: a forge may keep the line endings of the browser
+/// they were typed in.
+fn same_text(a: &str, b: &str) -> bool {
+    a.trim_end().lines().eq(b.trim_end().lines())
+}
+
+/// Said when a description isn't saved because someone else changed it since the editor opened.
+pub fn description_moved(forge: Forge) -> String {
+    format!("The description changed on {} while you were editing. Save again to replace it with yours.", forge.name())
+}
+
 /// Said when an approval is stopped because the request's changes aren't on screen to approve.
 pub const NOT_LOADED: &str = "The changes haven’t loaded yet, so there’s nothing to approve.";
 
@@ -3686,21 +3707,25 @@ impl Store {
         );
     }
 
-    /// Saves a new title and description, sending only what changed. `title` is as typed: on a
-    /// GitLab draft, its prefix goes back on (see `mine::edited_title`).
-    pub fn edit_request(&mut self, item: &MergeRequest, title: &str, description: &str) -> u64 {
-        let title = mine::edited_title(item, title);
-        let new_title = (title != item.title).then(|| title.clone());
-        let new_description = (description.trim_end() != item.description.trim_end()).then(|| description.trim_end().to_string());
+    /// Saves a new title and description, sending only what I changed `from` what the editor
+    /// opened with. `title` is as typed: on a GitLab draft, its prefix goes back on (see
+    /// `mine::edited_title`). A description that has changed there too isn't replaced: the save
+    /// is refused, says so, and leaves the forge's in `overtaken`, under the ticket.
+    pub fn edit_request(&mut self, item: &MergeRequest, from: &Written, title: &str, description: &str) -> u64 {
+        let new_title = (title.trim() != from.title.trim()).then(|| mine::edited_title(item, title));
+        let new_description = (description.trim_end() != from.description.trim_end()).then(|| description.trim_end().to_string());
         if new_title.is_none() && new_description.is_none() {
             let t = self.ticket();
             self.finished.insert(t, true);
             return t;
         }
         let it = item.clone();
+        let opened_with = from.description.clone();
+        let theirs = Arc::new(OnceLock::new());
+        let found = theirs.clone();
         let (t, d) = (new_title.clone(), new_description.clone());
         let (titled, described) = (t.is_some(), d.is_some());
-        self.perform_edit(
+        let ticket = self.perform_edit(
             item,
             "Saving…",
             "Saved".into(),
@@ -3720,8 +3745,19 @@ impl Store {
                     m.description = was.description.clone();
                 }
             },
-            move || it.kind().edit(&it, new_title.as_deref(), new_description.as_deref()),
-        )
+            move || {
+                if let Some(mine) = &new_description {
+                    let now = it.kind().description(&it)?;
+                    if !same_text(&now, &opened_with) && !same_text(&now, mine) {
+                        let _ = found.set(now);
+                        return Err(description_moved(it.kind()));
+                    }
+                }
+                it.kind().edit(&it, new_title.as_deref(), new_description.as_deref())
+            },
+        );
+        self.overtaken.insert(ticket, theirs);
+        ticket
     }
 }
 

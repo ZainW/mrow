@@ -9,7 +9,7 @@ use crate::data::ask::proposals::Proposal;
 use crate::data::diff::DiffLine;
 use crate::data::models::{Discussion, FileDiff, MergeRequest, Note, Verdict};
 use crate::data::prefs;
-use crate::data::store::{Loadable, Store};
+use crate::data::store::{Loadable, Store, Written};
 
 /// How long, in seconds, a pane takes to open or close (`ui::motion::DISCLOSURE`, with room
 /// for the spring to settle).
@@ -252,13 +252,15 @@ pub struct RequestEdit {
     /// The title without a GitLab draft's prefix, which goes back on when it's saved.
     pub title: TextEdit,
     pub description: TextEdit,
+    /// Both as they stood when the editor opened: what's sent is what I changed from these.
+    pub from: Written,
     /// The store's ticket while it saves.
     pub saving: Option<u64>,
 }
 
 impl RequestEdit {
     fn blank() -> Self {
-        Self { id: String::new(), title: TextEdit::new(""), description: TextEdit::new(""), saving: None }
+        Self { id: String::new(), title: TextEdit::new(""), description: TextEdit::new(""), from: Written::default(), saving: None }
     }
 }
 
@@ -881,9 +883,9 @@ impl App {
             return;
         }
         let Some(item) = self.store.item(id) else { return };
-        let title = crate::data::mine::title_parts(item).1.to_string();
-        self.request_edit =
-            Some(RequestEdit { id: id.to_string(), title: TextEdit::new(title), description: TextEdit::new(item.description.clone()), saving: None });
+        let from = Written { title: crate::data::mine::title_parts(item).1.to_string(), description: item.description.clone() };
+        let (title, description) = (TextEdit::new(from.title.clone()), TextEdit::new(from.description.clone()));
+        self.request_edit = Some(RequestEdit { id: id.to_string(), title, description, from, saving: None });
     }
 
     pub(crate) fn request_edit_slot(&mut self) -> &mut RequestEdit {
@@ -902,8 +904,7 @@ impl App {
         if edit.saving.is_some() || edit.title.text.trim().is_empty() || self.store.busy.is_some() {
             return;
         }
-        let (title, description) = (edit.title.text.clone(), edit.description.text.clone());
-        let ticket = self.store.edit_request(&item, &title, &description);
+        let ticket = self.store.edit_request(&item, &edit.from, &edit.title.text, &edit.description.text);
         if let Some(edit) = &mut self.request_edit {
             edit.saving = Some(ticket);
         }
@@ -913,10 +914,15 @@ impl App {
     fn settle_request_edit(&mut self) -> bool {
         let Some(ticket) = self.request_edit.as_ref().and_then(|e| e.saving) else { return false };
         let Some(ok) = self.store.finished.remove(&ticket) else { return false };
+        let theirs = self.store.overtaken.remove(&ticket).and_then(|t| t.get().cloned());
         if ok {
             self.request_edit = None;
         } else if let Some(edit) = &mut self.request_edit {
             edit.saving = None;
+            // I've been told, so saving again replaces it.
+            if let Some(theirs) = theirs {
+                edit.from.description = theirs;
+            }
         }
         true
     }

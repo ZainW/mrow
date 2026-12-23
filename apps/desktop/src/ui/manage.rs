@@ -878,7 +878,13 @@ mod tests {
         let _serial = crate::test_support::serial();
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
         let mut s = App::default();
-        let open = RequestEdit { id: "1".into(), title: rune::TextEdit::new("Cache"), description: rune::TextEdit::new("how"), saving: None };
+        let open = RequestEdit {
+            id: "1".into(),
+            title: rune::TextEdit::new("Cache"),
+            description: rune::TextEdit::new("how"),
+            from: Default::default(),
+            saving: None,
+        };
         s.request_edit = Some(open);
         edit_mut(&mut s).title.text = "Cache tenant".into();
         assert_eq!(s.request_edit.as_ref().map(|e| e.title.text.as_str()), Some("Cache tenant"));

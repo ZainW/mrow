@@ -1107,6 +1107,15 @@ pub fn set_open(item: &MergeRequest, open: bool) -> Result<(), String> {
     item.cli().send(&base(item), "PUT", &json!({ "state_event": if open { "reopen" } else { "close" } })).map(drop)
 }
 
+pub fn description(item: &MergeRequest) -> Result<String, String> {
+    #[derive(Deserialize)]
+    struct Now {
+        description: Option<String>,
+    }
+    let now: Now = serde_json::from_slice(&item.cli().api(&[base(item)], None)?).map_err(|e| format!("GitLab sent something unexpected: {e}"))?;
+    Ok(now.description.unwrap_or_default())
+}
+
 pub fn edit(item: &MergeRequest, title: Option<&str>, description: Option<&str>) -> Result<(), String> {
     let mut body = json!({});
     if let Some(title) = title {

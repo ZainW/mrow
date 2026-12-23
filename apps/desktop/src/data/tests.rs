@@ -4397,7 +4397,7 @@ mod all_accounts {
         goes_home("auto-merge", "231", "44", |s, m| s.set_auto_merge(m, true));
         goes_home("close", "231", "44", |s, m| s.set_open(m, false));
         goes_home("edit", "231", "44", |s, m| {
-            s.edit_request(m, "A new title", "A new description");
+            s.edit_request(m, &Default::default(), "A new title", "A new description");
         });
         goes_home("update branch", "231", "44", |s, m| s.update_branch(m));
     }
@@ -4696,7 +4696,12 @@ mod finishing_a_review {
     }
 
     /// `scripted` on whatever holds the store: the app, for what the panel does.
-    fn scripted_on<T>(on: &mut T, store: fn(&mut T) -> &mut Store, replies: &[(&'static str, Result<&str, &str>)], act: impl FnOnce(&mut T)) -> Vec<String> {
+    pub(super) fn scripted_on<T>(
+        on: &mut T,
+        store: fn(&mut T) -> &mut Store,
+        replies: &[(&'static str, Result<&str, &str>)],
+        act: impl FnOnce(&mut T),
+    ) -> Vec<String> {
         *REPLIES.lock().unwrap() = replies.iter().map(|(marker, reply)| (*marker, reply.map(str::to_owned).map_err(str::to_owned))).collect();
         *TAPE.lock().unwrap() = Some(Vec::new());
         store(on).hold_refreshes();
@@ -5381,5 +5386,125 @@ mod an_older_forge {
         let (held, calls) = scripted(&replies, || github::draft_reply(&item, &thread, "Once is enough."));
         assert_eq!(held, Err("gh: HTTP 502".to_string()));
         assert_eq!(calls.iter().filter(|c| c.contains("addPullRequestReviewThreadReply")).count(), 1, "{calls:#?}");
+    }
+}
+
+/// Answers land in their own time: lists read before a change of mine arrive after it, someone
+/// else edits what I have open, a request is left while its threads are on their way.
+mod landing_out_of_order {
+    use std::collections::BTreeMap;
+
+    use super::finishing_a_review::scripted_on;
+    use crate::app::App;
+    use crate::data::forge::Forge;
+    use crate::data::models::MergeRequest;
+    use crate::data::prefs;
+    use crate::data::store::{Account, description_moved};
+
+    type Reply<'a> = (&'static str, Result<&'a str, &'a str>);
+
+    /// One of mine on each forge, by its number.
+    const MINE: [(Forge, &str); 2] = [(Forge::Gitlab, "231"), (Forge::Github, "44")];
+    const SAVES: [Reply; 2] = [("-X PUT", Ok("{}")), ("-X PATCH", Ok("{}"))];
+
+    fn app(forge: Forge, iid: &str) -> (App, String) {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut app = App::default();
+        crate::fixture(&mut app);
+        crate::fixtures::github_extras(&mut app.store.accounts);
+        let id = app.store.item_by_iid(forge, iid).expect("one of mine").id;
+        (app, id)
+    }
+
+    /// Changes the request in `accounts`, as the forge would list it.
+    fn there(accounts: &mut BTreeMap<Forge, Account>, id: &str, change: impl Fn(&mut MergeRequest)) {
+        for account in accounts.values_mut() {
+            account.open.iter_mut().chain(&mut account.done).chain(&mut account.mine).filter(|m| m.id == id).for_each(&change);
+        }
+    }
+
+    /// What was sent to change the request, out of everything that was called.
+    fn saves(calls: &[String]) -> Vec<&String> {
+        calls.iter().filter(|c| c.contains("-X PUT") || c.contains("-X PATCH")).collect()
+    }
+
+    /// Presses Save, the forge answering as scripted, and lands what comes back.
+    fn save(app: &mut App, replies: &[Reply]) -> Vec<String> {
+        let calls = scripted_on(app, |app| &mut app.store, replies, |app| app.save_request_edit());
+        app.settle_posts();
+        calls
+    }
+
+    #[test]
+    fn saving_a_title_leaves_a_description_changed_there_meanwhile() {
+        let _serial = crate::test_support::serial();
+        for (forge, iid) in MINE {
+            let (mut app, id) = app(forge, iid);
+            app.edit_request(&id);
+            // A refresh lands while I type.
+            there(&mut app.store.accounts, &id, |m| m.description = "Theirs, written since.".into());
+            app.request_edit.as_mut().unwrap().title = rune::TextEdit::new("A better title");
+            let calls = save(&mut app, &SAVES);
+            let sent = saves(&calls);
+            assert_eq!(sent.len(), 1, "{forge:?}: {calls:#?}");
+            assert!(sent[0].contains("A better title"));
+            assert!(!sent[0].contains(r#""description":"#) && !sent[0].contains(r#""body":"#), "{forge:?} was sent the old description: {}", sent[0]);
+            assert_eq!(app.store.item(&id).unwrap().description, "Theirs, written since.");
+            assert!(app.request_edit.is_none(), "the editor closes");
+        }
+    }
+
+    #[test]
+    fn a_description_changed_there_meanwhile_isnt_overwritten_unasked() {
+        let _serial = crate::test_support::serial();
+        for (forge, iid) in MINE {
+            let (mut app, id) = app(forge, iid);
+            app.edit_request(&id);
+            app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+            // Changed since the last refresh: only the forge knows.
+            let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"Theirs.","body":"Theirs."}"#))]);
+            assert!(saves(&calls).is_empty(), "{forge:?}: {calls:#?}");
+            assert_eq!(app.store.toast, Some(description_moved(forge)));
+            let edit = app.editing_request(&id).expect("the editor is open again");
+            assert_eq!(edit.description.text, "Mine.", "with what I wrote");
+
+            // I've been told: saving again replaces that one, and only that one.
+            let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"Theirs again.","body":"Theirs again."}"#))]);
+            assert!(saves(&calls).is_empty(), "{forge:?}: {calls:#?}");
+            let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"Theirs again.","body":"Theirs again."}"#))]);
+            assert_eq!(saves(&calls).len(), 1, "{forge:?}: {calls:#?}");
+            assert!(saves(&calls)[0].contains("Mine."));
+            assert!(app.request_edit.is_none());
+        }
+    }
+
+    #[test]
+    fn a_description_nobody_else_changed_saves_at_once() {
+        let _serial = crate::test_support::serial();
+        for (forge, iid) in MINE {
+            let (mut app, id) = app(forge, iid);
+            there(&mut app.store.accounts, &id, |m| m.description = "One.\nTwo.".into());
+            app.edit_request(&id);
+            // A title someone else gives it meanwhile isn't sent back.
+            there(&mut app.store.accounts, &id, |m| m.title = "Theirs".into());
+            app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+            // The same words, with a browser's line endings.
+            let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"One.\r\nTwo.","body":"One.\r\nTwo."}"#))]);
+            assert_eq!(saves(&calls).len(), 1, "{forge:?}: {calls:#?}");
+            assert!(!saves(&calls)[0].contains(r#""title":"#), "{}", saves(&calls)[0]);
+            assert!(app.request_edit.is_none());
+        }
+    }
+
+    #[test]
+    fn a_description_isnt_sent_when_the_forge_cant_say_what_it_has() {
+        let _serial = crate::test_support::serial();
+        let (mut app, id) = app(Forge::Gitlab, "231");
+        app.edit_request(&id);
+        app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+        let calls = save(&mut app, &[SAVES[0], ("", Err("offline"))]);
+        assert!(saves(&calls).is_empty(), "{calls:#?}");
+        assert_eq!(app.store.toast.as_deref(), Some("offline"));
+        assert_eq!(app.editing_request(&id).unwrap().description.text, "Mine.");
     }
 }
