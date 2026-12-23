@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::workspace::Workspace;
 use crate::data::diff::LineKind;
-use crate::data::models::{Discussion, FileDiff, MergeRequest};
+use crate::data::models::{Discussion, FileDiff, MergeRequest, Note};
 
 pub struct Summary {
     pub text: String,
@@ -124,12 +124,16 @@ pub fn build(item: &MergeRequest, files: &[FileDiff], threads: &[Discussion], ch
         text += &format!("\nLeft out for size (read them from the repository if needed): {}\n", names.join(", "));
     }
 
-    // Threads, oldest first, each note cut to a couple of thousand characters.
-    let human: Vec<&Discussion> = threads.iter().filter(|t| !t.notes.iter().all(|n| n.system)).collect();
+    // Threads, oldest first, each note cut to a couple of thousand characters. My pending comments
+    // aren't among them: nobody has seen those, and they go to an agent only as the attachment
+    // that shows them (`review::attachment`).
+    let said = |n: &Note| !n.system && !n.pending;
+    let human: Vec<&Discussion> = threads.iter().filter(|t| t.notes.iter().any(said)).collect();
+    let pending = threads.iter().flat_map(|t| &t.notes).filter(|n| n.pending).count();
     let mut discussion = String::new();
     for thread in &human {
         let mut entry = String::new();
-        for (index, note) in thread.notes.iter().enumerate().filter(|(_, n)| !n.system) {
+        for (index, note) in thread.notes.iter().enumerate().filter(|(_, n)| said(n)) {
             let mut where_ = String::new();
             if index == 0 {
                 if let Some(pos) = &note.position {
@@ -153,6 +157,11 @@ pub fn build(item: &MergeRequest, files: &[FileDiff], threads: &[Discussion], ch
         discussion += &entry;
     }
     text += &format!("\n## Discussion ({} threads)\n\n{}", human.len(), if discussion.is_empty() { "(none)\n" } else { &discussion });
+    match pending {
+        0 => {}
+        1 => text += "\n(I also have 1 comment pending in my review. It isn’t sent yet, so it’s left out.)\n",
+        n => text += &format!("\n(I also have {n} comments pending in my review. They aren’t sent yet, so they’re left out.)\n"),
+    }
     text += &format!("\n{END}\n");
     Summary { text, files: files.len() - left_out.len(), files_left_out: left_out.len(), threads: human.len() }
 }

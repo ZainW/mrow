@@ -762,7 +762,7 @@ pub(super) fn approval(sha: &str) -> Value {
     json!({ "sha": sha })
 }
 
-/// Whether GitLab refused an approval because the head isn't the commit's: "409 Conflict",
+/// Whether GitLab refused an approval or a merge because the head isn't the commit's: "409 Conflict",
 /// "SHA does not match HEAD of source branch".
 pub(super) fn head_moved(error: &str) -> bool {
     let error = error.to_lowercase();
@@ -773,18 +773,21 @@ pub fn unapprove(item: &MergeRequest) -> Result<(), String> {
     item.cli().send(&format!("{}/unapprove", base(item)), "POST", &json!({})).map(drop)
 }
 
-/// Merges it with the merge request's own settings (squash, removing the source branch).
-pub fn merge(item: &MergeRequest) -> Result<(), String> {
-    item.cli().send(&format!("{}/merge", base(item)), "PUT", &json!({})).map(drop)
+/// Merges the commit `sha` with the merge request's own settings (squash, removing the source
+/// branch). GitLab refuses with a 409 when it isn't the head any more.
+pub fn merge(item: &MergeRequest, sha: &str) -> Result<(), String> {
+    item.cli().send(&format!("{}/merge", base(item)), "PUT", &json!({ "sha": sha })).map(drop)
 }
 
-/// Turns auto-merge on or off: GitLab merges it once its checks pass. Both spellings of the
-/// option are sent; GitLab 17.11 renamed it and ignores the one it doesn't know.
-pub fn set_auto_merge(item: &MergeRequest, on: bool) -> Result<(), String> {
-    if on {
-        item.cli().send(&format!("{}/merge", base(item)), "PUT", &json!({ "auto_merge": true, "merge_when_pipeline_succeeds": true })).map(drop)
-    } else {
-        item.cli().send(&format!("{}/cancel_merge_when_pipeline_succeeds", base(item)), "POST", &json!({})).map(drop)
+/// Has GitLab merge the commit `at` once its checks pass, or with none turns that off. Both
+/// spellings of the option are sent; GitLab 17.11 renamed it and ignores the one it doesn't know.
+pub fn set_auto_merge(item: &MergeRequest, at: Option<&str>) -> Result<(), String> {
+    match at {
+        Some(sha) => {
+            let ask = json!({ "sha": sha, "auto_merge": true, "merge_when_pipeline_succeeds": true });
+            item.cli().send(&format!("{}/merge", base(item)), "PUT", &ask).map(drop)
+        }
+        None => item.cli().send(&format!("{}/cancel_merge_when_pipeline_succeeds", base(item)), "POST", &json!({})).map(drop),
     }
 }
 

@@ -750,6 +750,10 @@ mod tests {
             }
             frames(&mut rt);
             assert_eq!(rt.state.draft_text(&summary), "Fixed both.");
+            rt.key(rune::KeyEvent::from(rune::Key::Enter));
+            rt.key(rune::KeyEvent::from(rune::Key::Text("Thanks!".into())));
+            frames(&mut rt);
+            assert_eq!(rt.state.draft_text(&summary), "Fixed both.\nThanks!", "Return is a new line, and sends nothing");
             // Emptied again and the panel closed (Escape): now there's nothing to finish, and
             // the button goes, as it does on a request of mine with nothing pending or written.
             rt.key(rune::KeyEvent { key: rune::Key::Text("a".into()), mods: rune::Mods { ctrl: true, ..Default::default() } });

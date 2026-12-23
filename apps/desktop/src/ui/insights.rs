@@ -247,7 +247,7 @@ fn section(p: &Pal, key: &str, about: &str, finding: String, note: Option<String
     let mut claim = col()
         .gap(6.0)
         .child(text(about.to_string()).font(ui(12.0, MEDIUM)).color(p.tertiary).single_line())
-        .child(text(finding).font(serif(16.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true));
+        .child(text(finding).font(serif(16.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).selection_color(p.selection()));
     if let Some(note) = note {
         claim = claim.child(text(note).font(ui(12.0, 400.0).lines(1.45)).color(p.secondary).wrap().pt(2.0));
     }
@@ -566,7 +566,7 @@ fn colophon(p: &Pal, r: &Reading) -> El {
         .gap(3.0)
         .child(rune::rule(1.0, p.line))
         .child(text("What’s included").font(ui(12.0, MEDIUM)).color(p.text).single_line().pt(10.0))
-        .child(text(included(r)).font(ui(12.5, 400.0).lines(1.45)).color(p.secondary).wrap().max_w(540.0).selectable(true))
+        .child(text(included(r)).font(ui(12.5, 400.0).lines(1.45)).color(p.secondary).wrap().max_w(540.0).selectable(true).selection_style(p.quiet_selection()))
 }
 
 #[cfg(test)]

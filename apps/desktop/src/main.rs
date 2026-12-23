@@ -1404,6 +1404,11 @@ fn scene_mine_confirm(s: &mut App) {
 fn scene_mine_merging(s: &mut App) {
     scene_mine_open(s);
     if let Some(bottom) = s.store.selected().cloned() {
+        // A merge names the commit it's for, so the changes were loaded at one.
+        s.store.diff_refs.insert(
+            bottom.id.clone(),
+            data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "5e1f0a9c2b7db84372a1520bd84e2ba9a29f0491".into() },
+        );
         s.store.merge_stack(&bottom);
     }
     s.store.busy = Some("Merging !240…".into());
@@ -2671,6 +2676,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_merging_scene_merges_its_stack() {
+        let _serial = test_support::serial();
+        HEADLESS.store(true, Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut rt = window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| scene_mine_merging(s));
+        let store = &rt.state.store;
+        assert!(store.walk_of(store.selected_id.as_deref().unwrap()).is_some(), "{:?}", store.toast);
+    }
 
     /// `mrow --scene changes --size 900x600` in a window is a developer's: it opens at the size
     /// asked for, and dragging it about leaves the person's own window where they left it.

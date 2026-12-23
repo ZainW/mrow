@@ -49,7 +49,12 @@ fn title(item: &MergeRequest) -> String {
 pub fn section(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
     let noun = item.kind().jobs_noun();
     let jobs = s.store.jobs.get(&item.id);
-    let mut head = row().w_full().pt(22.0).gap(12.0).center_y().child(text(title(item)).font(serif(22.0, SEMIBOLD).lines(1.25)).color(p.text).selectable(true));
+    let mut head = row()
+        .w_full()
+        .pt(22.0)
+        .gap(12.0)
+        .center_y()
+        .child(text(title(item)).font(serif(22.0, SEMIBOLD).lines(1.25)).color(p.text).selectable(true).selection_color(p.selection()));
     if let Some(jobs) = jobs.and_then(Loadable::value).filter(|j| !j.is_empty()) {
         head = head.child(el().grow(1.0)).child(text(tally(jobs)).font(ui(13.0, 400.0).features("'tnum' 1")).color(p.secondary).single_line());
     }

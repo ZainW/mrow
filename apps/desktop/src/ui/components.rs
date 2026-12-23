@@ -3,7 +3,7 @@
 
 use chrono::{Datelike, Utc};
 use rune::{Color, El, Icon, Tx, col, el, icon, row, text};
-use rune_kit::{Badge, Button, ButtonSkin, ControlSize, CopyButton, IconButton, Progress};
+use rune_kit::{Badge, Button, ButtonSkin, ControlSize, CopyButton, IconButton, Progress, TextArea};
 
 use crate::app::App;
 use crate::data::forge::Forge;
@@ -362,6 +362,12 @@ fn action_finish(p: &Pal, b: El, key: String, filled: bool, enabled: bool) -> El
     let b = if filled { b } else { b.border(1.0, p.line) };
     let b = if enabled { b.press_scale(0.98) } else { b };
     reach(p, b.key(key).h(ACTION_HEIGHT))
+}
+
+/// A box to write several lines in, as wide as what holds it. Return is a new line there: the kit
+/// takes it for the box's submit unless told so, which none of these has, and it did nothing.
+pub fn writing_area(edit: &rune::TextEdit) -> TextArea {
+    TextArea::new(edit).width(None).return_inserts_newline(true)
 }
 
 /// A rounded button with an icon and title; `prominent` fills it with the accent.

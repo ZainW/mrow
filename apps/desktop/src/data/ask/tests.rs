@@ -303,3 +303,28 @@ fn opencode_only_reads() {
     }
     crate::data::prefs::update(|p| p.ask_can_edit = false);
 }
+
+#[test]
+fn my_pending_comments_stay_out_of_what_a_chat_is_told() {
+    let (accounts, _, _) = crate::fixtures::load();
+    let item = accounts[&crate::data::forge::Forge::Gitlab].open[0].clone();
+    let thread = |held: &[usize]| {
+        let mut thread = crate::fixtures::inbox_reply();
+        held.iter().for_each(|&n| thread.notes[n].pending = true);
+        thread
+    };
+    let told = |threads: &[crate::data::models::Discussion]| super::context::build(&item, &[], threads, None, None);
+    let (asked, answered) = ("Does this count rows it would skip?", "The summary prints the number of rows");
+
+    let sent = told(&[thread(&[])]);
+    assert!(sent.text.contains(asked) && sent.text.contains(answered) && !sent.text.contains("pending"));
+
+    // A reply I hold in a thread others can read, and a thread that's only mine so far.
+    let reply = told(&[thread(&[1])]);
+    assert!(reply.text.contains(asked) && !reply.text.contains(answered), "{}", reply.text);
+    assert!(reply.text.contains("I also have 1 comment pending in my review. It isn’t sent yet"));
+    let whole = told(&[thread(&[0, 1])]);
+    assert!(!whole.text.contains(asked) && !whole.text.contains(answered), "{}", whole.text);
+    assert_eq!(whole.threads, 0);
+    assert!(whole.text.contains("## Discussion (0 threads)") && whole.text.contains("I also have 2 comments pending"));
+}

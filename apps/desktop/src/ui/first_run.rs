@@ -121,7 +121,7 @@ fn command_line(s: &App, p: &Pal, key: String, command: String, label: String) -
         .radius(8.0)
         .fill(p.elevated)
         .border(1.0, p.line)
-        .child(text(command).font(mono(12.0, 400.0)).color(p.text).selectable(true).wrap().grow(1.0).shrink().min_w(0.0))
+        .child(text(command).font(mono(12.0, 400.0)).color(p.text).selectable(true).selection_color(p.selection()).wrap().grow(1.0).shrink().min_w(0.0))
         .child(copy)
 }
 

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rune::text::Span;
 use rune::{Cursor, El, FileDialogOptions, GrowthSpec, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
-use rune_kit::{Callout, Collapsible, ControlSize, Kit, Link, TextArea};
+use rune_kit::{Callout, Collapsible, ControlSize, Kit, Link};
 
 use crate::app::{App, DraftKey, ProposalState, ProposalTarget};
 use crate::data::ask::agents::{AgentKind, Reach};
@@ -17,7 +17,7 @@ use crate::data::ask::model::{AgentModel, MAKERS, aliases, featured};
 use crate::data::ask::proposals::{self, Proposal, Segment};
 use crate::data::ask::{Chat, Entry, EntryKind, Phase, Roster, wall};
 use crate::data::models::MergeRequest;
-use crate::ui::components::{ChromeButton, action_button, copy_button, keys, reach, rule};
+use crate::ui::components::{ChromeButton, action_button, copy_button, keys, reach, rule, writing_area};
 use crate::ui::detail::ReviewAction;
 use crate::ui::icons as I;
 use crate::ui::markdown::{self, Doc};
@@ -478,7 +478,9 @@ fn question(p: &Pal, item: &MergeRequest, e: &Entry, context: Option<&Entry>) ->
             )
             .child(rule(p));
     }
-    c.child(text(e.text.clone()).font(ui(14.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).px(12.0).py(10.0).w_full())
+    c.child(
+        text(e.text.clone()).font(ui(14.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).selection_color(p.selection()).px(12.0).py(10.0).w_full(),
+    )
 }
 
 /// A message sent mid-answer, waiting for the agent to stop: the question it will become, dimmed.
@@ -647,8 +649,7 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         let hint = if adds { "⌘↩ to add to your review" } else { "⌘↩ to post" };
         // A comment for people to read, so its spelling is checked as theirs is. The question
         // box below isn't: what's asked of an agent is mostly names and paths.
-        let field = TextArea::new(edit)
-            .width(None)
+        let field = writing_area(edit)
             .placeholder("The comment, as it will be posted")
             .auto_grow(4, 16)
             .on_edit(move |s: &mut App| s.proposal_edits.entry(edit_key.clone()).or_insert_with(|| rune::TextEdit::new("")))
@@ -857,7 +858,7 @@ fn note(p: &Pal, e: &Entry) -> El {
 /// What went wrong, where the answer would have been. The one the chat stopped on is said aloud
 /// and offers another try; the ones above it are history.
 fn failure(p: &Pal, k: &Kit, item: &MergeRequest, e: &Entry, retry: bool) -> El {
-    let said = text(e.text.clone()).font(ui(13.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).w_full();
+    let said = text(e.text.clone()).font(ui(13.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).selection_color(p.selection()).w_full();
     let mut c = Callout::danger().role(if retry { "alert" } else { "note" }).child(said);
     if retry {
         let id = item.id.clone();
@@ -1057,7 +1058,7 @@ fn step_row(s: &App, p: &Pal, k: &Kit, chat: &Chat, step: &Entry, live: bool, la
             let body = step.text.trim().to_string();
             let long = body.chars().count() > 280;
             let mut c = col().w_full().gap(4.0).child(el().h(18.0).center_y().child(text(title).font(ui(12.0, MEDIUM)).color(p.secondary))).child({
-                let t = text(body).font(ui(12.0, 400.0).lines(1.45)).color(p.tertiary).wrap().selectable(true);
+                let t = text(body).font(ui(12.0, 400.0).lines(1.45)).color(p.tertiary).wrap().selectable(true).selection_style(p.quiet_selection());
                 if whole { t } else { t.max_lines(4) }
             });
             if long {
@@ -2076,8 +2077,12 @@ mod tests {
         assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.ends_with("to add to your review · esc to finish"))));
         rt.key(KeyEvent::from(Key::Text("!".into())));
         settle(&mut rt);
-        let typed = rt.state.proposal_edits[&card].text.clone();
+        let mut typed = rt.state.proposal_edits[&card].text.clone();
         assert!(typed.contains('!'), "{typed}");
+        rt.key(KeyEvent::from(Key::Enter));
+        settle(&mut rt);
+        let before = std::mem::replace(&mut typed, rt.state.proposal_edits[&card].text.clone());
+        assert_eq!(typed.matches('\n').count(), before.matches('\n').count() + 1, "Return is a new line: {typed}");
         rt.key(KeyEvent::from(Key::Escape));
         settle(&mut rt);
         assert!(!rt.state.proposal_editing.contains(&card), "Escape ends the editing");

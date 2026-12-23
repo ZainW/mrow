@@ -25,10 +25,12 @@ ed25519-dalek = { version = "3", default-features = false }
 # Headless per-frame timings: RUNE_FRAME_LOG=frames.jsonl with --script and --frames.
 profile = ["rune/frame-profile"]
 
+# What people download: no debug info and no symbols. A panic still says its file and line.
 [profile.release]
-debug = "line-tables-only"
+strip = true
 
 # Benchmarks and the numbers in the README come from here.
 [profile.perf]
 inherits = "release"
 debug = "line-tables-only"
+strip = false

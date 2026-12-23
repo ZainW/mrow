@@ -20,7 +20,7 @@ use std::rc::Rc;
 use rune::text::Span;
 use rune::{El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
 use rune_kit::headless::{TabItem, Tabs};
-use rune_kit::{Callout, Kit, Placement, SegmentedControl, Skeleton, Spinner, TextArea};
+use rune_kit::{Callout, Kit, Placement, SegmentedControl, Skeleton, Spinner};
 
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
@@ -31,7 +31,7 @@ use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed, relative};
 use crate::ui::components::{
     Chrome, ChromeButton, action_button, action_button_waiting, action_icon_button, action_icon_button_waiting, avatar, chip, comment_count, filled_mark, keys,
-    long_date, month_day, pipeline_dot, progress_bar, reach, reach_within, rule, state_icon,
+    long_date, month_day, pipeline_dot, progress_bar, reach, reach_within, rule, state_icon, writing_area,
 };
 use crate::ui::diff;
 use crate::ui::icons as I;
@@ -1073,8 +1073,7 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let edit_key = key.clone();
     // The window's height under the review button, which is all the panel has to grow into.
     let room = rune::memo::layout_size("root").zip(rune::memo::window_layout(REVIEW_BUTTON)).map(|(window, [_, y, _, h])| window[1] - (y + h));
-    let field = TextArea::new(summary)
-        .width(None)
+    let field = writing_area(summary)
         .placeholder("Sum up your review, if you like. Markdown works.")
         .auto_grow(3, outbox::summary_lines(room.map(|room| room - if note.is_some() { outbox::NOTE_ROOM } else { 0.0 }), pending > 0))
         .on_edit(move |s: &mut App| s.draft_mut(&edit_key))
@@ -2218,7 +2217,11 @@ fn load_failed(p: &Pal, k: &Kit, item: &MergeRequest, tab: Tab, what: &str, mess
 
 /// A part's title over a rule.
 fn heading(p: &Pal, title: &str) -> El {
-    col().w_full().pt(44.0).child(rule(p)).child(text(title.to_string()).font(serif(22.0, SEMIBOLD).lines(1.25)).color(p.text).pt(22.0).selectable(true))
+    col()
+        .w_full()
+        .pt(44.0)
+        .child(rule(p))
+        .child(text(title.to_string()).font(serif(22.0, SEMIBOLD).lines(1.25)).color(p.text).pt(22.0).selectable(true).selection_color(p.selection()))
 }
 
 /// Where the review stands, in one sentence: what's left to view and which threads are open.
@@ -2267,7 +2270,17 @@ fn standing(s: &App, p: &Pal, page: &Page) -> El {
             .gaps(12.0, 16.0)
             .center_y()
             .flex_wrap()
-            .child(text(sum_up(s, page)).font(serif(16.0, 400.0).lines(1.6)).color(p.text).wrap().selectable(true).grow(1.0).shrink().min_w(0.0))
+            .child(
+                text(sum_up(s, page))
+                    .font(serif(16.0, 400.0).lines(1.6))
+                    .color(p.text)
+                    .wrap()
+                    .selectable(true)
+                    .selection_color(p.selection())
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
             .child(start),
     )
 }
@@ -2281,11 +2294,14 @@ fn before_it_merges(s: &App, p: &Pal, item: &MergeRequest) -> El {
 /// left to review or to do.
 fn how_it_ended(p: &Pal, item: &MergeRequest) -> El {
     let end = if item.state == "merged" { "was merged" } else { "was closed without merging" };
-    col()
-        .w_full()
-        .gap(14.0)
-        .child(heading(p, "How it ended"))
-        .child(text(format!("This {} {end}.", item.kind().noun())).font(serif(16.0, 400.0).lines(1.6)).color(p.text).wrap().selectable(true))
+    col().w_full().gap(14.0).child(heading(p, "How it ended")).child(
+        text(format!("This {} {end}.", item.kind().noun()))
+            .font(serif(16.0, 400.0).lines(1.6))
+            .color(p.text)
+            .wrap()
+            .selectable(true)
+            .selection_color(p.selection()),
+    )
 }
 
 /// How a request ended, and on one of mine just closed, the way to reopen it.
@@ -2416,9 +2432,14 @@ fn header(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
     }
     let title = match crate::ui::manage::title_field(s, p, k, item) {
         Some(field) => field,
-        None => {
-            text(item.title.clone()).font(serif(27.0, SEMIBOLD).lines(1.15).tracking(-0.2)).color(p.text).wrap().selectable(true).w_full().max_w(READING_WIDTH)
-        }
+        None => text(item.title.clone())
+            .font(serif(27.0, SEMIBOLD).lines(1.15).tracking(-0.2))
+            .color(p.text)
+            .wrap()
+            .selectable(true)
+            .selection_color(p.selection())
+            .w_full()
+            .max_w(READING_WIDTH),
     };
     let mut c = col()
         .w_full()
@@ -2965,7 +2986,7 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
                 .py(NOTE_PAD)
                 .gap(NOTE_GAP)
                 .child(text("Author’s note").font(ui(NOTE_LABEL, MEDIUM)).color(p.secondary))
-                .child(text(note.to_owned()).font(ui(NOTE_WORDS, 400.0)).color(p.text).wrap().selectable(true));
+                .child(text(note.to_owned()).font(ui(NOTE_WORDS, 400.0)).color(p.text).wrap().selectable(true).selection_color(p.selection()));
             // A band under it is the well's colour too: one hairline tells them apart.
             let rule = (exports || notes.is_some()).then(|| band_rule(p));
             content = content.child(col().w_full().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(words).children(rule));
@@ -3789,8 +3810,7 @@ pub fn composer(s: &App, p: &Pal, k: &Kit, key: DraftKey, placeholder: &str, sub
     let post_key = key.clone();
     let hold_key = key.clone();
     let key_key = key.clone();
-    let field = TextArea::new(edit)
-        .width(None)
+    let field = writing_area(edit)
         .placeholder(placeholder)
         .auto_grow(if compact { 3 } else { 4 }, 12)
         .on_edit(move |s: &mut App| s.draft_mut(&edit_key))
@@ -4219,6 +4239,30 @@ mod tests {
         press(&mut rt, "quick-filter-show-all");
         assert!(shows(&rt, "tests/export_paging.rs"));
         assert!(prefs::get().quick_filter_hidden.is_empty());
+    }
+
+    #[test]
+    fn return_is_a_new_line_in_a_comment_box() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(crate::fixtures::exported_changes(), |app, item| {
+            app.detail_tabs.insert(item.id.clone(), Tab::Conversation);
+        });
+        let key = DraftKey::Comment(rt.state.store.selected_id.clone().unwrap());
+        let to = key.clone();
+        rt.update(move |s, tx| focus_draft(s, tx, &to));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let shift = rune::Mods { shift: true, ..Default::default() };
+        let alt = rune::Mods { alt: true, ..Default::default() };
+        for (word, mods) in [("one", rune::Mods::default()), ("two", shift), ("three", alt)] {
+            rt.key(rune::KeyEvent::from(rune::Key::Text(word.into())));
+            rt.key(rune::KeyEvent { key: rune::Key::Enter, mods });
+        }
+        rt.key(rune::KeyEvent::from(rune::Key::Text("four".into())));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.draft_text(&key), "one\ntwo\nthree\nfour");
+        assert!(rt.state.store.busy.is_none(), "and nothing is posted");
     }
 
     #[test]

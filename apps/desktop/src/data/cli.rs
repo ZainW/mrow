@@ -31,7 +31,7 @@ pub struct Cli {
 static RESOLVED: LazyLock<Mutex<HashMap<&'static str, String>>> = LazyLock::new(Default::default);
 
 /// While a self-test holds one, no CLI runs: each call is written here instead, by the CLI's
-/// name, so the test can say which forge an action reached. Hold `test_support::serial()`.
+/// name and with what it was sent, so the test can say which forge an action reached. Hold `test_support::serial()`.
 #[cfg(test)]
 pub(crate) static TAPE: Mutex<Option<Vec<(&'static str, String)>>> = Mutex::new(None);
 
@@ -193,6 +193,7 @@ impl Cli {
     /// A GraphQL query, with string variables as `-f name=value` and numbers as `-F name=value`.
     pub fn graphql<T: DeserializeOwned>(&self, query: &str, vars: &[(&str, Option<String>)], numbers: &[(&str, i64)]) -> Result<T, String> {
         let mut args = vec!["graphql".to_string(), "-f".into(), format!("query={query}")];
+        debug_assert!(vars.iter().all(|(name, _)| *name != "query"), "the CLI takes the query itself as `query`, and refuses a second");
         let mut vars: Vec<_> = vars.iter().collect();
         vars.sort_by_key(|(k, _)| *k);
         for (name, value) in vars {
@@ -265,7 +266,9 @@ impl Cli {
         if let Some(tape) = TAPE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let said = args.join(" ");
             let reply = REPLIES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(marker, _)| said.contains(marker)).map(|(_, reply)| reply.clone());
-            tape.push((self.name, said));
+            // Ahead of the call, which ends in its path as it's run.
+            let sent = input.map(|body| format!("{} ", String::from_utf8_lossy(body))).unwrap_or_default();
+            tape.push((self.name, sent + &said));
             return match reply {
                 Some(reply) => reply.map(|body| Some(body.into_bytes())),
                 None => Err(format!("{} was not run: a self-test is listening.", self.name)),

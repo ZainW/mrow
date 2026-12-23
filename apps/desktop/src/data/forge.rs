@@ -163,7 +163,8 @@ impl Forge {
         }
     }
 
-    /// Whether an error from `approve` or `submit_review` says the head moved on from `sha`.
+    /// Whether an error from `approve`, `submit_review` or a merge says the head moved on from the
+    /// commit it named.
     pub fn head_moved(self, error: &str) -> bool {
         match self {
             Forge::Gitlab => gitlab::head_moved(error),
@@ -184,18 +185,29 @@ impl Forge {
         }
     }
 
-    pub fn merge(self, item: &MergeRequest) -> Result<(), String> {
+    /// Merges the commit `sha`, and nothing pushed since: the forge refuses when it isn't the head.
+    pub fn merge(self, item: &MergeRequest, sha: &str) -> Result<(), String> {
         match self {
-            Forge::Gitlab => gitlab::merge(item),
-            Forge::Github => github::merge(item),
+            Forge::Gitlab => gitlab::merge(item, sha),
+            Forge::Github => github::merge(item, sha),
         }
     }
 
-    /// Has the forge merge it by itself once everything passes, or stops that.
-    pub fn set_auto_merge(self, item: &MergeRequest, on: bool) -> Result<(), String> {
+    /// What auto-merge does once it's on, and what a later push does to it.
+    pub fn merges_by_itself(self) -> &'static str {
         match self {
-            Forge::Gitlab => gitlab::set_auto_merge(item, on),
-            Forge::Github => github::set_auto_merge(item, on),
+            Forge::Gitlab => "GitLab merges it by itself once everything passes. A new push turns that off.",
+            Forge::Github => "GitHub merges it by itself once everything passes, with any commits pushed by then.",
+        }
+    }
+
+    /// Has the forge merge it by itself once everything passes; with none, stops that. It's only
+    /// turned on while the head is `at`. After that GitHub goes on with what's pushed by anyone who
+    /// can write to the repository; GitLab turns it off at the next push.
+    pub fn set_auto_merge(self, item: &MergeRequest, at: Option<&str>) -> Result<(), String> {
+        match self {
+            Forge::Gitlab => gitlab::set_auto_merge(item, at),
+            Forge::Github => github::set_auto_merge(item, at),
         }
     }
 

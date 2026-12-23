@@ -5,14 +5,14 @@
 use std::rc::Rc;
 
 use rune::{El, LiveRegion, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::{Callout, Field, Kit, Placement, Spinner, TextArea, TextInput};
+use rune_kit::{Callout, Field, Kit, Placement, Spinner, TextInput};
 
 use crate::app::{App, Confirm, RequestEdit};
 use crate::data::mine::{self, Standing};
 use crate::data::models::{MergeRequest, Person, Reviewer, ReviewerKind};
 use crate::data::reviewers;
 use crate::data::store::{Loadable, PEOPLE_PAGE};
-use crate::ui::components::{ChromeButton, action_button, avatar, keys, rule, state_icon};
+use crate::ui::components::{ChromeButton, action_button, avatar, keys, rule, state_icon, writing_area};
 use crate::ui::detail::{Jump, Tab, go, scroll_key};
 use crate::ui::icons as I;
 use crate::ui::listnav;
@@ -740,8 +740,7 @@ pub fn title_field(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> Option<El>
 /// The description as a text box, with Cancel and Save, while it's being edited.
 pub fn description_editor(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> Option<El> {
     let edit = s.editing_request(&item.id)?;
-    let field = TextArea::new(&edit.description)
-        .width(None)
+    let field = writing_area(&edit.description)
         .placeholder("Describe the change. Markdown works.")
         .label(format!("Description of the {}", item.kind().noun()))
         .auto_grow(8, 28)
@@ -1026,6 +1025,26 @@ mod tests {
         assert!(in_view(&rt, &who), "and is brought into view there");
         assert!(rt.take_announcements().iter().any(|(said, _)| said == &favourite_said(&who, true)));
         assert!(search_has_the_caret(&rt));
+    }
+
+    #[test]
+    fn return_is_a_new_line_in_the_description() {
+        let _serial = crate::test_support::serial();
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+        crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| crate::scene_edit_request(s));
+        frames(&mut rt);
+        let [x, y, ..] = rt.find_by_role("textbox", "Description of the merge request").expect("the description").rect;
+        rt.pointer_down(x + 20.0, y + 20.0);
+        rt.pointer_up(x + 20.0, y + 20.0);
+        frames(&mut rt);
+        let lines = |rt: &Runtime<App>| rt.state.request_edit.as_ref().unwrap().description.text.matches('\n').count();
+        let before = lines(&rt);
+        rt.key(rune::KeyEvent::from(rune::Key::Enter));
+        frames(&mut rt);
+        assert_eq!(lines(&rt), before + 1);
+        assert!(rt.state.request_edit.as_ref().is_some_and(|e| e.saving.is_none()), "and nothing is saved");
     }
 
     #[test]
