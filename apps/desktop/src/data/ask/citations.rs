@@ -28,20 +28,19 @@ pub fn expand(text: &str, checkout: Option<&Path>) -> String {
         return text.to_string();
     }
     let lines: Vec<&str> = text.split('\n').collect();
+    // The closing fence: a line that is ``` and trailing blanks.
+    let closes = |line: &str| line.trim_end_matches([' ', '\t']) == "```";
+    let last = lines.iter().rposition(|line| closes(line)).unwrap_or(0);
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        let Some((start, end, path)) = header(lines[i]) else {
+        // Past the last closing fence there's no citation, only headers whose fence never closes.
+        let Some((start, end, path)) = header(lines[i]).filter(|_| i < last) else {
             out.push(lines[i].to_string());
             i += 1;
             continue;
         };
-        // The closing fence: a line that is ``` and trailing blanks.
-        let Some(close) = (i + 1..lines.len()).find(|&j| lines[j].trim_end_matches([' ', '\t']) == "```") else {
-            out.push(lines[i].to_string());
-            i += 1;
-            continue;
-        };
+        let close = (i + 1..last).find(|&j| closes(lines[j])).unwrap_or(last);
         let end = end.max(start);
         let mut path = path.trim().to_string();
         if let Some(root) = checkout.and_then(|c| c.to_str()) {

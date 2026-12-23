@@ -336,7 +336,11 @@ pub fn references(s: &App, forge: Forge, base: Option<&str>, doc: &str, source: 
 /// The key of the pill for the reference at byte `at` of `content`, a block of the document
 /// `doc`: one no other pill in the window has, so the card finds the pill it hangs from.
 pub fn reference_key(doc: &str, content: &str, at: usize) -> String {
-    format!("hover-ref-{:x}-{at}", fnv1a(&format!("{doc}\n{content}")))
+    format!("{}-{at}", block_key(doc, content))
+}
+
+fn block_key(doc: &str, content: &str) -> String {
+    format!("hover-ref-{:x}", fnv1a(&format!("{doc}\n{content}")))
 }
 
 impl References {
@@ -350,11 +354,17 @@ impl References {
         self.known.iter().find(|(iid, _)| iid == number).map(|(_, id)| id.as_str())
     }
 
+    /// What the keys of the pills in `content`, a block of prose, start with. It reads all of the
+    /// block, so it's for all of them.
+    pub fn block_key(&self, content: &str) -> String {
+        block_key(&self.doc, content)
+    }
+
     /// `pill`, with a card hanging from it when it names a request Mrow has; otherwise as it was.
-    /// `content` is the block of prose the reference is in, and `at` where in it.
-    pub fn pill(&self, pill: El, forge: Forge, mark: char, number: &str, content: &str, at: usize) -> El {
+    /// `block` is the [`Self::block_key`] of what the reference is in, and `at` where in it.
+    pub fn pill(&self, pill: El, forge: Forge, mark: char, number: &str, block: &str, at: usize) -> El {
         let Some(id) = self.request(forge, mark, number) else { return pill };
-        trigger(pill, Target { anchor: reference_key(&self.doc, content, at), subject: Subject::Request(id.to_string()) })
+        trigger(pill, Target { anchor: format!("{block}-{at}"), subject: Subject::Request(id.to_string()) })
     }
 }
 

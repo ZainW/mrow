@@ -5,6 +5,7 @@ use std::path::Path;
 
 use super::workspace::Workspace;
 use crate::data::diff::LineKind;
+use crate::data::markup;
 use crate::data::models::{Discussion, FileDiff, MergeRequest, Note};
 
 pub struct Summary {
@@ -187,13 +188,12 @@ fn numbered(file: &FileDiff) -> String {
     out
 }
 
-fn strip_comments(text: &str) -> String {
-    let mut text = text.to_string();
-    while let Some(start) = text.find("<!--") {
-        match text[start..].find("-->") {
-            Some(end) => text.replace_range(start..start + end + 3, ""),
-            None => break,
-        }
+/// `text` without its comments. One that never closes stays, with all that's after it.
+pub fn strip_comments(text: &str) -> String {
+    let (mut out, open) = markup::without_comments(text);
+    if let Some(open) = open {
+        out += markup::COMMENT;
+        out += open;
     }
-    text
+    out
 }

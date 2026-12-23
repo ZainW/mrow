@@ -10,8 +10,64 @@ pub enum Section {
     Details { summary: String, open: bool, body: String },
 }
 
+// Anyone who can comment picks what these read, up to a megabyte of it. So nothing here looks for
+// the same thing twice, however many tags there are that never close.
+
+/// How many `<details>` fold inside one another. Each is drawn 22 points further in, so past this
+/// there's no room for a word, and a few hundred overflow the stack they're drawn on.
+pub const NESTED: usize = 32;
+
 pub fn parse(source: &str) -> Vec<Section> {
-    sections(&clean(source))
+    parse_inside(source, 0)
+}
+
+/// `parse`, for a body that's inside `depth` sections already. In the deepest, the words of
+/// further ones stay and their tags go.
+pub fn parse_inside(source: &str, depth: usize) -> Vec<Section> {
+    let text = clean(source);
+    sections(&if depth < NESTED { text } else { without_sections(&text) })
+}
+
+/// Where the next `needle` in `text` is, for a reader going front to back: what it finds, or that
+/// there's nothing more, holds until the reader is past it.
+struct Ahead<'a> {
+    text: &'a str,
+    needle: &'static str,
+    at: usize,
+}
+
+impl<'a> Ahead<'a> {
+    fn new(text: &'a str, needle: &'static str) -> Self {
+        Ahead { text, needle, at: find_ci(text, needle).unwrap_or(text.len()) }
+    }
+
+    fn from(&mut self, from: usize) -> Option<usize> {
+        if self.at < from {
+            self.at = find_ci(&self.text[from..], self.needle).map_or(self.text.len(), |at| from + at);
+        }
+        (self.at < self.text.len()).then_some(self.at)
+    }
+}
+
+/// `text` with a blank line in place of each tag of a `<details>` or its summary.
+fn without_sections(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut ends = Ahead::new(text, ">");
+    let mut from = 0;
+    for (at, _) in text.match_indices('<') {
+        let name = &text.as_bytes()[at + 1..];
+        let name = name.strip_prefix(b"/").unwrap_or(name);
+        let ours = name.get(..7).is_some_and(|name| name.eq_ignore_ascii_case(b"details") || name.eq_ignore_ascii_case(b"summary"));
+        if at >= from
+            && ours
+            && let Some(end) = ends.from(at)
+        {
+            out.push_str(&text[from..at]);
+            out.push_str("\n\n");
+            from = end + 1;
+        }
+    }
+    out + &text[from..]
 }
 
 /// Splits out top-level `<details>` elements, matching nested ones, and leaves the rest.
@@ -22,19 +78,20 @@ fn sections(text: &str) -> Vec<Section> {
             out.push(Section::Markdown(s.to_string()));
         }
     };
-    let mut rest = text;
-    while let Some(open) = find_ci(rest, "<details") {
-        let Some(tag_len) = rest[open..].find('>') else { break };
+    let (mut opens, mut closes) = (Ahead::new(text, "<details"), Ahead::new(text, "</details>"));
+    let mut from = 0;
+    while let Some(open) = opens.from(from) {
+        let Some(tag_len) = text[open..].find('>') else { break };
         let tag_end = open + tag_len;
-        push(&rest[..open], &mut out);
-        let is_open = rest[open + "<details".len()..tag_end].contains("open");
+        push(&text[from..open], &mut out);
+        let is_open = text[open + "<details".len()..tag_end].contains("open");
         let mut depth = 1;
         let mut cursor = tag_end + 1;
-        let (mut body_end, mut after) = (rest.len(), rest.len());
+        let (mut body_end, mut after) = (text.len(), text.len());
         // An unclosed section runs to the end, as in a browser.
         while depth > 0 {
-            let Some(close) = find_ci(&rest[cursor..], "</details>").map(|c| c + cursor) else { break };
-            if let Some(nested) = find_ci(&rest[cursor..close], "<details").map(|n| n + cursor) {
+            let Some(close) = closes.from(cursor) else { break };
+            if let Some(nested) = opens.from(cursor).filter(|nested| *nested < close) {
                 depth += 1;
                 cursor = nested + "<details".len();
             } else {
@@ -46,7 +103,7 @@ fn sections(text: &str) -> Vec<Section> {
                 }
             }
         }
-        let mut body = &rest[tag_end + 1..body_end];
+        let mut body = &text[tag_end + 1..body_end];
         let mut summary = "Details".to_string();
         if let Some(start) = find_ci(body, "<summary") {
             if let Some(end) = body[start..].find('>').map(|e| e + start) {
@@ -57,9 +114,9 @@ fn sections(text: &str) -> Vec<Section> {
             }
         }
         out.push(Section::Details { summary: html(&summary).trim().to_string(), open: is_open, body: body.to_string() });
-        rest = &rest[after..];
+        from = after;
     }
-    push(rest, &mut out);
+    push(&text[from..], &mut out);
     out
 }
 
@@ -78,11 +135,8 @@ pub fn clean(source: &str) -> String {
     if !text.contains('<') {
         return text;
     }
-    while let Some(start) = text.find("<!--") {
-        match text[start..].find("-->") {
-            Some(end) => text.replace_range(start..start + end + 3, ""),
-            None => text.truncate(start),
-        }
+    if text.contains(COMMENT) {
+        text = without_comments(&text).0;
     }
     if !text.contains("```") && !text.contains("~~~") {
         return html(&text);
@@ -114,6 +168,39 @@ pub fn clean(source: &str) -> String {
     output.join("\n")
 }
 
+pub const COMMENT: &str = "<!--";
+
+/// `text` with its comments taken out, up to one that never closes, and what that one says.
+pub fn without_comments(text: &str) -> (String, Option<&str>) {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        // A comment taken out can bring the two halves of another's start together.
+        if let Some(n) = (1..COMMENT.len()).find(|&n| out.ends_with(&COMMENT[..n]) && rest.starts_with(&COMMENT[n..])) {
+            out.truncate(out.len() - n);
+            rest = &rest[COMMENT.len() - n..];
+        } else {
+            let at = rest.find(COMMENT).unwrap_or(rest.len());
+            out.push_str(&rest[..at]);
+            if at == rest.len() {
+                return (out, None);
+            }
+            rest = &rest[at + COMMENT.len()..];
+        }
+        // The end can share the start's dashes, as in `<!-->`.
+        let end = if rest.starts_with('>') {
+            1
+        } else if rest.starts_with("->") {
+            2
+        } else if let Some(end) = rest.find("-->") {
+            end + 3
+        } else {
+            return (out, Some(rest));
+        };
+        rest = &rest[end..];
+    }
+}
+
 const TAGS: [&str; 17] = ["br", "strong", "b", "em", "i", "code", "li", "ul", "ol", "p", "div", "span", "blockquote", "sub", "sup", "picture", "source"];
 
 /// One pass over the tags: inline ones become markdown, wrappers are dropped.
@@ -123,6 +210,8 @@ pub fn html(text: &str) -> String {
     }
     let mut output = String::with_capacity(text.len());
     let bytes = text.as_bytes();
+    let mut ends = Ahead::new(text, ">");
+    let mut line = Line::default();
     let mut cursor = 0;
     let mut i = 0;
     while i < bytes.len() {
@@ -139,13 +228,13 @@ pub fn html(text: &str) -> String {
         let name = text[name_start..name_end].to_ascii_lowercase();
         // A word boundary after the name, then anything up to '>'.
         let boundary = matches!(bytes.get(name_end), Some(b'>' | b' ' | b'/' | b'\t' | b'\n'));
-        let Some(close) = (boundary && TAGS.contains(&name.as_str())).then(|| text[name_end..].find('>')).flatten() else {
+        let Some(close) = (boundary && TAGS.contains(&name.as_str())).then(|| ends.from(name_end)).flatten() else {
             i += 1;
             continue;
         };
         output.push_str(&text[cursor..i]);
         match name.as_str() {
-            "br" => output.push_str(if in_table_row(text, i) { "\u{2028}" } else { "\n" }),
+            "br" => output.push_str(if line.is_table_row(text, i) { "\u{2028}" } else { "\n" }),
             "strong" | "b" => output.push_str("**"),
             "em" | "i" => output.push('_'),
             "code" => output.push('`'),
@@ -157,7 +246,7 @@ pub fn html(text: &str) -> String {
             "ul" | "ol" => output.push('\n'),
             _ => {}
         }
-        i = name_end + close + 1;
+        i = close + 1;
         cursor = i;
     }
     output.push_str(&text[cursor..]);
@@ -165,10 +254,26 @@ pub fn html(text: &str) -> String {
     links(&output)
 }
 
-/// A `<br>` in a table row breaks the line inside its cell rather than ending the row.
-fn in_table_row(text: &str, at: usize) -> bool {
-    let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
-    text[start..at].trim_start().starts_with('|')
+/// The line being read, from one `<br>` to the next: a long one can have many.
+#[derive(Default)]
+struct Line {
+    read: usize,
+    /// What it starts with, past its indent.
+    first: Option<char>,
+}
+
+impl Line {
+    /// A `<br>` in a table row breaks the line inside its cell rather than ending the row.
+    fn is_table_row(&mut self, text: &str, at: usize) -> bool {
+        let mut more = &text[self.read..at];
+        self.read = at;
+        if let Some(end) = more.rfind('\n') {
+            more = &more[end + 1..];
+            self.first = None;
+        }
+        self.first = self.first.or_else(|| more.trim_start().chars().next());
+        self.first == Some('|')
+    }
 }
 
 /// The value of `name="…"` in a tag.
@@ -197,16 +302,17 @@ pub fn markdown_for_images(text: &str) -> String {
         return text.to_string();
     }
     let mut out = String::new();
-    let mut rest = text;
-    while let Some(start) = find_ci(rest, "<img") {
-        let after = rest.as_bytes().get(start + 4);
-        let Some(end) = rest[start..].find('>').map(|e| e + start).filter(|_| matches!(after, Some(b' ' | b'>' | b'/' | b'\n'))) else {
-            out.push_str(&rest[..start + 4]);
-            rest = &rest[start + 4..];
+    let (mut tags, mut ends) = (Ahead::new(text, "<img"), Ahead::new(text, ">"));
+    let mut from = 0;
+    while let Some(start) = tags.from(from) {
+        let after = text.as_bytes().get(start + 4);
+        let Some(end) = ends.from(start).filter(|_| matches!(after, Some(b' ' | b'>' | b'/' | b'\n'))) else {
+            out.push_str(&text[from..start + 4]);
+            from = start + 4;
             continue;
         };
-        out.push_str(&rest[..start]);
-        let tag = &rest[start..=end];
+        out.push_str(&text[from..start]);
+        let tag = &text[start..=end];
         if let Some(src) = attribute(tag, "src").filter(|s| !s.is_empty()) {
             let alt = attribute(tag, "alt").unwrap_or_default();
             let size: Vec<String> = ["width", "height"].iter().filter_map(|n| attribute(tag, n).map(|v| format!("{n}={v}"))).collect();
@@ -215,9 +321,9 @@ pub fn markdown_for_images(text: &str) -> String {
                 out.push_str(&format!("{{{}}}", size.join(" ")));
             }
         }
-        rest = &rest[end + 1..];
+        from = end + 1;
     }
-    out.push_str(rest);
+    out.push_str(&text[from..]);
     out
 }
 
@@ -227,34 +333,33 @@ fn links(text: &str) -> String {
         return text.to_string();
     }
     let mut out = String::new();
-    let mut rest = text;
-    while let Some(start) = find_ci(rest, "<a") {
-        let ok = matches!(rest.as_bytes().get(start + 2), Some(b' ' | b'\n'));
-        let tag_end = rest[start..].find('>').map(|e| e + start);
-        let close = find_ci(&rest[start..], "</a>").map(|c| c + start);
-        match (ok, tag_end, close) {
-            (true, Some(tag_end), Some(close)) if tag_end < close => {
-                let tag = &rest[start..=tag_end];
-                let inner = rest[tag_end + 1..close].trim();
-                match attribute(tag, "href") {
-                    Some(href) if !inner.contains('<') => {
-                        out.push_str(&rest[..start]);
-                        out.push_str(&format!("[{inner}]({href})"));
-                        rest = &rest[close + 4..];
-                    }
-                    _ => {
-                        out.push_str(&rest[..start + 2]);
-                        rest = &rest[start + 2..];
-                    }
-                }
+    let (mut tags, mut ends, mut closes) = (Ahead::new(text, "<a"), Ahead::new(text, ">"), Ahead::new(text, "</a>"));
+    let mut from = 0;
+    // Where the last tag that made no link ends. Any other `<a` before there ends there too, with
+    // the same text after it, and makes none either.
+    let mut tried = None;
+    while let Some(start) = tags.from(from) {
+        let ok = matches!(text.as_bytes().get(start + 2), Some(b' ' | b'\n'));
+        if ok
+            && let (Some(tag_end), Some(close)) = (ends.from(start), closes.from(start))
+            && tag_end < close
+            && tried != Some(tag_end)
+        {
+            let inner = &text[tag_end + 1..close];
+            if !inner.contains('<')
+                && let Some(href) = attribute(&text[start..=tag_end], "href")
+            {
+                out.push_str(&text[from..start]);
+                out.push_str(&format!("[{}]({href})", inner.trim()));
+                from = close + 4;
+                continue;
             }
-            _ => {
-                out.push_str(&rest[..start + 2]);
-                rest = &rest[start + 2..];
-            }
+            tried = Some(tag_end);
         }
+        out.push_str(&text[from..start + 2]);
+        from = start + 2;
     }
-    out.push_str(rest);
+    out.push_str(&text[from..]);
     out
 }
 
@@ -266,21 +371,33 @@ pub fn strip_sizes(text: &str) -> (String, Vec<(String, Option<f32>, Option<f32>
     }
     let mut out = String::new();
     let mut sizes = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("){") {
-        let Some(end) = rest[at..].find('}').map(|e| e + at) else { break };
-        let attrs = &rest[at + 2..end];
-        if !attrs.split_whitespace().all(|a| a.starts_with("width=") || a.starts_with("height=")) {
-            out.push_str(&rest[..at + 2]);
-            rest = &rest[at + 2..];
+    let mut ends = Ahead::new(text, "}");
+    let mut from = 0;
+    while let Some(at) = text[from..].find("){").map(|at| from + at) {
+        let Some(end) = ends.from(at) else { break };
+        let attrs = &text[at + 2..end];
+        if let Some(other) = not_a_size(attrs) {
+            // The word that isn't a size is one for every `){` before it, too.
+            let last = at + text[at..at + 2 + other].rfind("){").unwrap_or(0) + 2;
+            out.push_str(&text[from..last]);
+            from = last;
             continue;
         }
-        let src = rest[..at].rfind("](").map(|s| rest[s + 2..at].to_string()).unwrap_or_default();
+        let src = text[from..at].rfind("](").map(|s| text[from + s + 2..at].to_string()).unwrap_or_default();
         let value = |n: &str| attrs.split_whitespace().find_map(|a| a.strip_prefix(n)).and_then(|v| v.trim_end_matches("px").parse::<f32>().ok());
         sizes.push((src, value("width="), value("height=")));
-        out.push_str(&rest[..=at]);
-        rest = &rest[end + 1..];
+        out.push_str(&text[from..=at]);
+        from = end + 1;
     }
-    out.push_str(rest);
+    out.push_str(&text[from..]);
     (out, sizes)
+}
+
+/// Where the first word of `attrs` that isn't a size starts.
+fn not_a_size(attrs: &str) -> Option<usize> {
+    let mut rest = attrs.trim_start();
+    while rest.starts_with("width=") || rest.starts_with("height=") {
+        rest = rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..].trim_start();
+    }
+    (!rest.is_empty()).then(|| attrs.len() - rest.len())
 }

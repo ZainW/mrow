@@ -1,13 +1,16 @@
 //! Descriptions and comments: markdown drawn with rune-kit, in the reading face, with
 //! `<details>` sections that fold and pictures loaded through the forge's CLI.
 
+use std::cell::LazyCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use rune::{El, InlineAlign, InlineBox, Tx, col, el, row, text};
-use rune_kit::markdown::Dialect;
+use rune_kit::markdown::{Block, Dialect, parse_cached_with, parse_cached_with_transform};
 use rune_kit::search::Fold;
 use rune_kit::{Case, Collapsible, ControlSize, InlineDecorations, InlineTextCtx, InputEdit, InputTransform, Kit, Markdown, MarkdownStyle};
 use rune_markdown::{Event, LinkType, Options, Parser, Tag};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::App;
 use crate::data::forge::Forge;
@@ -17,6 +20,8 @@ use crate::ui::images;
 use crate::ui::lightbox;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, serif, ui};
+
+mod definitions;
 
 pub struct Doc<'a> {
     /// Names the document, so its folded sections keep their state.
@@ -65,7 +70,12 @@ pub fn style(p: &Pal, k: &Kit, size: f32, reading: bool) -> MarkdownStyle {
 }
 
 pub fn markdown(s: &App, p: &Pal, k: &Kit, doc: Doc<'_>) -> El {
-    let sections = markup::parse(doc.source);
+    markdown_inside(s, p, k, doc, 0)
+}
+
+/// `markdown`, for the body of a section that's the `depth`th inside another.
+fn markdown_inside(s: &App, p: &Pal, k: &Kit, doc: Doc<'_>, depth: usize) -> El {
+    let sections = markup::parse_inside(doc.source, depth);
     let mut c = col().w_full().gap(doc.size * 0.75);
     for (index, section) in sections.into_iter().enumerate() {
         match section {
@@ -73,7 +83,7 @@ pub fn markdown(s: &App, p: &Pal, k: &Kit, doc: Doc<'_>) -> El {
             Section::Details { summary, open, body } => {
                 let key = format!("{}#{index}", doc.key);
                 let expanded = s.details.get(&key).copied().unwrap_or(open);
-                c = c.child(details(s, p, k, &doc, key, &summary, expanded, &body));
+                c = c.child(details(s, p, k, &doc, key, &summary, expanded, &body, depth));
             }
         }
     }
@@ -92,7 +102,7 @@ pub struct Part {
     pub summary: bool,
     /// The sections it's inside, outermost first: the keys `App::details` opens them with, and
     /// whether each is written open.
-    pub inside: Vec<(String, bool)>,
+    pub inside: Rc<[(String, bool)]>,
 }
 
 /// The name of block `index` of the document `doc` (`Doc::key`).
@@ -103,22 +113,22 @@ pub fn block_key(doc: &str, index: usize) -> String {
 /// Every text `markdown` draws of `source`, the document `key`, folded sections' too.
 pub fn parts(key: &str, source: &str, base: Option<&str>) -> Vec<Part> {
     let mut out = Vec::new();
-    parts_in(key, source, base, &[], &mut out);
+    parts_in(key, source, base, &Rc::default(), &mut out);
     out
 }
 
-fn parts_in(key: &str, source: &str, base: Option<&str>, inside: &[(String, bool)], out: &mut Vec<Part>) {
-    for (index, section) in markup::parse(source).into_iter().enumerate() {
+fn parts_in(key: &str, source: &str, base: Option<&str>, inside: &Rc<[(String, bool)]>, out: &mut Vec<Part>) {
+    for (index, section) in markup::parse_inside(source, inside.len()).into_iter().enumerate() {
         match section {
             Section::Markdown(text) => {
                 let (source, _sizes) = markup::strip_sizes(&text);
                 let links = whole_links(&source, base);
-                out.push(Part { key: block_key(key, index), source, links, summary: false, inside: inside.to_vec() });
+                out.push(Part { key: block_key(key, index), source, links, summary: false, inside: inside.clone() });
             }
             Section::Details { summary, open, body } => {
                 let section = format!("{key}#{index}");
-                out.push(Part { key: section.clone(), source: summary, links: None, summary: true, inside: inside.to_vec() });
-                let inside = [inside, &[(section.clone(), open)]].concat();
+                out.push(Part { key: section.clone(), source: summary, links: None, summary: true, inside: inside.clone() });
+                let inside = inside.iter().cloned().chain([(section.clone(), open)]).collect();
                 parts_in(&section, &body, base, &inside, out);
             }
         }
@@ -145,7 +155,7 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
     let loaded = images::lookup(s);
     let (pal, mark, refs, size) = (*p, doc.forge, doc.base.clone(), doc.size);
     let cards = crate::ui::hover::references(s, doc.forge, doc.base.as_deref(), doc.key, &source);
-    let frames = std::rc::Rc::new(lightbox::Frames::new(s, doc.key, doc.base.clone(), doc.in_thread));
+    let frames = Rc::new(lightbox::Frames::new(s, doc.key, doc.base.clone(), doc.in_thread));
     let diagrams = frames.clone();
     let diagram_key = {
         let (key, in_thread, showing) = frames.diagram_key();
@@ -167,6 +177,8 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
         .image_frame(move |e, frame| frames.picture(e, frame))
         .diagram_frame(move |card, frame| diagrams.diagram(card, frame))
         .diagram_frame_key(diagram_key)
+        // One with no address, as `[a]()` or a definition there was no room for, is only its words.
+        .link_targets(|url| !url.is_empty())
         // All the handler reads, so rune-kit keeps a settled block with links as an answer arrives.
         .on_link_key(doc.base.as_deref())
         .on_link_tx(move |_: &mut App, url: &str, tx: &mut Tx| {
@@ -179,6 +191,15 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
     markdown.build(k).w_full()
 }
 
+/// The blocks `source`, a run of markdown on its own, is drawn as. The page keeps the same parse.
+pub fn blocks(source: &str, base: Option<&str>) -> Rc<Vec<Block>> {
+    let (source, _sizes) = markup::strip_sizes(source);
+    match whole_links(&source, base) {
+        Some(links) => parse_cached_with_transform(&source, Dialect::new(), &links),
+        None => parse_cached_with(&source, Dialect::new()),
+    }
+}
+
 /// Whether `source` writes a link's destination: after a link's `](`, or a definition's `]:`.
 fn writes_links(source: &str) -> bool {
     source.contains("](") || source.contains("]:")
@@ -189,9 +210,13 @@ fn writes_links(source: &str) -> bool {
 /// block and the project's address, reads only what's new of a block still arriving, and takes
 /// matches and highlights by the block as it's written.
 fn whole_links(source: &str, base: Option<&str>) -> Option<InputTransform> {
-    let base = base.filter(|_| writes_links(source))?.to_string();
+    // Without a project's address, only what the definitions come to needs looking after.
+    if !(source.contains("]:") || base.is_some() && writes_links(source)) {
+        return None;
+    }
+    let base = base.map(str::to_string);
     let key = base.clone();
-    Some(InputTransform::new(move |written: &str| absolute_links(written, &base)).key(key))
+    Some(InputTransform::new(move |written: &str| absolute_links(written, base.as_deref())).key(key))
 }
 
 /// A link as written, made absolute against the project's web URL.
@@ -208,50 +233,192 @@ pub fn resolve_link(url: &str, base: Option<&str>) -> String {
     format!("{}/{url}", base.trim_end_matches('/'))
 }
 
-/// What to write over each link's destination in `source` to make it absolute, as
-/// [`resolve_link`] reads it. Pictures keep theirs: they load through the forge's CLI.
-fn absolute_links(source: &str, base: &str) -> Vec<InputEdit> {
+/// What to write into `source` before rune-kit reads it. Each link's destination is made absolute,
+/// as [`resolve_link`] reads it. Pictures keep theirs: they load through the forge's CLI. A
+/// definition used past what there's room for loses its address, so only the words of its links and
+/// pictures are left.
+fn absolute_links(source: &str, base: Option<&str>) -> Vec<InputEdit> {
+    links_within(source, base, source.len().max(definitions::SHARED))
+}
+
+fn links_within(source: &str, base: Option<&str>, room: usize) -> Vec<InputEdit> {
     if !writes_links(source) {
         return Vec::new();
     }
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
-    let parser = Parser::new_ext(source, options);
+    // rune-kit takes maths out before it reads the rest, so what's a link or code to it can differ
+    // from what's read here. In nearly every text there's room for all that could be a link.
+    let reading = read(source, base);
+    if definitions::past_room(source, reading.surely_literal(source), room, |colon| Some(reading.grown(colon))).is_empty() {
+        return reading.edits().collect();
+    }
+    // Where there isn't, maths is written as text. Then the two read the same, so what's code is
+    // left out of the count, and what's dropped is a definition and never a line of code.
+    let plain = Plain::new(source, &reading);
+    let mut reading = read(&plain.text, base);
+    let grown = |colon| reading.definitions.contains_key(&colon).then(|| reading.grown(colon));
+    let mut edits = Vec::new();
+    for colon in definitions::past_room(&plain.text, &reading.literal, room, grown) {
+        // Only the address goes. With no definition, another of the same label would take its place,
+        // and with nothing after its `:`, it would take the line under it.
+        edits.extend(reading.definitions.remove(&colon).map(|(rest, _)| InputEdit::new(rest, " <>")));
+    }
+    edits.extend(reading.edits());
+    for edit in &mut edits {
+        edit.range = plain.written(edit.range.start)..plain.written(edit.range.end);
+    }
+    // rune-kit keeps the first of the edits in one place.
+    edits.extend(plain.edits);
+    edits
+}
+
+/// What's after the `:` of a definition, and what makes its destination absolute.
+type Written = (Range<usize>, Option<InputEdit>);
+
+/// What a block's links are, read as rune-kit reads them but for its maths.
+struct Reading {
+    /// What makes each destination absolute that's written in its link. A link only one of the two
+    /// finds stays as it's written, and a click still resolves it.
+    links: Vec<InputEdit>,
+    /// Each definition, by where its `:` is.
+    definitions: BTreeMap<usize, Written>,
+    /// What shows as it's written, in order: code, HTML, and addresses in `<` and `>`.
+    literal: Vec<Range<usize>>,
+    /// Where the last paragraph starts.
+    paragraph: usize,
+}
+
+impl Reading {
+    fn edits(self) -> impl Iterator<Item = InputEdit> {
+        self.links.into_iter().chain(self.definitions.into_values().filter_map(|(_, whole)| whole))
+    }
+
+    /// What's `literal` to rune-kit too. An equation on lines of its own is blanked out before it
+    /// reads what's code, so with one of those nothing is sure. Maths in a line changes none of it.
+    fn surely_literal(&self, source: &str) -> &[Range<usize>] {
+        let mut start = 0;
+        let equation = source.split_inclusive(['\n', '\r']).any(|line| {
+            start += line.len();
+            // Its first line is only a mark, after those of the quotes and lists it's in.
+            let mark = line.trim_end().trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_digit() || ">-+*.)[]xX".contains(c));
+            let at = start - line.len() + (line.trim_end().len() - mark.len());
+            matches!(mark, "$$" | "$" | "\\[") && self.literal.get(self.literal.partition_point(|range| range.end <= at)).is_none_or(|range| at < range.start)
+        });
+        if equation { &[] } else { &self.literal }
+    }
+
+    /// How much longer the definition with its `:` at `colon` is made.
+    fn grown(&self, colon: usize) -> usize {
+        match self.definitions.get(&colon) {
+            Some((_, Some(whole))) => whole.replacement.len().saturating_sub(whole.range.len()),
+            _ => 0,
+        }
+    }
+}
+
+/// What rune-kit parses with.
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES).union(Options::ENABLE_TASKLISTS).union(Options::NO_TABLE_CELL_PADDING);
+
+fn read(source: &str, base: Option<&str>) -> Reading {
+    let parser = Parser::new_ext_with_max_block_depth(source, OPTIONS, 1024);
     let definitions = parser.reference_definitions().clone();
-    // Where each destination is written: after the link's `](`, or its definition's `]:`.
-    let mut written = Vec::new();
-    let mut used = Vec::new();
-    // Definitions a picture uses keep their destination: it loads through the forge's CLI. Known
-    // by where they're written, since labels match however they're spaced or cased.
-    let mut pictured = std::collections::HashSet::new();
+    let whole = |within: Range<usize>, dest: &str| {
+        let whole = resolve_link(dest, base);
+        let (start, written) = (within.start, &source[within]);
+        // A destination written with escapes is left as it is; a click still resolves it. Only a
+        // space, a quote's mark or a `<` is before one that isn't.
+        let first = |at: &usize| written[..*at].trim_start_matches([' ', '\t', '\n', '\r', '>', '<']).is_empty();
+        let at = start + written.find(dest).filter(|_| !dest.is_empty() && whole != dest).filter(first)?;
+        Some(InputEdit::new(at..at + dest.len(), whole))
+    };
+    let (mut links, mut literal, mut paragraph) = (Vec::new(), Vec::new(), 0);
+    // The definitions pictures use, known by where they're written, since labels match however
+    // they're spaced or cased.
+    let mut pictured = BTreeSet::new();
     for (event, range) in parser.into_offset_iter() {
         match event {
-            Event::Start(Tag::Link { link_type, dest_url, id, .. }) => match link_type {
-                LinkType::Inline => written.extend(source[range.clone()].rfind("](").map(|at| (range.start + at + 2..range.end, dest_url.to_string()))),
-                LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut => used.push(id.to_string()),
-                _ => {}
-            },
+            Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, .. }) => {
+                links.extend(source[range.clone()].rfind("](").and_then(|at| whole(range.start + at + 2..range.end, &dest_url)));
+            }
             Event::Start(Tag::Image { id, .. }) => pictured.extend(definitions.get(&id).map(|def| def.span.start)),
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::Link { link_type: LinkType::Autolink | LinkType::Email, .. })
+            | Event::Code(_)
+            | Event::InlineHtml(_) => literal.push(range),
+            Event::Start(Tag::Paragraph) => paragraph = range.start,
             _ => {}
         }
     }
-    for def in used.iter().filter_map(|id| definitions.get(id)).filter(|def| !pictured.contains(&def.span.start)) {
-        let span = def.span.clone();
-        written.extend(source[span.clone()].find("]:").map(|at| (span.start + at + 2..span.end, def.dest.to_string())));
+    // One definition can serve any number of links, and is made whole once.
+    let written = definitions.iter().filter_map(|(_, def)| {
+        let rest = def.span.start + label_end(&source[def.span.clone()])?..def.span.end;
+        let whole = if pictured.contains(&def.span.start) { None } else { whole(rest.clone(), &def.dest) };
+        Some((rest.start - 1, (rest, whole)))
+    });
+    Reading { links, definitions: written.collect(), literal, paragraph }
+}
+
+/// A text with nothing in it that rune-kit reads apart from the rest. The marks of maths outside
+/// code are written as the characters they are, and so is a `|` the last paragraph starts with,
+/// which can be the first line of a table still arriving.
+struct Plain {
+    text: String,
+    edits: Vec<InputEdit>,
+    /// Where each edit ends, in `text` and in the text as it was.
+    ends: Vec<(usize, usize)>,
+}
+
+impl Plain {
+    fn new(source: &str, reading: &Reading) -> Plain {
+        let mut plain = Plain { text: String::with_capacity(source.len()), edits: Vec::new(), ends: Vec::new() };
+        let bytes = source.as_bytes();
+        let mut literal = reading.literal.iter().peekable();
+        let (mut at, mut done) = (0, 0);
+        while at < bytes.len() {
+            if let Some(range) = literal.next_if(|range| range.start <= at) {
+                at = at.max(range.end);
+                continue;
+            }
+            let (len, shown) = match (bytes[at], bytes.get(at + 1)) {
+                (b'$', _) => (1, "&#36;"),
+                (b'\\', Some(b'(')) => (2, "&#40;"),
+                (b'\\', Some(b'[')) => (2, "&#91;"),
+                (b'|', _) if at == reading.paragraph => (1, "&#124;"),
+                // What's after another `\` isn't read as a mark.
+                (byte, _) => {
+                    at += if byte == b'\\' { 2 } else { 1 };
+                    continue;
+                }
+            };
+            plain.text.push_str(&source[done..at]);
+            plain.text.push_str(shown);
+            plain.edits.push(InputEdit::new(at..at + len, shown));
+            at += len;
+            done = at;
+            plain.ends.push((plain.text.len(), done));
+        }
+        plain.text.push_str(&source[done..]);
+        plain
     }
-    // One definition can serve several links: rune-kit keeps the first edit of a place.
-    written
-        .into_iter()
-        .filter_map(|(within, dest)| {
-            let whole = resolve_link(&dest, Some(base));
-            // A destination written with escapes is left as it is; a click still resolves it.
-            let at = within.start + source[within].find(&dest).filter(|_| !dest.is_empty() && whole != dest)?;
-            Some(InputEdit::new(at..at + dest.len(), whole))
-        })
-        .collect()
+
+    /// Where what's at `at` of the text is in the text as it was.
+    fn written(&self, at: usize) -> usize {
+        let before = self.ends.partition_point(|&(end, _)| end <= at);
+        self.ends[..before].last().map_or(at, |&(end, was)| was + at - end)
+    }
+}
+
+/// Where a definition's `]:` ends: at the first bracket that isn't escaped.
+fn label_end(definition: &str) -> Option<usize> {
+    let mut escaped = false;
+    let close = definition.bytes().position(|b| {
+        let closes = b == b']' && !escaped;
+        escaped = b == b'\\' && !escaped;
+        closes
+    })?;
+    definition[close..].starts_with("]:").then_some(close + 2)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str, expanded: bool, body: &str) -> El {
+fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str, expanded: bool, body: &str, depth: usize) -> El {
     let size = doc.size;
     let face = if doc.serif { serif(size, MEDIUM) } else { ui(size, MEDIUM) };
     let toggle_key = key.clone();
@@ -295,7 +462,7 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
                 .pl(7.0)
                 .gap(13.0)
                 .child(el().w(2.0).self_stretch().radius(1.0).fill(p.line))
-                .child(markdown(s, p, k, inner).grow(1.0).shrink().min_w(0.0)),
+                .child(markdown_inside(s, p, k, inner, depth + 1).grow(1.0).shrink().min_w(0.0)),
         );
     }
     fold.build(k)
@@ -317,6 +484,7 @@ fn references(
     let mut out = InlineDecorations::new();
     let Some(base) = base.map(|b| b.trim_end_matches('/')) else { return out };
     let font = mono((size * 0.86).round().max(11.0), 600.0);
+    let cards = LazyCell::new(|| cards.map(|cards| (cards, cards.block_key(content))));
     for run in ctx.plain_runs() {
         for (at, mark, number) in marks(&content[run.clone()]) {
             let range = run.start + at..run.start + at + number.len() + 1;
@@ -343,8 +511,8 @@ fn references(
                 .on_press(move |_: &mut App, tx: &mut Tx| {
                     let _ = tx.open_url(&url);
                 });
-            let pill = match cards {
-                Some(cards) => cards.pill(pill, forge, mark, number, content, range.start),
+            let pill = match &*cards {
+                Some((cards, block)) => cards.pill(pill, forge, mark, number, block, range.start),
                 None => pill,
             };
             out.push_box_replacing(range, slot, pill);
@@ -388,7 +556,7 @@ mod tests {
     fn links_are_made_whole_and_pictures_are_left() {
         // The block as rune-kit parses it: edits in order, the first of a place kept.
         let whole = |source: &str| {
-            let mut edits = whole_links(source, Some(BASE)).map_or(Vec::new(), |_| absolute_links(source, BASE));
+            let mut edits = whole_links(source, Some(BASE)).map_or(Vec::new(), |_| absolute_links(source, Some(BASE)));
             edits.sort_by_key(|edit| edit.range.start);
             edits.dedup_by_key(|edit| edit.range.start);
             let mut made = source.to_string();
@@ -401,9 +569,22 @@ mod tests {
         assert_eq!(whole("[root](/uploads/x.log)"), "[root](https://gitlab.example.com/uploads/x.log)");
         assert_eq!(whole("[![shot](/uploads/s.png)](b.md)"), format!("[![shot](/uploads/s.png)]({BASE}/b.md)"));
         assert_eq!(whole("[a][d] and [d]\n\n[d]: docs/d.md"), format!("[a][d] and [d]\n\n[d]: {BASE}/docs/d.md"));
-        for kept in ["[x](https://a.example/y)", "![p](/uploads/p.png)", "`[x](y.md)`", "```\n[x](y.md)\n```", "![p][d]\n\n[d]: p.png"] {
+        assert_eq!(absolute_links(&format!("{}\n\n[d]: docs/d.md", "[d] ".repeat(100)), Some(BASE)).len(), 1, "written over once, however many links use it");
+        for kept in [
+            "[x](\\_y.md)",
+            "[x][d]\n\n[d]: \\_y.md \"_y.md\"",
+            "[x](https://a.example/y)",
+            "![p](/uploads/p.png)",
+            "`[x](y.md)`",
+            "```\n[x](y.md)\n```",
+            "![p][d]\n\n[d]: p.png",
+        ] {
             assert_eq!(whole(kept), kept);
         }
+        // What the forges read as a footnote is a link to rune-kit, however deep.
+        assert_eq!(whole("[^a]\n\n[^a]: docs/a.md"), format!("[^a]\n\n[^a]: {BASE}/docs/a.md"));
+        let quoted = "> ".repeat(400);
+        assert_eq!(whole(&format!("{quoted}[a](a.md)")), format!("{quoted}[a]({BASE}/a.md)"));
         assert!(whole_links("[a](b.md)", None).is_none());
         // A definition a picture shares keeps its address, so the picture still loads through
         // the forge's CLI rather than as a plain web address.
@@ -412,6 +593,139 @@ mod tests {
         // Labels match however they're spaced or cased.
         let spaced = "![preview][Asset  one]\n\n[download][asset one]\n\n[asset one]: /uploads/abc/shot.png\n";
         assert_eq!(whole(spaced), spaced);
+    }
+
+    /// The blocks `source` is drawn as, with no copy of them left in rune-kit's cache.
+    fn parsed(source: &str, base: Option<&str>) -> Vec<Block> {
+        match whole_links(source, base) {
+            Some(links) => rune_kit::markdown::parse_with_transform(source, Dialect::new(), &links),
+            None => rune_kit::markdown::parse_with(source, Dialect::new()),
+        }
+    }
+
+    /// The bytes rune-kit keeps of the addresses in `source`, and of its pictures' titles.
+    fn addresses_kept(source: &str, base: Option<&str>) -> usize {
+        definitions::tests::kept(&parsed(source, base)).iter().map(|address| address.len()).sum()
+    }
+
+    #[test]
+    fn an_address_written_once_is_not_copied_for_any_number_of_links() {
+        let long = "b".repeat(16_000);
+        let many = |piece: &str| piece.repeat(4_000);
+        // Each comes to 64 MB of copies.
+        for (uses, definition) in [
+            (many("[a] "), format!("[a]: {long}")),
+            (many("[a]\n\n"), format!("[a]: {long} \"A title\"")),
+            (many("- [b][a]\n"), format!("> [a]:\n> <{long}>")),
+            (format!("|a|\n|-|\n{}", many("|[a]|\n")), format!("[a]: {long}")),
+            (many("![x][a]\n\n"), format!("[a]: {long}")),
+            (many("![x][a]\n\n"), format!("[a]: c \"{long}\"")),
+            (many("[a\\]: x] "), format!("[a\\]: x]: {long}")),
+            // The second would take the first one's place.
+            (many("[a] "), format!("[a]: {long}\n[a]: {long}")),
+            // A footnote's label on the forge, and a link's here.
+            (many("[^a] "), format!("[^a]: {long}")),
+            (format!("{}{}", "> ".repeat(400), many("[a] ")), format!("{}[a]: {long}", "> ".repeat(400))),
+            // The maths before it ends the paragraph, which makes it a definition.
+            (many("[a] "), format!("$$\nx\n$$\n[a]: {long}")),
+            // The "`" in it is blanked out with it, so what's after it is links and not code.
+            (format!("$$\n`\n$$\n{}`", many("[a] ")), format!("[a]: {long}")),
+            (format!("> - $$\n>   `\n>   $$\n>   {}`", many("[a] ")), format!("[a]: {long}")),
+            (format!("\\[\n`\n\\]\n{}`", many("[a] ")), format!("[a]: {long}")),
+            (format!("$\n`\n$\n{}`", many("[a] ")), format!("[a]: {long}")),
+            // Maths is read with `a` written over the marks in it.
+            (format!("$x*y$ z* {}", many("[$*$] ")), format!("[$a$]: {long}")),
+            (format!("|a|\n|-|\n{}", many("|[a\\|b]|\n")), format!("[a|b]: {long}")),
+            (many("> [a\n> b]\n"), format!("[a b]: {long}")),
+            // Too long to be a label, so the one before it is.
+            (format!("[a][{}] ", "x".repeat(1_000)).repeat(500), format!("[a]: {long}")),
+        ] {
+            let source = format!("{uses}\n\n{definition}\n\n[c]\n\n[c]: https://a.example/c\n");
+            for base in [None, Some(BASE)] {
+                let kept = addresses_kept(&source, base);
+                assert!((19..=2 * definitions::SHARED).contains(&kept), "{kept} bytes for {:?}…", source.chars().take(24).collect::<String>());
+            }
+            let pictures = lightbox::extract(&[("a".into(), &source)], None).len();
+            assert!(pictures <= 2 * definitions::SHARED / long.len() || definition.contains(" c "), "{pictures} pictures in the viewer");
+        }
+        // As many as anyone writes keep theirs, and so do pictures written into a comment.
+        let source = format!("{}\n\n[a]: https://a.example/{}", "[a] ".repeat(400), "b".repeat(200));
+        assert_eq!(addresses_kept(&source, Some(BASE)), 400 * 218);
+        let picture = format!("data:image/png;base64,{}", "b".repeat(150_000));
+        let source = format!("![][1]\n\n![image2][image2]\n\n[1]: <{picture}>\n\n[image2]: <{picture}> \"Two\"");
+        assert_eq!(addresses_kept(&source, Some(BASE)), 2 * picture.len() + 3);
+    }
+
+    /// Python with a line like a definition: `[0]`, and an address of a thousand letters. Were each
+    /// `a[0]` over it a link, there'd be no room for them.
+    fn python() -> String {
+        format!("{}if a[0]: test(\"{}\")", "print(a[0])\n".repeat(110), "x".repeat(1_000))
+    }
+
+    const DOCS: &str = "https://docs.example/a.md";
+
+    #[test]
+    fn code_is_not_counted_as_links_and_is_never_written_into() {
+        use definitions::tests::{code, kept};
+        let python = python();
+        let each = |start: &str| python.lines().map(|line| format!("{start}{line}\n")).collect::<String>();
+        let fence = format!("```python\n{python}\n```");
+        let line = python.replace('\n', " ");
+        for (written, shown) in [
+            (fence.clone(), &python),
+            (format!("~~~\n{python}\n~~~"), &python),
+            (each("    "), &python),
+            (format!("> ```\n{}> ```", each("> ")), &python),
+            (format!("- ```\n{}  ```", each("  ")), &python),
+            (format!("Run `{line}` first."), &line),
+            (format!("It costs $5 to run.\n\n{fence}"), &python),
+            // Such an equation can change what's code, so here it's written as text.
+            (format!("$$\nx\n$$\n\n{fence}"), &python),
+        ] {
+            let source = format!("The [docs][0] say how.\n\n[0]: {DOCS}\n\n{written}\n");
+            for base in [None, Some(BASE)] {
+                let blocks = parsed(&source, base);
+                assert_eq!(kept(&blocks), [DOCS], "{:?}…", &written[..24]);
+                assert!(code(&blocks) == [shown.as_str()], "the code of {:?}… is as it was written", &written[..24]);
+            }
+            assert!(written.contains("$$") || absolute_links(&source, Some(BASE)).is_empty());
+            // The same with another definition that there's no room for.
+            let source = format!("{source}\n{}\n\n[a]: {}\n", "[a] ".repeat(4_000), "b".repeat(16_000));
+            let blocks = parsed(&source, Some(BASE));
+            assert_eq!(kept(&blocks).iter().filter(|address| !address.is_empty()).collect::<Vec<_>>(), [&DOCS]);
+            assert!(code(&blocks) == [shown.as_str()], "the code of {:?}… is as it was written", &written[..24]);
+        }
+        // An equation in a line stays one beside it, and so does a prompt alone on a line of code.
+        let source = format!("The [docs][0] say $x^2$.\n\n[0]: {DOCS}\n\n{fence}\n\n```sh\n$\n```\n");
+        assert_eq!(absolute_links(&source, Some(BASE)), []);
+        assert_eq!(code(&parsed(&source, Some(BASE))), ["$x^2$", &python, "$"]);
+        // Nothing is written into an ordinary comment, maths or not, with a thousand lines of code.
+        let code = "if a[0]: print(b[1], \"$HOME\")\n".repeat(1_000);
+        let source = format!("As [the docs][0] and [1] say, $x*y$ is *less*.\n\n```python\n{code}```\n\nSee `a[0]: b`.\n\n[0]: {DOCS}\n[1]: {DOCS}\n");
+        assert_eq!(absolute_links(&source, None), []);
+        assert_eq!(absolute_links(&source, Some(BASE)), []);
+    }
+
+    #[test]
+    fn code_is_copied_as_it_was_written() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_to_review);
+        describe(&mut rt, format!("The [docs][0] say how.\n\n[0]: {DOCS}\n\n```python\n{}\n```\n", python()));
+        assert!(rt.find(DOCS).is_some(), "the link keeps its address");
+        let line = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|text| text.starts_with("print(a[0])"))).expect("the code");
+        let (x, y) = (line.rect[0] + 2.0, line.rect[1] + 8.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        for key in ['a', 'c'] {
+            rt.key(rune::KeyEvent { key: rune::Key::Command(key), mods: rune::Mods { cmd: true, ..Default::default() } });
+            rt.frame(1.0 / 60.0);
+        }
+        let copied = clipboard.text().expect("copying wrote the clipboard").to_string();
+        assert!(copied.contains(&python()), "{copied}");
     }
 
     #[test]
@@ -557,6 +871,21 @@ mod tests {
         let mut rt = window(crate::scene_to_review);
         describe(&mut rt, linked(|dest| resolve_link(dest, Some(&base))));
         assert_eq!(relative, drawn(&rt));
+    }
+
+    #[test]
+    fn a_link_with_no_address_is_only_its_words() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_to_review);
+        // There's room for the first address ten times, and for the second.
+        let past = "[past][a] ".repeat(12);
+        let source = format!("[nowhere]() then [somewhere](docs/a.md) then {past}\n\n[under][b]\n\n[a]: /{}\n[b]: docs/b.md", "a".repeat(10_000));
+        describe(&mut rt, source);
+        let elements = rt.elements();
+        let links: Vec<&str> = elements.iter().filter(|e| e.role == "link").filter_map(|e| e.label.as_deref()).collect();
+        assert_eq!(links, ["somewhere", "under"]);
+        let words = format!("nowhere then somewhere then {}", ["past"; 12].join(" "));
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some(&words)), "the words of the others stay");
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //! On Linux the checker reads the system's Hunspell dictionaries. With none installed nothing is
 //! marked, and nothing else changes.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use rune::El;
@@ -100,14 +101,18 @@ fn within(line: &str, base: usize, out: &mut Vec<Range<usize>>) {
     // Where the last range left out of this line ends: an address's scheme is found from its
     // colon, looking back, and mustn't reach into what came before it.
     let mut done = 0;
+    // Where the last of each thing that closes another is. Past it nothing more closes, and a long
+    // line isn't read to its end again to say so.
+    let last = |close: u8| bytes.iter().rposition(|b| *b == close).unwrap_or(0);
+    let (last_paren, last_angle, last_runs) = (last(b')'), last(b'>'), last_runs(bytes));
     let mut i = 0;
     while i < bytes.len() {
         let found = match bytes[i] {
-            b'`' => code_span(bytes, i).map(|to| (i, to)),
+            b'`' if last_runs.get(&ticks(bytes, i)).is_some_and(|last| *last > i) => code_span(bytes, i).map(|to| (i, to)),
             b':' => address(bytes, i),
             b'@' => mention(bytes, i).map(|to| (i, to)),
-            b']' => link_target(bytes, i).map(|to| (i, to)),
-            b'<' => tag(bytes, i).map(|to| (i, to)),
+            b']' if i < last_paren => link_target(bytes, i).map(|to| (i, to)),
+            b'<' if i < last_angle => tag(bytes, i).map(|to| (i, to)),
             _ => None,
         };
         match found {
@@ -117,20 +122,38 @@ fn within(line: &str, base: usize, out: &mut Vec<Range<usize>>) {
                 i = to;
             }
             // A run of backticks that closes nowhere is text; step over all of it at once.
-            None if bytes[i] == b'`' => i += bytes[i..].iter().take_while(|b| **b == b'`').count(),
+            None if bytes[i] == b'`' => i += ticks(bytes, i),
             None => i += 1,
         }
     }
 }
 
+/// How many backticks there are in a row from `i`.
+fn ticks(bytes: &[u8], i: usize) -> usize {
+    bytes[i..].iter().take_while(|b| **b == b'`').count()
+}
+
+/// Where the last run of backticks of each length starts.
+fn last_runs(bytes: &[u8]) -> HashMap<usize, usize> {
+    let mut runs = HashMap::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let run = ticks(bytes, i);
+        if run > 0 {
+            runs.insert(run, i);
+        }
+        i += run.max(1);
+    }
+    runs
+}
+
 /// The end of the code span opening at `i`: its run of backticks, then the next run as long.
 fn code_span(bytes: &[u8], i: usize) -> Option<usize> {
-    let ticks = |from: usize| bytes[from..].iter().take_while(|b| **b == b'`').count();
-    let open = ticks(i);
+    let open = ticks(bytes, i);
     let mut j = i + open;
     while j < bytes.len() {
         if bytes[j] == b'`' {
-            let run = ticks(j);
+            let run = ticks(bytes, j);
             if run == open {
                 return Some(j + run);
             }
@@ -148,9 +171,12 @@ fn address(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
         return None;
     }
     let from = i - bytes[..i].iter().rev().take_while(|b| b.is_ascii_alphabetic()).count();
+    if from == i {
+        return None;
+    }
     let rest = &bytes[i + 3..];
     let len = rest.iter().take_while(|b| !b.is_ascii_whitespace() && !matches!(b, b'<' | b'>' | b')' | b'"')).count();
-    (from < i && len > 0).then_some((from, i + 3 + len))
+    (len > 0).then_some((from, i + 3 + len))
 }
 
 /// The end of the `@name` at `i`, when the `@` starts a word.
