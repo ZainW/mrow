@@ -240,11 +240,12 @@ fn absolute_links(source: &str, base: &str) -> Vec<InputEdit> {
             _ => {}
         }
     }
-    for def in used.iter().filter_map(|id| definitions.get(id)).filter(|def| !pictured.contains(&def.span.start)) {
+    // One definition can serve any number of links, and is made whole once.
+    let mut seen = pictured;
+    for def in used.iter().filter_map(|id| definitions.get(id)).filter(|def| seen.insert(def.span.start)) {
         let span = def.span.clone();
         written.extend(source[span.clone()].find("]:").map(|at| (span.start + at + 2..span.end, def.dest.to_string())));
     }
-    // One definition can serve several links: rune-kit keeps the first edit of a place.
     written
         .into_iter()
         .filter_map(|(within, dest)| {
@@ -407,6 +408,7 @@ mod tests {
         assert_eq!(whole("[root](/uploads/x.log)"), "[root](https://gitlab.example.com/uploads/x.log)");
         assert_eq!(whole("[![shot](/uploads/s.png)](b.md)"), format!("[![shot](/uploads/s.png)]({BASE}/b.md)"));
         assert_eq!(whole("[a][d] and [d]\n\n[d]: docs/d.md"), format!("[a][d] and [d]\n\n[d]: {BASE}/docs/d.md"));
+        assert_eq!(absolute_links(&format!("{}\n\n[d]: docs/d.md", "[d] ".repeat(100)), BASE).len(), 1, "written over once, however many links use it");
         for kept in ["[x](https://a.example/y)", "![p](/uploads/p.png)", "`[x](y.md)`", "```\n[x](y.md)\n```", "![p][d]\n\n[d]: p.png"] {
             assert_eq!(whole(kept), kept);
         }

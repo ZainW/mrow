@@ -511,6 +511,8 @@ fn steering(p: &Pal, chat: &Chat, message: &str) -> El {
 fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry, live: bool, copy: Option<String>, latest: bool) -> El {
     let mut c = col().key(format!("a-{}", e.id)).w_full().gap(6.0).hover_group();
     let segments = if proposals::has_comments(&e.text) { proposals::split(&e.text) } else { vec![Segment::Text(e.text.clone())] };
+    // Looked for once: it reads the whole chat, and an answer can draft any number of comments.
+    let first = if segments.iter().any(|segment| matches!(segment, Segment::Comment(_))) { first_unposted(s, chat, &item.id) } else { None };
     for (index, segment) in segments.into_iter().enumerate() {
         c = c.child(match segment {
             Segment::Text(text) => {
@@ -535,7 +537,7 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
             }
             Segment::Comment(proposal) => {
                 let key = proposal.key(&item.id);
-                let first = first_unposted(s, chat, &item.id).is_some_and(|first| first == key);
+                let first = first.as_ref() == Some(&key);
                 proposal_card(s, p, k, item, &key, proposal, first)
             }
         });
@@ -782,6 +784,8 @@ pub(crate) fn card_action(s: &App, item: &MergeRequest, target: &ProposalTarget)
 /// The key of the first drafted comment in the chat that is still to post: the one card whose
 /// leading button is filled.
 fn first_unposted(s: &App, chat: &Chat, id: &str) -> Option<String> {
+    #[cfg(test)]
+    tests::LOOKED.with(|looked| looked.set(looked.get() + 1));
     let drafted = chat.entries.iter().filter(|e| e.kind == EntryKind::Answer && proposals::has_comments(&e.text)).flat_map(|e| proposals::split(&e.text));
     let mut keys = drafted.filter_map(|segment| match segment {
         Segment::Comment(proposal) => Some(proposal.key(id)),
@@ -1501,6 +1505,8 @@ mod tests {
     thread_local! {
         /// The key of every row built, in the order they were.
         pub(super) static BUILT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// How often the whole chat was read for its first comment still to post.
+        pub(super) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     fn window(scene: fn(&mut App)) -> Runtime<App> {
@@ -2031,6 +2037,22 @@ mod tests {
         for (card, comment_box) in seen.borrow().iter() {
             assert_eq!((card, comment_box), (&ReviewAction::StartReview, &ReviewAction::StartReview));
         }
+    }
+
+    #[test]
+    fn the_chat_is_read_once_for_an_answer_however_many_comments_it_drafts() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_ask);
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let answer = "```comment src/a.rs:1\nUse the cursor.\n```\n".repeat(40);
+            s.ask.insert_fixture(&id, None, vec![(EntryKind::Answer, &answer, 1.0)], Phase::Idle);
+        });
+        built();
+        LOOKED.set(0);
+        settle(&mut rt);
+        let (rows, looked) = (built().len(), LOOKED.get());
+        assert!(looked > 0 && looked <= rows, "{looked} times for {rows} rows built");
     }
 
     #[test]

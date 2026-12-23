@@ -30,3 +30,23 @@ pub fn read_at_their_heads(store: &mut crate::data::store::Store) {
         }
     }
 }
+
+/// The processor time this thread has had. A clock on the wall also counts the wait for a
+/// processor, and other tests run beside this one.
+#[cfg(target_pointer_width = "64")]
+pub fn worked() -> std::time::Duration {
+    #[repr(C)]
+    struct Timespec {
+        sec: i64,
+        nsec: i64,
+    }
+    unsafe extern "C" {
+        fn clock_gettime(clock: i32, at: *mut Timespec) -> i32;
+    }
+    // CLOCK_THREAD_CPUTIME_ID
+    let clock = if cfg!(target_os = "macos") { 16 } else { 3 };
+    let mut at = Timespec { sec: 0, nsec: 0 };
+    // SAFETY: the C library std links, writing one timespec, which is two 64-bit numbers here.
+    assert_eq!(unsafe { clock_gettime(clock, &mut at) }, 0);
+    std::time::Duration::new(at.sec as u64, at.nsec as u32)
+}
