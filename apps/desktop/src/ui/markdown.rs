@@ -1,6 +1,7 @@
 //! Descriptions and comments: markdown drawn with rune-kit, in the reading face, with
 //! `<details>` sections that fold and pictures loaded through the forge's CLI.
 
+use std::cell::LazyCell;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -380,6 +381,7 @@ fn references(
     let mut out = InlineDecorations::new();
     let Some(base) = base.map(|b| b.trim_end_matches('/')) else { return out };
     let font = mono((size * 0.86).round().max(11.0), 600.0);
+    let cards = LazyCell::new(|| cards.map(|cards| (cards, cards.block_key(content))));
     for run in ctx.plain_runs() {
         for (at, mark, number) in marks(&content[run.clone()]) {
             let range = run.start + at..run.start + at + number.len() + 1;
@@ -406,8 +408,8 @@ fn references(
                 .on_press(move |_: &mut App, tx: &mut Tx| {
                     let _ = tx.open_url(&url);
                 });
-            let pill = match cards {
-                Some(cards) => cards.pill(pill, forge, mark, number, content, range.start),
+            let pill = match &*cards {
+                Some((cards, block)) => cards.pill(pill, forge, mark, number, block, range.start),
                 None => pill,
             };
             out.push_box_replacing(range, slot, pill);

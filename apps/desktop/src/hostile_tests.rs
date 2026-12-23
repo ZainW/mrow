@@ -116,6 +116,40 @@ fn no_text_takes_longer_to_read_than_in_proportion_to_its_length() {
 }
 
 #[test]
+fn a_paragraph_is_read_once_for_the_cards_of_all_the_requests_it_names() {
+    let _serial = serial();
+    crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
+    prefs::set_ephemeral(Some(Default::default()));
+    let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
+    rt.update(|s: &mut App, _| {
+        crate::scene_hover_reference(s);
+        let base = s.store.selected().and_then(|item| item.project_url());
+        let (p, forge) = (crate::ui::theme::Pal::new(true), s.store.forge);
+        // rune-kit keeps what it made of a document it has drawn, so each time it's another's.
+        let drawn = std::cell::Cell::new(0);
+        let draw = |source: &str| {
+            drawn.set(drawn.get() + 1);
+            let doc = markdown::Doc {
+                key: &format!("note-{}", drawn.get()),
+                source,
+                base: base.clone(),
+                forge,
+                size: 15.0,
+                serif: true,
+                streaming: false,
+                in_thread: true,
+                secondary: false,
+            };
+            std::hint::black_box(markdown::markdown(s, &p, &p.kit(), doc));
+        };
+        // Plain words between them: rune-kit's own time goes up faster than the references do.
+        let paragraph = |requests: usize| format!("!240 {}", "word ".repeat(10)).repeat(requests);
+        let slow = too_slow(draw, &paragraph(2_000), &paragraph(500));
+        assert!(slow.is_none(), "a paragraph, and a quarter of it: {slow:?}");
+    });
+}
+
+#[test]
 fn sections_stop_nesting_before_they_overflow_the_stack() {
     let _serial = serial();
     let source = format!("{}{}deepest", "<details open><summary>more</summary>word ".repeat(1_000), "> ".repeat(1_000));
