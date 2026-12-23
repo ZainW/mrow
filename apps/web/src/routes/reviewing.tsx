@@ -348,8 +348,8 @@ function Reviewing() {
         </ul>
         <p>
           The rest are <strong>Reorder tabs by dragging</strong>, <strong>Custom shortcuts</strong>,{' '}
-          <strong>Check spelling in comments</strong>, <strong>Find in job logs</strong>, <strong>Insights</strong>{' '}
-          and <strong>Rune’s diff view</strong>.
+          <strong>Check spelling in comments</strong>, <strong>Find in job logs</strong> and{' '}
+          <strong>Insights</strong>.
         </p>
       </Chapter>
     </Page>

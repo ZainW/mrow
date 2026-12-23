@@ -107,7 +107,6 @@ roughly by value.
 - Review windows (experimental): open a request in a window of its own.
 - Comment on several lines (experimental): drag down line numbers or Shift-click one to leave one comment on the lines between.
 - Compare changed pictures (experimental): see a picture's old and new versions side by side, under a divider, or one over the other.
-- Rune's diff view (experimental): draw the Changes tab's unified or split diffs with Rune's own diff view, beside Mrow's.
 
 ## Not verified against a live forge
 

@@ -128,8 +128,6 @@ pub struct App {
     pub line_comment: Option<DraftKey>,
     /// Experimental: the lines picked for one comment on several, and the gesture picking them.
     pub line_range: crate::ui::detail::ranges::State,
-    /// Experimental: the Changes tab's diffs as rune-kit's diff view keeps them, by request.
-    pub kit_diff: crate::ui::detail::kit_diff::State,
     /// In a split diff, whether the old column was last selected in: the one Select All copies.
     pub selecting_old_side: bool,
     /// The column of the split diff's code under the press now being handled, until its pane
@@ -345,7 +343,6 @@ impl Default for App {
             drafts_save,
             line_comment: None,
             line_range: Default::default(),
-            kit_diff: Default::default(),
             selecting_old_side: false,
             pressed_column: None,
             replying: HashSet::new(),

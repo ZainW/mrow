@@ -614,15 +614,6 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
                 if reveal && let Some(l) = line {
                     super::hunks::aim_at_line(s, &id, &files, f, l);
                 }
-                // Experimental: Rune's diff view scrolls itself to the line.
-                if let Some(l) = line
-                    && super::kit_diff::to_found(s, tx, &id, f, l)
-                {
-                    if let Some(find) = &mut s.find {
-                        find.landed = true;
-                    }
-                    return;
-                }
             } else if reveal && let Some(l) = line {
                 super::hunks::aim_at_line(s, &id, &files, f, l);
             }
@@ -672,17 +663,6 @@ pub(super) fn marked(s: &App, page: &Page, f: usize, sites: &[Site], row: El) ->
         }
         highlights
     })
-}
-
-/// The matches on line `l` of file `f`, for the experimental Rune's diff view, which paints
-/// them on its own rows.
-pub(super) fn on_line(s: &App, page: &Page, f: usize, l: usize) -> Vec<TextHighlight> {
-    let Some(Find { found: Found::Code(code), current, item, .. }) = &s.find else { return Vec::new() };
-    if *item != page.item.id || !Rc::ptr_eq(&code.hay.files, &page.files) {
-        return Vec::new();
-    }
-    let Some(&(first, count)) = code.by_site.get(&(f, Site::Line(l))) else { return Vec::new() };
-    (first..first + count).map(|i| highlight(&page.look.k, code.hits.hits[i].range.clone(), Some(i) == *current)).collect()
 }
 
 fn highlight(k: &Kit, range: Range<usize>, current: bool) -> TextHighlight {

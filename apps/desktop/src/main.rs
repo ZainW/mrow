@@ -204,7 +204,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= ui::popup::follow(s, tx);
     changed |= ui::snooze_date::follow(s, tx);
     changed |= ui::overlay::follow(s);
-    changed |= ui::detail::kit_diff::follow(s, tx);
     changed |= data::drafts::poll(s, clock, tx);
     ui::rest::follow(s, tx);
     changed
@@ -926,72 +925,6 @@ fn scene_line_range_thread(s: &mut App) {
         s.store.discussions.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
     }
     s.pending_jump = ui::detail::pick_thread(s, Tab::Changes, "t1");
-}
-
-/// Turns on the experiment that draws the Changes tab's diffs with rune-kit's diff view.
-fn with_kit_diff() {
-    let mut p = prefs::get();
-    p.experimental_kit_diff = true;
-    prefs::set_ephemeral(Some(p));
-}
-
-/// Rune's diff view (experimental) at the line a thread was left on, a pending reply under it.
-fn scene_kit_diff(s: &mut App) {
-    scene_thread_line(s);
-    with_kit_diff();
-}
-
-/// The same view at the top of the changes, as `changes` is.
-fn scene_kit_diff_top(s: &mut App) {
-    scene_changes(s);
-    with_kit_diff();
-}
-
-/// The same view with the old side beside the new.
-fn scene_kit_diff_split(s: &mut App) {
-    scene_diff_split(s);
-    with_kit_diff();
-}
-
-/// The same view in Split at a thread's line, for the tests.
-#[cfg(test)]
-fn scene_kit_diff_split_thread(s: &mut App) {
-    scene_kit_diff(s);
-    let mut p = prefs::get();
-    p.diff_mode = data::diff::DiffMode::Split;
-    prefs::set_ephemeral(Some(p));
-}
-
-/// The same view on a file with lines folded around its hunks, whose text the store has.
-#[cfg(test)]
-fn scene_kit_diff_context(s: &mut App) {
-    use crate::data::store::Loadable;
-    scene_kit_diff_top(s);
-    let Some(item) = s.store.selected().cloned() else { return };
-    let mut files = s.store.diffs.get(&item.id).and_then(|l| l.value()).map(|f| f.as_ref().clone()).unwrap_or_default();
-    let wide = fixtures::job_rs_wide();
-    files[0] = wide.clone();
-    s.store.diffs.insert(item.id.clone(), Loadable::Loaded(std::rc::Rc::new(files)));
-    let head = fixtures::HEAD.to_string();
-    s.store.diff_refs.insert(item.id.clone(), data::models::DiffRefs { base_sha: "a07c3e".into(), start_sha: "a07c3e".into(), head_sha: head.clone() });
-    s.store.insert_file_text(&head, &wide.new_path, fixtures::JOB_RS);
-}
-
-/// A changed picture in Rune's diff view, with Compare changed pictures on too.
-fn scene_kit_diff_picture(s: &mut App) {
-    scene_image_diff(s);
-    with_kit_diff();
-}
-
-/// `big-diff` and `huge-diff` in Rune's diff view, for timing the two renderers on the same changes.
-fn scene_kit_diff_big(s: &mut App) {
-    scene_big_diff(s);
-    with_kit_diff();
-}
-
-fn scene_kit_diff_huge(s: &mut App) {
-    scene_huge_diff(s);
-    with_kit_diff();
 }
 
 fn scene_big_diff(s: &mut App) {
@@ -2255,12 +2188,6 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("find-empty", scene_find_empty),
     ("find-discussion", scene_find_discussion),
     ("big-diff", scene_big_diff),
-    ("kit-diff", scene_kit_diff),
-    ("kit-diff-top", scene_kit_diff_top),
-    ("kit-diff-split", scene_kit_diff_split),
-    ("kit-diff-picture", scene_kit_diff_picture),
-    ("kit-diff-big", scene_kit_diff_big),
-    ("kit-diff-huge", scene_kit_diff_huge),
     ("big-diff-viewed", scene_big_diff_viewed),
     ("changes-tree-cursor", scene_changes_tree_cursor),
     ("changes-file-filter", scene_changes_file_filter),

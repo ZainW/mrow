@@ -1096,7 +1096,6 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // its request (`overlay::follow` closes it at the next poll) has no say over the keys.
     let panel = crate::ui::detail::reviewing(s).is_some() || crate::ui::manage::picker_request(s).is_some();
     let sheet = s.settings_open || crate::ui::insights::is_open(s);
-    let covered = sheet || s.inbox_open || panel || s.confirm_delete.is_some();
     let letter = if sheet || s.inbox_open { None } else { LETTERS.iter().find(|(chord, _)| chord.matches_tx(ev, tx)).map(|(_, run)| *run) };
     match &ev.key {
         rune::Key::Tab if ev.mods.ctrl => {
@@ -1124,8 +1123,6 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         rune::Key::Escape if crate::ui::detail::ranges::escape(s) => true,
         rune::Key::Escape if crate::ui::detail::find::is_open(s) => crate::ui::detail::find::close(s, tx),
         _ if letter.is_some() => letter.is_some_and(|run| run(s, tx)),
-        // Experimental: Rune's diff view has a line cursor of its own, under Mrow's keys.
-        _ if !covered && crate::ui::detail::kit_diff::on_key(s, ev, tx) => true,
         _ if cfg!(not(target_os = "macos")) => match chorded(ev, tx) {
             Some(command) => {
                 dispatch(s, tx, command.id, command.run);

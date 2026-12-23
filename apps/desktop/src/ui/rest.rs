@@ -31,7 +31,6 @@ pub struct Watch {
 /// `App::on_rest`: the window is idle, hidden or covered. Nothing drawn changes.
 pub fn rest(s: &mut App, _: &mut Tx) -> bool {
     trim(s);
-    crate::ui::detail::kit_diff::rest(s);
     false
 }
 

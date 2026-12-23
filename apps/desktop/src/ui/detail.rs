@@ -52,7 +52,6 @@ pub(crate) mod guide;
 pub(crate) mod history;
 pub(crate) mod hunks;
 pub(crate) mod image_diff;
-pub(crate) mod kit_diff;
 mod moved;
 pub(crate) mod outbox;
 pub(crate) mod ranges;
@@ -566,11 +565,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         .grow(1.0)
         .min_h(0.0)
         .child(tab_page(s, &page, Tab::Overview, (overview_keys, overview, None), open))
-        // Experimental: Rune's diff view draws the files' lines, under Mrow's own file list.
-        .child(match kit_diff::page(s, &changes_page, &lists, open) {
-            Some(changes) => changes,
-            None => tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open),
-        })
+        .child(tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open))
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open));
     let mut review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
     if let Some(notice) = moved::notice(s, &page.look.p, &page) {
@@ -816,7 +811,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
             spy.first[0] = diff_place(&rows, range.start);
             spy.top = rows.get(range.start).and_then(Row::file);
             let top_hunk = hunks::at_row(&hunks, range.start, spy.top);
-            unmarked |= spy.hunks.observe(top_hunk, s.review_history.user_turn(&seen, false));
+            unmarked |= spy.hunks.observe(top_hunk, s.review_history.user_turn(&seen));
             if let Some(set) = &commits {
                 spy.commit = rows.get(range.start).and_then(|r| r.commit(set));
                 if let Some(aim) = spy.commit_aimed {
@@ -860,7 +855,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
             false
         });
     }
-    view = view.on_scroll_offset(s.review_history.watch(&page.item.id, tab, false));
+    view = view.on_scroll_offset(s.review_history.watch(&page.item.id, tab));
     if s.bench.is_some() { view.chain_scroll_offset(crate::bench::note_scroll) } else { view }
 }
 
@@ -1232,8 +1227,6 @@ struct Inputs {
     scoped: bool,
     /// Whether changed pictures are compared (experimental).
     pictures: bool,
-    /// Experimental: Rune's diff view draws the files' lines, so the page lists none of them.
-    kit: bool,
 }
 
 impl Inputs {
@@ -1272,7 +1265,6 @@ impl Inputs {
             && self.guided == other.guided
             && self.scoped == other.scoped
             && self.pictures == other.pictures
-            && self.kit == other.kit
     }
 }
 
@@ -1375,7 +1367,6 @@ fn page_rows(
         revealed,
         find: files::narrowing(s, &item.id),
         pictures: image_diff::enabled(),
-        kit: commits.is_none() && kit_diff::shows(s, item),
     };
     // With one window the request drawn last is the one drawn now, so the first is the hit.
     let cached = PAGE_ROWS.with(|c| c.borrow().iter().find(|(was, _)| was.item == inputs.item).and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
@@ -1427,7 +1418,7 @@ fn page_rows(
                 rows.push(Row::AllHidden);
             }
             rows.push(Row::ListEnd);
-            let order = if inputs.kit { Vec::new() } else { guided.unwrap_or_else(|| filter.shown()) };
+            let order = guided.unwrap_or_else(|| filter.shown());
             let exported = diff.map(crate::data::exports::by_file).unwrap_or_default();
             for f in order {
                 let file = &files[f];
@@ -1671,15 +1662,12 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
             spy.hunks.clear();
             spy.aimed = f;
             spy.file = f.filter(|&f| f < files.len()).map(|f| Picked::new(f, Row::FileHeader(f)));
-            match f.and_then(|f| Some((f, files.get(f)?))) {
-                Some((f, file)) => {
+            match f.and_then(|f| files.get(f)) {
+                Some(file) => {
                     s.collapsed.remove(&s.fold_key(&id, &file.id()));
-                    if !kit_diff::to_file(s, tx, &id, f) {
-                        land(tx, Tab::Changes, format!("file:{}", file.id()), 0.0);
-                    }
+                    land(tx, Tab::Changes, format!("file:{}", file.id()), 0.0);
                 }
                 None => {
-                    kit_diff::to_top(s, tx, &id);
                     tx.scroll_to_instant(scroll_key(&id, Tab::Changes), 0.0, 0.0);
                 }
             }
@@ -1709,9 +1697,7 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
             if waits_for_click(&files[f]) {
                 s.expanded_large.insert(key);
             }
-            if !kit_diff::to_line(s, tx, &id, f, l) {
-                land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
-            }
+            land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
         }
         Jump::Thread(thread) => land(tx, Tab::Conversation, format!("thread:{thread}"), 0.0),
         Jump::Composer => {
@@ -1750,9 +1736,7 @@ fn open_diff_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>,
     if waits_for_click(file) {
         s.expanded_large.insert(key);
     }
-    if !kit_diff::to_line(s, tx, id, f, l) {
-        land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
-    }
+    land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
 }
 
 /// Scrolls `tab`'s row `key` to `at` points under the top of the page. A row far down a big diff
@@ -3756,9 +3740,7 @@ fn draft_buttons(s: &App, p: &Pal, item: &MergeRequest, note: &Note) -> El {
 /// the box's first control: rune-kit's text area keeps the field itself inside a keyed scroller,
 /// so no path of keys names it.
 pub(crate) fn focus_draft(s: &App, tx: &mut Tx, key: &DraftKey) {
-    // Experimental: in Rune's diff view a box is under its line there, not in the page's list.
-    let within = kit_diff::holds(s, key.item()).unwrap_or_else(|| s.tab(key.item()).list_key());
-    tx.focus_when_shown_in(within, composer_key(key), false);
+    tx.focus_when_shown_in(s.tab(key.item()).list_key(), composer_key(key), false);
 }
 
 fn composer_key(key: &DraftKey) -> String {
