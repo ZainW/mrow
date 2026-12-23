@@ -266,11 +266,8 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
             }
             return;
         }
-        if commits::on() {
-            prefs::update(|p| p.commits_mode = false);
-        }
+        super::to_all_changes(s);
         s.spies.remove(&id);
-        s.store.scope = None;
         let target = s.store.selected().and_then(|m| first_unviewed(s, m));
         go(s, tx, Jump::File(target));
     });

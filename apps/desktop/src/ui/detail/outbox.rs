@@ -271,11 +271,11 @@ pub fn on_key(s: &mut App, id: &str, ev: &KeyEvent) -> bool {
     true
 }
 
-fn open(s: &mut App, tx: &mut Tx, entry: &Entry) {
+pub(super) fn open(s: &mut App, tx: &mut Tx, entry: &Entry) {
     s.review_panel = None;
     match entry.target() {
         Target::Line(thread) => super::go(s, tx, super::Jump::Line(thread)),
-        Target::File(f) => super::go(s, tx, super::Jump::File(Some(f))),
+        Target::File(f) => super::go(s, tx, super::Jump::Whole(f)),
         Target::Thread(thread) => super::go(s, tx, super::Jump::Thread(thread)),
     }
 }

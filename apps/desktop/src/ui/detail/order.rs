@@ -259,4 +259,51 @@ pub(super) mod tests {
             }
         }
     }
+
+    /// A comparison of `of`, by their places in the whole diff, over [`files`].
+    fn compared(s: &mut App, of: &[usize]) {
+        crate::scene_comparison(s);
+        fill(s);
+        let all = files();
+        s.store.scoped_files = Some(Loadable::Loaded(Rc::new(of.iter().map(|&f| all[f].clone()).collect())));
+    }
+
+    /// The path of the file at the top of the view.
+    fn at_top(rt: &Runtime<App>) -> String {
+        let e = diff(rt).row_meta(diff(rt).visible_rows().start).unwrap().file;
+        diff(rt).files()[e].path().to_string()
+    }
+
+    /// The path of the file that's marked, whose header is lit.
+    fn marked(rt: &Runtime<App>) -> Option<String> {
+        let s = &rt.state;
+        let shown = s.store.review_files(&id(rt)).and_then(Loadable::value).unwrap();
+        s.spies[&id(rt)].file.as_ref().map(|picked| shown[picked.what].path().to_string())
+    }
+
+    #[test]
+    fn the_review_panel_goes_to_its_file_from_a_comparison_and_from_commits() {
+        let _serial = crate::test_support::serial();
+        for commits in [false, true] {
+            let mut rt = window(|s| compared(s, &[2, 0]));
+            rt.update(move |s, tx| {
+                prefs::update(|p| p.commits_mode = commits);
+                let id = s.store.selected_id.clone().unwrap();
+                let mut thread = s.store.discussions[&id].value().unwrap()[0].clone();
+                thread.notes.truncate(1);
+                thread.notes[0].pending = true;
+                if let Some(position) = &mut thread.notes[0].position {
+                    (position.new_path, position.new_line) = (Some("src/b.test.ts".into()), Some(9_999));
+                }
+                let entry = outbox::entries(&[thread], None, &files()).remove(0);
+                outbox::open(s, tx, &entry);
+            });
+            frames(&mut rt);
+            assert_eq!(at_top(&rt), "src/b.test.ts", "from commits: {commits}");
+            assert_eq!(marked(&rt).as_deref(), Some("src/b.test.ts"));
+            rt.update(history::back);
+            frames(&mut rt);
+            assert_eq!((commits::on(), rt.state.store.scoped(&id(&rt))), (commits, !commits), "and back to where it was");
+        }
+    }
 }

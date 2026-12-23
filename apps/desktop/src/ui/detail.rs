@@ -110,7 +110,10 @@ pub fn scroll_key(id: &str, tab: Tab) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Jump {
     Tab(Tab),
+    /// A file by its place among those on show, which a comparison has fewer of.
     File(Option<usize>),
+    /// A file by its place in All Changes, which it leaves a comparison for.
+    Whole(usize),
     Commit(Option<usize>),
     Hunk(usize, usize),
     Gap(usize, usize),
@@ -123,7 +126,7 @@ impl Jump {
     fn tab(&self) -> Tab {
         match self {
             Jump::Tab(tab) => *tab,
-            Jump::File(_) | Jump::Commit(_) | Jump::Hunk(..) | Jump::Gap(..) | Jump::Line(_) => Tab::Changes,
+            Jump::File(_) | Jump::Whole(_) | Jump::Commit(_) | Jump::Hunk(..) | Jump::Gap(..) | Jump::Line(_) => Tab::Changes,
             Jump::Thread(_) | Jump::Composer => Tab::Conversation,
         }
     }
@@ -1081,36 +1084,30 @@ pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
     go_untracked(s, tx, jump);
 }
 
+/// Leaves a comparison or the commits for All Changes.
+fn to_all_changes(s: &mut App) {
+    if commits::on() {
+        prefs::update(|p| p.commits_mode = false);
+    }
+    s.store.scope = None;
+}
+
 fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
     let Some(id) = s.store.selected_id.clone() else { return };
     s.detail_destination = None;
     tx.instant();
     s.detail_tabs.insert(id.clone(), jump.tab());
-    if matches!(jump, Jump::Line(_)) {
-        s.store.scope = None;
+    if matches!(jump, Jump::Line(_) | Jump::Whole(_)) {
+        to_all_changes(s);
     }
-    let files = s.store.review_files(&id).and_then(Loadable::value).cloned().unwrap_or_default();
-    if matches!(jump, Jump::File(Some(_)) | Jump::Line(_)) && commits::on() {
+    if matches!(jump, Jump::File(Some(_))) && commits::on() {
         prefs::update(|p| p.commits_mode = false);
     }
+    let files = s.store.review_files(&id).and_then(Loadable::value).cloned().unwrap_or_default();
     match jump {
         Jump::Tab(_) => {}
-        Jump::File(f) => {
-            if let Some(f) = f {
-                filter::reveal(s, &id, &files, f);
-            }
-            let spy = s.spies.entry(id.clone()).or_default();
-            spy.hunks.clear();
-            spy.aimed = f;
-            spy.file = f.filter(|&f| f < files.len()).map(Picked::new);
-            match f.and_then(|f| Some((f, files.get(f)?))) {
-                Some((f, file)) => {
-                    s.collapsed.remove(&s.fold_key(&id, &file.id()));
-                    diff_view::to_entry(s, tx, &id, Entry::File(f));
-                }
-                None => diff_view::to_top(s, tx, &id),
-            }
-        }
+        Jump::File(f) => show_file(s, tx, &id, &files, f),
+        Jump::Whole(f) => show_file(s, tx, &id, &files, Some(f)),
         Jump::Commit(c) => {
             let spy = s.spies.entry(id.clone()).or_default();
             spy.hunks.clear();
@@ -1134,6 +1131,23 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
             tx.scroll_into_view_in(Tab::Conversation.list_key(), "composer");
             focus_draft(s, tx, &DraftKey::Comment(id));
         }
+    }
+}
+
+fn show_file(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>, f: Option<usize>) {
+    if let Some(f) = f {
+        filter::reveal(s, id, files, f);
+    }
+    let spy = s.spies.entry(id.to_owned()).or_default();
+    spy.hunks.clear();
+    spy.aimed = f;
+    spy.file = f.filter(|&f| f < files.len()).map(Picked::new);
+    match f.and_then(|f| Some((f, files.get(f)?))) {
+        Some((f, file)) => {
+            s.collapsed.remove(&s.fold_key(id, &file.id()));
+            diff_view::to_entry(s, tx, id, Entry::File(f));
+        }
+        None => diff_view::to_top(s, tx, id),
     }
 }
 
@@ -2257,9 +2271,7 @@ fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&
                             && let Some(id) = s.store.selected_id.clone()
                             && let Some(index) = s.store.diffs.get(&id).and_then(Loadable::value).and_then(|files| files.iter().position(|f| f.path() == path))
                         {
-                            s.store.scope = None;
-                            s.spies.remove(&id);
-                            go(s, tx, Jump::File(Some(index)));
+                            go(s, tx, Jump::Whole(index));
                         }
                     },
                 );

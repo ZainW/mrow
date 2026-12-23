@@ -1,7 +1,7 @@
 use rune::{El, Tx, col, el, row, text};
 
 use super::moved::strip_button;
-use super::{I, Jump, Page, Room, Row, Tab, commits, icon, pick_thread, scroll_key};
+use super::{I, Jump, Page, Room, Row, Tab, icon, pick_thread, scroll_key};
 use crate::app::App;
 use crate::data::models::MergeRequest;
 use crate::data::since::{File, Patch, Reason, Since, Update};
@@ -76,10 +76,7 @@ pub(super) fn show_files(s: &mut App, tx: &mut Tx, id: &str) {
         return;
     }
     super::history::remember(s);
-    if commits::on() {
-        crate::data::prefs::update(|p| p.commits_mode = false);
-    }
-    s.store.scope = None;
+    super::to_all_changes(s);
     s.spies.remove(id);
     super::go_untracked(s, tx, Jump::File(None));
 }
@@ -217,12 +214,8 @@ fn thread_mark(p: &Pal, page: &Page, path: &str, file: &File, reason: Reason, th
                 return;
             }
             super::history::remember(s);
-            if commits::on() {
-                crate::data::prefs::update(|p| p.commits_mode = false);
-            }
-            s.store.scope = None;
-            let jump =
-                pick_thread(s, Tab::Changes, &thread).or_else(|| pick_thread(s, Tab::Conversation, &thread)).or_else(|| current.map(|f| Jump::File(Some(f))));
+            super::to_all_changes(s);
+            let jump = pick_thread(s, Tab::Changes, &thread).or_else(|| pick_thread(s, Tab::Conversation, &thread)).or_else(|| current.map(Jump::Whole));
             if let Some(jump) = jump {
                 super::go_untracked(s, tx, jump);
             }
