@@ -418,4 +418,22 @@ pub(super) mod tests {
         let folder = rt.elements().into_iter().filter_map(|e| e.label).find(|label| label.starts_with("src/,"));
         assert_eq!(folder.as_deref(), Some("src/, 4 of 9 viewed"));
     }
+
+    #[test]
+    fn what_stands_under_a_header_comes_and_goes_without_moving_the_row_after_it() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(reading);
+        rt.enable_key_warnings();
+        rt.update(|s, tx| go(s, tx, Jump::File(Some(2))));
+        frames(&mut rt);
+        assert!(rt.elements().into_iter().any(|e| e.text.as_deref() == Some("Start here")), "the author's note on it");
+        rt.update(|s, _| {
+            let id = s.store.selected_id.clone().unwrap();
+            let request = s.store.accounts.values_mut().flat_map(|account| account.open.iter_mut()).find(|m| m.id == id).unwrap();
+            request.description = request.description.replace(" — Start here", "");
+        });
+        frames(&mut rt);
+        assert!(!rt.elements().into_iter().any(|e| e.text.as_deref() == Some("Start here")));
+        assert_eq!(rt.key_warnings().unwrap_or_default(), &[] as &[String]);
+    }
 }

@@ -855,7 +855,9 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
                         // The kit pins a file's header once the header's row has scrolled away whole,
                         // so what stands under it is on the row after.
                         let row = match beside(meta.index.checked_sub(1)) {
-                            Some(above) if above.kind == DiffRowKind::FileHeader => col().w_full().children(under_header(s, &page, f)).child(row),
+                            Some(above) if above.kind == DiffRowKind::FileHeader => {
+                                col().w_full().child(col().key("under-header").w_full().children(under_header(s, &page, f))).child(row)
+                            }
                             _ => row,
                         };
                         if beside(meta.index.checked_add(1)).is_none() && goes_on(s, &page.item.id, meta.file) {
