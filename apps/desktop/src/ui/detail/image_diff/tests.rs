@@ -13,22 +13,21 @@ use crate::ui::images::Fetched;
 const LOGO: &str = "assets/brand/logo.png";
 
 fn window(on: bool, mode: PictureMode, at: usize, prepare: impl FnOnce(&mut App, &MergeRequest)) -> Runtime<App> {
+    crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
     prefs::set_ephemeral(Some(prefs::Prefs { experimental_image_diff: on, picture_mode: mode, ..prefs::Prefs::default() }));
-    let (accounts, diffs, threads) = fixtures::load();
-    let mut app = App::default();
-    app.store.load_fixture(accounts, diffs, threads);
-    let id = app.store.visible_items().first().map(|m| m.id.clone()).expect("a review");
-    app.store.select(Some(id.clone()));
-    app.store.diffs.insert(id.clone(), Loadable::Loaded(Rc::new(fixtures::picture_files())));
+    let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+    let app = &mut rt.state;
+    crate::fixture(app);
+    let item = app.store.selected().cloned().expect("a review");
+    app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Rc::new(fixtures::picture_files())));
     let base = fixtures::PICTURES_BASE.to_string();
-    app.store.diff_refs.insert(id.clone(), DiffRefs { base_sha: base.clone(), start_sha: base, head_sha: fixtures::HEAD.into() });
-    app.detail_tabs.insert(id.clone(), Tab::Changes);
+    app.store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: base.clone(), start_sha: base, head_sha: fixtures::HEAD.into() });
+    app.detail_tabs.insert(item.id.clone(), Tab::Changes);
     app.pending_jump = Some(Jump::File(Some(at)));
     app.images.offline = true;
     app.images.connect(Arc::new(|| {}));
-    let item = app.store.item(&id).cloned().expect("the review");
-    prepare(&mut app, &item);
-    let mut rt = Runtime::new(app, crate::ui::view, (1240.0, 820.0), Env::new(true, 1.0));
+    prepare(app, &item);
+    rt.invalidate();
     settle(&mut rt);
     rt
 }
@@ -130,9 +129,13 @@ fn a_picture_is_asked_for_once_its_row_is_on_screen_and_not_before() {
             }
         }
     });
-    let below = row_of(&rt, "assets/icons/legacy-export.png");
-    assert!(below.rect[1] > 820.0, "built, and under the window's foot ({:?})", below.rect);
-    assert_eq!(below.rect[3], HEIGHT, "in the shape it will have");
+    let below = |rt: &Runtime<App>| row_of(rt, "assets/icons/legacy-export.png").rect;
+    for _ in 0..2 {
+        rt.wheel(800.0, 600.0, -150.0);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(below(&rt)[1] > 820.0, "built, and under the window's foot ({:?})", below(&rt));
+    assert_eq!(below(&rt)[3], HEIGHT, "in the shape it will have");
     rt.update(|s: &mut App, _| {
         let item = s.store.selected().cloned().unwrap();
         assert!(s.picture_views.seen(&item, &files[0]) && s.picture_views.seen(&item, &files[1]), "the rows on screen were seen");
@@ -150,8 +153,7 @@ fn a_picture_is_asked_for_once_its_row_is_on_screen_and_not_before() {
         rt.frame(1.0 / 60.0);
     }
     rt.frame(1.0 / 60.0);
-    let scrolled = row_of(&rt, "assets/icons/legacy-export.png").rect;
-    assert!(scrolled[1] < 820.0, "{scrolled:?}");
+    assert!(below(&rt)[1] < 820.0, "{:?}", below(&rt));
     rt.update(|s: &mut App, _| {
         let item = s.store.selected().cloned().unwrap();
         assert!(s.picture_views.seen(&item, &files[2]), "scrolled into view, it's seen, which is when it asks");

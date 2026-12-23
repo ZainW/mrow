@@ -1,7 +1,7 @@
 use rune::{El, Tx, col, el, row, text};
 
 use super::moved::strip_button;
-use super::{I, Jump, Page, Room, Row, Tab, commits, icon, land, pick_thread};
+use super::{I, Jump, Page, Room, Row, Tab, commits, icon, pick_thread, scroll_key};
 use crate::app::App;
 use crate::data::models::MergeRequest;
 use crate::data::since::{File, Patch, Reason, Since, Update};
@@ -71,7 +71,7 @@ fn detail(update: &Update) -> String {
     notes.join(" ")
 }
 
-pub(super) fn show_files(s: &mut App, tx: &mut Tx, id: &str, top: bool) {
+pub(super) fn show_files(s: &mut App, tx: &mut Tx, id: &str) {
     if s.store.selected_id.as_deref() != Some(id) {
         return;
     }
@@ -82,10 +82,6 @@ pub(super) fn show_files(s: &mut App, tx: &mut Tx, id: &str, top: bool) {
     s.store.scope = None;
     s.spies.remove(id);
     super::go_untracked(s, tx, Jump::File(None));
-    if !top {
-        let key = if s.store.diffs.get(id).and_then(crate::data::store::Loadable::value).is_some_and(|files| !files.is_empty()) { "files" } else { "empty" };
-        land(tx, Tab::Changes, key.into(), 0.0);
-    }
 }
 
 pub(super) fn note(p: &Pal, since: &Since) -> El {
@@ -95,25 +91,12 @@ pub(super) fn note(p: &Pal, since: &Since) -> El {
 const GAP: f32 = 14.0;
 const HEAD_HEIGHT: f32 = 36.0;
 
-pub(super) fn estimate(page: &Page, row: &Row) -> Option<f32> {
-    let height = match row {
-        Row::SinceHead if page.room == Room::Wide => HEAD_HEIGHT,
-        Row::SinceHead => {
-            let noted = matches!(page.since.as_deref(), Some(Since::Updated(update)) if !detail(update).is_empty());
-            16.0 + 24.0 + 2.0 + 16.25 + if noted { 2.0 + 15.0 } else { 0.0 }
-        }
-        Row::SinceNote => 15.0,
-        _ => return None,
-    };
-    Some(height + GAP)
-}
-
 pub(super) fn head(p: &Pal, page: &Page, since: &Since) -> El {
     let id = page.item.id.clone();
     let all = strip_button(p, "since-all", None, "All Changes", "All Changes").on_press(move |s: &mut App, tx: &mut Tx| {
-        show_files(s, tx, &id, false);
+        show_files(s, tx, &id);
         if tx.focus_visible() {
-            tx.focus_when_shown_in(Tab::Changes.list_key(), "files", true);
+            tx.focus_when_shown_in(scroll_key(&id, Tab::Changes), "files", true);
         }
     });
     let wide = page.room == Room::Wide;

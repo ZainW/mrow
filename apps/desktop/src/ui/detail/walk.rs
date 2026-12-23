@@ -5,14 +5,14 @@
 //! way and sends it on instead, to the next row with something to stop at, scrolled into view.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune::{El, Key, KeyEvent, Tx};
 
-use super::{LINE_ROOM, Placed, Row, Tab, commits, kept_page, land, resolved, since, takes_replies, threads};
-use crate::app::{App, DraftKey};
-use crate::data::models::{Discussion, FileDiff};
+use super::{LINE_ROOM, Row, Tab, diff_view, kept_page, land, resolved, since, takes_replies};
+use crate::app::App;
+use crate::data::models::{Discussion, FileDiff, MergeRequest};
+use crate::data::since::Since;
 use crate::data::store::Loadable;
 
 struct Leaving {
@@ -34,75 +34,30 @@ thread_local! {
 struct Drawn {
     rows: Rc<Vec<Row>>,
     keys: Rc<Vec<String>>,
-    placed: Option<Rc<Placed>>,
     files: Rc<Vec<FileDiff>>,
     threads: Rc<Vec<Discussion>>,
-    writing: Option<(String, usize)>,
-    folded: HashSet<String>,
-    since: Option<Rc<crate::data::since::Since>>,
+    since: Option<Rc<Since>>,
 }
 
 impl Drawn {
     fn now(s: &App, id: &str, tab: Tab) -> Option<Drawn> {
         let files = s.store.review_files(id).and_then(Loadable::value).cloned().unwrap_or_default();
         let threads = s.store.discussions.get(id).and_then(Loadable::value).cloned().unwrap_or_default();
-        let writing = match &s.line_comment {
-            Some(DraftKey::Line(on, file, line)) if on == id => Some((file.clone(), *line)),
-            _ => None,
-        };
-        let threaded = !commits::on() && !s.store.scoped(id);
-        let folded = match s.store.item(id) {
-            Some(item) if threaded && tab == Tab::Changes => threads.iter().filter(|t| !threads::shows_open(s, item, t)).map(|t| t.id.clone()).collect(),
-            _ => HashSet::new(),
-        };
         kept_page(id, |_, page| {
-            let (rows, keys, placed, since) = match tab {
-                Tab::Changes => (page.rows.clone(), page.keys.clone(), threaded.then(|| page.placed.clone()), page.since.clone()),
-                Tab::Conversation => (page.talk_rows.clone(), page.talk_keys.clone(), None, None),
+            let (rows, keys) = match tab {
+                Tab::Changes => (page.rows.clone(), page.keys.clone()),
+                Tab::Conversation => (page.talk_rows.clone(), page.talk_keys.clone()),
                 Tab::Overview => return None,
             };
-            Some(Drawn { rows, keys, placed, files, threads, writing, folded, since })
+            Some(Drawn { rows, keys, files, threads, since: page.since.clone() })
         })
-    }
-
-    fn lines(&self, i: usize) -> Option<(usize, Vec<usize>)> {
-        match &self.rows[i] {
-            Row::Line(f, l) => Some((*f, vec![*l])),
-            Row::Merged(f, old, new) => Some((*f, vec![*old, *new])),
-            Row::Split(f, old, new) => Some((*f, old.iter().chain(new).copied().collect())),
-            _ => None,
-        }
-    }
-
-    fn under(&self, i: usize) -> Vec<&Discussion> {
-        let (Some(placed), Some((f, lines))) = (&self.placed, self.lines(i)) else { return Vec::new() };
-        let mut lines = lines;
-        lines.dedup();
-        lines.iter().flat_map(|&l| placed.on(f, l)).filter_map(|&t| self.threads.get(t)).collect()
-    }
-
-    fn written(&self, i: usize) -> bool {
-        let Some((f, lines)) = self.lines(i) else { return false };
-        self.writing.as_ref().is_some_and(|(file, line)| lines.contains(line) && self.files.get(f).is_some_and(|d| d.id() == *file))
     }
 
     fn stops(&self, i: usize) -> bool {
         match &self.rows[i] {
-            Row::SinceHead
-            | Row::ListHead
-            | Row::ModeBar
-            | Row::CommitSection(_)
-            | Row::Failed(_)
-            | Row::FileHeader(_)
-            | Row::Exports(_)
-            | Row::Export(..)
-            | Row::Composer => true,
+            Row::Composer => true,
             Row::Entry(f) => self.files.get(*f).and_then(|file| since::of(self.since.as_deref(), file.path())).is_some_and(since::stops),
-            Row::Notice(_, _, expands) => *expands,
             Row::Thread(t) => self.threads.get(*t).is_some_and(takes_replies),
-            Row::Line(..) | Row::Merged(..) | Row::Split(..) => {
-                self.written(i) || self.under(i).into_iter().any(|t| self.folded.contains(&t.id) || takes_replies(t))
-            }
             _ => false,
         }
     }
@@ -112,28 +67,21 @@ impl Drawn {
     }
 
     fn last_stop(&self, s: &App, id: &str, i: usize) -> Option<(String, &'static str)> {
-        let open = s.store.item(id).is_some_and(|item| item.is_open());
-        let foot = |thread: &Discussion| {
-            if self.folded.contains(&thread.id) {
-                return Some((format!("thread-{}", thread.id), "fold"));
-            }
-            let replying = s.replying.contains(&format!("{id}|{}", thread.id));
-            let key = if resolved(thread).is_some() && open { "resolve" } else { "reply" };
-            (takes_replies(thread) && !replying).then(|| (format!("thread-{}", thread.id), key))
-        };
-        match &self.rows[i] {
-            Row::SinceHead => Some(("since-review".into(), "since-all")),
-            Row::FileHeader(f) => Some((format!("file-{f}"), "viewed")),
-            Row::Thread(t) => foot(self.threads.get(*t)?),
-            Row::Line(..) | Row::Merged(..) | Row::Split(..) if !self.written(i) => foot(self.under(i).last()?),
-            _ => None,
-        }
+        let Row::Thread(t) = &self.rows[i] else { return None };
+        Some((format!("thread-{}", self.threads[*t].id), last_in_thread(s, s.store.item(id)?, &self.threads[*t])?))
     }
+}
+
+pub(super) fn last_in_thread(s: &App, item: &MergeRequest, thread: &Discussion) -> Option<&'static str> {
+    if !takes_replies(thread) || s.is_replying(item, thread) {
+        return None;
+    }
+    Some(if resolved(thread).is_some() && item.is_open() { "resolve" } else { "reply" })
 }
 
 /// A key as Rune writes it in an element's path: itself, or `#!` and the key with its `%` and `/`
 /// escaped when it holds either or could be read as a place (`#3`).
-fn in_path(key: &str) -> String {
+pub(super) fn in_path(key: &str) -> String {
     if key.contains(['/', '%']) || key.starts_with('#') { format!("#!{}", key.replace('%', "%25").replace('/', "%2F")) } else { key.to_string() }
 }
 
@@ -143,8 +91,7 @@ fn row_of(path: &str, tab: Tab, keys: &[String]) -> Option<usize> {
     keys.iter().position(|key| in_path(key) == row)
 }
 
-pub(super) fn watch(view: El, id: &str, tab: Tab) -> El {
-    let id = id.to_string();
+fn watch_with(view: El, on: impl Fn(&mut App, &mut Tx, &str, bool) + 'static) -> El {
     view.on_key_preview(|_: &mut App, ev: &KeyEvent, tx: &mut Tx| {
         let tab = ev.key == Key::Tab && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.cmd;
         let leaving = tx.focused_path().filter(|_| tab).map(|from| Leaving { from: from.to_string(), back: ev.mods.shift, at: stamp(tx) });
@@ -152,25 +99,50 @@ pub(super) fn watch(view: El, id: &str, tab: Tab) -> El {
         false
     })
     .on_focus_within_change(move |s: &mut App, within: bool, tx: &mut Tx| {
-        let Some(leaving) = LEAVING.with(|l| l.borrow_mut().take()).filter(|leaving| !within && leaving.at == stamp(tx)) else { return };
+        if let Some(leaving) = LEAVING.with(|l| l.borrow_mut().take()).filter(|leaving| !within && leaving.at == stamp(tx)) {
+            on(s, tx, &leaving.from, leaving.back);
+        }
+    })
+}
+
+pub(super) fn watch(view: El, id: &str, tab: Tab) -> El {
+    let id = id.to_string();
+    watch_with(view, move |s, tx, from, back| {
         let Some(drawn) = Drawn::now(s, &id, tab) else { return };
-        let Some(to) = row_of(&leaving.from, tab, &drawn.keys).and_then(|from| drawn.onward(from, leaving.back)) else { return };
+        let Some(to) = row_of(from, tab, &drawn.keys).and_then(|from| drawn.onward(from, back)) else { return };
         tx.instant();
         land(tx, tab, drawn.keys[to].clone(), LINE_ROOM);
-        match drawn.last_stop(s, &id, to).filter(|_| leaving.back) {
+        match drawn.last_stop(s, &id, to).filter(|_| back) {
             Some((within, key)) => tx.focus_when_shown_in(within, key, true),
             None => tx.focus_when_shown_in(tab.list_key(), drawn.keys[to].clone(), true),
         }
     })
 }
 
-pub(super) fn fold_takes_focus(s: &App, tx: &mut Tx, id: &str, f: usize) {
-    let Some(path) = tx.focused_path().map(str::to_string) else { return };
-    let Some(drawn) = Drawn::now(s, id, Tab::Changes) else { return };
-    let Some(row) = row_of(&path, Tab::Changes, &drawn.keys) else { return };
-    if drawn.rows[row] != Row::FileHeader(f) && drawn.rows[row].file() == Some(f) {
-        tx.focus_in(format!("file-{f}"), "fold", tx.focus_visible());
-    }
+pub(super) fn watch_diff(view: El, id: &str) -> El {
+    let id = id.to_string();
+    watch_with(view, move |s, tx, from, back| {
+        if let Some(stop) = diff_view::next_stop(s, &id, from, back) {
+            tx.instant();
+            diff_view::land_on(s, tx, &id, stop, back);
+        }
+    })
+}
+
+/// The kit draws the header it pins over a file as a second copy after the rows, so Tab from the
+/// last row built goes to that copy. It goes on down the diff instead while there is more of it.
+pub(super) fn watch_pinned(header: El, id: &str) -> El {
+    let id = id.to_string();
+    header.on_focus_within_change(move |s: &mut App, within: bool, tx: &mut Tx| {
+        if !within || !tx.focused_path().is_some_and(|path| path.contains("/sticky/")) {
+            return;
+        }
+        let Some(leaving) = LEAVING.with(|l| l.borrow_mut().take()).filter(|leaving| !leaving.back && leaving.at == stamp(tx)) else { return };
+        if let Some(stop) = diff_view::next_stop(s, &id, &leaving.from, false) {
+            tx.instant();
+            diff_view::land_on(s, tx, &id, stop, false);
+        }
+    })
 }
 
 #[cfg(test)]
@@ -256,7 +228,7 @@ mod tests {
     }
 
     fn all_named(stops: &[ElementInfo]) {
-        for stop in stops {
+        for stop in stops.iter().filter(|stop| stop.key.as_deref() != Some(diff_view::CARD)) {
             assert!(!stop.role.is_empty() && stop.role != "group", "{} has no role", stop.path);
             assert!(stop.accessible_name.as_deref().is_some_and(|name| !name.trim().is_empty()), "{} has no name", stop.path);
         }
@@ -277,10 +249,12 @@ mod tests {
         let files: Vec<&str> = page.iter().skip_while(|k| *k != list[0]).skip(1).map(String::as_str).collect();
         #[rustfmt::skip]
         assert_eq!(files, [
-            "fold", "viewed", "exports-0-trigger", "edit-7", "delete-7", "edit-21", "delete-21", "reply", "resolve", "edit-22", "delete-22",
+            "diff", "fold", "viewed", "exports-0-trigger", "edit-7", "delete-7", "edit-21", "delete-21", "reply", "resolve", "edit-22", "delete-22",
             "fold", "viewed", "fold",
             "fold", "viewed",
+            "fold", "viewed",
         ]);
+        assert!(stops[stops.len() - 2..].iter().all(|e| e.path.contains("/sticky/")), "the header pinned over the last lines closes the walk");
         assert!(stops.iter().all(|e| e.key.as_deref() != Some("comment") && e.key.as_deref() != Some("thread-mark") && !e.path.ends_with("/line")), "{keys:?}");
         let fold = stops.iter().find(|e| e.key.as_deref() == Some("fold")).unwrap();
         assert_eq!((fold.role, fold.expanded, fold.accessible_name.as_deref()), ("button", Some(true), Some("src/export/job.rs")));
@@ -314,7 +288,7 @@ mod tests {
         for _ in 0..12 {
             tab(&mut rt);
             let stop = at(&rt);
-            if stop.key.as_deref() == Some("fold") {
+            if stop.key.as_deref() == Some(diff_view::CARD) {
                 break;
             }
             stops.push((stop.key.unwrap_or_default(), stop.role, stop.accessible_name.unwrap_or_default()));
@@ -390,6 +364,8 @@ mod tests {
         let mut rt = app(crate::scene_changes);
         let item = rt.state.store.selected().cloned().unwrap();
         let file = rt.state.store.diffs[&item.id].value().unwrap()[1].clone();
+        rt.update(|s, tx| go(s, tx, Jump::File(Some(1))));
+        frames(&mut rt, 6);
         focus(&mut rt, "file-1", "fold");
         assert_eq!((on(&rt, "file-1").as_deref(), at(&rt).expanded), (Some("fold"), Some(true)));
         enter(&mut rt);
@@ -486,10 +462,10 @@ mod tests {
     fn a_file_folded_from_under_the_keyboard_hands_it_to_its_head() {
         let _serial = crate::test_support::serial();
         let mut rt = app(crate::scene_changes);
-        rt.update(|s, tx| go(s, tx, Jump::File(Some(0))));
+        rt.update(|s, tx| go(s, tx, Jump::Line("t1".into())));
         frames(&mut rt, 6);
         focus(&mut rt, "thread-t1", "reply");
-        assert_eq!(on(&rt, "changes-rows/line:0:23").as_deref(), Some("reply"));
+        assert_eq!(on(&rt, "/diff/").as_deref(), Some("reply"));
         rt.key(KeyEvent::from(Key::Text("v".into())));
         frames(&mut rt, 6);
         let item = rt.state.store.selected().cloned().unwrap();
@@ -502,7 +478,7 @@ mod tests {
     #[test]
     fn e_resolves_the_thread_the_keys_are_on_and_says_when_it_cant() {
         let _serial = crate::test_support::serial();
-        let mut rt = app(crate::scene_changes);
+        let mut rt = app(crate::scene_thread_fold);
         let e = |rt: &mut Runtime<App>| {
             rt.update(|s, tx| assert!(actions::on_key(s, &KeyEvent::from(Key::Text("e".into())), tx)));
             frames(rt, 3);
@@ -532,7 +508,7 @@ mod tests {
         assert_eq!(rt.state.store.asked_resolved, [("t1".to_string(), true), ("t4".to_string(), false)]);
         assert_eq!(rt.state.store.toast, None);
         assert_eq!(find(&rt, "thread-t4", "resolve").help.as_deref(), Some("Unresolve Thread E"));
-        assert_eq!(find(&rt, "thread-t1", "resolve").help, None);
+        assert_eq!(find(&rt, "thread-t5", "resolve").help, None);
 
         pick(&mut rt, "draft-22");
         assert_eq!((offered(&rt), refused(&rt).as_deref()), (None, Some("This thread can’t be resolved.")));

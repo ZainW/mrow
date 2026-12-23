@@ -447,6 +447,9 @@ mod tests {
             rt.key(KeyEvent::from(Key::Down));
             wait(&mut rt, 0.1);
             assert!(on_a_row(&rt));
+            let rect = |rt: &Runtime<App>, is: &dyn Fn(&rune::ElementInfo) -> bool| rt.elements().into_iter().find(|e| is(e)).expect("drawn").rect;
+            let (row, list) = (rect(&rt, &|e| e.focused), rect(&rt, &|e| e.key.as_deref() == Some("diff-files")));
+            assert!(row[1] >= list[1] && row[1] + row[3] <= list[1] + list[3] + 0.5, "the list scrolls to the row the keys are on: {row:?} in {list:?}");
             assert_eq!(showing(&rt), None, "on {:?}", rt.presented_focus_key());
         }
         let named = |rt: &Runtime<App>, path: &str| {

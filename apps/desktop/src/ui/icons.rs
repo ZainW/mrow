@@ -63,11 +63,6 @@ icon!(
     r#"<path d="M4.5 6.3L8 9.8l3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
 );
 icon!(
-    CHEVRON_UP,
-    "chevron-up",
-    r#"<path d="M4.5 9.7L8 6.2l3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#
-);
-icon!(
     CHEVRON_LEFT,
     "chevron-left",
     r#"<path d="M9.7 4.5L6.2 8l3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#

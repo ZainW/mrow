@@ -2,7 +2,6 @@ pub mod actions;
 pub mod ask;
 pub mod components;
 pub mod detail;
-pub mod diff;
 pub mod first_run;
 pub mod hover;
 pub mod icons;

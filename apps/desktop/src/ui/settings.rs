@@ -558,7 +558,7 @@ fn appearance(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
             prefs::update(|p| p.diff_mode = DiffMode::ALL[index]);
         })
         .build(k);
-    let mut out = vec![group(p, None, vec![line(p, "Mode", None, control), line(p, "Diff view", Some("Inline marks changed words in place."), diff)])];
+    let mut out = vec![group(p, None, vec![line(p, "Mode", None, control), line(p, "Diff view", None, diff)])];
     let order = if p.dark { [true, false] } else { [false, true] };
     for dark in order {
         out.push(theme_group(p, prefs, dark, dark == p.dark));
@@ -769,17 +769,6 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 ),
                 prefs.experimental_image_diff,
                 |p| p.experimental_image_diff = !p.experimental_image_diff,
-                false,
-            ),
-            check(
-                p,
-                k,
-                "Rune’s diff view",
-                Some(
-                    "Draws the Changes tab’s diffs with Rune’s own diff view, under the file list, to compare with Mrow’s. Unified and Split only: Inline, Commits, a comparison between checkpoints, the reading order and the quick filter keep Mrow’s.",
-                ),
-                prefs.experimental_kit_diff,
-                |p| p.experimental_kit_diff = !p.experimental_kit_diff,
                 false,
             ),
         ],

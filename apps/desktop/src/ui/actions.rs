@@ -373,9 +373,9 @@ pub fn unmute(s: &mut App, tx: &mut Tx) {
     hold_selected(s, tx, "unmute");
 }
 
-pub fn cycle_diff_view(_: &mut App, tx: &mut Tx) {
+pub fn switch_diff_view(_: &mut App, tx: &mut Tx) {
     tx.instant();
-    prefs::update(|p| p.diff_mode = p.diff_mode.next());
+    prefs::update(|p| p.diff_mode = p.diff_mode.other());
 }
 
 pub fn toggle_drafts(_: &mut App, _: &mut Tx) {
@@ -475,7 +475,7 @@ const COMMANDS: &[Command] = &[
     cmd(V, "toasts", "Go to the Message", None, crate::ui::toasts::focus),
     cmd(V, "insights", "Insights", None, crate::ui::insights::show),
     cmd(V, "drafts", "Show Drafts", None, toggle_drafts),
-    cmd(V, "diff-view", "Cycle Diff View", None, cycle_diff_view),
+    cmd(V, "diff-view", "Switch Diff View", None, switch_diff_view),
     cmd(V, "refresh", "Refresh", Some("cmd+r"), refresh),
     cmd(R, "next", "Next Review", Some("cmd+alt+bracketright"), next_item),
     cmd(R, "previous", "Previous Review", Some("cmd+alt+bracketleft"), previous_item),
@@ -1006,10 +1006,10 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             s.confirm = None;
             true
         }
-        rune::Key::Escape if crate::ui::detail::ranges::escape(s) => true,
+        rune::Key::Escape if crate::ui::detail::diff_view::lets_go(s) => true,
         rune::Key::Escape if crate::ui::detail::find::is_open(s) => crate::ui::detail::find::close(s, tx),
         _ if letter.is_some() => letter.is_some_and(|run| run(s, tx)),
-        _ if !covered && crate::ui::detail::kit_diff::on_key(s, ev, tx) => true,
+        _ if !covered && crate::ui::detail::diff_view::on_key(s, ev, tx) => true,
         _ if cfg!(not(target_os = "macos")) => match chorded(ev, tx) {
             Some(command) => {
                 dispatch(s, tx, command.id, command.run);

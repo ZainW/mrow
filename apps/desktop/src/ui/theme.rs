@@ -64,11 +64,6 @@ pub fn glow(a: f32) -> Color {
 }
 
 impl Pal {
-    pub fn merged_line(&self) -> Color {
-        let m = self.removed_line.mix(self.added_line, 0.5);
-        m.alpha((m.a * 1.3).min(1.0))
-    }
-
     pub fn new(dark: bool) -> Pal {
         let pick = |l: &str, d: &str| if dark { c(d) } else { c(l) };
         Pal {

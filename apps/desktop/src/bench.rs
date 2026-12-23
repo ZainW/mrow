@@ -7,11 +7,13 @@ use rune::{TextEdit, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use rune_kit::diff::PreparedDiff;
+
 use crate::app::App;
 use crate::data::forge::Forge;
 use crate::data::models::{Discussion, FileDiff, MergeRequest, Person};
 use crate::data::store::{Account, QueueMode, Store};
-use crate::data::{gitlab, markup, styler};
+use crate::data::{gitlab, markup, patch};
 use crate::ui::detail;
 
 /// Swift's `Date` counts from 2001-01-01; Unix time from 1970.
@@ -208,12 +210,10 @@ pub fn run(folder: &Path, label: &str) -> i32 {
     stats.push(measure("decode + parse every diff", 7, || diffs = recording.diffs()));
     let files: Vec<&FileDiff> = diffs.values().flatten().collect();
     let lines: usize = files.iter().map(|f| f.lines.len()).sum();
-    stats.push(measure(format!("highlight every diff ({} files, {lines} lines)", files.len()), 7, || {
-        for file in &files {
-            std::hint::black_box(crate::ui::diff::style_file(file));
-        }
+    stats.push(measure(format!("lay out every diff ({} files, {lines} lines)", files.len()), 7, || {
+        std::hint::black_box(PreparedDiff::new(files.iter().map(|file| patch::file(file)).collect()));
     }));
-    stats.push(measure("  … of which lexing alone", 7, || {
+    stats.push(measure("lex every diff", 7, || {
         for file in &files {
             if let Some(lang) = rune_kit::syntax::lang_for_path(&file.new_path) {
                 let code: Vec<&str> = file.lines.iter().map(|l| l.text.as_str()).collect();
@@ -222,16 +222,8 @@ pub fn run(folder: &Path, label: &str) -> i32 {
         }
     }));
     let big = synthetic_file(6000);
-    let tokens: usize = crate::ui::diff::style_file(&big).iter().map(|l| l.tokens.len()).sum();
-    println!("the 6,000-line diff lexes into {tokens} tokens");
-    stats.push(measure("highlight one 6,000-line TypeScript diff", 7, || {
-        std::hint::black_box(crate::ui::diff::style_file(&big));
-    }));
-    let pairs = synthetic_pairs(2000);
-    stats.push(measure("word diff 2,000 long line pairs", 7, || {
-        for (a, b) in &pairs {
-            std::hint::black_box(styler::changed_ranges(a, b));
-        }
+    stats.push(measure("lay out one 6,000-line TypeScript diff", 7, || {
+        std::hint::black_box(PreparedDiff::new(vec![patch::file(&big)]));
     }));
     let texts: Vec<&str> = recording
         .all()
@@ -441,7 +433,7 @@ impl Driver {
             }
             Step::Show { id, tab, cold } => {
                 if cold {
-                    crate::ui::diff::forget_styles();
+                    s.diff_view = Default::default();
                 }
                 s.detail_tabs.insert(
                     id.clone(),
@@ -743,16 +735,4 @@ fn synthetic_file(lines: usize) -> FileDiff {
         "new_file": false, "renamed_file": false, "deleted_file": false,
     }]);
     gitlab::file_diffs_from_json(json.to_string().as_bytes()).expect("synthetic diff").remove(0)
-}
-
-fn synthetic_pairs(count: usize) -> Vec<(String, String)> {
-    (0..count)
-        .map(|i| {
-            let words: Vec<String> = (0..45).map(|j| format!("word{}", (j * 7 + i) % 13)).collect();
-            let mut changed = words.clone();
-            changed[i % 45] = "changed".into();
-            changed[(i * 3) % 45] = "edited".into();
-            (words.join(" "), changed.join(" "))
-        })
-        .collect()
 }

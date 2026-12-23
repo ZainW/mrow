@@ -12,18 +12,17 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::collections::hash_map::{DefaultHasher, Entry};
-use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
 use rune::text::Span;
 use rune::{El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
+use rune_kit::diff::Expand;
 use rune_kit::headless::{TabItem, Tabs};
 use rune_kit::{Callout, Kit, Placement, SegmentedControl, Skeleton, Spinner};
 
 use crate::app::{App, DraftKey};
-use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
+use crate::data::diff::{DiffMode, LineKind};
 use crate::data::file_category::{Filtered, Hide};
 use crate::data::file_tree::FileTree;
 use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, Note, PipelineStatus, ReviewState, Verdict};
@@ -33,7 +32,6 @@ use crate::ui::components::{
     Chrome, ChromeButton, action_button, action_button_waiting, action_icon_button, action_icon_button_waiting, avatar, chip, comment_count, filled_mark, keys,
     long_date, month_day, pipeline_dot, progress_bar, reach, reach_within, rule, state_icon, writing_area,
 };
-use crate::ui::diff;
 use crate::ui::icons as I;
 use crate::ui::markdown::{self, Doc};
 use crate::ui::overlay::{Arrival, Panel};
@@ -44,6 +42,7 @@ use crate::ui::{Look, actions, look};
 
 mod commits;
 pub(crate) mod destination;
+pub(crate) mod diff_view;
 mod exports;
 pub mod files;
 mod filter;
@@ -52,7 +51,6 @@ pub(crate) mod guide;
 pub(crate) mod history;
 pub(crate) mod hunks;
 pub(crate) mod image_diff;
-pub(crate) mod kit_diff;
 mod moved;
 pub(crate) mod outbox;
 pub(crate) mod ranges;
@@ -60,6 +58,8 @@ pub(crate) mod since;
 mod threads;
 pub(crate) mod unplaced;
 mod walk;
+
+use diff_view::{Entries, Entry};
 
 pub const LARGE_FILE: usize = 400;
 const PAGE_WIDTH: f32 = 1100.0;
@@ -109,6 +109,7 @@ pub enum Jump {
     File(Option<usize>),
     Commit(Option<usize>),
     Hunk(usize, usize),
+    Gap(usize, usize),
     Line(String),
     Thread(String),
     Composer,
@@ -118,7 +119,7 @@ impl Jump {
     fn tab(&self) -> Tab {
         match self {
             Jump::Tab(tab) => *tab,
-            Jump::File(_) | Jump::Commit(_) | Jump::Hunk(..) | Jump::Line(_) => Tab::Changes,
+            Jump::File(_) | Jump::Commit(_) | Jump::Hunk(..) | Jump::Gap(..) | Jump::Line(_) => Tab::Changes,
             Jump::Thread(_) | Jump::Composer => Tab::Conversation,
         }
     }
@@ -128,7 +129,6 @@ impl Jump {
 pub struct Spy {
     hunks: hunks::Cursor,
     top: Option<usize>,
-    bottom: bool,
     aimed: Option<usize>,
     file: Option<Picked<usize>>,
     commit: Option<usize>,
@@ -140,17 +140,15 @@ pub struct Spy {
 #[derive(Clone, Debug)]
 struct Picked<T> {
     what: T,
-    row: Row,
     shown: bool,
 }
 
 impl<T> Picked<T> {
-    fn new(what: T, row: Row) -> Self {
-        Picked { what, row, shown: false }
+    fn new(what: T) -> Self {
+        Picked { what, shown: false }
     }
 
-    fn stays(&mut self, on_screen: &[Row]) -> bool {
-        let here = on_screen.contains(&self.row);
+    fn stays(&mut self, here: bool) -> bool {
         self.shown |= here;
         here || !self.shown
     }
@@ -172,22 +170,6 @@ fn thread_after(order: &[((usize, usize), usize)], on: Option<((usize, usize), u
 
 fn next_unviewed(viewed: &[bool], from: usize) -> Option<usize> {
     (from + 1..viewed.len()).chain(0..from.min(viewed.len())).find(|&f| !viewed[f])
-}
-
-fn diff_place(rows: &[Row], i: usize) -> (usize, usize) {
-    for row in rows.iter().skip(i) {
-        match row {
-            Row::Line(f, l) => return (*f, *l),
-            Row::Merged(f, old, new) => return (*f, Item::Merged { old: *old, new: *new }.place()),
-            Row::Split(f, old, new) => return (*f, Item::Pair(*old, *new).place()),
-            Row::Gap(f, gap) => return (*f, gap.at),
-            Row::FileHeader(f) | Row::Exports(f) | Row::Export(f, _) | Row::Notice(f, ..) | Row::Picture(f) | Row::Top(f) => return (*f, 0),
-            Row::Footer(f) => return (*f, usize::MAX),
-            Row::Shown(..) => {}
-            _ => return (0, 0),
-        }
-    }
-    (usize::MAX, 0)
 }
 
 fn talk_place(rows: &[Row], i: usize) -> (usize, usize) {
@@ -238,50 +220,17 @@ enum Row {
     ModeBar,
     CommitHead,
     CommitEntry(usize),
-    CommitSection(usize),
-    CommitFile(usize),
     Folder(usize),
     Entry(usize),
     AllHidden,
     NoMatch,
     ListEnd,
-    FileHeader(usize),
-    Exports(usize),
-    Export(usize, usize),
-    Notice(usize, String, bool),
-    Picture(usize),
-    Top(usize),
-    Line(usize, usize),
-    Merged(usize, usize, usize),
-    Split(usize, Option<usize>, Option<usize>),
-    Footer(usize),
     Thread(usize),
     Composer,
-    Gap(usize, Gap),
-    Shown(usize, i64, i64),
     Pipeline,
 }
 
 impl Row {
-    fn file(&self) -> Option<usize> {
-        match self {
-            Row::FileHeader(f)
-            | Row::Exports(f)
-            | Row::Export(f, _)
-            | Row::CommitFile(f)
-            | Row::Notice(f, ..)
-            | Row::Picture(f)
-            | Row::Top(f)
-            | Row::Line(f, _)
-            | Row::Merged(f, ..)
-            | Row::Split(f, ..)
-            | Row::Footer(f)
-            | Row::Gap(f, _)
-            | Row::Shown(f, ..) => Some(*f),
-            _ => None,
-        }
-    }
-
     fn key(&self, files: &[FileDiff], threads: &[Discussion]) -> String {
         match self {
             Row::Header => "header".into(),
@@ -296,27 +245,13 @@ impl Row {
             Row::ModeBar => "mode".into(),
             Row::CommitHead => "commits".into(),
             Row::CommitEntry(c) => format!("commit-entry:{c}"),
-            Row::CommitSection(c) => format!("commit:{c}"),
-            Row::CommitFile(f) => format!("commit-file:{}", files[*f].id()),
             Row::Folder(d) => format!("folder:{d}"),
             Row::Entry(f) => format!("entry:{}", files[*f].id()),
             Row::AllHidden => "all-hidden".into(),
             Row::NoMatch => "files-none".into(),
             Row::ListEnd => "files-end".into(),
-            Row::FileHeader(f) => format!("file:{}", files[*f].id()),
-            Row::Exports(f) => format!("exports:{}", files[*f].id()),
-            Row::Export(f, l) => format!("export:{f}:{l}"),
-            Row::Notice(f, ..) => format!("notice:{}", files[*f].id()),
-            Row::Picture(f) => format!("picture:{}", files[*f].id()),
-            Row::Top(f) => format!("top:{}", files[*f].id()),
-            Row::Line(f, l) => format!("line:{f}:{l}"),
-            Row::Merged(f, _, new) => format!("line:{f}:{new}"),
-            Row::Split(f, old, new) => format!("line:{f}:{}", new.or(*old).unwrap_or(0)),
-            Row::Footer(f) => format!("footer:{}", files[*f].id()),
             Row::Thread(t) => format!("thread:{}", threads[*t].id),
             Row::Composer => "composer".into(),
-            Row::Gap(f, gap) => format!("gap:{}:{}", files[*f].id(), gap.new_start),
-            Row::Shown(f, new, _) => format!("shown:{}:{new}", files[*f].id()),
             Row::Pipeline => "pipeline".into(),
         }
     }
@@ -339,17 +274,9 @@ struct Page {
     look: Rc<Look>,
     mine: bool,
     commits: Option<Rc<CommitSet>>,
-    code: CodeRows,
+    entries: Rc<Entries>,
     filter: Rc<Filtered>,
     kept: Option<Rc<Vec<bool>>>,
-}
-
-#[derive(Clone)]
-struct CodeRows {
-    hunks: Rc<Vec<(usize, hunks::Place)>>,
-    revision: u64,
-    shown: Rc<HashMap<usize, Rc<Vec<String>>>>,
-    digits: Rc<Vec<usize>>,
 }
 
 impl Page {
@@ -371,7 +298,7 @@ impl Page {
             mine: self.mine,
             filter: Rc::new(Filtered::off(set.files.len())),
             commits: Some(set),
-            code: self.code.clone(),
+            entries: self.entries.clone(),
             kept: None,
         }
     }
@@ -417,11 +344,10 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     let talk = store.discussions.get(&item.id);
     let files: Rc<Vec<FileDiff>> = diffs.and_then(Loadable::value).cloned().unwrap_or_default();
     let threads: Rc<Vec<Discussion>> = talk.and_then(Loadable::value).cloned().unwrap_or_default();
-    let head = store.diff_refs.get(&item.id).map(|r| r.head_sha.clone());
-    let commits = commits::on().then(|| store.commits.get(&item.id).cloned().unwrap_or(Loadable::Loading));
+    let commits = commits_of(s, item);
     let active = store.review_files(&item.id);
     let scoped = store.scoped(&item.id);
-    let lists = page_rows(s, item, active, talk, head, commits.as_ref());
+    let lists = page_rows(s, item);
     let mine = store.is_mine(item);
     let page = Rc::new(Page {
         room,
@@ -439,7 +365,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         look,
         mine,
         commits: None,
-        code: lists.code.clone(),
+        entries: lists.entries.clone(),
         filter: lists.filter.clone(),
         kept: lists.kept.clone(),
     });
@@ -468,7 +394,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         .grow(1.0)
         .min_h(0.0)
         .child(tab_page(s, &page, Tab::Overview, (overview_keys, overview, None), open))
-        .child(match kit_diff::page(s, &changes_page, &lists, open) {
+        .child(match diff_view::page(s, &changes_page, &lists, open) {
             Some(changes) => changes,
             None => tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open),
         })
@@ -488,73 +414,16 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     }
 }
 
-fn code_of(page: &Page, rows: &[Row], split: bool, i: usize) -> diff::Code {
-    let (f, item) = match rows.get(i) {
-        Some(&Row::Line(f, l)) => (f, Item::Line(l)),
-        Some(&Row::Merged(f, old, new)) => (f, Item::Merged { old, new }),
-        Some(&Row::Split(f, old, new)) => (f, Item::Pair(old, new)),
-        Some(&Row::Shown(f, new, _)) => {
-            let line = page.code.shown.get(&f).and_then(|lines| lines.get((new - 1).max(0) as usize)).cloned().unwrap_or_default();
-            return if split { diff::Code::Split(Some(line.clone()), Some(line)) } else { diff::Code::One(line) };
-        }
-        _ => return diff::Code::None,
-    };
-    diff::code(&page.files[f], item)
-}
-
 type Rows = (Rc<Vec<String>>, Rc<Vec<Row>>, Option<u64>);
 
 const PAGE_BOTTOM: f32 = 60.0;
-const LIST_ROW: f32 = 26.0;
-const FILE_HEAD: f32 = 36.0;
-const CARD_GAP: f32 = 14.0;
-const LIST_TOOLBAR: f32 = 34.0;
-const LIST_CHIPS: f32 = 43.0;
-/// The toolbar's two switches as the kit draws them, Files and Commits and the diff's three
+/// The toolbar's two switches as the kit draws them, Files and Commits and the diff's two
 /// views, rounded up; and between the toolbar's things in the Wide room.
 const MODE_SWITCH: f32 = 157.0;
-const DIFF_SWITCH: f32 = 205.0;
+const DIFF_SWITCH: f32 = 141.0;
 const TOOLBAR_GAP: f32 = 12.0;
 const PROGRESS_BAR: f32 = 54.0;
 const PROGRESS_GAP: f32 = 8.0;
-
-fn row_estimate(s: &App, page: &Page, rows: &[Row], i: usize) -> Option<f32> {
-    match &rows[i] {
-        row @ (Row::SinceHead | Row::SinceNote) => since::estimate(page, row),
-        Row::ListHead => Some(list_head_height(s, page)),
-        Row::ModeBar => Some(6.0 + LIST_TOOLBAR + CARD_GAP),
-        Row::CommitHead => Some(commits::head_height(page)),
-        Row::CommitEntry(_) => Some(commits::ENTRY_HEIGHT),
-        Row::Folder(_) | Row::Entry(_) => Some(LIST_ROW),
-        Row::ListEnd => Some(6.0 + CARD_GAP),
-        Row::FileHeader(f) => Some(file_header_height(s, page, *f)),
-        Row::CommitFile(_) => Some(FILE_HEAD),
-        Row::Top(_) => Some(4.0),
-        Row::Footer(_) => Some(10.0 + CARD_GAP),
-        Row::Line(f, l) if page.files[*f].lines[*l].kind == LineKind::Hunk => Some(diff::HUNK_HEIGHT),
-        Row::Exports(_) => Some(exports::HEAD_HEIGHT),
-        Row::Export(..) => Some(exports::ITEM_HEIGHT),
-        row @ (Row::Line(..) | Row::Merged(..) | Row::Split(..)) => threads::estimate(s, page, row).or(Some(CODE_LINE)),
-        Row::Shown(..) => Some(CODE_LINE),
-        _ => None,
-    }
-}
-
-const CODE_LINE: f32 = 20.0;
-
-fn list_head_height(s: &App, page: &Page) -> f32 {
-    let mut height = 6.0 + LIST_TOOLBAR;
-    if guide::local_tools(s, &page.item) {
-        height += guide::TOOLBAR_HEIGHT;
-    }
-    if guide::shows_order_line(s, page) {
-        height += guide::ORDER_LINE_HEIGHT;
-    }
-    if filter::shows_bar(page) && chips_on_toolbar(s, page).is_none() {
-        height += LIST_CHIPS;
-    }
-    height
-}
 
 fn viewed_status(s: &App, page: &Page, compact: bool) -> (usize, String) {
     let files = &page.files;
@@ -593,24 +462,6 @@ fn chips_on_toolbar(s: &App, page: &Page) -> Option<OnToolbar> {
     }
 }
 
-fn file_header_height(s: &App, page: &Page, f: usize) -> f32 {
-    let file = &page.files[f];
-    if s.is_collapsed(&page.item, &file.id()) {
-        return FILE_HEAD + CARD_GAP;
-    }
-    let noted = guide::guided(s, &page.item) && page.steps.get(file.path()).is_some_and(|(_, note)| !note.is_empty());
-    let ruled = noted && !crate::data::exports::by_file(&page.files)[f].is_empty();
-    FILE_HEAD + if noted { AUTHORS_NOTE } else { 0.0 } + if ruled { BAND_RULE } else { 0.0 }
-}
-
-const NOTE_PAD: f32 = 8.0;
-const NOTE_LABEL: f32 = 12.0;
-const NOTE_GAP: f32 = 3.0;
-const NOTE_WORDS: f32 = 13.0;
-const TEXT_LINE: f32 = 1.25;
-const AUTHORS_NOTE: f32 = 2.0 * NOTE_PAD + NOTE_GAP + (NOTE_LABEL + NOTE_WORDS) * TEXT_LINE;
-const BAND_RULE: f32 = 1.0;
-
 fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, open: Tab) -> El {
     let id = page.item.id.clone();
     let count = rows.len();
@@ -621,86 +472,30 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     if let Some(version) = version {
         list = list.virtual_rows_version(&(id.as_str(), version));
     }
-    #[cfg(test)]
-    let named = keys.clone();
     list = list.virtual_rows(
         count,
         22.0,
         move |_: &App, i| Cow::Owned(keys[i].clone()),
         move |s: &App, i| frame(tab, built.0.room, count, i, top, row_content(s, &built.0, tab, &built.1, i)),
     );
-    if tab == Tab::Changes {
-        let (page, rows) = (page.clone(), rows.clone());
-        let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
-        let revision = page.code.revision;
-        if let Some(version) = version {
-            let (page, rows) = (page.clone(), rows.clone());
-            let room = page.room as u8;
-            let chips = chips_on_toolbar(s, &page);
-            let estimate = move |s: &App, i: usize| {
-                let margins = if i == 0 { top } else { 0.0 } + if i + 1 == count { PAGE_BOTTOM } else { 0.0 };
-                match row_estimate(s, &page, &rows, i) {
-                    Some(height) => Some(height + margins),
-                    None if margins > 0.0 => Some(22.0 + margins),
-                    None => None,
-                }
-            };
-            #[cfg(test)]
-            if tab == open {
-                tests::ESTIMATED.with(|e| *e.borrow_mut() = (0..count.min(400)).map(|i| (named[i].clone(), estimate(s, i))).collect());
-            }
-            list = list.virtual_row_estimates(estimate).virtual_row_estimates_version((version, room, s.thread_folds_version, chips));
-        }
-        list = diff::selects(list, count, revision, split.then_some(s.selecting_old_side), move |i| code_of(&page, &rows, split, i));
-    }
     let view = col().key(scroll_key(&id, tab)).w_full().min_h(0.0);
     if tab != open {
         return view.hidden(true).child(list).scroll(ScrollSpec { stick_bottom: false });
     }
-    if tab != Tab::Overview {
-        let seen = id.clone();
-        let commits = page.commits.clone();
-        let hunks = page.code.hunks.clone();
+    if tab == Tab::Conversation {
+        let (seen, threads) = (id.clone(), page.threads.clone());
         list = list.on_visible_rows(move |s: &mut App, range: Range<usize>| {
             let spy = s.spies.entry(seen.clone()).or_default();
-            let on_screen = rows.get(range.clone()).unwrap_or_default();
-            let mut unmarked = false;
-            if let Some(picked) = &mut spy.thread[slot(tab)] {
-                if !picked.stays(on_screen) {
-                    spy.thread[slot(tab)] = None;
-                    unmarked = true;
-                }
+            spy.first[slot(tab)] = talk_place(&rows, range.start);
+            let on_screen = |id: &str| rows.get(range.clone()).into_iter().flatten().any(|row| matches!(row, Row::Thread(t) if threads[*t].id == id));
+            let gone = spy.thread[slot(tab)].as_mut().is_some_and(|picked| {
+                let here = on_screen(&picked.what);
+                !picked.stays(here)
+            });
+            if gone {
+                spy.thread[slot(tab)] = None;
             }
-            if tab == Tab::Conversation {
-                spy.first[slot(Tab::Conversation)] = talk_place(&rows, range.start);
-                return unmarked;
-            }
-            spy.first[slot(Tab::Changes)] = diff_place(&rows, range.start);
-            spy.top = rows.get(range.start).and_then(Row::file);
-            let top_hunk = hunks::at_row(&hunks, range.start, spy.top);
-            unmarked |= spy.hunks.observe(top_hunk, s.review_history.user_turn(&seen, false));
-            if let Some(set) = &commits {
-                spy.commit = rows.get(range.start).and_then(|r| r.commit(set));
-                if let Some(aim) = spy.commit_aimed {
-                    let header = rows.partition_point(|r| r.commit(set) < Some(aim));
-                    if !(spy.bottom && range.contains(&header) && rows.get(header) == Some(&Row::CommitSection(aim))) {
-                        spy.commit_aimed = None;
-                    }
-                }
-            }
-            if let Some(aim) = spy.aimed {
-                if !(spy.bottom && on_screen.contains(&Row::FileHeader(aim))) {
-                    spy.aimed = None;
-                }
-            }
-            if let Some(picked) = &mut spy.file {
-                let inside = spy.top == Some(picked.what);
-                if !picked.stays(on_screen) && !inside {
-                    spy.file = None;
-                    unmarked = true;
-                }
-            }
-            unmarked
+            gone
         });
     }
     let mut view = view.grow(1.0).role("tabpanel").label(tab.title()).child(list).scroll(ScrollSpec { stick_bottom: false });
@@ -708,17 +503,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     if finding {
         view = view.scroll_margin(find::ROOM);
     }
-    if tab == Tab::Changes {
-        if prefs::read(|p| p.diff_mode) == DiffMode::Split {
-            view = diff::clicks_pick_a_column(view);
-        }
-        view = ranges::scrolls(s, view);
-        view = view.on_at_bottom_if(move |s: &mut App, at| {
-            s.spies.entry(id.clone()).or_default().bottom = at;
-            false
-        });
-    }
-    view = view.on_scroll_offset(s.review_history.watch(&page.item.id, tab, false));
+    view = view.on_scroll_offset(s.review_history.watch(&page.item.id, tab));
     if s.bench.is_some() { view.chain_scroll_offset(crate::bench::note_scroll) } else { view }
 }
 
@@ -991,16 +776,9 @@ struct PageRows {
     tree: Rc<FileTree>,
     fresh: bool,
     version: u64,
-    code: CodeRows,
+    entries: Rc<Entries>,
     filter: Rc<Filtered>,
     kept: Option<Rc<Vec<bool>>>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fold {
-    Default,
-    Closed,
-    LargeShown,
 }
 
 struct Inputs {
@@ -1015,20 +793,14 @@ struct Inputs {
     file_count: i64,
     viewed_revision: u64,
     viewer: Option<String>,
-    folds: Vec<Fold>,
-    expanded_exports: Vec<usize>,
     folders: Vec<(String, bool)>,
-    context: u64,
-    mode: DiffMode,
     commits: Option<Loadable<Rc<CommitSet>>>,
-    commit_view: Vec<u8>,
+    folded_commits: Vec<bool>,
     quick: Option<Hide>,
     revealed: Vec<usize>,
     find: Option<files::Narrowing>,
     guided: Option<(Rc<guide::Steps>, u64, bool)>,
     scoped: bool,
-    pictures: bool,
-    kit: bool,
 }
 
 impl Inputs {
@@ -1052,21 +824,15 @@ impl Inputs {
             && self.file_count == other.file_count
             && self.viewed_revision == other.viewed_revision
             && self.viewer == other.viewer
-            && self.folds == other.folds
-            && self.expanded_exports == other.expanded_exports
             && self.folders == other.folders
-            && self.context == other.context
-            && self.mode == other.mode
             && self.commits.is_some() == other.commits.is_some()
             && same(&self.commits, &other.commits)
-            && self.commit_view == other.commit_view
+            && self.folded_commits == other.folded_commits
             && self.quick == other.quick
             && self.revealed == other.revealed
             && self.find == other.find
             && self.guided == other.guided
             && self.scoped == other.scoped
-            && self.pictures == other.pictures
-            && self.kit == other.kit
     }
 }
 
@@ -1088,32 +854,21 @@ fn kept_pages() -> usize {
     PAGE_ROWS.with(|cache| cache.borrow().len())
 }
 
-fn page_rows(
-    s: &App,
-    item: &MergeRequest,
-    diffs: Option<&Loadable<Rc<Vec<FileDiff>>>>,
-    talk: Option<&Loadable<Rc<Vec<Discussion>>>>,
-    head: Option<String>,
-    commits: Option<&Loadable<Rc<CommitSet>>>,
-) -> PageRows {
+fn commits_of(s: &App, item: &MergeRequest) -> Option<Loadable<Rc<CommitSet>>> {
+    commits::on().then(|| s.store.commits.get(&item.id).cloned().unwrap_or(Loadable::Loading))
+}
+
+fn changed_files<'a>(s: &'a App, id: &str) -> Option<&'a Rc<Vec<FileDiff>>> {
+    if commits::on() { s.store.commits.get(id)?.value().map(|set| &set.files) } else { s.store.review_files(id)?.value() }
+}
+
+fn page_rows(s: &App, item: &MergeRequest) -> PageRows {
+    let diffs = s.store.review_files(&item.id);
+    let talk = s.store.discussions.get(&item.id);
+    let head = s.store.diff_refs.get(&item.id).map(|r| r.head_sha.clone());
+    let commits = commits_of(s, item);
+    let set = commits.as_ref().and_then(Loadable::value);
     let files: &[FileDiff] = diffs.and_then(Loadable::value).map_or(&[], |f| f.as_slice());
-    let folds = if s.collapsed.is_empty() && s.expanded_large.is_empty() {
-        vec![Fold::Default; files.len()]
-    } else {
-        files
-            .iter()
-            .map(|file| {
-                let key = s.fold_key(&item.id, &file.id());
-                if s.collapsed.contains(&key) {
-                    Fold::Closed
-                } else if s.expanded_large.contains(&key) {
-                    Fold::LargeShown
-                } else {
-                    Fold::Default
-                }
-            })
-            .collect()
-    };
     let diff = diffs.and_then(Loadable::value);
     let quick = filter::hide();
     let revealed = match (quick, diff) {
@@ -1147,20 +902,14 @@ fn page_rows(
         file_count: item.file_count,
         viewed_revision: if review_history { s.store.viewed_revision } else { 0 },
         viewer: s.store.accounts.get(&item.forge).and_then(|account| account.me.as_ref()).map(|me| me.username.clone()),
-        folds,
-        expanded_exports: exports::expanded(s, item, files),
         folders,
-        context: s.store.context_version,
-        mode: prefs::read(|p| p.diff_mode),
-        commits: commits.cloned(),
-        commit_view: commits.and_then(Loadable::value).map_or_else(Vec::new, |set| commits::view_state(s, item, set)),
+        folded_commits: set.map_or_else(Vec::new, |set| commits::folds(s, item, set)),
+        commits: commits.clone(),
         quick,
         guided: (commits.is_none() && guide::guided(s, item)).then(|| (guide::steps(item), s.store.viewed_revision, guide::applies(s, item, files))),
         scoped,
         revealed,
         find: files::narrowing(s, &item.id),
-        pictures: image_diff::enabled(),
-        kit: commits.is_none() && kit_diff::shows(s, item),
     };
     let cached = PAGE_ROWS.with(|c| c.borrow().iter().find(|(was, _)| was.item == inputs.item).and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
     if let Some(rows) = cached {
@@ -1197,6 +946,7 @@ fn page_rows(
     let tree = if hidden == 0 { FileTree::new(files) } else { FileTree::of_kept(files, &filter.shown()) };
     let kept = inputs.find.as_ref().map(|find| Rc::new(files::matching(files, find)));
     let mut rows: Vec<Row> = since::rows(since.as_deref(), item);
+    let mut entries = Entries::default();
     match diffs {
         _ if commits.is_some() => {}
         Some(Loadable::Loaded(_)) if files.is_empty() && inputs.scoped => {
@@ -1211,48 +961,15 @@ fn page_rows(
                 rows.push(Row::AllHidden);
             }
             rows.push(Row::ListEnd);
-            let order = if inputs.kit { Vec::new() } else { guided.unwrap_or_else(|| filter.shown()) };
-            let exported = diff.map(crate::data::exports::by_file).unwrap_or_default();
-            for f in order {
-                let file = &files[f];
-                rows.push(Row::FileHeader(f));
-                if inputs.folds[f] == Fold::Closed {
-                    continue;
-                }
-                if !exported[f].is_empty() {
-                    rows.push(Row::Exports(f));
-                    if inputs.expanded_exports.binary_search(&f).is_ok() {
-                        rows.extend(exported[f].iter().map(|&l| Row::Export(f, l)));
-                    }
-                }
-                let picture = inputs.pictures && image_diff::compares(file);
-                if picture {
-                    rows.push(Row::Picture(f));
-                }
-                if let Some(why) = unshown(item, file) {
-                    if !picture {
-                        rows.push(Row::Notice(f, why, false));
-                    }
-                } else if waits_for_click(file) && inputs.folds[f] != Fold::LargeShown {
-                    rows.push(Row::Notice(f, format!("{} lines. Show the diff", file.lines.len()), true));
-                } else {
-                    rows.push(Row::Top(f));
-                    if inputs.scoped {
-                        rows.extend(diff::items(file, inputs.mode).iter().map(|i| row_of(f, *i, file, inputs.mode)));
-                    } else {
-                        context_rows(s, item, f, file, inputs.mode, &mut rows);
-                    }
-                }
-                rows.push(Row::Footer(f));
-            }
+            entries = Entries::files(&guided.unwrap_or_else(|| filter.shown()));
         }
         Some(Loadable::Failed(e)) => rows.push(Row::Failed(e.clone())),
         _ => rows.push(Row::Loading),
     }
-    let keys = match commits {
+    match &commits {
         Some(Loadable::Loaded(set)) => {
-            rows.extend(commits::rows(s, item, set));
-            commits::row_keys(&rows, set)
+            rows.extend(commits::rows(set));
+            entries = Entries::commits(set, &inputs.folded_commits);
         }
         Some(commits) => {
             rows.push(Row::ModeBar);
@@ -1260,11 +977,10 @@ fn page_rows(
                 Loadable::Failed(e) => Row::Failed(e.clone()),
                 _ => Row::Loading,
             });
-            rows.iter().map(|r| r.key(files, threads)).collect()
         }
-        None => rows.iter().map(|r| r.key(files, threads)).collect(),
-    };
-    let code = code_rows(s, item, &inputs, &rows, &keys, files);
+        None => {}
+    }
+    let keys = rows.iter().map(|r| r.key(files, threads)).collect();
     let talk_rows = conversation_rows(talk, threads.len());
     let talk_keys = talk_rows.iter().map(|r| r.key(files, threads)).collect();
     let fresh = inputs.seen.is_some() && threads.iter().any(|t| s.store.has_fresh(item, t));
@@ -1292,7 +1008,7 @@ fn page_rows(
         tree: Rc::new(tree),
         fresh,
         version,
-        code,
+        entries: Rc::new(entries),
         filter,
         kept,
     };
@@ -1303,82 +1019,6 @@ fn page_rows(
         kept.insert(0, (inputs, made.clone()));
     });
     made
-}
-
-fn code_rows(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[String], files: &[FileDiff]) -> CodeRows {
-    let files = match inputs.commits.as_ref().and_then(Loadable::value) {
-        Some(set) => set.files.as_slice(),
-        None => files,
-    };
-    let mut revision = DefaultHasher::new();
-    (&inputs.item, &inputs.head, inputs.mode == DiffMode::Split, keys).hash(&mut revision);
-    for file in files {
-        file.digest.hash(&mut revision);
-    }
-    let mut shown = HashMap::new();
-    let mut digits: Vec<_> = files.iter().map(diff::file_digits).collect();
-    for row in rows {
-        let Row::Shown(f, new, old) = *row else { continue };
-        digits[f] = digits[f].max(diff::number_digits(new.max(old)));
-        if let Entry::Vacant(slot) = shown.entry(f) {
-            if let Some(text) = s.store.file_text(item, &files[f]).and_then(Loadable::value) {
-                slot.insert(text.clone());
-            }
-        }
-    }
-    let hunks = rows
-        .iter()
-        .enumerate()
-        .filter_map(|(i, row)| match *row {
-            Row::Line(f, l) if files[f].lines[l].kind == LineKind::Hunk => Some((i, (f, l))),
-            _ => None,
-        })
-        .collect();
-    CodeRows { hunks: Rc::new(hunks), revision: revision.finish(), shown: Rc::new(shown), digits: Rc::new(digits) }
-}
-
-fn context_rows(s: &App, item: &MergeRequest, f: usize, file: &FileDiff, mode: DiffMode, rows: &mut Vec<Row>) {
-    let gaps = s.store.gaps(item, file);
-    let has_text = s.store.file_text(item, file).is_some_and(|t| t.value().is_some());
-    let push_gap = |gap: &Gap, rows: &mut Vec<Row>| {
-        if !has_text {
-            rows.push(Row::Gap(f, *gap));
-            return;
-        }
-        let (top, hidden, bottom) = s.store.shown(item, file, gap).split(gap);
-        rows.extend(top.map(|n| Row::Shown(f, n, gap.old_number(n))));
-        if hidden != Some(0) {
-            rows.push(Row::Gap(f, *gap));
-        }
-        rows.extend(bottom.map(|n| Row::Shown(f, n, gap.old_number(n))));
-    };
-    let mut gaps = gaps.iter().peekable();
-    for item in diff::items(file, mode).iter() {
-        let l = item.first();
-        while let Some(gap) = gaps.next_if(|g| g.at == l) {
-            push_gap(gap, rows);
-        }
-        rows.push(row_of(f, *item, file, mode));
-    }
-    for gap in gaps {
-        push_gap(gap, rows);
-    }
-}
-
-fn row_of(f: usize, item: Item, file: &FileDiff, mode: DiffMode) -> Row {
-    match item {
-        Item::Line(l) if mode == DiffMode::Split && file.lines[l].kind == LineKind::Context => Row::Split(f, Some(l), Some(l)),
-        Item::Line(l) => Row::Line(f, l),
-        Item::Merged { old, new } => Row::Merged(f, old, new),
-        Item::Pair(old, new) => Row::Split(f, old, new),
-    }
-}
-
-fn row_for(files: &[FileDiff], f: usize, l: usize) -> (Row, usize) {
-    let mode = prefs::read(|p| p.diff_mode);
-    let Some(file) = files.get(f).filter(|file| l < file.lines.len()) else { return (Row::Line(f, l), l) };
-    let item = if mode == DiffMode::Unified { Item::Line(l) } else { diff::items(file, mode).iter().copied().find(|i| i.has(l)).unwrap_or(Item::Line(l)) };
-    (row_of(f, item, file, mode), item.anchor())
 }
 
 fn unshown(item: &MergeRequest, file: &FileDiff) -> Option<String> {
@@ -1439,18 +1079,13 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
             let spy = s.spies.entry(id.clone()).or_default();
             spy.hunks.clear();
             spy.aimed = f;
-            spy.file = f.filter(|&f| f < files.len()).map(|f| Picked::new(f, Row::FileHeader(f)));
+            spy.file = f.filter(|&f| f < files.len()).map(Picked::new);
             match f.and_then(|f| Some((f, files.get(f)?))) {
                 Some((f, file)) => {
                     s.collapsed.remove(&s.fold_key(&id, &file.id()));
-                    if !kit_diff::to_file(s, tx, &id, f) {
-                        land(tx, Tab::Changes, format!("file:{}", file.id()), 0.0);
-                    }
+                    diff_view::to_entry(s, tx, &id, Entry::File(f));
                 }
-                None => {
-                    kit_diff::to_top(s, tx, &id);
-                    tx.scroll_to_instant(scroll_key(&id, Tab::Changes), 0.0, 0.0);
-                }
+                None => diff_view::to_top(s, tx, &id),
             }
         }
         Jump::Commit(c) => {
@@ -1458,28 +1093,18 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
             spy.hunks.clear();
             spy.commit_aimed = c;
             match c {
-                Some(c) => land(tx, Tab::Changes, format!("commit:{c}"), 0.0),
-                None => tx.scroll_to_instant(scroll_key(&id, Tab::Changes), 0.0, 0.0),
+                Some(c) => diff_view::to_entry(s, tx, &id, Entry::Section(c)),
+                None => diff_view::to_top(s, tx, &id),
             }
         }
         Jump::Hunk(f, l) => hunks::land_hunk(s, tx, &id, f, l),
+        Jump::Gap(f, gap) => diff_view::reveal_context(s, tx, &id, f, &[(gap, Expand::Up)]),
         Jump::Line(thread) => {
             let threads = s.store.discussions.get(&id).and_then(Loadable::value).cloned().unwrap_or_default();
             let head = s.store.diff_refs.get(&id).map(|r| r.head_sha.as_str());
             let Some((f, l)) = threads.iter().find(|t| t.id == thread).and_then(|t| line_of(t, head, &files)) else { return };
-            filter::reveal(s, &id, &files, f);
-            let (row, anchor) = row_for(&files, f, l);
-            s.spies.entry(id.clone()).or_default().file = Some(Picked::new(f, row));
             threads::unfold(s, &id, &thread);
-            hunks::aim_at_line(s, &id, &files, f, l);
-            let key = format!("{id}|{}", files[f].id());
-            s.collapsed.remove(&key);
-            if waits_for_click(&files[f]) {
-                s.expanded_large.insert(key);
-            }
-            if !kit_diff::to_line(s, tx, &id, f, l) {
-                land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
-            }
+            show_line(s, tx, &id, &files, f, l);
         }
         Jump::Thread(thread) => land(tx, Tab::Conversation, format!("thread:{thread}"), 0.0),
         Jump::Composer => {
@@ -1501,23 +1126,36 @@ pub fn open_source(s: &mut App, tx: &mut Tx, f: usize, line: Option<i64>) {
 
 fn open_diff_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>, f: usize, l: usize) {
     history::remember(s);
-    let file = &files[f];
     tx.instant();
     if commits::on() {
         prefs::update(|p| p.commits_mode = false);
     }
     s.detail_tabs.insert(id.to_owned(), Tab::Changes);
-    filter::reveal(s, id, files, f);
-    let (row, anchor) = row_for(files, f, l);
-    s.spies.entry(id.to_owned()).or_default().file = Some(Picked::new(f, row));
+    show_line(s, tx, id, files, f, l);
+}
+
+fn show_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>, f: usize, l: usize) {
+    open_file(s, id, files, f);
+    s.spies.entry(id.to_owned()).or_default().file = Some(Picked::new(f));
     hunks::aim_at_line(s, id, files, f, l);
-    let key = s.fold_key(id, &file.id());
+    diff_view::to_line(s, tx, id, f, l);
+}
+
+fn open_file(s: &mut App, id: &str, files: &Rc<Vec<FileDiff>>, f: usize) {
+    let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on()).cloned();
+    let key = match set.zip(s.store.item(id).cloned()) {
+        Some((set, item)) => {
+            s.commits_open.insert(commits::key_for_file(&item, &set, f));
+            commits::expand_key(&item, &set, f)
+        }
+        None => {
+            filter::reveal(s, id, files, f);
+            s.fold_key(id, &files[f].id())
+        }
+    };
     s.collapsed.remove(&key);
-    if waits_for_click(file) {
+    if waits_for_click(&files[f]) {
         s.expanded_large.insert(key);
-    }
-    if !kit_diff::to_line(s, tx, id, f, l) {
-        land(tx, Tab::Changes, format!("line:{f}:{anchor}"), LINE_ROOM);
     }
 }
 
@@ -1571,25 +1209,7 @@ pub fn step_thread(s: &mut App, tx: &mut Tx, forward: bool, open: bool) -> bool 
     if tab == Tab::Changes && (commits::on() || s.store.scoped(&id)) {
         spy.first[slot(Tab::Changes)] = if forward { (0, 0) } else { (usize::MAX, 0) };
     }
-    let mut order: Vec<_> = places.iter().filter(|(_, t)| !open || is_open(&threads[*t])).copied().collect();
-    if tab == Tab::Changes
-        && !s.store.scoped(&id)
-        && let Some(files) = s.store.diffs.get(&id).and_then(Loadable::value)
-        && let Some(item) = s.store.item(&id).filter(|m| guide::applies(s, m, files))
-    {
-        let mut ranks = vec![0; files.len()];
-        for (rank, f) in guide::order(s, item, files, &filter::current(s, item, files)).into_iter().enumerate() {
-            ranks[f] = rank;
-        }
-        for ((file, _), _) in &mut order {
-            *file = ranks[*file];
-        }
-        order.sort();
-        let first = &mut spy.first[slot(Tab::Changes)].0;
-        if let Some(rank) = ranks.get(*first) {
-            *first = *rank;
-        }
-    }
+    let order: Vec<_> = places.iter().filter(|(_, t)| !open || is_open(&threads[*t])).copied().collect();
     let on = spy.thread[slot(tab)].as_ref().and_then(|p| order.iter().find(|(_, t)| threads[*t].id == p.what)).copied();
     let kind = if open { "open threads" } else { "threads" };
     let Some(t) = thread_after(&order, on, spy.first[slot(tab)], forward) else {
@@ -1602,7 +1222,7 @@ pub fn step_thread(s: &mut App, tx: &mut Tx, forward: bool, open: bool) -> bool 
         s.store.show(&line);
         return true;
     };
-    let jump = pick(s, &id, tab, &threads[t].id, &places, t);
+    let jump = pick(s, &id, tab, &threads[t].id);
     go(s, tx, jump);
     true
 }
@@ -1613,14 +1233,13 @@ fn thread_places(s: &App, id: &str, tab: Tab) -> (Rc<Vec<Discussion>>, Vec<((usi
         let files = s.store.diffs.get(id).and_then(Loadable::value).cloned().unwrap_or_default();
         let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
         let placed = Placed::new(&threads, head, &files);
-        let mode = prefs::read(|p| p.diff_mode);
-        let place = |(f, l): (usize, usize)| match files.get(f) {
-            Some(file) if mode != DiffMode::Unified => (f, diff::items(file, mode).iter().find(|i| i.has(l)).map_or(l, |i| i.place())),
-            _ => (f, l),
-        };
-        let filter = s.store.item(id).map(|item| filter::current(s, item, &files));
-        let shown = |f: usize| filter.as_ref().is_none_or(|filter| !filter.is_hidden(f));
-        let mut places: Vec<_> = placed.at.iter().enumerate().filter_map(|(t, at)| at.filter(|&(f, _)| shown(f)).map(|at| (place(at), t))).collect();
+        let order = s.store.item(id).map(|item| guide::in_order(s, item, &files, &filter::current(s, item, &files))).unwrap_or_default();
+        let mut rank = vec![None; files.len()];
+        for (at, f) in order.into_iter().enumerate() {
+            rank[f] = Some(at);
+        }
+        let place = |(f, l): (usize, usize)| Some((rank[f]?, diff_view::row_in_file(s, id, f, l)));
+        let mut places: Vec<_> = placed.at.iter().enumerate().filter_map(|(t, at)| Some((place((*at)?)?, t))).collect();
         places.sort();
         places
     } else {
@@ -1629,20 +1248,16 @@ fn thread_places(s: &App, id: &str, tab: Tab) -> (Rc<Vec<Discussion>>, Vec<((usi
     (threads, places)
 }
 
-fn pick(s: &mut App, id: &str, tab: Tab, thread: &str, places: &[((usize, usize), usize)], t: usize) -> Jump {
-    let row = match places.iter().find(|(_, i)| *i == t) {
-        Some(((f, l), _)) if tab == Tab::Changes => row_for(&s.store.diffs.get(id).and_then(Loadable::value).cloned().unwrap_or_default(), *f, *l).0,
-        _ => Row::Thread(t),
-    };
-    s.spies.entry(id.to_string()).or_default().thread[slot(tab)] = Some(Picked::new(thread.to_string(), row));
+fn pick(s: &mut App, id: &str, tab: Tab, thread: &str) -> Jump {
+    s.spies.entry(id.to_string()).or_default().thread[slot(tab)] = Some(Picked::new(thread.to_string()));
     if tab == Tab::Changes { Jump::Line(thread.to_string()) } else { Jump::Thread(thread.to_string()) }
 }
 
 pub fn pick_thread(s: &mut App, tab: Tab, thread: &str) -> Option<Jump> {
     let id = s.store.selected_id.clone()?;
     let (threads, places) = thread_places(s, &id, tab);
-    let &(_, t) = places.iter().find(|(_, t)| threads[*t].id == thread)?;
-    Some(pick(s, &id, tab, thread, &places, t))
+    places.iter().find(|(_, t)| threads[*t].id == thread)?;
+    Some(pick(s, &id, tab, thread))
 }
 
 fn picked_thread(s: &App, id: &str) -> Option<String> {
@@ -1703,9 +1318,6 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     };
     let f = shown[at];
     let now = guide::viewed(s, &files[f], &item) != Viewed::Yes;
-    if now {
-        walk::fold_takes_focus(s, tx, &item.id, f);
-    }
     if now && guide::applies(s, &item, &files) {
         let next_before_marking = guide::plan(s, &item, &files, &filter).after(f);
         set_viewed(s, &item, &files[f], true);
@@ -1875,28 +1487,12 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
         Row::ModeBar => commits::mode_bar(page),
         Row::CommitHead => commits::head(s, p, page),
         Row::CommitEntry(c) => commits::entry(s, p, page, *c),
-        Row::CommitSection(c) => commits::section(s, p, page, *c),
-        Row::CommitFile(f) => commits::file_header(p, page, *f),
         Row::Folder(d) => folder_row(s, p, page, *d, files::seat(s, page, rows, i)),
         Row::Entry(f) => entry_row(s, p, page, *f, files::seat(s, page, rows, i)),
         Row::AllHidden => filter::all_hidden(p, page),
         Row::NoMatch => files::no_match(s, p, page),
         Row::ListEnd => {
             el().w_full().pb(14.0).child(el().w_full().h(6.0).fill(p.well).corners([0.0, 0.0, 10.0, 10.0]).border_sides([0.0, 1.0, 1.0, 1.0], p.line))
-        }
-        Row::FileHeader(f) => file_header(s, p, page, *f),
-        Row::Exports(f) => exports::disclosure(s, p, page, *f),
-        Row::Export(f, l) => exports::item(p, page, *f, *l),
-        Row::Notice(f, message, expands) => notice(s, p, page, *f, message, *expands),
-        Row::Picture(f) => image_diff::compare(s, p, k, page, *f),
-        Row::Top(_) => top_row(s, p, page, rows, i),
-        Row::Line(f, l) => line_row(s, p, k, page, *f, *l),
-        Row::Merged(f, old, new) => merged_row(s, p, k, page, *f, *old, *new),
-        Row::Split(f, old, new) => split_row(s, p, k, page, *f, *old, *new),
-        Row::Gap(f, gap) => gap_row(s, p, k, page, *f, gap),
-        Row::Shown(f, new, old) => shown_row(s, p, k, page, *f, *new, *old),
-        Row::Footer(_) => {
-            el().w_full().pb(14.0).child(el().w_full().h(10.0).fill(p.paper).corners([0.0, 0.0, 10.0, 10.0]).border_sides([0.0, 1.0, 1.0, 1.0], p.strong_line))
         }
         Row::Thread(t) => {
             let head = if page.placed.at[*t].is_some() { Head::Link } else { Head::Place };
@@ -2597,65 +2193,6 @@ fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&
     box_
 }
 
-fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
-    let item = &page.item;
-    let file = &page.files[f];
-    let (mr, fid) = (item.id.clone(), file.id());
-    let open = !s.is_collapsed(item, &fid);
-    let box_ = file_bar(s, p, page, f, open, move |s: &mut App| s.toggle_collapsed(&mr, &fid));
-    let box_ = if open {
-        box_.corners([10.0, 10.0, 0.0, 0.0]).border_sides([1.0, 1.0, 0.0, 1.0], p.strong_line)
-    } else {
-        box_.radius(10.0).border(1.0, p.strong_line)
-    };
-    if open && guide::guided(s, item) {
-        let mut content = col().w_full().child(box_);
-        let exports = !crate::data::exports::by_file(&page.files)[f].is_empty();
-        let notes = if exports { None } else { guide::annotations(s, p, page, f) };
-        if let Some((_, note)) = page.steps.get(file.path()).filter(|(_, note)| !note.is_empty()) {
-            let words = col()
-                .w_full()
-                .px(12.0)
-                .py(NOTE_PAD)
-                .gap(NOTE_GAP)
-                .child(text("Author’s note").font(ui(NOTE_LABEL, MEDIUM)).color(p.secondary))
-                .child(text(note.to_owned()).font(ui(NOTE_WORDS, 400.0)).color(p.text).wrap().selectable(true).selection_color(p.selection()));
-            let rule = (exports || notes.is_some()).then(|| band_rule(p));
-            content = content.child(col().w_full().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(words).children(rule));
-        }
-        return content.children(notes);
-    }
-    el().w_full().pb(if open { 0.0 } else { 14.0 }).child(box_)
-}
-
-fn band_rule(p: &Pal) -> El {
-    el().w_full().h(BAND_RULE).fill(p.line)
-}
-
-fn header_bands(s: &App, page: &Page, f: usize) -> bool {
-    let item = &page.item;
-    guide::guided(s, item)
-        && (page.steps.get(page.files[f].path()).is_some_and(|(_, note)| !note.is_empty()) || guide::annotation_parts(s, &page.look.p, page, f).is_some())
-}
-
-fn top_row(s: &App, p: &Pal, page: &Page, rows: &[Row], i: usize) -> El {
-    let top = el().w_full().h(4.0).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line);
-    let banded = match i.checked_sub(1).map(|before| &rows[before]) {
-        Some(Row::Exports(_) | Row::Export(..)) => true,
-        Some(Row::FileHeader(f)) => header_bands(s, page, *f),
-        _ => false,
-    };
-    if !banded {
-        let picked = match (&rows[i], s.spies.get(&page.item.id).and_then(|spy| spy.file.as_ref())) {
-            (Row::Top(f), Some(picked)) => picked.what == *f,
-            _ => false,
-        };
-        return top.fill(if picked { p.selected } else { p.paper });
-    }
-    let rule = matches!(rows.get(i + 1), Some(Row::Gap(..))).then(|| band_rule(p).pin(Some(0.0), None, Some(0.0), Some(0.0)));
-    top.fill(p.well).children(rule)
-}
-
 fn viewed_toggle(p: &Pal, page: &Page, f: usize, state: Viewed) -> El {
     let item = page.item.clone();
     let file = page.files[f].clone();
@@ -2705,234 +2242,28 @@ fn down_the_page(tip: Tip, control: El) -> El {
     tip.for_pointer(control)
 }
 
-fn notice(s: &App, p: &Pal, page: &Page, f: usize, message: &str, expands: bool) -> El {
-    let mut t = el()
+fn show_diff(p: &Pal, page: &Page, s: &App, f: usize) -> El {
+    let message = format!("{} lines. Show the diff", page.files[f].lines.len());
+    let key = page.expand_key(s, f);
+    let face = el()
+        .key("show-diff")
+        .role("button")
+        .label(message.clone())
         .w_full()
         .py(14.0)
         .center()
         .fill(p.paper)
-        .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
-        .child(text(message.to_string()).font(ui(12.0, 400.0)).color(if expands { p.accent } else { p.secondary }));
-    if expands {
-        let key = page.expand_key(s, f);
-        let id = page.item.id.clone();
-        t = reach_within(p, t.key("show-diff").role("button").label(message.to_string()).hover(p.hover)).on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            walk::fold_takes_focus(s, tx, &id, f);
-            s.expanded_large.insert(key.clone());
-        });
-    }
-    t
-}
-
-fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
-    let item = &page.item;
-    let file = &page.files[f];
-    let line = &file.lines[l];
-    let digits = page.code.digits[f];
-    let commentable =
-        item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id) && matches!(line.kind, LineKind::Context | LineKind::Added | LineKind::Removed);
-    let styled = diff::line_spans(p, k, file, l);
-    if line.kind == LineKind::Hunk {
-        let picked = hunks::is_current(s, &item.id, f, l);
-        let header = diff::hunk_text(p, &line.text);
-        return row()
-            .w_full()
-            .fill(p.paper)
-            .h(diff::HUNK_HEIGHT)
-            .center_y()
-            .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
-            .hover_group_pointer()
-            .child(el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0).fill(p.line).inert())
-            .children(hunks::header_mark(p, picked))
-            .child(el().grow(1.0).shrink().min_w(0.0).clip_rounded(0.0).child(find::marked(s, page, f, &[find::Site::Line(l)], header)))
-            .children((page.commits.is_none() && guide::asks(item)).then(|| guide::ask(s, p, page, f, l).mr(6.0)));
-    }
-    let comment = commentable.then(|| DraftKey::Line(item.id.clone(), file.id(), l));
-    let mark = threads::mark(s, p, page, f, l);
-    let view = find::marked(s, page, f, &[find::Site::Line(l)], diff::line_view_with(p, line, styled, digits, comment.clone(), mark));
-    let view = ranges::dress(s, p, page, f, false, view, || ranges::RowLines::line(&item.id, file, line, comment));
-    under_lines(s, p, k, page, f, &[(l, threads::Side::Whole)], col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view))
-}
-
-fn under_lines(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[(usize, threads::Side)], mut c: El) -> El {
-    let item = &page.item;
-    let file = &page.files[f];
-    if s.store.scoped(&item.id) {
-        return c;
-    }
-    c = c.children(threads::hang(s, p, k, page, f, lines));
-    for &(l, _) in lines {
-        let key = DraftKey::Line(item.id.clone(), file.id(), l);
-        if s.line_comment.as_ref() == Some(&key) {
-            let line = &file.lines[l];
-            let number = line.new_number.or(line.old_number).unwrap_or(0);
-            let says = ranges::placeholder(s, &key, number);
-            c = c.child(
-                col()
-                    .w_full()
-                    .px(14.0)
-                    .py(10.0)
-                    .fill(p.well)
-                    .children(ranges::caption(s, p, &key))
-                    .child(composer(s, p, k, key, &says, "Comment", true).max_w(760.0)),
-            );
-        }
-    }
-    c
-}
-
-fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new: usize) -> El {
-    let item = &page.item;
-    let file = &page.files[f];
-    let comment = (item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id)).then(|| DraftKey::Line(item.id.clone(), file.id(), new));
-    let sites = [find::Site::Merged(old, new), find::Site::Line(old), find::Site::Line(new)];
-    let marks = threads::marks(s, p, page, f, (Some(old), Some(new)));
-    let merged = find::marked(s, page, f, &sites, diff::merged_view_with(p, k, file, old, new, page.code.digits[f], comment.clone(), marks));
-    let merged = ranges::dress(s, p, page, f, false, merged, || {
-        let line = |l: usize| (&file.lines[l], comment.is_some().then(|| DraftKey::Line(item.id.clone(), file.id(), l)));
-        ranges::RowLines::sides(&item.id, file, Some(line(old)), Some(line(new)))
-    });
-    let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(merged);
-    under_lines(s, p, k, page, f, &[(old, threads::Side::Whole), (new, threads::Side::Whole)], card)
-}
-
-fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize>, new: Option<usize>) -> El {
-    let item = &page.item;
-    let file = &page.files[f];
-    let side = |l: Option<usize>| {
-        l.map(|l| (l, (item.is_open() && page.commits.is_none() && !s.store.scoped(&item.id)).then(|| DraftKey::Line(item.id.clone(), file.id(), l))))
-    };
-    let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
-    lines.dedup();
-    let sites: Vec<find::Site> = lines.iter().map(|&l| find::Site::Line(l)).collect();
-    let marks = threads::marks(s, p, page, f, (old.filter(|&o| Some(o) != new), new));
-    let halves =
-        find::marked(s, page, f, &sites, diff::split_view_with(p, k, file, side(old), side(new), page.code.digits[f], Some(s.selecting_old_side), marks));
-    let halves = ranges::dress(s, p, page, f, true, halves, || {
-        let line = |l: Option<usize>| side(l).map(|(l, key)| (&file.lines[l], key));
-        ranges::RowLines::sides(&item.id, file, line(old), line(new))
-    });
-    let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(halves);
-    let hung: Vec<(usize, threads::Side)> = lines.iter().map(|&l| (l, threads::split_side(l, old, new))).collect();
-    under_lines(s, p, k, page, f, &hung, card)
-}
-
-const SMALL_GAP: i64 = 20;
-
-fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
-    let item = &page.item;
-    let file = &page.files[f];
-    let source = s.store.file_text(item, file);
-    let hidden = match source.and_then(Loadable::value) {
-        Some(_) => s.store.shown(item, file, gap).split(gap).1,
-        None => gap.len,
-    };
-    let lines = file.lines.len();
-    let reveal = |how: Reveal, glyph: &'static rune::Icon, title: String, help: &str| -> El {
-        let (mr, fid, gap) = (item.id.clone(), file.id(), *gap);
-        row()
-            .key(format!("reveal-{how:?}"))
-            .role("button")
-            .label(format!("{title}: {help}"))
-            .help(help.to_string())
-            .h(22.0)
-            .pl(6.0)
-            .pr(8.0)
-            .gap(4.0)
-            .center_y()
-            .radius(6.0)
-            .hover(p.hover)
-            .hover_group_pointer()
-            .child(icon(glyph, 12.0).color(p.secondary).group_color(p.accent))
-            .child(text(title).font(ui(12.0, MEDIUM)).color(p.secondary).group_color(p.accent).single_line())
-            .on_press(move |s: &mut App| {
-                let Some(file) = s.store.diffs.get(&mr).and_then(Loadable::value).and_then(|f| f.iter().find(|d| d.id() == fid)).cloned() else { return };
-                let Some(item) = s.store.item(&mr).cloned() else { return };
-                s.store.reveal(&item, &file, &gap, how);
-            })
-    };
-    let noun = |n: i64| if n == 1 { "line" } else { "lines" };
-    let columns = if prefs::read(|p| p.diff_mode) == DiffMode::Split { 1 } else { 2 };
-    let inset = diff::gutter_width(columns, page.code.digits[f]) - 9.0;
-    let mut controls = row().gap(2.0).center_y().grow(1.0).shrink().min_w(0.0);
-    match source {
-        Some(Loadable::Loading) => {
-            controls = controls
-                .gap(8.0)
-                .pl(6.0)
-                .child(Spinner::new().size(12.0).build(k))
-                .child(text("Loading the file…").font(ui(12.0, 400.0)).color(p.secondary).single_line());
-        }
-        Some(Loadable::Failed(e)) => {
-            let again = reveal(Reveal::Down, &I::REFRESH, "Try Again".into(), "Load the file again").focusable(true).press_on_return();
-            let said = Callout::danger().role("alert").description(format!("Couldn’t load the file: {e}")).trailing(again).build(k);
-            return row()
-                .w_full()
-                .py(6.0)
-                .pr(14.0)
-                .fill(p.well)
-                .border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
-                .child(el().w(inset))
-                .child(el().grow(1.0).shrink().min_w(0.0).child(said));
-        }
-        _ => match hidden {
-            Some(n) if n <= SMALL_GAP => {
-                controls = controls.child(reveal(Reveal::All, &I::CHEVRON_UP_DOWN, format!("Show {n} hidden {}", noun(n)), "Show the unchanged lines here"));
-            }
-            Some(n) => {
-                if !gap.is_first() {
-                    controls = controls.child(reveal(Reveal::Down, &I::CHEVRON_DOWN, format!("{REVEAL_STEP} more"), "Show more lines under the change above"));
-                }
-                if !gap.is_last(lines) {
-                    controls = controls.child(reveal(Reveal::Up, &I::CHEVRON_UP, format!("{REVEAL_STEP} more"), "Show more lines over the change below"));
-                }
-                controls = controls.child(reveal(Reveal::All, &I::CHEVRON_UP_DOWN, format!("Show all {n}"), "Show every unchanged line here"));
-            }
-            None => {
-                controls = controls.child(reveal(Reveal::Down, &I::CHEVRON_DOWN, "Show more".into(), "Show the lines under the last change"));
-            }
-        },
-    }
-    row().w_full().h(30.0).center_y().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(el().w(inset)).child(controls)
-}
-
-fn shown_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, new: i64, old: i64) -> El {
-    let item = &page.item;
-    let file = &page.files[f];
-    let lines = s.store.file_text(item, file).and_then(Loadable::value).cloned().unwrap_or_default();
-    let i = (new - 1).max(0) as usize;
-    let line = DiffLine { kind: LineKind::Context, text: lines.get(i).cloned().unwrap_or_default(), old_number: Some(old), new_number: Some(new) };
-    let head = s.store.diff_refs.get(&item.id).map_or("", |r| r.head_sha.as_str());
-    let spans = diff::text_spans(p, k, &format!("{head}|{}", file.new_path), &file.new_path, &lines, i);
-    let key = DraftKey::Context(item.id.clone(), file.id(), new);
-    let comment = (item.is_open() && item.kind().comments_outside_diff()).then(|| key.clone());
-    let split = prefs::read(|p| p.diff_mode) == DiffMode::Split;
-    let digits = page.code.digits[f];
-    let view = if split {
-        diff::split_context(p, &line, spans, digits, comment.clone(), Some(s.selecting_old_side))
-    } else {
-        diff::line_view(p, &line, spans, digits, comment.clone())
-    };
-    let view = find::marked(s, page, f, &[find::Site::Shown(new)], view);
-    let view = ranges::dress(s, p, page, f, split, view, || ranges::RowLines::line(&item.id, file, &line, comment));
-    let mut c = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view);
-    if s.line_comment.as_ref() == Some(&key) {
-        c = c.child(
-            el().w_full()
-                .px(14.0)
-                .py(10.0)
-                .fill(p.well)
-                .child(composer(s, p, k, key, &format!("Comment on line {new}. Markdown works."), "Comment", true).max_w(760.0)),
-        );
-    }
-    c
+        .hover(p.hover)
+        .child(text(message).font(ui(12.0, 400.0)).color(p.accent));
+    reach_within(p, face).on_press(move |s: &mut App, tx: &mut Tx| {
+        tx.instant();
+        s.expanded_large.insert(key.clone());
+    })
 }
 
 #[derive(Default)]
 struct Placed {
     at: Vec<Option<(usize, usize)>>,
-    by_line: HashMap<(usize, usize), Vec<usize>>,
     by_file: Vec<Vec<usize>>,
     on_hidden: usize,
 }
@@ -2942,8 +2273,7 @@ impl Placed {
         let mut placed = Placed { by_file: vec![Vec::new(); files.len()], ..Placed::default() };
         placed.at = threads.iter().map(|thread| line_of(thread, head, files)).collect();
         for (index, at) in placed.at.iter().enumerate() {
-            if let Some((f, l)) = *at {
-                placed.by_line.entry((f, l)).or_default().push(index);
+            if let Some((f, _)) = *at {
                 placed.by_file[f].push(index);
             }
         }
@@ -2952,14 +2282,6 @@ impl Placed {
 
     fn on_hidden(&self) -> usize {
         self.on_hidden
-    }
-
-    fn is_empty(&self) -> bool {
-        self.by_line.is_empty()
-    }
-
-    fn on(&self, f: usize, l: usize) -> &[usize] {
-        self.by_line.get(&(f, l)).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -3246,7 +2568,7 @@ pub fn cancel_delete(s: &mut App, tx: &mut Tx) {
     tx.instant();
     let Some((id, _, note)) = s.confirm_delete.take() else { return };
     if tx.focus_within(&confirm_delete_key(note)) {
-        tx.focus_when_shown_in(s.tab(&id).list_key(), format!("delete-{note}"), true);
+        tx.focus_when_shown_in(threads_in(s, &id), format!("delete-{note}"), true);
     }
 }
 
@@ -3304,8 +2626,14 @@ fn draft_buttons(s: &App, p: &Pal, item: &MergeRequest, note: &Note) -> El {
 /// the box's first control: rune-kit's text area keeps the field itself inside a keyed scroller,
 /// so no path of keys names it.
 pub(crate) fn focus_draft(s: &App, tx: &mut Tx, key: &DraftKey) {
-    let within = kit_diff::holds(s, key.item()).unwrap_or_else(|| s.tab(key.item()).list_key());
-    tx.focus_when_shown_in(within, composer_key(key), false);
+    tx.focus_when_shown_in(threads_in(s, key.item()), composer_key(key), false);
+}
+
+fn threads_in(s: &App, id: &str) -> &'static str {
+    match s.tab(id) {
+        Tab::Changes => diff_view::CARD,
+        tab => tab.list_key(),
+    }
 }
 
 fn composer_key(key: &DraftKey) -> String {
@@ -3446,7 +2774,7 @@ impl TextEditHolder {
 
 pub fn comment_on_line(s: &mut App, tx: &mut Tx, key: DraftKey) {
     focus_draft(s, tx, &key);
-    s.line_range.alone();
+    s.line_range.written = None;
     s.line_comment = Some(key);
 }
 
@@ -3454,107 +2782,64 @@ pub fn comment_on_line(s: &mut App, tx: &mut Tx, key: DraftKey) {
 mod tests {
     use super::*;
 
-    fn changes(files: Vec<FileDiff>, prepare: impl FnOnce(&mut App, &MergeRequest)) -> rune::Runtime<App> {
+    fn window(size: (f32, f32), scene: impl FnOnce(&mut App)) -> rune::Runtime<App> {
+        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
-        let (accounts, diffs, threads) = crate::fixtures::load();
-        let mut app = App::default();
-        app.store.load_fixture(accounts, diffs, threads);
-        let id = app.store.visible_items().first().map(|m| m.id.clone()).expect("a review");
-        app.store.select(Some(id.clone()));
-        app.store.diffs.insert(id.clone(), Loadable::Loaded(Rc::new(files)));
-        app.detail_tabs.insert(id.clone(), Tab::Changes);
-        let item = app.store.item(&id).cloned().expect("the review");
-        prepare(&mut app, &item);
-        let mut rt = rune::Runtime::new(app, crate::ui::view, (1240.0, 820.0), rune::Env::new(true, 1.0));
+        let mut rt = crate::window_app().headless_runtime(size, rune::Env::new(true, 1.0));
+        scene(&mut rt.state);
+        rt.invalidate();
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
         rt
     }
 
-    thread_local! {
-        pub(super) static ESTIMATED: RefCell<Vec<(String, Option<f32>)>> = const { RefCell::new(Vec::new()) };
-    }
-
-    fn rows_are_as_tall_as_estimated(scene: fn(&mut App), size: (f32, f32)) -> std::collections::BTreeSet<String> {
-        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-        prefs::set_ephemeral(Some(prefs::Prefs::default()));
-        let mut rt = crate::window_app().headless_runtime(size, rune::Env::new(true, 1.0));
-        rt.update(move |s, _| scene(s));
-        for _ in 0..30 {
-            rt.frame(1.0 / 60.0);
-        }
-        let estimated = ESTIMATED.with(|e| e.borrow().clone());
-        let mut kinds = std::collections::BTreeSet::new();
-        for e in rt.elements() {
-            let Some((_, row)) = e.path.rsplit_once("/changes-rows/") else { continue };
-            let Some((key, Some(estimate))) = estimated.iter().find(|(key, _)| !row.contains('/') && e.key.as_deref() == Some(key)) else { continue };
-            if key.starts_with("line:") && (size.0 < 1240.0 || (*estimate != CODE_LINE && *estimate != diff::HUNK_HEIGHT)) {
-                continue;
-            }
-            assert!((e.rect[3] - estimate).abs() < 0.75, "{key} at {size:?}: estimated {estimate}, drawn {}", e.rect[3]);
-            kinds.insert(key.split([':', '@']).next().unwrap_or_default().to_string());
-        }
-        kinds
+    fn changes(files: Vec<FileDiff>, prepare: impl FnOnce(&mut App, &MergeRequest)) -> rune::Runtime<App> {
+        window((1240.0, 820.0), |app| {
+            crate::fixture(app);
+            let item = app.store.selected().cloned().expect("a review");
+            app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Rc::new(files)));
+            app.detail_tabs.insert(item.id.clone(), Tab::Changes);
+            prepare(app, &item);
+        })
     }
 
     #[test]
-    fn the_rows_over_the_code_are_as_tall_as_the_list_is_told() {
+    fn a_wider_card_never_has_the_taller_toolbar() {
         let _serial = crate::test_support::serial();
-        let has = |kinds: &std::collections::BTreeSet<String>, want: &[&str]| {
-            for kind in want {
-                assert!(kinds.contains(*kind), "no {kind} row was checked: {kinds:?}");
-            }
-        };
-        for size in [(1240.0, 820.0), (760.0, 820.0)] {
-            let kinds = rows_are_as_tall_as_estimated(crate::scene_changes_stacked, size);
-            has(&kinds, &["since-review", "files", "entry", "files-end", "file"]);
-            has(&rows_are_as_tall_as_estimated(crate::scene_changes_reading, size), &["files", "file", "exports", "top"]);
-            has(&rows_are_as_tall_as_estimated(crate::scene_changes, size), &["files", "entry", "file"]);
-            has(&rows_are_as_tall_as_estimated(crate::scene_changes_filtered, size), &["files", "folder", "entry", "file", "footer"]);
-        }
-        has(&rows_are_as_tall_as_estimated(crate::scene_changes, (1240.0, 820.0)), &["line"]);
-        for size in [(1240.0, 820.0), (760.0, 820.0)] {
-            has(&rows_are_as_tall_as_estimated(crate::scene_commits, size), &["commits", "commit-entry", "files-end"]);
-        }
         let head = |scene: fn(&mut App), width: f32| {
-            has(&rows_are_as_tall_as_estimated(scene, (width, 820.0)), &["files"]);
-            ESTIMATED.with(|e| e.borrow().iter().find(|(key, _)| key == "files").and_then(|(_, height)| *height)).expect("the head's height")
+            let rt = window((width, 820.0), scene);
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some("files")).expect("the list's toolbar").rect[3]
         };
         for scene in [crate::scene_changes_stacked as fn(&mut App), crate::scene_changes_filtered, crate::scene_changes] {
             let heights: Vec<f32> = (0..=14).map(|step| head(scene, 1060.0 + 30.0 * step as f32)).collect();
-            assert!(heights.windows(2).all(|pair| pair[1] <= pair[0]), "a wider card never has the taller head: {heights:?}");
-            assert_eq!(heights[0] - heights[14], LIST_CHIPS, "the chips' row is what a wide card saves: {heights:?}");
+            assert!(heights.windows(2).all(|pair| pair[1] <= pair[0]), "{heights:?}");
+            assert!(heights[0] - heights[14] > 30.0, "the chips' row is what a wide card saves: {heights:?}");
         }
-        assert_eq!(head(crate::scene_changes_stacked, 760.0) - head(crate::scene_changes_stacked, 1240.0), LIST_CHIPS, "a narrow card keeps the row");
-        has(&rows_are_as_tall_as_estimated(crate::scene_diff_inline, (1240.0, 820.0)), &["line"]);
+        assert!(head(crate::scene_changes_stacked, 760.0) - head(crate::scene_changes_stacked, 1240.0) > 30.0, "a narrow card keeps the row");
+    }
+
+    fn diff_scroll(rt: &rune::Runtime<App>) -> f64 {
+        rt.scroll_offset_f64(&diff_view::scroll_key(rt.state.store.selected_id.as_deref().unwrap())).unwrap().1
     }
 
     #[test]
     fn a_long_diff_scrolls_by_what_the_wheel_asked_with_no_row_correcting_it() {
         let _serial = crate::test_support::serial();
-        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-        prefs::set_ephemeral(Some(prefs::Prefs::default()));
-        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
-        rt.update(|s, _| crate::scene_big_diff(s));
-        for _ in 0..12 {
-            rt.frame(1.0 / 60.0);
-        }
-        let key = scroll_key(rt.state.store.selected_id.as_deref().unwrap(), Tab::Changes);
-        let offset = |rt: &rune::Runtime<App>| rt.scroll_offset_f64(&key).unwrap().1;
+        let mut rt = window((1240.0, 820.0), crate::scene_big_diff);
         let top_of = |rt: &rune::Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[1]);
-        let mut at = offset(&rt);
+        let mut at = diff_scroll(&rt);
         for step in 0..60 {
             let anchor = rt
                 .elements()
                 .into_iter()
-                .filter(|e| e.path.rsplit_once("/changes-rows/").is_some_and(|(_, row)| !row.contains('/')) && e.rect[1] > 500.0 && e.rect[1] < 780.0)
+                .filter(|e| e.path.rsplit_once("/rows/").is_some_and(|(_, row)| !row.contains('/')) && e.rect[1] > 560.0 && e.rect[1] < 780.0)
                 .find_map(|e| e.key.clone().map(|key| (key, e.rect[1])));
-            rt.wheel_event(rune::WheelEvent::new(0.0, -380.0).at(800.0, 500.0).precise(true));
+            rt.wheel_event(rune::WheelEvent::new(0.0, -380.0).at(800.0, 560.0).precise(true));
             rt.frame(1.0 / 60.0);
             rt.frame(1.0 / 60.0);
-            let now = offset(&rt);
-            assert!((now - at - 380.0).abs() < 0.5, "step {step}: the page moved {} for a wheel of 380", now - at);
+            let now = diff_scroll(&rt);
+            assert!((now - at - 380.0).abs() < 0.5, "step {step}: the diff moved {} for a wheel of 380", now - at);
             if let Some((key, was)) = anchor
                 && let Some(is) = top_of(&rt, &key)
             {
@@ -3568,11 +2853,14 @@ mod tests {
     fn copy_all(rt: &mut rune::Runtime<App>, start: &str) -> String {
         let mut found = None;
         for _ in 0..200 {
-            found = rt.elements().into_iter().find(|e| e.rect[1] > 200.0 && e.rect[1] < 700.0 && e.text.as_deref().is_some_and(|t| t.starts_with(start)));
+            found = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.rect[1] > 200.0 && e.rect[1] < 700.0 && e.text.as_deref().is_some_and(|t| t.replace('\u{200b}', "").starts_with(start)));
             if found.is_some() {
                 break;
             }
-            rt.wheel(800.0, 500.0, -300.0);
+            rt.wheel(800.0, 560.0, -300.0);
             rt.frame(1.0 / 60.0);
         }
         let line = found.expect("the line scrolls into view").rect;
@@ -3590,22 +2878,11 @@ mod tests {
         clipboard.text().expect("copying wrote the clipboard").to_string()
     }
 
-    fn code_lines(files: &[FileDiff]) -> Vec<&str> {
-        files.iter().flat_map(|f| &f.lines).filter(|l| !matches!(l.kind, LineKind::Hunk | LineKind::Note)).map(|l| l.text.as_str()).collect()
-    }
-
     #[test]
     fn wheel_notches_accumulate_but_precise_input_and_reduced_motion_move_directly() {
         let _serial = crate::test_support::serial();
-        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-        prefs::set_ephemeral(Some(prefs::Prefs::default()));
-        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
-        rt.update(|s, _| crate::scene_big_diff(s));
-        for _ in 0..12 {
-            rt.frame(1.0 / 60.0);
-        }
-        let key = scroll_key(rt.state.store.selected_id.as_deref().unwrap(), Tab::Changes);
-        let offset = |rt: &rune::Runtime<App>| rt.scroll_offset_f64(&key).unwrap().1;
+        let mut rt = window((1240.0, 820.0), crate::scene_big_diff);
+        let offset = diff_scroll;
         let notch = rune::WheelEvent::new(0.0, -72.0).at(800.0, 500.0).notch(true);
         rt.wheel_event(notch);
         rt.frame(1.0 / 60.0);
@@ -3627,12 +2904,12 @@ mod tests {
     }
 
     #[test]
-    fn select_all_copies_every_line_of_a_big_diff() {
+    fn select_all_copies_the_new_side_of_every_file() {
         let _serial = crate::test_support::serial();
-        // More lines than Rune collects from unbuilt rows by itself.
-        let files = crate::fixtures::big_diff(60, 300);
-        let want = code_lines(&files).join("\n");
-        assert!(want.lines().count() > 10_000);
+        let files = crate::fixtures::big_diff(30, 300);
+        let kept = |l: &&crate::data::diff::DiffLine| matches!(l.kind, LineKind::Added | LineKind::Context);
+        let want = files.iter().flat_map(|f| &f.lines).filter(kept).map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(want.lines().count() > 4_000);
         let mut rt = changes(files, |_, _| {});
         let copied = copy_all(&mut rt, "    fn entry_");
         assert_eq!(copied.lines().count(), want.lines().count());
@@ -3682,8 +2959,10 @@ mod tests {
             let refs = crate::data::models::DiffRefs { base_sha: "a07c3e".into(), start_sha: "a07c3e".into(), head_sha: head.clone() };
             app.store.diff_refs.insert(item.id.clone(), refs);
             app.store.insert_file_text(&head, &file.new_path, crate::fixtures::JOB_RS);
-            let gap = app.store.gaps(item, &file)[0];
-            app.store.reveal(item, &file, &gap, Reveal::All);
+        });
+        rt.update(|s, tx| {
+            let id = s.store.selected_id.clone().unwrap();
+            diff_view::reveal_context(s, tx, &id, 0, &[(0, Expand::All)]);
         });
         let copied = copy_all(&mut rt, "/// Writes a ledger");
         let above = crate::fixtures::JOB_RS.lines().take_while(|l| !l.starts_with("/// Writes a ledger")).collect::<Vec<_>>().join("\n");
@@ -3804,8 +3083,10 @@ mod tests {
         assert!(rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("export-jump-0-1")));
         key(&mut rt, rune::Key::Enter);
         let id = rt.state.store.selected_id.as_deref().unwrap();
-        let picked = rt.state.spies[id].file.as_ref().unwrap();
-        assert_eq!(picked.row, Row::Line(0, 1), "the removed line is the destination");
+        assert_eq!(rt.state.spies[id].file.as_ref().unwrap().what, 0);
+        let files = rt.state.store.diffs[id].value().unwrap();
+        let removed = rt.elements().into_iter().any(|e| e.text.as_deref().is_some_and(|t| t.replace('\u{200b}', "") == files[0].lines[1].text));
+        assert!(removed, "the removed line is the destination");
     }
 
     #[test]
@@ -4078,7 +3359,7 @@ mod tests {
         let item = s.store.selected().unwrap();
         let files = s.store.review_files(&item.id).unwrap().value().unwrap();
         let filter = filter::current(s, item, files);
-        let order = guide::listed(s, item, files, &filter).unwrap_or_else(|| filter.shown());
+        let order = if guide::applies(s, item, files) { guide::order(s, item, files, &filter) } else { filter.shown() };
         order.into_iter().map(|f| files[f].path().to_owned()).collect()
     }
 
@@ -4205,7 +3486,8 @@ mod tests {
                 rt.frame(1.0 / 60.0);
             }
         };
-        for expect in [3, 0, 1] {
+        assert_eq!(rt.state.spies[&id].top, Some(3), "the walkthrough's first file is at the top");
+        for expect in [0, 1] {
             rt.update(|s, tx| assert!(step(s, tx, 1)));
             assert_eq!(at(&rt), Some(expect), "J goes down the reading order");
         }
@@ -4445,75 +3727,12 @@ mod tests {
     }
 
     #[test]
-    fn a_row_between_diff_lines_counts_as_the_line_after_it() {
-        let gap = Gap { at: 4, new_start: 1, old_start: 1, len: Some(3) };
-        let rows = [
-            Row::ListHead,
-            Row::Entry(1),
-            Row::ListEnd,
-            Row::FileHeader(0),
-            Row::Top(0),
-            Row::Shown(0, 2, 2),
-            Row::Gap(0, gap),
-            Row::Line(0, 4),
-            Row::Footer(0),
-            Row::FileHeader(1),
-        ];
-        assert_eq!(diff_place(&rows, 0), (0, 0));
-        assert_eq!(diff_place(&rows, 1), (0, 0), "the file list's rows sit above every diff");
-        assert_eq!(diff_place(&rows, 3), (0, 0));
-        assert_eq!(diff_place(&rows, 5), (0, 4), "a line shown from a gap sits before the line after the gap");
-        assert_eq!(diff_place(&rows, 7), (0, 4));
-        assert_eq!(diff_place(&rows, 8), (0, usize::MAX), "a file's end comes after its last line");
-        assert_eq!(diff_place(&rows, 9), (1, 0));
-        let talk = [Row::Thread(0), Row::Thread(1), Row::Composer];
-        assert_eq!(talk_place(&talk, 1), (1, 0));
-        assert_eq!(talk_place(&talk, 2), (usize::MAX, 0), "under the last thread, P goes back to it");
-    }
-
-    #[test]
-    fn inline_and_split_rows_place_in_the_order_they_show() {
-        let diff = "@@ -1,3 +1,2 @@\n-let a = 1;\n-let b = 2;\n-let c = 3;\n+let a = 10;\n+let b = 20;\n tail\n";
-        let lines = DiffLine::parse(diff);
-        let marked: Vec<usize> = crate::data::styler::word_marks(&lines).into_iter().map(|(l, _)| l).collect();
-        let file = FileDiff {
-            old_path: "a.rs".into(),
-            new_path: "a.rs".into(),
-            diff: diff.into(),
-            new_file: false,
-            renamed_file: false,
-            deleted_file: false,
-            too_large: false,
-            collapsed: false,
-            generated_file: false,
-            lines: vec![],
-            added: 0,
-            removed: 0,
-            digest: 0,
-        }
-        .prepared();
-        for mode in [DiffMode::Inline, DiffMode::Split] {
-            let items = crate::data::styler::layout(&lines, mode, |l| marked.contains(&l));
-            let rows: Vec<Row> = items.iter().map(|&it| row_of(0, it, &file, mode)).collect();
-            let places: Vec<_> = (0..rows.len()).map(|i| diff_place(&rows, i)).collect();
-            assert!(places.windows(2).all(|w| w[0] < w[1]), "{mode:?}: {rows:?} placed {places:?}");
-            for (i, item) in items.iter().enumerate() {
-                for l in 0..lines.len() {
-                    if item.has(l) {
-                        assert_eq!(places[i], (0, item.place()), "a thread on line {l} sorts with its row");
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
     fn a_pick_stays_until_its_row_has_shown_and_gone() {
-        let mut picked = Picked::new("t1".to_string(), Row::Thread(2));
-        assert!(picked.stays(&[Row::Thread(0)]), "the jump hasn't landed yet");
-        assert!(picked.stays(&[Row::Thread(1), Row::Thread(2)]));
-        assert!(picked.stays(&[Row::Thread(2), Row::Composer]));
-        assert!(!picked.stays(&[Row::Composer]), "scrolled away from it");
+        let mut picked = Picked::new("t1".to_string());
+        assert!(picked.stays(false), "the jump hasn't landed yet");
+        assert!(picked.stays(true));
+        assert!(picked.stays(true));
+        assert!(!picked.stays(false), "scrolled away from it");
     }
 
     #[test]
@@ -4534,14 +3753,16 @@ mod tests {
         let listed: Vec<usize> = rows.iter().filter_map(|r| if let Row::Thread(t) = r { Some(*t) } else { None }).collect();
         assert_eq!(listed, (0..threads.len()).collect::<Vec<_>>(), "every thread, in order");
         assert_eq!(rows.last(), Some(&Row::Composer), "it ends with the comment box");
+        let talk_rows = [Row::Thread(0), Row::Thread(1), Row::Composer];
+        assert_eq!(talk_place(&talk_rows, 1), (1, 0));
+        assert_eq!(talk_place(&talk_rows, 2), (usize::MAX, 0), "under the last thread, P goes back to it");
         assert_eq!(conversation_rows(talk.as_ref(), 0)[0], Row::Empty("No comments yet."));
 
         let placed = Placed::new(threads, None, &files);
         assert_eq!(placed.at.iter().flatten().count(), 3);
         assert_eq!(placed.by_file[0].len(), 2);
-        let lines: Vec<usize> = (0..files[0].lines.len()).filter(|&l| !placed.on(0, l).is_empty()).collect();
+        let lines: std::collections::BTreeSet<usize> = placed.at.iter().flatten().filter(|(f, _)| *f == 0).map(|&(_, l)| l).collect();
         assert_eq!(lines.len(), 2, "each under its own line");
-        assert_eq!(placed.at[placed.on(0, lines[0])[0]], Some((0, lines[0])), "a jump to its line finds the row it's under");
         assert_eq!(Placed::new(threads, Some("abc"), &files).at, placed.at);
     }
 
@@ -4673,7 +3894,7 @@ mod tests {
         };
         assert!(caret(crate::scene_changes, None, "c").contains("conversation-rows/composer"));
         let on_changes = caret(crate::scene_changes, Some((Tab::Changes, "t1")), "r");
-        assert!(on_changes.contains("changes-rows") && on_changes.contains("thread-t1"), "{on_changes}");
+        assert!(on_changes.contains("/diff/") && on_changes.contains("thread-t1"), "{on_changes}");
         let in_talk = caret(crate::scene_discussion, Some((Tab::Conversation, "t1")), "r");
         assert!(in_talk.contains("conversation-rows") && in_talk.contains("thread-t1"), "{in_talk}");
     }

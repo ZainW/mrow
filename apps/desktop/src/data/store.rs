@@ -8,7 +8,7 @@ use chrono::{Local, Utc};
 use super::analysis;
 use super::bg::Bg;
 use super::cache::{self, Detail, Disk, SavedAccount, SavedQueue};
-use super::diff::{self, DiffLine, Gap, Reveal, Shown};
+use super::diff::{self, DiffLine};
 use super::forge::{CommitCache, Forge, QueueResult};
 use super::github;
 use super::inbox::{self, Event, Notice};
@@ -266,8 +266,6 @@ pub struct Store {
     polling: HashMap<String, u64>,
     pub people: HashMap<(String, String), Loadable<Rc<Vec<Person>>>>,
     pub file_texts: HashMap<String, Loadable<Rc<Vec<String>>>>,
-    pub shown: HashMap<String, BTreeMap<i64, Shown>>,
-    pub context_version: u64,
     pub fetched_ahead: HashMap<String, Date>,
     saved: cache::Saved,
 }
@@ -348,8 +346,6 @@ impl Default for Store {
             polling: HashMap::new(),
             people: HashMap::new(),
             file_texts: HashMap::new(),
-            shown: HashMap::new(),
-            context_version: 0,
             fetched_ahead: HashMap::new(),
             saved: cache::Saved::default(),
         }
@@ -3525,35 +3521,10 @@ impl Store {
         self.file_texts.get(&text_key(&refs.head_sha, &file.new_path))
     }
 
-    pub fn gaps(&self, item: &MergeRequest, file: &FileDiff) -> Vec<Gap> {
-        if !self.expandable(item, file) {
-            return Vec::new();
-        }
-        let len = self.file_text(item, file).and_then(Loadable::value).map(|t| t.len());
-        diff::gaps(&file.lines, len)
-    }
-
     fn forget_file_texts(&mut self, selected: Option<&str>) {
         let kept: Vec<&str> = selected.into_iter().chain(self.windowed.iter().map(String::as_str)).collect();
         let heads: Vec<String> = kept.iter().filter_map(|id| self.diff_refs.get(*id)).map(|r| format!("{}|", r.head_sha)).collect();
         self.file_texts.retain(|k, _| heads.iter().any(|h| k.starts_with(h.as_str())));
-        self.shown.retain(|k, _| kept.iter().any(|id| k.starts_with(&format!("{id}|"))));
-        self.context_version += 1;
-    }
-
-    fn shown_key(item: &MergeRequest, file: &FileDiff) -> String {
-        format!("{}|{}|{}", item.id, file.id(), file.digest)
-    }
-
-    pub fn shown(&self, item: &MergeRequest, file: &FileDiff, gap: &Gap) -> Shown {
-        self.shown.get(&Self::shown_key(item, file)).and_then(|g| g.get(&gap.new_start)).copied().unwrap_or_default()
-    }
-
-    pub fn reveal(&mut self, item: &MergeRequest, file: &FileDiff, gap: &Gap, how: Reveal) {
-        let now = self.shown(item, file, gap).reveal(how);
-        self.shown.entry(Self::shown_key(item, file)).or_default().insert(gap.new_start, now);
-        self.context_version += 1;
-        self.load_file_text(item, file);
     }
 
     pub fn load_file_text(&mut self, item: &MergeRequest, file: &FileDiff) {
@@ -3566,7 +3537,6 @@ impl Store {
             self.file_texts.retain(|k, v| matches!(v, Loadable::Loading) || k.starts_with(&format!("{sha}|")));
         }
         self.file_texts.insert(key.clone(), Loadable::Loading);
-        self.context_version += 1;
         let request = self.start_request(format!("file {key}"));
         let (item, path) = (item.clone(), file.new_path.clone());
         self.bg.spawn(move || Msg::FileText { key, request, result: item.kind().file_at(&item, &path, &sha) });
@@ -3581,18 +3551,18 @@ impl Store {
             Err(e) => Loadable::Failed(e),
         };
         self.file_texts.insert(key, value);
-        self.context_version += 1;
     }
 
     pub fn context_line(&self, item: &MergeRequest, file: &FileDiff, new: i64) -> Option<DiffLine> {
-        let gap = self.gaps(item, file).into_iter().find(|g| g.len.is_some_and(|n| (g.new_start..g.new_start + n).contains(&new)))?;
-        let text = self.file_text(item, file).and_then(Loadable::value).and_then(|t| t.get(usize::try_from(new - 1).ok()?).cloned());
+        let whole = self.file_text(item, file).and_then(Loadable::value);
+        let gaps = if self.expandable(item, file) { diff::gaps(&file.lines, whole.map(|t| t.len())) } else { Vec::new() };
+        let gap = gaps.into_iter().find(|g| g.len.is_some_and(|n| (g.new_start..g.new_start + n).contains(&new)))?;
+        let text = whole.and_then(|t| t.get(usize::try_from(new - 1).ok()?).cloned());
         Some(DiffLine { kind: diff::LineKind::Context, text: text.unwrap_or_default(), old_number: Some(gap.old_number(new)), new_number: Some(new) })
     }
 
     pub fn insert_file_text(&mut self, sha: &str, path: &str, text: &str) {
         self.file_texts.insert(text_key(sha, path), Loadable::Loaded(Rc::new(diff::text_lines(text))));
-        self.context_version += 1;
     }
 }
 

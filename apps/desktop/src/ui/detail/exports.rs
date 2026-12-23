@@ -1,7 +1,7 @@
 use super::*;
 
-pub(super) const HEAD_HEIGHT: f32 = 28.0;
-pub(super) const ITEM_HEIGHT: f32 = 26.0;
+const HEAD_HEIGHT: f32 = 28.0;
+const ITEM_HEIGHT: f32 = 26.0;
 
 pub(super) fn mark(p: &Pal, file: &FileDiff, lines: &[usize]) -> Option<El> {
     if lines.is_empty() {
@@ -16,13 +16,6 @@ pub(super) fn mark(p: &Pal, file: &FileDiff, lines: &[usize]) -> Option<El> {
     }
     let mark = row().key("exports-mark").center_y().h(18.0).a11y_hidden().child(super::entry_note(p, format!("{} exported", lines.len())));
     Some(tip.for_pointer(mark))
-}
-
-pub(super) fn expanded(s: &App, item: &MergeRequest, files: &[FileDiff]) -> Vec<usize> {
-    if s.expanded_exports.is_empty() {
-        return Vec::new();
-    }
-    files.iter().enumerate().filter_map(|(f, file)| s.expanded_exports.contains(&s.fold_key(&item.id, &file.id())).then_some(f)).collect()
 }
 
 pub(super) fn disclosure(s: &App, p: &Pal, page: &Page, f: usize) -> El {
@@ -57,6 +50,8 @@ pub(super) fn item(p: &Pal, page: &Page, f: usize, l: usize) -> El {
     let files = page.files.clone();
     let line = &files[f].lines[l];
     let (number, side, sign, ink) = if line.kind == LineKind::Added { (line.new_number, "new", "+", p.green) } else { (line.old_number, "old", "−", p.red) };
+    let widest = files[f].lines.iter().filter_map(|line| line.old_number.max(line.new_number)).max().unwrap_or(0);
+    let digits = widest.to_string().len().max(2);
     let number = number.map(|n| n.to_string()).unwrap_or_default();
     let title = line.text.trim().to_owned();
     let link = row()
@@ -73,7 +68,7 @@ pub(super) fn item(p: &Pal, page: &Page, f: usize, l: usize) -> El {
         .hover(p.hover)
         .child(
             row()
-                .w(7.0 * page.code.digits[f] as f32)
+                .w(7.0 * digits as f32)
                 .justify_end()
                 .a11y_hidden()
                 .child(text(number.clone()).font(mono(11.0, 400.0).features("'tnum' 1")).color(p.secondary).single_line()),

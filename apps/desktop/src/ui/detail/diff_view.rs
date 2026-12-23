@@ -1,0 +1,1665 @@
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, rule, text};
+use rune_kit::Kit;
+use rune_kit::diff::{self as kit, Annotation, DiffAction, DiffLook, DiffRowKind, DiffRowMeta, DiffState, DiffView, LineRange, LineRef, PreparedDiff, Side};
+
+use super::{
+    CHANGES_INSET, CHANGES_TOP, Head, PAGE_WIDTH, Page, PageRows, Row, Tab, changed_files, commits, composer, exports, file_bar, find, guide, hunks,
+    image_diff, is_here, page_rows, ranges, row_content, show_diff, slot, takes_replies, thread_card, threads, unshown, waits_for_click, walk,
+};
+use crate::app::{App, DraftKey};
+use crate::data::diff::DiffMode;
+use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, fnv1a};
+use crate::data::patch::{self, Lines};
+use crate::data::prefs;
+use crate::data::store::Loadable;
+use crate::ui::theme::{MEDIUM, Pal, mono, ui};
+
+const FILES_ROOM: f32 = 234.0;
+const DIFF_ROOM: f32 = 220.0;
+pub(crate) const HEADER: f32 = 37.0;
+const LINE: f32 = 20.0;
+const LEAD: usize = 4;
+const THREAD_INSET: f32 = 30.0;
+pub(super) const FILES: &str = "diff-files";
+pub(super) const HUNK_HEIGHT: f32 = 28.0;
+pub(super) const CARD: &str = "diff";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Entry {
+    Section(usize),
+    File(usize),
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Entries(Vec<Entry>);
+
+impl Entries {
+    pub(super) fn files(order: &[usize]) -> Entries {
+        Entries(order.iter().map(|&f| Entry::File(f)).collect())
+    }
+
+    pub(super) fn commits(set: &CommitSet, folded: &[bool]) -> Entries {
+        let under = |c: usize| if folded[c] { 0..0 } else { set.spans[c].clone() };
+        Entries((0..set.commits.len()).flat_map(|c| std::iter::once(Entry::Section(c)).chain(under(c).map(Entry::File))).collect())
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn at(&self, e: usize) -> Option<Entry> {
+        self.0.get(e).copied()
+    }
+
+    pub(super) fn file(&self, e: usize) -> Option<usize> {
+        match self.at(e)? {
+            Entry::File(f) => Some(f),
+            Entry::Section(_) => None,
+        }
+    }
+
+    pub(super) fn of(&self, entry: Entry) -> Option<usize> {
+        self.0.iter().position(|&e| e == entry)
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    shown: HashMap<String, Shown>,
+    none: DiffState,
+}
+
+#[derive(Default)]
+struct Shown {
+    files: Rc<Vec<FileDiff>>,
+    entries: Rc<Entries>,
+    lines: Rc<Vec<Lines>>,
+    keys: Vec<String>,
+    head: Option<String>,
+    diff: DiffState,
+    parsed: HashMap<usize, kit::FileDiff>,
+    threads: Option<Rc<Vec<Discussion>>>,
+    composing: Option<DraftKey>,
+    marked: HashSet<(usize, Side, u32)>,
+    lit: Option<LineRange>,
+    asked: HashSet<usize>,
+}
+
+impl State {
+    fn diff(&self, id: &str) -> &DiffState {
+        self.shown.get(id).map_or(&self.none, |shown| &shown.diff)
+    }
+
+    fn diff_mut(&mut self, id: &str) -> &mut DiffState {
+        match self.shown.get_mut(id) {
+            Some(shown) => &mut shown.diff,
+            None => &mut self.none,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn of(&self, id: &str) -> Option<&DiffState> {
+        self.shown.get(id).map(|shown| &shown.diff)
+    }
+}
+
+struct Focus {
+    entry: usize,
+    note: Option<String>,
+    header: bool,
+    key: String,
+    ring: bool,
+}
+
+fn focus(tx: &Tx, id: &str) -> Option<Focus> {
+    let path = tx.focused_path()?;
+    let (_, inside) = path.split_once(&format!("/{}/", view_key(id)))?;
+    let (_, at) = inside.split_once("/rows/df")?;
+    let (row, within) = at.split_once('/')?;
+    Some(Focus {
+        entry: row.split(['.', '#']).next()?.parse().ok()?,
+        note: within.split_once("notes/").map(|(_, note)| note.split('/').next().unwrap_or_default().to_string()),
+        header: within.contains("/file-") || within.contains("commit-"),
+        key: within.rsplit('/').next()?.to_string(),
+        ring: tx.focus_visible(),
+    })
+}
+
+impl Shown {
+    fn line(&self, e: usize, l: usize) -> Option<LineRef> {
+        patch::at(self.files.get(self.entries.file(e)?)?.lines.get(l)?)
+    }
+
+    fn lines(&self, e: usize) -> Option<&Lines> {
+        self.lines.get(self.entries.file(e)?)
+    }
+
+    fn first_row(&self, e: usize) -> usize {
+        let (mut from, mut to) = (0, self.diff.row_count());
+        while from < to {
+            let mid = from + (to - from) / 2;
+            if self.diff.row_meta(mid).is_some_and(|m| m.file < e) { from = mid + 1 } else { to = mid }
+        }
+        from
+    }
+
+    fn lay_out(&mut self, files: &Rc<Vec<FileDiff>>, entries: &Rc<Entries>, mode: kit::DiffMode, folded: &[bool], tx: &mut Tx, id: &str) {
+        let fresh = !Rc::ptr_eq(&self.files, files);
+        let (old_files, old) = (self.files.clone(), self.entries.clone());
+        let was_folded: Vec<bool> = (0..old.0.len()).map(|e| self.diff.collapsed(e)).collect();
+        let now = |e: usize| match old.at(e)? {
+            Entry::File(f) if fresh => entries.of(Entry::File(files.iter().position(|file| file.id() == old_files[f].id())?)),
+            Entry::Section(_) if fresh => None,
+            entry => entries.of(entry),
+        };
+        let turned = |e: usize| now(e).is_some_and(|now| folded[now] && !was_folded[e]);
+        let top = self.diff.visible_rows().start;
+        let under_header = top + (HEADER / LINE).ceil() as usize;
+        let place = (top > 0)
+            .then(|| {
+                (under_header..under_header + LEAD).filter_map(|r| self.diff.row_meta(r)).find(|m| m.kind == DiffRowKind::Line).or(self.diff.row_meta(top))
+            })
+            .flatten();
+        let focus = focus(tx, id);
+
+        let mut texts: Vec<(usize, Arc<str>)> = Vec::new();
+        let mut opened = Vec::new();
+        for e in 0..old.0.len() {
+            let (Some(now), Some(text)) = (now(e).filter(|_| !fresh), self.diff.attached_text(e)) else { continue };
+            texts.push((now, text.clone()));
+            opened.extend((0..=self.diff.files()[e].hunks.len()).filter(|&gap| self.diff.hidden(e, gap) == Some(0)).map(|gap| (now, gap)));
+        }
+        let taken = self.diff.take_files();
+        if fresh {
+            self.parsed.clear();
+            self.lines = Rc::new(files.iter().map(Lines::of).collect());
+            self.asked.clear();
+        } else {
+            self.parsed.extend(old.0.iter().zip(taken).filter_map(|(entry, file)| match entry {
+                Entry::File(f) => Some((*f, file)),
+                Entry::Section(_) => None,
+            }));
+        }
+        let next: Vec<kit::FileDiff> = entries
+            .0
+            .iter()
+            .map(|entry| match entry {
+                Entry::Section(_) => patch::blank(),
+                Entry::File(f) => self.parsed.remove(f).unwrap_or_else(|| patch::file(&files[*f])),
+            })
+            .collect();
+        // The kit lays every row out again at each fold, and only one file's while it shows one:
+        // the folds are set over the shortest file, and everything is laid out once after them.
+        let shortest = (0..next.len()).min_by_key(|&e| next[e].hunks.iter().map(|h| h.lines.len()).sum::<usize>());
+        self.diff.adopt_prepared(PreparedDiff::with_options(next, mode, true, shortest).with_attached_texts(texts));
+        for (e, _) in folded.iter().enumerate().filter(|(_, folded)| **folded) {
+            self.diff.set_collapsed(e, true);
+        }
+        for (e, gap) in opened {
+            self.diff.expand(e, gap, kit::Expand::All);
+        }
+        self.diff.show_only(None);
+        (self.files, self.entries) = (files.clone(), entries.clone());
+
+        if let Some(meta) = place {
+            tx.instant();
+            match (meta.file..old.0.len()).filter(|&e| !turned(e)).find_map(|e| Some((e, now(e)?))) {
+                Some((e, now)) if e == meta.file && !folded[now] => {
+                    let line = meta.new_line.map(|n| LineRef::new(Side::New, n)).or(meta.old_line.map(|n| LineRef::new(Side::Old, n)));
+                    match line.filter(|&at| self.diff.row_of_line(now, at.side, at.line).is_some()) {
+                        Some(at) => self.diff.scroll_to_line(now, at, tx),
+                        None => self.diff.scroll_to_file(now, tx),
+                    }
+                }
+                Some((_, now)) => self.diff.scroll_to_file(now, tx),
+                None => self.diff.scroll_to_file(0, tx),
+            }
+        }
+        let Some(focus) = focus else { return };
+        if let Some(note) = focus.note.filter(|_| !turned(focus.entry)) {
+            tx.focus_when_shown_in(note, focus.key, focus.ring);
+            return;
+        }
+        let gone = turned(focus.entry) && now(focus.entry) != Some(focus.entry);
+        let on = if gone { Some(focus.entry.min(entries.0.len().saturating_sub(1))) } else { now(focus.entry) };
+        match on.and_then(|e| entries.at(e)) {
+            Some(Entry::File(f)) => {
+                tx.focus_when_shown_in(format!("file-{f}"), if focus.header { focus.key } else { "fold".into() }, focus.ring);
+            }
+            Some(Entry::Section(c)) if focus.header => tx.focus_when_shown_in(format!("commit-{c}"), focus.key, focus.ring),
+            _ => {}
+        }
+    }
+
+    fn fold(&mut self, e: usize, folded: bool, tx: &mut Tx, id: &str) {
+        let Some(f) = self.entries.file(e) else { return };
+        let stuck = folded && self.diff.sticky_file() == Some(e);
+        let focus = focus(tx, id).filter(|focus| focus.entry == e && !focus.header);
+        if let Some(focus) = &focus {
+            tx.focus_when_shown_in(format!("file-{f}"), "fold", focus.ring);
+        }
+        self.diff.set_collapsed(e, folded);
+        if stuck || (folded && focus.is_some()) {
+            tx.instant();
+            self.diff.scroll_to_file(e, tx);
+        }
+    }
+}
+
+fn fold_key(id: &str, file: &FileDiff) -> String {
+    format!("{id}|{}", file.id())
+}
+
+pub fn follow(s: &mut App, tx: &mut Tx) -> bool {
+    let ids: Vec<String> = crate::ui::windows::on_screen(s).into_iter().map(str::to_string).collect();
+    s.diff_view.shown.retain(|id, _| ids.contains(id));
+    let mut changed = false;
+    for id in &ids {
+        if s.tab(id) == Tab::Changes || s.diff_view.shown.contains_key(id) {
+            changed |= sync(s, tx, id);
+        }
+    }
+    changed
+}
+
+fn commentable(s: &App, item: &MergeRequest) -> bool {
+    item.is_open() && !commits::on() && !s.store.scoped(&item.id)
+}
+
+fn outside(s: &App, item: &MergeRequest) -> bool {
+    commentable(s, item) && item.kind().comments_outside_diff()
+}
+
+pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
+    let shows = s.store.item(id).and_then(|item| {
+        let files = changed_files(s, id)?.clone();
+        let entries = page_rows(s, item).entries;
+        (!entries.is_empty()).then(|| (item.clone(), files, entries))
+    });
+    let Some((item, files, entries)) = shows else {
+        return s.diff_view.shown.remove(id).is_some();
+    };
+    let outside = outside(s, &item);
+    let threaded = !commits::on() && !s.store.scoped(id);
+    let mode = if prefs::read(|p| p.diff_mode) == DiffMode::Split { kit::DiffMode::Split } else { kit::DiffMode::Unified };
+    let mut said = None;
+    let App { store, diff_view, collapsed, expanded_large, line_comment, line_range, spies, .. } = s;
+    let head = store.diff_refs.get(id).map(|refs| refs.head_sha.as_str());
+    if !diff_view.shown.contains_key(id) {
+        diff_view.shown.insert(id.to_string(), Shown::default());
+    }
+    let Some(shown) = diff_view.shown.get_mut(id) else { return false };
+    let mut changed = false;
+    let moved = !Rc::ptr_eq(&shown.files, &files) || !(Rc::ptr_eq(&shown.entries, &entries) || shown.entries == entries);
+    if moved {
+        let set = store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
+        let key = |entry: &Entry| match (entry, set) {
+            (Entry::File(f), Some(set)) => commits::expand_key(&item, set, *f),
+            (Entry::File(f), None) => fold_key(id, &files[*f]),
+            (Entry::Section(_), _) => String::new(),
+        };
+        shown.keys = entries.0.iter().map(key).collect();
+    }
+    let folded: Vec<bool> = entries
+        .0
+        .iter()
+        .zip(&shown.keys)
+        .map(|(entry, key)| match entry {
+            Entry::Section(_) => true,
+            Entry::File(f) => collapsed.contains(key) || (waits_for_click(&files[*f]) && !expanded_large.contains(key)),
+        })
+        .collect();
+    let turned: Vec<usize> = (0..folded.len()).filter(|&e| shown.diff.collapsed(e) != folded[e]).collect();
+    if moved || turned.len() > 1 {
+        shown.lay_out(&files, &entries, mode, &folded, tx, id);
+        shown.threads = None;
+        shown.composing = None;
+        shown.marked.clear();
+        shown.lit = None;
+        shown.diff.set_annotations(Vec::new());
+        changed = true;
+    } else if let [e] = turned[..] {
+        shown.fold(e, folded[e], tx, id);
+        changed = true;
+    }
+    if shown.diff.mode() != mode {
+        shown.diff.set_mode(mode);
+        changed = true;
+    }
+    if shown.head.as_deref() != head {
+        shown.head = head.map(str::to_string);
+        shown.threads = None;
+    }
+    let threads = store.discussions.get(id).and_then(Loadable::value).filter(|_| threaded);
+    let composing = line_comment.as_ref().filter(|key| key.item() == id && threaded);
+    let same_threads = match (&shown.threads, threads) {
+        (Some(was), Some(now)) => Rc::ptr_eq(was, now),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same_threads || shown.composing.as_ref() != composing {
+        if shown.composing.is_some() && composing.is_none() {
+            shown.diff.set_selection(None);
+        }
+        let (notes, marked) = annotations(&files, &entries, threads.map_or(&[], |t| t.as_slice()), head, composing, outside);
+        shown.diff.set_annotations(notes);
+        shown.marked = marked;
+        shown.threads = threads.cloned();
+        shown.composing = composing.cloned();
+        changed = true;
+    }
+    let span = match composing {
+        Some(key) => line_range.written(key).map(|written| (COMPOSER.to_string(), written.span)),
+        None => spies.get(id).and_then(|spy| spy.thread[slot(Tab::Changes)].as_ref()).and_then(|here| {
+            let thread = threads?.iter().find(|thread| thread.id == here.what)?;
+            Some((note_id(thread), ranges::span(thread)?))
+        }),
+    };
+    let lit = span.and_then(|(note, span)| {
+        let at = |number: i64| Some(LineRef::new(if span.old { Side::Old } else { Side::New }, u32::try_from(number).ok()?));
+        Some(LineRange { file: shown.diff.annotations().iter().find(|a| a.id == note)?.file, start: at(span.from)?, end: at(span.to)? })
+    });
+    if shown.lit != lit {
+        if lit.is_some() || shown.diff.selection() == shown.lit {
+            shown.diff.set_selection(lit);
+        }
+        shown.lit = lit;
+        changed = true;
+    }
+    for f in shown.asked.iter().copied().collect::<Vec<_>>() {
+        let Some(e) = entries.of(Entry::File(f)) else { continue };
+        match head.and_then(|sha| store.file_texts.get(&format!("{sha}|{}", files[f].new_path))) {
+            Some(Loadable::Loaded(lines)) => {
+                shown.diff.attach_file_text(e, lines.join("\n"));
+            }
+            Some(Loadable::Loading) => continue,
+            Some(Loadable::Failed(why)) => {
+                shown.diff.fail_file_text(e);
+                said = Some(format!("Couldn’t load the file: {why}"));
+            }
+            _ => shown.diff.fail_file_text(e),
+        }
+        shown.asked.remove(&f);
+        changed = true;
+    }
+    if let Some(said) = said {
+        s.store.show(&said);
+    }
+    changed
+}
+
+fn note_id(thread: &Discussion) -> String {
+    format!("t{}", thread.id)
+}
+
+const COMPOSER: &str = "c";
+
+fn annotations(
+    files: &[FileDiff],
+    entries: &Entries,
+    threads: &[Discussion],
+    head: Option<&str>,
+    composing: Option<&DraftKey>,
+    outside: bool,
+) -> (Vec<Annotation>, HashSet<(usize, Side, u32)>) {
+    let mut notes = Vec::new();
+    let mut marked = HashSet::new();
+    let on = |f: usize, l: usize| Some((entries.of(Entry::File(f))?, patch::at(files[f].lines.get(l)?)?));
+    for thread in threads {
+        let Some((e, at)) = super::line_of(thread, head, files).and_then(|(f, l)| on(f, l)) else { continue };
+        marked.insert((e, at.side, at.line));
+        notes.push(Annotation::new(e, at, note_id(thread)));
+    }
+    let named = |id: &str| files.iter().position(|file| file.id() == id);
+    let writing = match composing {
+        Some(DraftKey::Line(_, file, l)) => named(file).and_then(|f| on(f, *l)),
+        Some(DraftKey::Context(_, file, new)) if outside => {
+            let at = u32::try_from(*new).ok().map(|line| LineRef::new(Side::New, line));
+            named(file).and_then(|f| entries.of(Entry::File(f))).zip(at)
+        }
+        _ => None,
+    };
+    notes.extend(writing.map(|(e, at)| Annotation::new(e, at, COMPOSER)));
+    (notes, marked)
+}
+
+pub fn rest(s: &App) {
+    for shown in s.diff_view.shown.values() {
+        shown.diff.rest();
+    }
+}
+
+fn ready<'a>(s: &'a mut App, tx: &mut Tx, id: &str) -> Option<&'a mut Shown> {
+    sync(s, tx, id);
+    s.diff_view.shown.get_mut(id)
+}
+
+pub(super) fn to_entry(s: &mut App, tx: &mut Tx, id: &str, entry: Entry) {
+    let Some(shown) = ready(s, tx, id) else { return };
+    if let Some(e) = shown.entries.of(entry) {
+        shown.diff.scroll_to_file(e, tx);
+    }
+}
+
+pub(super) fn to_top(s: &mut App, tx: &mut Tx, id: &str) {
+    if let Some(shown) = ready(s, tx, id) {
+        shown.diff.scroll_to_file(0, tx);
+        tx.scroll_to_instant(FILES, 0.0, 0.0);
+    }
+}
+
+pub(super) fn to_line(s: &mut App, tx: &mut Tx, id: &str, f: usize, l: usize) {
+    let Some(shown) = ready(s, tx, id) else { return };
+    let Some(e) = shown.entries.of(Entry::File(f)) else { return };
+    let Some(at) = shown.line(e, l) else { return shown.diff.scroll_to_file(e, tx) };
+    let diff = &mut shown.diff;
+    diff.scroll_to_line(e, at, tx);
+    let over = diff.row_of_line(e, at.side, at.line).and_then(|r| {
+        let rows = (r.saturating_sub(LEAD)..r).filter_map(|r| diff.row_meta(r));
+        let mut lines = rows.skip_while(|m| m.file != e || m.kind != DiffRowKind::Line);
+        lines.next().and_then(line_at)
+    });
+    if let Some(over) = over {
+        diff.scroll_to_line(e, over, tx);
+    }
+}
+
+fn line_at(meta: DiffRowMeta) -> Option<LineRef> {
+    meta.new_line.map(|n| LineRef::new(Side::New, n)).or(meta.old_line.map(|n| LineRef::new(Side::Old, n)))
+}
+
+pub(super) fn to_hunk(s: &mut App, tx: &mut Tx, id: &str, f: usize, l: usize) {
+    let Some(shown) = ready(s, tx, id) else { return };
+    let Some(e) = shown.entries.of(Entry::File(f)) else { return };
+    if let Some((ordinal, at)) = shown.lines[f].headers.binary_search(&l).ok().and_then(|h| Some((h, first_line(shown, e, h)?))) {
+        shown.diff.scroll_to_line(e, at, tx);
+        if shown.diff.hidden(e, ordinal).is_some_and(|n| n > 0) {
+            // A kit hunk header is part of its gap row, above the first line. The gap has
+            // no public scroll target; address the same virtual row the kit gives its gap.
+            let root = view_key(id);
+            let gap = format!("df{e}.g{ordinal}");
+            tx.scroll_into_view_in(root.clone(), gap.clone());
+            tx.scroll_key_to(format!("{root}/scroll-scroll-area/scroll/rows/{gap}"), HEADER);
+        }
+    }
+}
+
+fn first_line(shown: &Shown, e: usize, h: usize) -> Option<LineRef> {
+    let line = shown.diff.files().get(e)?.hunks.get(h)?.lines.first()?;
+    line.new.map(|n| LineRef::new(Side::New, n)).or(line.old.map(|n| LineRef::new(Side::Old, n)))
+}
+
+pub(super) fn hidden(s: &App, id: &str, f: usize, gap: usize) -> Option<u32> {
+    let shown = s.diff_view.shown.get(id)?;
+    shown.diff.hidden(shown.entries.of(Entry::File(f))?, gap)
+}
+
+pub(super) fn folded(s: &App, id: &str, f: usize) -> bool {
+    s.diff_view.shown.get(id).and_then(|shown| Some(shown.diff.collapsed(shown.entries.of(Entry::File(f))?))).unwrap_or(true)
+}
+
+pub(super) fn reveal_context(s: &mut App, tx: &mut Tx, id: &str, f: usize, gaps: &[(usize, kit::Expand)]) {
+    let Some(shown) = ready(s, tx, id) else { return };
+    let Some(e) = shown.entries.of(Entry::File(f)) else { return };
+    let mut needs_text = false;
+    for &(gap, how) in gaps {
+        needs_text |= shown.diff.request_expand(e, gap, how);
+    }
+    if needs_text {
+        fetch(s, id, f);
+    }
+}
+
+pub(super) fn to_found(s: &mut App, tx: &mut Tx, id: &str, f: usize, site: find::Site) {
+    let Some(shown) = ready(s, tx, id) else { return };
+    let Some(e) = shown.entries.of(Entry::File(f)) else { return };
+    let at = match site {
+        find::Site::Line(l) => shown.line(e, l),
+        find::Site::Shown(new) => Some(LineRef::new(Side::New, new)),
+    };
+    let Some(at) = at else { return };
+    let on_screen = shown.diff.row_of_line(e, at.side, at.line).is_some_and(|r| {
+        let rows = shown.diff.visible_rows();
+        r > rows.start + 2 && r + 2 < rows.end
+    });
+    if !on_screen {
+        shown.diff.scroll_to_line(e, at, tx);
+    }
+}
+
+pub(super) fn revision(s: &App, id: &str) -> u64 {
+    s.diff_view.shown.get(id).map_or(0, |shown| shown.diff.rev())
+}
+
+pub(super) fn row_in_file(s: &App, id: &str, f: usize, l: usize) -> usize {
+    let row = s.diff_view.shown.get(id).and_then(|shown| {
+        let e = shown.entries.of(Entry::File(f))?;
+        let at = shown.line(e, l)?;
+        Some(shown.diff.row_of_line(e, at.side, at.line)? - shown.first_row(e))
+    });
+    row.unwrap_or(l + 1)
+}
+
+pub(super) struct Cell {
+    pub(super) row: usize,
+    pub(super) site: find::Site,
+    pub(super) shown: Option<String>,
+}
+
+pub(super) fn cells(s: &App, id: &str, f: usize) -> Option<Vec<Cell>> {
+    let shown = s.diff_view.shown.get(id)?;
+    let e = shown.entries.of(Entry::File(f)).filter(|&e| !shown.diff.collapsed(e))?;
+    let first = shown.first_row(e);
+    let rows = (first..shown.diff.row_count()).map_while(|r| shown.diff.row_meta(r).filter(|m| m.file == e).map(|m| (r - first, m)));
+    let mut cells = Vec::new();
+    for (row, meta) in rows.filter(|(_, m)| m.kind == DiffRowKind::Line) {
+        let old = meta.old_line.and_then(|n| shown.lines[f].index(LineRef::new(Side::Old, n)));
+        let new = meta.new_line.and_then(|n| shown.lines[f].index(LineRef::new(Side::New, n)));
+        cells.extend(old.into_iter().chain(new.filter(|_| new != old)).map(|l| Cell { row, site: find::Site::Line(l), shown: None }));
+        if let (None, None, Some(n)) = (old, new, meta.new_line) {
+            let text = shown.diff.line_text(e, LineRef::new(Side::New, n)).map(str::to_string);
+            cells.push(Cell { row, site: find::Site::Shown(n), shown: text });
+        }
+    }
+    Some(cells)
+}
+
+fn comment(s: &mut App, tx: &mut Tx, id: &str, range: LineRange) {
+    let Some(shown) = s.diff_view.shown.get(id) else { return };
+    let Some(item) = s.store.item(id).filter(|item| commentable(s, item)) else { return };
+    let (files, lines, outside) = (shown.files.clone(), shown.lines.clone(), outside(s, item));
+    let Some(f) = shown.entries.file(range.file) else { return };
+    let (file, lines) = (&files[f], &lines[f]);
+    tx.instant();
+    if ranges::enabled()
+        && let Some((start, end)) = lines.index(range.start).zip(lines.index(range.end))
+        && let Some(key) = s.line_range.pick(id, file, range.start.side == Side::Old, start, end)
+    {
+        super::focus_draft(s, tx, &key);
+        s.line_comment = Some(key);
+        return;
+    }
+    let last = if range.start.side == range.end.side && range.start.line > range.end.line { range.start } else { range.end };
+    let key = match lines.index(last) {
+        Some(l) => DraftKey::Line(id.to_string(), file.id(), l),
+        None if outside && last.side == Side::New => DraftKey::Context(id.to_string(), file.id(), i64::from(last.line)),
+        None => return,
+    };
+    super::comment_on_line(s, tx, key);
+}
+
+pub fn lets_go(s: &mut App) -> bool {
+    let Some(shown) = s.store.selected_id.as_ref().and_then(|id| s.diff_view.shown.get_mut(id)) else { return false };
+    if shown.composing.is_some() || shown.diff.selection() == shown.lit {
+        return false;
+    }
+    shown.diff.set_selection(None);
+    true
+}
+
+pub fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let elsewhere = match &ev.key {
+        Key::Text(t) => matches!(t.as_str(), "j" | "k" | "[" | "]"),
+        Key::Escape => true,
+        _ => false,
+    };
+    if elsewhere {
+        return false;
+    }
+    let Some(id) = s.store.selected_id.clone().filter(|id| s.tab(id) == Tab::Changes) else { return false };
+    let Some(shown) = s.diff_view.shown.get_mut(&id) else { return false };
+    match shown.diff.handle_key(ev, tx) {
+        DiffAction::Ignored => return false,
+        DiffAction::Comment(range) => comment(s, tx, &id, range),
+        _ => tx.instant(),
+    }
+    true
+}
+
+fn view_key(id: &str) -> String {
+    format!("diff-{:x}", fnv1a(id))
+}
+
+pub(super) fn scroll_key(id: &str) -> String {
+    format!("{}/scroll-scroll-area/scroll", view_key(id))
+}
+
+/// A translucent `tint` over `under`, as the renderer blends one: in sRGB's own encoding. The
+/// kit flattens a tint itself, but in linear light, which comes out brighter than the same tint
+/// painted anywhere else in the app.
+fn flat(tint: Color, under: Color) -> Color {
+    let encode = |c: f32| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    let decode = |c: f32| if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let mix = |over: f32, under: f32| decode(encode(under) + (encode(over) - encode(under)) * tint.a);
+    Color { r: mix(tint.r, under.r), g: mix(tint.g, under.g), b: mix(tint.b, under.b), a: 1.0 }
+}
+
+pub(crate) fn look(p: &Pal, k: &Kit) -> DiffLook {
+    let (added, removed) = (flat(p.added_line, p.paper), flat(p.removed_line, p.paper));
+    let picked = flat(p.amber.alpha(if p.dark { 0.16 } else { 0.14 }), p.paper);
+    DiffLook::from_kit(k)
+        .bg(p.paper)
+        .text(p.text)
+        .muted(p.secondary)
+        .faint(p.tertiary)
+        .border(p.line)
+        .header(p.paper)
+        .hover(p.hover)
+        .added(added, added, flat(p.added_word, added))
+        .added_bar(p.green)
+        .added_number(p.secondary)
+        .added_count(p.green)
+        .removed(removed, removed, flat(p.removed_word, removed))
+        .removed_bar(p.red)
+        .removed_number(p.secondary)
+        .removed_count(p.removed)
+        .gap(p.well)
+        .separator(p.well)
+        .empty(p.well)
+        .selected(picked, picked)
+        .selection(k.selection())
+        .accent(p.accent, p.paper)
+}
+
+pub(crate) fn code_font() -> TextStyle {
+    TextStyle { line_height: LINE, ..mono(12.0, 400.0) }
+}
+
+pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Option<El> {
+    let id = page.item.id.clone();
+    let shown = s.diff_view.shown.get(&id)?;
+    if !Rc::ptr_eq(&shown.files, &page.files) || shown.entries != page.entries {
+        return None;
+    }
+    let panel = col().key(super::scroll_key(&id, Tab::Changes)).w_full().min_h(0.0);
+    let rows = lists.rows.clone();
+    let list = list_rows(&rows)?;
+    let end = list.end;
+    let files = {
+        let (page, rows, keys) = (page.clone(), rows.clone(), lists.keys.clone());
+        let start = list.start;
+        let rows = col().key(Tab::Changes.list_key()).w_full().growth(GrowthSpec::default()).virtual_rows_version(&(id.as_str(), lists.version)).virtual_rows(
+            list.len(),
+            26.0,
+            move |_: &App, i| std::borrow::Cow::Owned(keys[i + start].clone()),
+            move |s: &App, i| row_content(s, &page, Tab::Changes, &rows, i + start),
+        );
+        let files = col().key(FILES).w_full().max_h(FILES_ROOM).min_h(0.0).shrink().child(rows).scroll(ScrollSpec { stick_bottom: false });
+        walk::watch(files, &id, Tab::Changes)
+    };
+    let row_at = |i: usize| el().key(lists.keys[i].clone()).w_full().child(row_content(s, page, Tab::Changes, &rows, i));
+    let body = col().w_full().max_w(PAGE_WIDTH).grow(1.0).min_h(0.0).children((0..list.start).map(row_at)).child(files).child(row_at(end)).child(card(s, page));
+    let body = row().w_full().grow(1.0).min_h(0.0).px(CHANGES_INSET).pt(CHANGES_TOP).pb(CHANGES_TOP).justify_center().child(body);
+    if open != Tab::Changes {
+        return Some(panel.hidden(true).child(body));
+    }
+    Some(panel.grow(1.0).role("tabpanel").label(Tab::Changes.title()).child(body))
+}
+
+pub(super) fn list_rows(rows: &[Row]) -> Option<std::ops::Range<usize>> {
+    let head = rows.iter().position(|row| matches!(row, Row::ListHead | Row::CommitHead))?;
+    let end = rows.iter().position(|row| *row == Row::ListEnd)?;
+    Some(head + 1..end)
+}
+
+fn card(s: &App, page: &Rc<Page>) -> El {
+    let p = &page.look.p;
+    let k = &*page.look.k;
+    let item = &page.item;
+    let id = item.id.clone();
+    let (get, get_mut) = (id.clone(), id.clone());
+    let mut view = DiffView::new(move |s: &App| s.diff_view.diff(&get), move |s: &mut App| s.diff_view.diff_mut(&get_mut))
+        .key(view_key(&id))
+        .look(look(p, k))
+        .code_font(code_font())
+        .header_height(HEADER)
+        .scroll_bar(true)
+        .on_scroll_offset(s.review_history.watch(&id, Tab::Changes))
+        .file_header({
+            let page = page.clone();
+            move |s: &App, e, _| match page.entries.file(e) {
+                Some(f) => header(s, &page, f),
+                None => el(),
+            }
+        })
+        .file_note({
+            let page = page.clone();
+            move |s: &App, e| page.entries.file(e).map_or_else(el, |f| note(s, &page, f))
+        })
+        .annotation({
+            let page = page.clone();
+            move |s: &App, a: &Annotation| under_line(s, &page, a)
+        })
+        .marked_line({
+            let id = id.clone();
+            move |s: &App, e, side, line| s.diff_view.shown.get(&id).is_some_and(|shown| shown.marked.contains(&(e, side, line)))
+        })
+        .decorate_row({
+            let page = page.clone();
+            move |s, meta, row| {
+                let over = (meta.file > 0).then(|| rule(1.0, page.look.p.strong_line).w_full());
+                match page.entries.at(meta.file) {
+                    Some(Entry::Section(c)) => col().w_full().children(over).child(commits::section(s, &page.look.p, &page, c)),
+                    Some(Entry::File(f)) if meta.kind == DiffRowKind::FileHeader => {
+                        col().w_full().children(over).child(row).children(under_header(s, &page, f))
+                    }
+                    Some(Entry::File(f)) => hunk_header(s, &page, f, meta, row),
+                    None => row,
+                }
+            }
+        })
+        // Not `on_visible_file`: the kit rebuilds the whole view each time that reports, and the
+        // file at the top is read from the rows here, which rebuilds only when a mark goes.
+        .on_visible_rows({
+            let id = id.clone();
+            move |s: &mut App, rows| spied(s, &id, rows)
+        });
+    if page.commits.is_none() && !s.store.scoped(&id) {
+        let (id, entries) = (id.clone(), page.entries.clone());
+        view = view.on_fetch_text(move |s: &mut App, e, _: &mut Tx| {
+            if let Some(f) = entries.file(e) {
+                fetch(s, &id, f);
+            }
+        });
+    }
+    if commentable(s, item) {
+        let on = id.clone();
+        let outside = outside(s, item);
+        let (entries, lines) = (page.entries.clone(), s.diff_view.shown.get(&id).map(|shown| shown.lines.clone()).unwrap_or_default());
+        if ranges::enabled() {
+            let on = id.clone();
+            view = view.on_select(move |s: &mut App, picked, tx: &mut Tx| {
+                if let Some(range) = picked.filter(|range| range.start != range.end) {
+                    comment(s, tx, &on, range);
+                }
+            });
+        }
+        view = view.on_comment(move |s: &mut App, range, tx: &mut Tx| comment(s, tx, &on, range)).comment_filter(move |e, at| {
+            let known = entries.file(e).is_some_and(|f| lines[f].index(at).is_some());
+            known || (outside && at.side == Side::New)
+        });
+    }
+    if find::open_on(s, &id) {
+        let (id, page) = (id.clone(), page.clone());
+        view = view.text_highlights(move |s: &App, e, at| {
+            let Some((f, lines)) = page.entries.file(e).zip(s.diff_view.shown.get(&id).and_then(|shown| shown.lines(e))) else { return Vec::new() };
+            let site = match lines.index(at) {
+                Some(l) => find::Site::Line(l),
+                None => find::Site::Shown(at.line),
+            };
+            find::on_line(s, &page, f, site)
+        });
+    }
+    // The card is the diff's Tab stop: the kit's own would take j and k for its hunks.
+    col()
+        .key(CARD)
+        .role("group")
+        .label("Changed lines")
+        .w_full()
+        .grow(1.0)
+        .min_h(DIFF_ROOM)
+        .radius(10.0)
+        .border(1.0, p.strong_line)
+        .clip_rounded(10.0)
+        .fill(p.paper)
+        .focusable(true)
+        .keyboard_focus_only()
+        .focus_ring(2.0, 1.0, p.accent)
+        .on_key(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| tx.key_on_focused() && on_key(s, ev, tx))
+        // The kit fades a line's tint and its comment button out behind the pointer, which leaves a
+        // trail down the diff.
+        .hover_motion_within(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        // The watch is inside the card: ⇧Tab from the diff's first control goes to the card itself.
+        .child(walk::watch_diff(col().w_full().grow(1.0).min_h(0.0).child(view.build(s, k)), &id))
+}
+
+fn under_header(s: &App, page: &Page, f: usize) -> Vec<El> {
+    let (p, item, file) = (&page.look.p, &page.item, &page.files[f]);
+    let key = page.expand_key(s, f);
+    let mut under = Vec::new();
+    if s.collapsed.contains(&key) {
+        return under;
+    }
+    if page.commits.is_none() {
+        let lines = &crate::data::exports::by_file(&page.files)[f];
+        let annotated = if lines.is_empty() { guide::annotations(s, p, page, f) } else { None };
+        under.extend(guide::authors_note(s, p, page, f, !lines.is_empty() || annotated.is_some()));
+        under.extend(annotated);
+        if !lines.is_empty() {
+            under.push(exports::disclosure(s, p, page, f));
+            if s.expanded_exports.contains(&key) {
+                under.extend(lines.iter().map(|&l| exports::item(p, page, f, l)));
+            }
+        }
+        if image_diff::enabled() && image_diff::compares(file) && !file.lines.is_empty() {
+            under.extend(image_diff::compare(s, p, &page.look.k, page, f));
+        }
+    }
+    if unshown(item, file).is_none() && waits_for_click(file) && !s.expanded_large.contains(&key) {
+        under.push(show_diff(p, page, s, f));
+    }
+    under
+}
+
+fn ordinal(shown: &Shown, meta: DiffRowMeta) -> Option<usize> {
+    let hunks = &shown.diff.files().get(meta.file)?.hunks;
+    if let DiffRowKind::Gap(gap) = meta.kind {
+        return (!hunks.is_empty()).then(|| gap.min(hunks.len() - 1));
+    }
+    let at = line_at(meta)?;
+    hunks.partition_point(|h| h.first(at.side) <= at.line).checked_sub(1)
+}
+
+fn header_on(shown: &Shown, meta: DiffRowMeta) -> Option<usize> {
+    let h = ordinal(shown, meta)?;
+    let stands = match meta.kind {
+        DiffRowKind::Gap(g) => g == h,
+        DiffRowKind::Line if shown.diff.hidden(meta.file, h) == Some(0) => {
+            let first = first_line(shown, meta.file, h)?;
+            let here = if first.side == Side::New { meta.new_line } else { meta.old_line };
+            here == Some(first.line)
+        }
+        _ => false,
+    };
+    shown.lines(meta.file)?.headers.get(h).copied().filter(|_| stands)
+}
+
+fn hunk_header(s: &App, page: &Page, f: usize, meta: DiffRowMeta, body: El) -> El {
+    let id = &page.item.id;
+    let Some(l) = s.diff_view.shown.get(id).and_then(|shown| header_on(shown, meta)) else { return body };
+    let p = &page.look.p;
+    let mark = hunks::header_mark(p, hunks::is_current(s, id, f, l));
+    let asks = (page.commits.is_none() && guide::asks(&page.item)).then(|| {
+        let over = row().center_y().pl(8.0).pr(6.0).fill(p.well).child(guide::ask(s, p, page, f, l));
+        over.pin(None, Some(0.0), Some(0.0), Some(0.0))
+    });
+    if matches!(meta.kind, DiffRowKind::Gap(_)) {
+        return el().w_full().hover_group_pointer().child(body).children(mark).children(asks);
+    }
+    let title = el().w_full().fill(p.well).hover_group_pointer().child(hunk_text(p, &page.files[f].lines[l].text)).children(mark).children(asks);
+    col().w_full().child(title).child(body)
+}
+
+fn hunk_text(p: &Pal, header: &str) -> El {
+    let context = header.strip_prefix("@@").and_then(|rest| rest.find("@@")).map_or(header.len(), |close| 2 + close + 2);
+    let spans = vec![Span::new(context, header.len()).color(p.secondary).weight(MEDIUM)];
+    let words = rich(header.to_owned(), spans).font(code_font()).color(p.tertiary);
+    row().w_full().h(HUNK_HEIGHT).px(12.0).center_y().child(words.single_line().help_when_truncated(header))
+}
+
+fn header(s: &App, page: &Page, f: usize) -> El {
+    let p = &page.look.p;
+    let bar = match page.commits {
+        Some(_) => commits::file_header(p, page, f),
+        None => {
+            let file = &page.files[f];
+            let (id, fid) = (page.item.id.clone(), file.id());
+            file_bar(s, p, page, f, !s.is_collapsed(&page.item, &fid), move |s: &mut App| s.toggle_collapsed(&id, &fid))
+        }
+    };
+    walk::watch_pinned(headed(p, bar), &page.item.id)
+}
+
+pub(crate) fn headed(p: &Pal, bar: El) -> El {
+    col().w_full().h_full().fill(p.paper).child(bar.h(HEADER - 1.0)).child(el().w_full().h(1.0).fill(p.line))
+}
+
+fn note(s: &App, page: &Page, f: usize) -> El {
+    let p = &page.look.p;
+    let file = &page.files[f];
+    if page.commits.is_none()
+        && image_diff::enabled()
+        && image_diff::compares(file)
+        && let Some(pictures) = image_diff::compare(s, p, &page.look.k, page, f)
+    {
+        return el().w_full().child(pictures);
+    }
+    let said = unshown(&page.item, file).unwrap_or_else(|| "No changes to show.".into());
+    row().w_full().py(14.0).center().fill(p.paper).role("note").label(said.clone()).child(text(said).font(ui(12.0, 400.0)).color(p.secondary))
+}
+
+fn under_line(s: &App, page: &Page, a: &Annotation) -> El {
+    let p = &page.look.p;
+    let k = &*page.look.k;
+    let item = &page.item;
+    let band = |body: El| el().w_full().pl(THREAD_INSET).pr(14.0).fill(p.well).child(body.max_w(760.0));
+    if let Some(thread) = page.threads.iter().find(|thread| note_id(thread) == a.id) {
+        let here = is_here(s, item, Tab::Changes, thread);
+        if !threads::shows_open(s, item, thread) {
+            return band(threads::folded(s, p, item, thread, here)).py(4.0);
+        }
+        return band(thread_card(s, p, k, item, thread, Head::Bare, here)).py(8.0).child(threads::fold_mark(p, item, thread).absolute(6.0, 14.0));
+    }
+    let Some(key) = s.line_comment.clone().filter(|key| key.item() == item.id) else { return el() };
+    let line = match &key {
+        DraftKey::Line(_, _, l) => page.entries.file(a.file).and_then(|f| page.files[f].lines.get(*l)),
+        _ => None,
+    };
+    let number = line.and_then(|line| line.new_number.or(line.old_number)).unwrap_or(i64::from(a.at.line));
+    let says = ranges::placeholder(s, &key, number);
+    col()
+        .w_full()
+        .pl(THREAD_INSET)
+        .pr(14.0)
+        .py(10.0)
+        .fill(p.well)
+        .children(ranges::caption(s, p, &key))
+        .child(composer(s, p, k, key, &says, "Comment", true).max_w(760.0))
+}
+
+fn fetch(s: &mut App, id: &str, f: usize) {
+    let Some(file) = s.diff_view.shown.get(id).and_then(|shown| shown.files.get(f)).cloned() else { return };
+    let Some(item) = s.store.item(id).cloned() else { return };
+    if s.store.expandable(&item, &file) {
+        s.store.load_file_text(&item, &file);
+    }
+    if let Some(shown) = s.diff_view.shown.get_mut(id) {
+        shown.asked.insert(f);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Stop {
+    Header(Entry),
+    Thread(String),
+    Composer,
+}
+
+pub(super) fn next_stop(s: &App, id: &str, from: &str, back: bool) -> Option<Stop> {
+    let shown = s.diff_view.shown.get(id)?;
+    let item = s.store.item(id)?;
+    let (_, at) = from.split_once("/rows/df")?;
+    let (row, within) = at.split_once('/')?;
+    let e = row.split(['.', '#']).next()?.parse().ok()?;
+    let mut stops: Vec<((usize, usize), Stop)> = Vec::new();
+    for (e, entry) in shown.entries.0.iter().enumerate() {
+        let waits = |f: usize| waits_for_click(&shown.files[f]) && !s.expanded_large.contains(&shown.keys[e]);
+        if matches!(*entry, Entry::File(f) if commits::on() && !waits(f)) {
+            continue;
+        }
+        stops.push(((shown.first_row(e), 0), Stop::Header(*entry)));
+    }
+    let threads = shown.threads.as_ref().map_or(&[][..], |t| t.as_slice());
+    let mut here = None;
+    for (i, note) in shown.diff.annotations().iter().enumerate() {
+        let Some(row) = shown.diff.row_of_line(note.file, note.at.side, note.at.line) else { continue };
+        let place = (row, i + 1);
+        if within.contains(&format!("notes/{}/", walk::in_path(&format!("a.{}", note.id)))) {
+            here = Some(place);
+        }
+        if note.id == COMPOSER {
+            stops.push((place, Stop::Composer));
+        } else if let Some(thread) = threads.iter().find(|t| note_id(t) == note.id)
+            && (takes_replies(thread) || !threads::shows_open(s, item, thread))
+        {
+            stops.push((place, Stop::Thread(thread.id.clone())));
+        }
+    }
+    let here = here.unwrap_or((shown.first_row(e), 0));
+    stops.sort_by_key(|(place, _)| *place);
+    let mut stops = stops.into_iter();
+    let next = if back { stops.rfind(|(place, _)| *place < here) } else { stops.find(|(place, _)| *place > here) };
+    next.map(|(_, stop)| stop)
+}
+
+pub(super) fn land_on(s: &mut App, tx: &mut Tx, id: &str, stop: Stop, back: bool) {
+    let Some(shown) = s.diff_view.shown.get_mut(id) else { return };
+    match stop {
+        Stop::Header(entry) => {
+            let Some(e) = shown.entries.of(entry) else { return };
+            shown.diff.scroll_to_file(e, tx);
+            let (within, key) = match entry {
+                Entry::Section(c) if back => (format!("commit-{c}"), "skip".to_string()),
+                Entry::Section(c) => (CARD.to_string(), format!("commit-{c}")),
+                Entry::File(_) if commits::on() => (format!("df{e}"), "show-diff".to_string()),
+                Entry::File(f) if back => last_under_header(s, id, e, f),
+                Entry::File(f) => (format!("file-{f}"), "fold".to_string()),
+            };
+            tx.focus_when_shown_in(within, key, true);
+        }
+        Stop::Thread(thread) => {
+            let on = shown.diff.annotations().iter().find(|a| a.id == format!("t{thread}")).map(|a| (a.file, a.at));
+            if let Some((e, at)) = on {
+                shown.diff.scroll_to_line(e, at, tx);
+            }
+            match last_in_thread(s, id, &thread).filter(|_| back) {
+                Some(key) => tx.focus_when_shown_in(format!("thread-{thread}"), key, true),
+                None => tx.focus_when_shown_in(CARD, format!("thread-{thread}"), true),
+            }
+        }
+        Stop::Composer => {
+            let on = shown.diff.annotations().iter().find(|a| a.id == COMPOSER).map(|a| (a.file, a.at));
+            if let Some((e, at)) = on {
+                shown.diff.scroll_to_line(e, at, tx);
+            }
+            tx.focus_when_shown_in(CARD, format!("a.{COMPOSER}"), true);
+        }
+    }
+}
+
+fn last_under_header(s: &App, id: &str, e: usize, f: usize) -> (String, String) {
+    let header = (format!("file-{f}"), "viewed".to_string());
+    let Some(shown) = s.diff_view.shown.get(id) else { return header };
+    let key = &shown.keys[e];
+    if s.collapsed.contains(key) {
+        return header;
+    }
+    let file = &shown.files[f];
+    let row = format!("df{e}");
+    if waits_for_click(file) && !file.lines.is_empty() && !s.expanded_large.contains(key) {
+        return (row, "show-diff".to_string());
+    }
+    match crate::data::exports::by_file(&shown.files)[f].last() {
+        Some(l) if s.expanded_exports.contains(key) => (row, format!("export-jump-{f}-{l}")),
+        Some(_) => (row, format!("exports-{f}-trigger")),
+        None => header,
+    }
+}
+
+fn last_in_thread(s: &App, id: &str, thread: &str) -> Option<&'static str> {
+    let item = s.store.item(id)?;
+    let thread = s.diff_view.shown.get(id)?.threads.as_ref()?.iter().find(|t| t.id == thread)?;
+    if !threads::shows_open(s, item, thread) {
+        return Some("fold");
+    }
+    walk::last_in_thread(s, item, thread)
+}
+
+fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
+    let set = s.store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
+    let Some(shown) = s.diff_view.shown.get(id) else { return false };
+    let (diff, entries) = (&shown.diff, &shown.entries);
+    let spy = s.spies.entry(id.to_string()).or_default();
+    let first = diff.row_meta(rows.start);
+    let on = first.and_then(|m| Some((m, entries.at(m.file)?)));
+    spy.top = on.and_then(|(m, _)| entries.file(m.file));
+    let top_hunk = first.and_then(|m| Some((entries.file(m.file)?, *shown.lines(m.file)?.headers.get(ordinal(shown, m)?)?)));
+    let mut unmarked = spy.hunks.observe(top_hunk, s.review_history.user_turn(id));
+    spy.first[slot(Tab::Changes)] = match on {
+        Some((m, Entry::File(f))) => (f, rows.start - shown.first_row(m.file)),
+        _ => (0, 0),
+    };
+    let header = |entry: Entry| {
+        entries.of(entry).is_some_and(|e| rows.clone().filter_map(|r| diff.row_meta(r)).any(|m| m.file == e && m.kind == DiffRowKind::FileHeader))
+    };
+    let bottom = rows.end >= diff.row_count();
+    if let Some(set) = set {
+        spy.commit = on.map(|(_, entry)| match entry {
+            Entry::Section(c) => c,
+            Entry::File(f) => set.owner[f],
+        });
+        spy.commit_aimed = spy.commit_aimed.filter(|&c| bottom && header(Entry::Section(c)));
+    }
+    spy.aimed = spy.aimed.filter(|&f| bottom && header(Entry::File(f)));
+    if let Some(picked) = &mut spy.file {
+        let here = spy.top == Some(picked.what) || header(Entry::File(picked.what));
+        if !picked.stays(here) {
+            spy.file = None;
+            unmarked = true;
+        }
+    }
+    if let Some(picked) = &mut spy.thread[slot(Tab::Changes)] {
+        let note = diff.annotations().iter().find(|a| a.id.strip_prefix('t') == Some(&picked.what));
+        let here = note.and_then(|a| diff.row_of_line(a.file, a.at.side, a.at.line)).is_some_and(|r| rows.contains(&r));
+        if !picked.stays(here) {
+            spy.thread[slot(Tab::Changes)] = None;
+            unmarked = true;
+        }
+    }
+    unmarked
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use rune::{Env, Mods, Runtime};
+
+    use super::*;
+    use crate::data::diff::LineKind;
+
+    fn window(scene: fn(&mut App)) -> Runtime<App> {
+        crate::HEADLESS.store(true, Ordering::Relaxed);
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        rt.update(move |s, _| scene(s));
+        frames(&mut rt);
+        rt
+    }
+
+    fn frames(rt: &mut Runtime<App>) {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn id(rt: &Runtime<App>) -> String {
+        rt.state.store.selected_id.clone().expect("a request is open")
+    }
+
+    fn diff(rt: &Runtime<App>) -> &DiffState {
+        rt.state.diff_view.of(&id(rt)).expect("the kit's view shows the request")
+    }
+
+    fn files(rt: &Runtime<App>) -> Rc<Vec<FileDiff>> {
+        rt.state.store.diffs.get(&id(rt)).and_then(Loadable::value).cloned().expect("its changes")
+    }
+
+    /// Whether an element's text starts with `start`. The kit's wrapped code has zero-width
+    /// spaces where a long line may break, which aren't the line's.
+    fn starts(text: Option<&str>, start: &str) -> bool {
+        text.is_some_and(|t| t.replace('\u{200b}', "").starts_with(start))
+    }
+
+    fn text_at(rt: &Runtime<App>, start: &str) -> Option<[f32; 4]> {
+        rt.elements().into_iter().find(|e| starts(e.text.as_deref(), start)).map(|e| e.rect)
+    }
+
+    fn has_key(rt: &Runtime<App>, key: &str) -> bool {
+        rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+    }
+
+    fn press(rt: &mut Runtime<App>, key: Key) {
+        rt.key(KeyEvent::from(key));
+        frames(rt);
+    }
+
+    fn letter(rt: &mut Runtime<App>, c: &str) {
+        press(rt, Key::Text(c.into()));
+    }
+
+    #[test]
+    fn the_exported_changes_disclosure_is_under_the_file_header() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| {
+            crate::scene_changes(s);
+            let id = s.store.selected_id.clone().unwrap();
+            s.store.diffs.insert(id, Loadable::Loaded(Rc::new(crate::fixtures::exported_changes())));
+        });
+        assert!(has_key(&rt, CARD) && has_key(&rt, "exports-0-trigger"));
+        rt.update(|_, tx| tx.focus("exports-0-trigger", true));
+        press(&mut rt, Key::Enter);
+        assert!(has_key(&rt, "export-jump-0-1"));
+        rt.update(|_, tx| tx.focus("export-jump-0-1", true));
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.spies[&id(&rt)].file.as_ref().unwrap().what, 0);
+        assert_eq!(hunks::current(&rt.state), Ok((0, 0)));
+    }
+
+    #[test]
+    fn one_view_draws_every_file_under_the_file_list() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_changes);
+        assert!(has_key(&rt, CARD) && has_key(&rt, FILES));
+        let all = files(&rt);
+        let st = diff(&rt);
+        assert_eq!(st.files().len(), all.len());
+        for (kit, ours) in st.files().iter().zip(all.iter()) {
+            assert_eq!(kit.path(), ours.path());
+        }
+        let list = text_at(&rt, "0 of 3 viewed").expect("the list's head");
+        let code = text_at(&rt, "pub struct ExportJob").expect("the first file's code");
+        assert!(list[1] < code[1]);
+        assert!(rt.elements().iter().any(|e| e.role == "checkbox" && e.label.as_deref() == Some("Viewed")));
+    }
+
+    #[test]
+    fn the_layout_of_the_settings_is_the_views() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        assert_eq!(diff(&rt).mode(), kit::DiffMode::Unified);
+        rt.update(|_, _| prefs::update(|p| p.diff_mode = DiffMode::Split));
+        frames(&mut rt);
+        assert_eq!(diff(&rt).mode(), kit::DiffMode::Split);
+    }
+
+    #[test]
+    fn a_commits_section_stands_over_its_files_unless_it_is_folded() {
+        let commits = crate::fixtures::commits().into_iter().take(2).collect();
+        let set = CommitSet { commits, spans: vec![0..2, 2..3], owner: vec![0, 0, 1], ..CommitSet::default() };
+        let all = Entries::commits(&set, &[false, false]);
+        assert_eq!(all.0, [Entry::Section(0), Entry::File(0), Entry::File(1), Entry::Section(1), Entry::File(2)]);
+        assert_eq!((all.file(0), all.file(2), all.file(9)), (None, Some(1), None));
+        assert_eq!((all.of(Entry::File(2)), all.of(Entry::Section(1))), (Some(4), Some(3)));
+        let folded = Entries::commits(&set, &[true, false]);
+        assert_eq!(folded.0, [Entry::Section(0), Entry::Section(1), Entry::File(2)]);
+        assert_eq!(folded.of(Entry::File(1)), None);
+    }
+
+    fn notes(rt: &Runtime<App>) -> Vec<(usize, Side, u32, String)> {
+        let mut notes: Vec<_> = diff(rt).annotations().iter().map(|a| (a.file, a.at.side, a.at.line, a.id.clone())).collect();
+        notes.sort();
+        notes
+    }
+
+    #[test]
+    fn threads_and_a_pending_draft_sit_under_their_lines_in_both_modes() {
+        let _serial = crate::test_support::serial();
+        for scene in [crate::scene_thread_line as fn(&mut App), crate::scene_thread_line_split] {
+            let rt = window(scene);
+            let all = files(&rt);
+            let threads = rt.state.store.discussions.get(&id(&rt)).and_then(Loadable::value).cloned().unwrap();
+            let on = |thread: &str| threads.iter().find(|t| t.id == thread).map(note_id).unwrap();
+            let notes = notes(&rt);
+            assert!(notes.contains(&(0, Side::New, 28, on("t1"))), "{notes:?}");
+            assert!(notes.iter().any(|(f, side, line, _)| (*f, *side, *line) == (0, Side::New, 31)), "{notes:?}");
+            assert!(notes.iter().all(|(f, side, line, _)| Lines::of(&all[*f]).index(LineRef::new(*side, *line)).is_some()));
+            let line = text_at(&rt, "        while let Some(rows)").expect("the thread's line is on screen");
+            let thread = text_at(&rt, "Should the flush be optional?").expect("the thread is on screen");
+            assert!(thread[1] > line[1] && thread[1] - line[1] < 90.0, "{line:?} {thread:?}");
+            if std::ptr::fn_addr_eq(scene, crate::scene_thread_line as fn(&mut App)) {
+                let pending = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.text.as_deref().is_some_and(|t| t.contains("comment there would settle")))
+                    .expect("the pending reply")
+                    .rect;
+                assert!(pending[1] > thread[1]);
+                assert!(text_at(&rt, "Pending").is_some());
+            }
+            let shown = &rt.state.diff_view.shown[&id(&rt)];
+            assert!(shown.marked.contains(&(0, Side::New, 28)) && !shown.marked.contains(&(0, Side::New, 27)));
+        }
+    }
+
+    fn press_plus(rt: &mut Runtime<App>, start: &str, right: bool) {
+        let line = rt
+            .elements()
+            .into_iter()
+            .filter(|e| starts(e.text.as_deref(), start))
+            .map(|e| e.rect)
+            .reduce(|a, b| if (b[0] > a[0]) == right { b } else { a })
+            .expect("the line is on screen");
+        let plus = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.role == "button" && e.label.as_deref() == Some("Comment on this line"))
+            .filter(|e| (e.rect[1] - line[1]).abs() < 6.0 && e.rect[0] < line[0])
+            .map(|e| e.rect)
+            .reduce(|a, b| if b[0] > a[0] { b } else { a })
+            .expect("the line has a comment button");
+        let (x, y) = (plus[0] + plus[2] / 2.0, plus[1] + plus[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(rt);
+    }
+
+    #[test]
+    fn the_plus_opens_a_box_on_the_line_it_is_on() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        let all = files(&rt);
+        press_plus(&mut rt, "    cursor: Option<RowId>,", false);
+        let l = all[0].lines.iter().position(|l| l.kind == LineKind::Removed && l.old_number == Some(15)).unwrap();
+        assert_eq!(rt.state.line_comment, Some(DraftKey::Line(id(&rt), all[0].id(), l)));
+        assert!(notes(&rt).contains(&(0, Side::Old, 15, "c".into())));
+        let line = text_at(&rt, "    cursor: Option<RowId>,").unwrap();
+        let hint = rt.elements().into_iter().find(|e| e.role == "button" && e.label.as_deref() == Some("Cancel")).expect("the box's Cancel").rect;
+        assert!(hint[1] > line[1]);
+        assert!(rt.elements().iter().any(|e| e.path.contains("/a.c/") && e.path.ends_with("/input")));
+        let caret = focused(&rt).expect("the box has the keyboard");
+        assert!(caret.contains("/diff/") && caret.contains("/a.c/"), "{caret}");
+        rt.update(|s, _| {
+            let key = s.line_comment.clone().unwrap();
+            super::super::cancel(s, &key);
+        });
+        frames(&mut rt);
+        assert_eq!(rt.state.line_comment, None);
+        assert!(!notes(&rt).iter().any(|n| n.3 == "c"));
+    }
+
+    fn focused(rt: &Runtime<App>) -> Option<String> {
+        rt.elements().into_iter().find(|e| e.focused && !e.exiting).map(|e| e.path)
+    }
+
+    fn pick(rt: &mut Runtime<App>, thread: &'static str) {
+        rt.update(move |s, tx| {
+            let jump = super::super::pick_thread(s, Tab::Changes, thread).expect("the thread is on a line");
+            super::super::go(s, tx, jump);
+        });
+        frames(rt);
+    }
+
+    #[test]
+    fn e_and_r_act_on_the_thread_the_keys_are_on_under_its_line() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        pick(&mut rt, "t1");
+        assert!(text_at(&rt, "Should the flush be optional?").is_some());
+        letter(&mut rt, "e");
+        assert_eq!(rt.state.store.asked_resolved, [("t1".to_string(), true)]);
+        letter(&mut rt, "r");
+        let caret = focused(&rt).expect("the reply box has the keyboard");
+        assert!(caret.contains("/diff/") && caret.contains("reply-"), "{caret}");
+        assert!(text_at(&rt, "Add to Review").is_some());
+        assert!(text_at(&rt, "Reply Now").is_some());
+        let key = DraftKey::Reply(id(&rt), "t1".into());
+        rt.update(move |s, _| {
+            s.draft_mut(&key).text = "I'll take another look.".into();
+            s.store.answer = Some(Ok(()));
+            s.store.bg.inert = true;
+        });
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods { cmd: true, ..Default::default() } });
+        frames(&mut rt);
+        assert_eq!(rt.state.store.busy.as_deref(), Some("Adding to your review…"));
+    }
+
+    #[test]
+    fn tab_reaches_a_files_head_and_a_fold_hands_the_keyboard_back_to_it() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_thread_line);
+        let stops = |rt: &Runtime<App>, key: &str| rt.elements().iter().any(|e| e.focusable && e.key.as_deref() == Some(key) && e.path.contains("/diff/"));
+        assert!(stops(&rt, "fold") && stops(&rt, "viewed") && stops(&rt, "reply"));
+        rt.update(|_, tx| tx.focus_in("thread-t1", "reply", true));
+        frames(&mut rt);
+        assert!(focused(&rt).is_some_and(|path| path.contains("/notes/") && path.ends_with("/reply")), "{:?}", focused(&rt));
+        let (item, all) = (rt.state.store.selected().cloned().unwrap(), files(&rt));
+        rt.update(move |s, _| s.toggle_collapsed(&item.id, &all[0].id()));
+        frames(&mut rt);
+        assert!(diff(&rt).collapsed(0));
+        assert!(focused(&rt).is_some_and(|path| path.contains("file-0") && path.ends_with("/fold")), "{:?}", focused(&rt));
+        let rows = diff(&rt).visible_rows();
+        for _ in 0..40 {
+            rt.key(KeyEvent::from(Key::Tab));
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(diff(&rt).visible_rows(), rows);
+        assert!(focused(&rt).is_some());
+    }
+
+    #[test]
+    fn undo_and_a_bare_escape_are_left_to_the_window() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        rt.update(|s, tx| {
+            let undo = KeyEvent { key: Key::Command('z'), mods: Mods { cmd: true, ..Default::default() } };
+            assert!(!on_key(s, &undo, tx), "⌘Z is the window's: a snooze's Undo");
+            assert!(!on_key(s, &KeyEvent::from(Key::Escape), tx), "with no lines picked, Escape is nothing of the kit's");
+            assert!(!on_key(s, &KeyEvent::from(Key::Tab), tx));
+        });
+    }
+
+    #[test]
+    fn a_changed_picture_is_compared_under_its_file_header() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_image_diff);
+        assert!(has_key(&rt, CARD));
+        let inside = |start: &str| rt.elements().iter().any(|e| e.path.contains("/diff/") && starts(e.text.as_deref(), start));
+        assert!(inside("Side by Side") && inside("Before") && inside("After"));
+        let drawn =
+            |start: &str| rt.elements().into_iter().find(|e| e.rect[3] > 0.0 && e.path.contains("/diff/") && starts(e.text.as_deref(), start)).map(|e| e.rect);
+        let (control, caption) = (drawn("Side by Side").unwrap(), drawn("Before").unwrap());
+        assert!(caption[1] > control[1] + 100.0, "{control:?} {caption:?}");
+        assert_eq!(rt.state.diff_view.of(&id(&rt)).map(|st| st.files().len()), Some(5));
+    }
+
+    #[test]
+    fn in_split_the_plus_of_each_side_comments_on_that_side() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_diff_split);
+        let all = files(&rt);
+        press_plus(&mut rt, "    cursor: Option<RowId>,", false);
+        let old = all[0].lines.iter().position(|l| l.kind == LineKind::Removed && l.old_number == Some(15)).unwrap();
+        assert_eq!(rt.state.line_comment, Some(DraftKey::Line(id(&rt), all[0].id(), old)));
+        press_plus(&mut rt, "    cursor: Cursor,", true);
+        let new = all[0].lines.iter().position(|l| l.kind == LineKind::Added && l.new_number == Some(15)).unwrap();
+        assert_eq!(rt.state.line_comment, Some(DraftKey::Line(id(&rt), all[0].id(), new)));
+        assert!(notes(&rt).contains(&(0, Side::New, 15, "c".into())));
+    }
+
+    #[test]
+    fn several_lines_get_one_comment_while_the_experiment_is_on() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        let (id, all) = (id(&rt), files(&rt));
+        let range = LineRange { file: 0, start: LineRef::new(Side::New, 24), end: LineRef::new(Side::New, 27) };
+        let line = |n: i64| all[0].lines.iter().position(|l| l.new_number == Some(n) && l.kind == LineKind::Added).unwrap();
+        rt.update({
+            let id = id.clone();
+            move |s, tx| comment(s, tx, &id, range)
+        });
+        frames(&mut rt);
+        assert_eq!(rt.state.line_comment, Some(DraftKey::Line(id.clone(), all[0].id(), line(27))));
+        assert!(rt.state.line_range.written.is_none());
+        rt.update({
+            let id = id.clone();
+            move |s, tx| {
+                prefs::update(|p| p.experimental_line_ranges = true);
+                comment(s, tx, &id, range)
+            }
+        });
+        frames(&mut rt);
+        let key = DraftKey::Line(id.clone(), all[0].id(), line(27));
+        assert_eq!(rt.state.line_comment, Some(key.clone()));
+        let written = rt.state.line_range.written(&key).expect("the lines are the comment's");
+        assert_eq!((written.span.from, written.span.to), (24, 27));
+        let posted = ranges::posting(&rt.state, &key, &all[0]).expect("the range still stands").expect("a range");
+        assert_eq!(posted.first.new_number, Some(24));
+        assert!(text_at(&rt, "Lines 24–27").is_some());
+    }
+
+    #[test]
+    fn a_new_thread_is_one_annotation_more_and_the_diff_is_not_built_again() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        let id = id(&rt);
+        let (built, before) = (diff(&rt).files_ptr(), notes(&rt).len());
+        rt.update({
+            let id = id.clone();
+            move |s, _| {
+                let mut threads = s.store.discussions.get(&id).and_then(Loadable::value).map(|t| t.as_ref().clone()).unwrap();
+                let mut thread = threads[0].clone();
+                thread.id = "t-new".into();
+                for note in &mut thread.notes {
+                    note.id += 9_000;
+                    if let Some(position) = &mut note.position {
+                        position.new_line = Some(20);
+                    }
+                }
+                threads.push(thread);
+                s.store.discussions.insert(id, Loadable::Loaded(Rc::new(threads)));
+            }
+        });
+        frames(&mut rt);
+        assert_eq!(notes(&rt).len(), before + 1);
+        assert!(notes(&rt).iter().any(|(f, side, line, _)| (*f, *side, *line) == (0, Side::New, 20)));
+        assert_eq!(diff(&rt).files_ptr(), built, "the kit's files are the ones it was built with");
+    }
+
+    #[test]
+    fn j_and_k_go_by_file_and_the_arrows_move_the_cursor() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        let top = |rt: &Runtime<App>| rt.state.spies[&id(rt)].top;
+        assert_eq!((diff(&rt).cursor(), top(&rt)), (None, Some(0)));
+        letter(&mut rt, "j");
+        assert_eq!(rt.state.spies[&id(&rt)].aimed, Some(1));
+        assert!(diff(&rt).visible_rows().start > 20);
+        assert_eq!(diff(&rt).cursor(), None, "j is not the kit's next hunk");
+        letter(&mut rt, "k");
+        assert_eq!((top(&rt), diff(&rt).visible_rows().start), (Some(0), 0));
+        press(&mut rt, Key::Down);
+        let at = diff(&rt).cursor().expect("a line has the cursor");
+        assert_eq!(at.file, 0);
+        rt.key(KeyEvent { key: Key::Down, mods: Mods { shift: true, ..Default::default() } });
+        frames(&mut rt);
+        let picked = diff(&rt).selection().expect("two lines are picked");
+        assert_eq!(picked.start, at.at);
+        assert_ne!(picked.end, at.at);
+        press(&mut rt, Key::Escape);
+        assert_eq!(diff(&rt).selection(), None);
+    }
+
+    #[test]
+    fn v_folds_the_file_and_goes_on() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        let rows = diff(&rt).row_count();
+        assert!(!diff(&rt).collapsed(0));
+        letter(&mut rt, "v");
+        assert!(diff(&rt).collapsed(0), "viewed, the file is folded");
+        assert!(diff(&rt).row_count() < rows);
+        let (item, all) = (rt.state.store.selected().cloned().unwrap(), files(&rt));
+        assert_eq!(rt.state.store.viewed(&all[0], &item), crate::data::store::Viewed::Yes);
+        rt.update(move |s, _| s.toggle_collapsed(&item.id, &all[0].id()));
+        frames(&mut rt);
+        assert!(!diff(&rt).collapsed(0));
+        assert_eq!(diff(&rt).row_count(), rows);
+    }
+
+    #[test]
+    fn a_fold_of_unchanged_lines_opens_from_the_file_the_store_has() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| {
+            crate::scene_diff_context(s);
+            s.pending_jump = Some(super::super::Jump::File(Some(0)));
+        });
+        let rows = diff(&rt).row_count();
+        assert!(!diff(&rt).can_expand(0), "the kit has only the patch");
+        let hidden = diff(&rt).hidden(0, 0).expect("the lines over the first hunk are counted");
+        assert!(hidden > 0);
+        let show = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.role == "button" && e.label.as_deref().is_some_and(|l| l.starts_with("Show ") && l.contains("hidden line")))
+            .expect("the fold's button")
+            .rect;
+        let (x, y) = (show[0] + show[2] / 2.0, show[1] + show[3] / 2.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(&mut rt);
+        assert!(diff(&rt).can_expand(0));
+        assert_eq!(diff(&rt).hidden(0, 0), Some(0));
+        assert!(diff(&rt).row_count() >= rows + hidden as usize - 1, "the fold's lines are rows now");
+        assert!(text_at(&rt, "//! The ledger export").is_some(), "the file's first line is drawn");
+    }
+
+    #[test]
+    fn a_file_whose_text_cannot_be_had_folds_back_instead_of_waiting() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        let id = id(&rt);
+        rt.update({
+            let id = id.clone();
+            move |s, _| {
+                s.diff_view.diff_mut(&id).request_expand(0, 0, kit::Expand::All);
+                fetch(s, &id, 0);
+            }
+        });
+        assert!(diff(&rt).gap_pending(0, 0));
+        frames(&mut rt);
+        assert!(!diff(&rt).gap_pending(0, 0));
+        assert!(rt.state.diff_view.shown[&id].asked.is_empty());
+    }
+
+    #[test]
+    fn stepping_through_find_scrolls_the_diff() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        rt.update(|s, tx| {
+            prefs::update(|p| p.experimental_find = true);
+            find::open(s, tx);
+        });
+        frames(&mut rt);
+        for c in "exportStatus".chars() {
+            rt.key(KeyEvent::from(Key::Text(c.to_string())));
+        }
+        frames(&mut rt);
+        let (id, all) = (id(&rt), files(&rt));
+        let l = all[1].lines.iter().position(|l| l.text.contains("exportStatus")).expect("the fixture has the word");
+        let at = patch::at(&all[1].lines[l]).unwrap();
+        rt.update(|s, tx| {
+            find::step(s, tx, true);
+        });
+        frames(&mut rt);
+        let row = diff(&rt).row_of_line(1, at.side, at.line).expect("the line has a row");
+        assert!(diff(&rt).visible_rows().contains(&row), "{row} in {:?}", diff(&rt).visible_rows());
+        assert!(rt.state.find.is_some() && id == rt.state.store.selected_id.clone().unwrap());
+    }
+
+    #[test]
+    fn split_draws_an_added_file_as_one_column_and_a_changed_one_as_two() {
+        let _serial = crate::test_support::serial();
+        let rt = window(crate::scene_diff_split);
+        let all = files(&rt);
+        let added = all.iter().position(|f| f.new_file).expect("the fixture adds a file");
+        assert_eq!(diff(&rt).single_column(added), Some(Side::New));
+        assert_eq!(diff(&rt).single_column(0), None);
+    }
+
+    #[test]
+    #[ignore = "a measurement: run it on an optimized build"]
+    fn folding_every_file_lays_the_rows_out_once_per_file() {
+        for (count, lines) in [(40, 300), (1000, 20)] {
+            let files = crate::fixtures::big_diff(count, lines);
+            let started = std::time::Instant::now();
+            let mut st = PreparedDiff::with_options(files.iter().map(patch::file).collect(), kit::DiffMode::Unified, true, None).into_state();
+            let built = started.elapsed();
+            let rows = st.row_count();
+            let started = std::time::Instant::now();
+            for f in 0..files.len() {
+                st.set_collapsed(f, true);
+            }
+            let folded = started.elapsed();
+            assert_eq!(st.row_count(), files.len());
+            let started = std::time::Instant::now();
+            for f in 0..files.len() {
+                st.set_collapsed(f, false);
+            }
+            let unfolded = started.elapsed();
+            assert_eq!(st.row_count(), rows);
+            eprintln!(
+                "{count} files, {rows} rows: built in {:.2} ms; every file folded in {:.2} ms, unfolded in {:.2} ms",
+                built.as_secs_f64() * 1e3,
+                folded.as_secs_f64() * 1e3,
+                unfolded.as_secs_f64() * 1e3
+            );
+        }
+    }
+
+    #[test]
+    fn select_all_and_copy_takes_the_new_sides_code_without_numbers() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        let line = text_at(&rt, "pub struct ExportJob").expect("a line of code");
+        let (x, y) = (line[0] + 2.0, line[1] + 8.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        for c in ['a', 'c'] {
+            rt.key(KeyEvent { key: Key::Command(c), mods: Mods { cmd: true, ..Default::default() } });
+            rt.frame(1.0 / 60.0);
+        }
+        let copied = clipboard.text().expect("copying wrote the clipboard").to_string();
+        assert!(copied.contains("pub struct ExportJob {"), "{copied}");
+        assert!(copied.contains("    cursor: Cursor,"), "the new side's line: {copied}");
+        assert!(!copied.contains("Option<RowId>"), "the old side's is left out: {copied}");
+        assert!(!copied.lines().any(|l| l.trim().parse::<u32>().is_ok()), "no line numbers: {copied}");
+    }
+
+    #[test]
+    fn the_card_is_a_stop_whose_arrows_move_the_cursor_and_return_comments() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        rt.update(|_, tx| tx.focus(CARD, true));
+        press(&mut rt, Key::Down);
+        let at = diff(&rt).cursor().expect("a line has the cursor").at;
+        press(&mut rt, Key::Down);
+        assert_ne!(diff(&rt).cursor().map(|c| c.at), Some(at));
+        press(&mut rt, Key::End);
+        assert_eq!(diff(&rt).cursor().map(|c| c.file), Some(files(&rt).len() - 1));
+        press(&mut rt, Key::Home);
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.line_comment.is_some());
+        assert!(focused(&rt).is_some_and(|path| path.contains("/a.c/")), "{:?}", focused(&rt));
+    }
+}

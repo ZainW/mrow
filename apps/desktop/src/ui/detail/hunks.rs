@@ -1,4 +1,8 @@
+use rune_kit::diff::Expand;
+
 use super::*;
+
+const SMALL_GAP: u32 = 20;
 
 pub(super) type Place = (usize, usize);
 
@@ -36,15 +40,8 @@ impl Cursor {
     }
 }
 
-pub(super) fn at_row(hunks: &[(usize, Place)], row: usize, file: Option<usize>) -> Option<Place> {
-    let before = hunks.partition_point(|(at, _)| *at <= row);
-    let &(_, place) = hunks.get(before.checked_sub(1)?)?;
-    (file == Some(place.0)).then_some(place)
-}
-
 pub(super) fn aim_at_line(s: &mut App, id: &str, files: &[FileDiff], f: usize, l: usize) {
-    let kit = s.store.item(id).is_some_and(|item| kit_diff::shows(s, item));
-    let user_turn = s.review_history.user_turn(id, kit);
+    let user_turn = s.review_history.user_turn(id);
     let cursor = &mut s.spies.entry(id.to_owned()).or_default().hunks;
     let place = files[f].lines.get(..=l).and_then(|lines| lines.iter().rposition(|line| line.kind == LineKind::Hunk)).map(|header| (f, header));
     cursor.restore(place, user_turn);
@@ -55,7 +52,7 @@ pub(super) fn is_current(s: &App, id: &str, f: usize, l: usize) -> bool {
 }
 
 pub(super) fn header_mark(p: &Pal, picked: bool) -> Option<El> {
-    picked.then(|| el().key("current-hunk").w(3.0).h(diff::HUNK_HEIGHT - 10.0).absolute(3.0, 5.0).radius(1.5).fill(p.accent).inert())
+    picked.then(|| el().key("current-hunk").w(3.0).h(diff_view::HUNK_HEIGHT - 10.0).absolute(3.0, 5.0).radius(1.5).fill(p.accent).inert())
 }
 
 struct Changes<'a> {
@@ -156,31 +153,16 @@ fn next(s: &App, forward: bool) -> Result<Place, &'static str> {
 
 pub(super) fn land_hunk(s: &mut App, tx: &mut Tx, id: &str, f: usize, l: usize) {
     let Ok(changes) = Changes::read(s) else { return };
-    let Some(file) = changes.files.get(f) else { return };
-    let commit = changes.commits.map(|set| (commits::expand_key(changes.item, set, f), commits::key_for_file(changes.item, set, f)));
-    let waits = waits_for_click(file);
-    let file_id = file.id();
     let files = changes.files.clone();
-    let key = if let Some((expand, open)) = &commit {
-        s.commits_open.insert(open.clone());
-        expand.clone()
-    } else {
-        filter::reveal(s, id, &files, f);
-        s.fold_key(id, &file_id)
-    };
-    s.collapsed.remove(&key);
-    if waits {
-        s.expanded_large.insert(key);
+    if f >= files.len() {
+        return;
     }
-    let kit = s.store.item(id).is_some_and(|item| kit_diff::shows(s, item));
+    open_file(s, id, &files, f);
     let spy = s.spies.entry(id.to_owned()).or_default();
     spy.aimed = None;
     spy.file = None;
-    spy.hunks.restore(Some((f, l)), s.review_history.user_turn(id, kit));
-    if !kit_diff::to_hunk(s, tx, id, f, l) {
-        let suffix = if commit.is_some() { format!("@{f}") } else { String::new() };
-        land(tx, Tab::Changes, format!("line:{f}:{l}{suffix}"), 0.0);
-    }
+    spy.hunks.restore(Some((f, l)), s.review_history.user_turn(id));
+    diff_view::to_hunk(s, tx, id, f, l);
 }
 
 #[derive(Clone, Copy)]
@@ -196,8 +178,8 @@ pub(crate) enum Command {
 
 enum Action {
     Step(Place),
-    Fold { id: String, f: usize, file: String, key: String, folded: bool },
-    Context { item: MergeRequest, files: Rc<Vec<FileDiff>>, f: usize, gaps: Vec<(usize, Gap, Reveal)> },
+    Fold { id: String, f: usize, key: String, folded: bool },
+    Context { id: String, f: usize, gaps: Vec<(usize, Expand)> },
     Comment(usize, usize),
     CopyPath(String),
 }
@@ -214,11 +196,14 @@ impl Command {
                 }
                 let (f, file) = changes.file()?;
                 let key = changes.fold_key(s, f);
-                let waits = kit_diff::shows(s, item) && waits_for_click(file) && !s.expanded_large.contains(&key);
-                if (s.collapsed.contains(&key) || waits) == folded {
-                    return Err(if folded { "This file is already folded." } else { "This file is already unfolded." });
+                let closed = s.collapsed.contains(&key);
+                if folded && closed {
+                    return Err("This file is already folded.");
                 }
-                Ok(Action::Fold { id: item.id.clone(), f, file: file.id(), key, folded })
+                if !folded && !closed && (!waits_for_click(file) || s.expanded_large.contains(&key)) {
+                    return Err("This file is already unfolded.");
+                }
+                Ok(Action::Fold { id: item.id.clone(), f, key, folded })
             }
             Self::CopyPath => Ok(Action::CopyPath(changes.file()?.1.path().to_owned())),
             Self::Comment => {
@@ -249,14 +234,11 @@ impl Command {
         if !s.store.expandable(item, file) {
             return Err("Unchanged lines aren’t available for this file.");
         }
-        let gap_at = match self {
-            Self::ContextAbove => Some(changes.hunk()?.1),
-            Self::ContextBelow => {
-                let (_, l) = changes.hunk()?;
-                Some(file.lines[l + 1..].iter().position(|line| line.kind == LineKind::Hunk).map_or(file.lines.len(), |next| l + 1 + next))
-            }
-            Self::ContextAll => None,
-            _ => unreachable!(),
+        let hunk = |(_, l): Place| file.lines[..l].iter().filter(|line| line.kind == LineKind::Hunk).count();
+        let gaps = match self {
+            Self::ContextAbove => std::iter::once(hunk(changes.hunk()?)).collect::<Vec<_>>(),
+            Self::ContextBelow => vec![hunk(changes.hunk()?) + 1],
+            _ => (0..=hunk((f, file.lines.len()))).collect(),
         };
         let source = s.store.file_text(item, file);
         if matches!(source, Some(Loadable::Loading)) {
@@ -265,26 +247,20 @@ impl Command {
         if s.store.offline && source.and_then(Loadable::value).is_none() {
             return Err("The file’s unchanged lines aren’t available offline.");
         }
-        let headers: Vec<_> = file.lines.iter().enumerate().filter_map(|(l, line)| (line.kind == LineKind::Hunk).then_some(l)).collect();
-        let kit = kit_diff::shows(s, item);
-        let mut planned = Vec::new();
-        for gap in s.store.gaps(item, file) {
-            let index = headers.partition_point(|&l| l < gap.at);
-            if gap_at.is_some_and(|at| gap.at != at) {
-                continue;
-            }
-            let hidden = if kit { kit_diff::hidden(s, &item.id, f, index) } else { s.store.shown(item, file, &gap).split(&gap).1 };
-            if hidden == Some(0) {
-                continue;
-            }
-            let how = match (self, hidden) {
-                (_, Some(n)) if n <= SMALL_GAP => Reveal::All,
-                (Self::ContextAbove, _) => Reveal::Up,
-                (Self::ContextBelow, _) => Reveal::Down,
-                _ => Reveal::All,
-            };
-            planned.push((index, gap, how));
-        }
+        let planned: Vec<_> = gaps
+            .into_iter()
+            .filter_map(|gap| {
+                let hidden = diff_view::hidden(s, &item.id, f, gap);
+                let how = match (self, hidden) {
+                    (_, Some(0)) => return None,
+                    (_, Some(n)) if n <= SMALL_GAP => Expand::All,
+                    (Self::ContextAbove, _) => Expand::Up,
+                    (Self::ContextBelow, _) => Expand::Down,
+                    _ => Expand::All,
+                };
+                Some((gap, how))
+            })
+            .collect();
         if planned.is_empty() {
             return Err(match self {
                 Self::ContextAbove => "No hidden context above this hunk.",
@@ -292,7 +268,7 @@ impl Command {
                 _ => "No hidden context in this file.",
             });
         }
-        Ok(Action::Context { item: item.clone(), files: changes.files.clone(), f, gaps: planned })
+        Ok(Action::Context { id: item.id.clone(), f, gaps: planned })
     }
 
     pub(crate) fn unavailable(self, s: &App) -> Option<String> {
@@ -307,31 +283,22 @@ impl Command {
         tx.instant();
         match action {
             Action::Step((f, l)) => go(s, tx, Jump::Hunk(f, l)),
-            Action::Fold { id, f, file, key, folded } => {
-                if folded {
-                    walk::fold_takes_focus(s, tx, &id, f);
-                    s.collapsed.insert(key);
-                    let spy = s.spies.entry(id.clone()).or_default();
-                    spy.hunks.clear();
-                    spy.file = Some(Picked::new(f, Row::FileHeader(f)));
-                    if !kit_diff::to_file(s, tx, &id, f) {
-                        land(tx, Tab::Changes, format!("file:{file}"), 0.0);
-                    }
-                } else {
-                    s.collapsed.remove(&key);
-                    s.expanded_large.insert(key);
-                }
+            Action::Fold { id, f, key, folded: true } => {
+                s.collapsed.insert(key);
+                let spy = s.spies.entry(id.clone()).or_default();
+                spy.hunks.clear();
+                spy.file = Some(Picked::new(f));
+                diff_view::to_entry(s, tx, &id, Entry::File(f));
             }
-            Action::Context { item, files, f, gaps } => {
+            Action::Fold { key, .. } => {
+                s.collapsed.remove(&key);
+                s.expanded_large.insert(key);
+            }
+            Action::Context { id, f, gaps } => {
                 let current = current(s).ok();
-                if !kit_diff::reveal_context(s, tx, &item.id, f, &gaps) {
-                    for (_, gap, how) in gaps {
-                        s.store.reveal(&item, &files[f], &gap, how);
-                    }
-                }
-                let kit = kit_diff::shows(s, &item);
-                let user_turn = s.review_history.user_turn(&item.id, kit);
-                s.spies.entry(item.id).or_default().hunks.restore(current, user_turn);
+                diff_view::reveal_context(s, tx, &id, f, &gaps);
+                let user_turn = s.review_history.user_turn(&id);
+                s.spies.entry(id).or_default().hunks.restore(current, user_turn);
             }
             Action::Comment(f, l) => {
                 let id = s.store.selected_id.clone().unwrap();
@@ -349,9 +316,9 @@ mod tests {
     use super::*;
     use rune::{Env, Key, KeyEvent, Runtime};
 
-    fn window(kit: bool, setup: impl FnOnce(&mut App)) -> Runtime<App> {
+    fn window(setup: impl FnOnce(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-        prefs::set_ephemeral(Some(prefs::Prefs { experimental_kit_diff: kit, ..Default::default() }));
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
         rt.update(move |s, _| {
             crate::scene_changes(s);
@@ -390,31 +357,29 @@ mod tests {
     #[test]
     fn keys_cross_hunks_and_files_opening_folded_and_long_diffs_and_stop_at_the_ends() {
         let _serial = crate::test_support::serial();
-        for kit in [false, true] {
-            let mut rt = window(kit, multi);
-            assert_eq!(Command::Step(false).unavailable(&rt.state).as_deref(), Some("No hunks further up."));
-            press(&mut rt, "l");
-            assert_eq!(current(&rt.state), Ok((0, 0)), "first hunk (kit={kit})");
-            assert!(rt.find("current-hunk").is_some(), "the hunk header is marked");
-            assert_eq!(Command::Step(false).unavailable(&rt.state).as_deref(), Some("No hunks further up."));
-            press(&mut rt, "l");
-            assert_eq!(current(&rt.state), Ok((0, 3)));
-            press(&mut rt, "l");
-            assert_eq!(current(&rt.state), Ok((1, 0)));
-            assert_eq!(Command::Step(true).unavailable(&rt.state).as_deref(), Some("No hunks further down."));
-            let item = rt.state.store.selected().unwrap();
-            let file = &rt.state.store.review_files(&item.id).unwrap().value().unwrap()[1];
-            let key = rt.state.fold_key(&item.id, &file.id());
-            assert!(rt.state.expanded_large.contains(&key) && !rt.state.collapsed.contains(&key));
-            press(&mut rt, "h");
-            assert_eq!(current(&rt.state), Ok((0, 3)));
-        }
+        let mut rt = window(multi);
+        assert_eq!(Command::Step(false).unavailable(&rt.state).as_deref(), Some("No hunks further up."));
+        press(&mut rt, "l");
+        assert_eq!(current(&rt.state), Ok((0, 0)), "first hunk");
+        assert!(rt.find("current-hunk").is_some(), "the hunk header is marked");
+        assert_eq!(Command::Step(false).unavailable(&rt.state).as_deref(), Some("No hunks further up."));
+        press(&mut rt, "l");
+        assert_eq!(current(&rt.state), Ok((0, 3)));
+        press(&mut rt, "l");
+        assert_eq!(current(&rt.state), Ok((1, 0)));
+        assert_eq!(Command::Step(true).unavailable(&rt.state).as_deref(), Some("No hunks further down."));
+        let item = rt.state.store.selected().unwrap();
+        let file = &rt.state.store.review_files(&item.id).unwrap().value().unwrap()[1];
+        let key = rt.state.fold_key(&item.id, &file.id());
+        assert!(rt.state.expanded_large.contains(&key) && !rt.state.collapsed.contains(&key));
+        press(&mut rt, "h");
+        assert_eq!(current(&rt.state), Ok((0, 3)));
     }
 
     #[test]
     fn the_wheel_moves_the_hunk_cursor_and_ask_uses_it() {
         let _serial = crate::test_support::serial();
-        let mut rt = window(false, |s| {
+        let mut rt = window(|s| {
             multi(s);
             let id = s.store.selected_id.clone().unwrap();
             let file = s.store.diffs[&id].value().unwrap()[1].id();
@@ -439,7 +404,7 @@ mod tests {
     #[test]
     fn hunks_stay_within_a_commit_even_when_its_section_started_folded() {
         let _serial = crate::test_support::serial();
-        let mut rt = window(false, crate::scene_commits);
+        let mut rt = window(crate::scene_commits);
         rt.update(|s, tx| go(s, tx, Jump::Commit(Some(0))));
         settle(&mut rt);
         press(&mut rt, "l");
@@ -463,44 +428,42 @@ mod tests {
     #[test]
     fn file_hunk_and_context_commands_act_and_explain_why_they_cannot() {
         let _serial = crate::test_support::serial();
-        for kit in [false, true] {
-            let mut rt = window(kit, |s| {
-                multi(s);
-                let id = s.store.selected_id.clone().unwrap();
-                let file = &s.store.diffs[&id].value().unwrap()[0];
-                let path = file.path().to_owned();
-                let head = "hunk-context";
-                s.store.diff_refs.insert(id, crate::data::models::DiffRefs { base_sha: "base".into(), start_sha: "base".into(), head_sha: head.into() });
-                s.store.insert_file_text(head, &path, &"unchanged\n".repeat(100));
-            });
-            assert_eq!(Command::Comment.unavailable(&rt.state).as_deref(), Some("Move to a hunk first."));
-            rt.update(|s, tx| go(s, tx, Jump::Tab(Tab::Overview)));
-            assert_eq!(Command::CopyPath.unavailable(&rt.state).as_deref(), Some("Open the Changes tab first."));
-            rt.update(|s, tx| go(s, tx, Jump::Tab(Tab::Changes)));
-            settle(&mut rt);
-            press(&mut rt, "l");
-            let clipboard = rune::clipboard::memory();
-            rt.use_clipboard(&clipboard);
-            run(&mut rt, Command::CopyPath);
-            let id = rt.state.store.selected_id.clone().unwrap();
-            let file = rt.state.store.review_files(&id).unwrap().value().unwrap()[0].clone();
-            assert_eq!(clipboard.text().map(|text| text.to_string()).as_deref(), Some(file.path()));
-            assert_eq!(Command::Fold(false).unavailable(&rt.state).as_deref(), Some("This file is already unfolded."));
-            assert_eq!(Command::ContextAbove.unavailable(&rt.state), None);
-            run(&mut rt, Command::ContextAbove);
-            assert_eq!(Command::ContextAbove.unavailable(&rt.state).as_deref(), Some("No hidden context above this hunk."));
-            assert_eq!(Command::ContextBelow.unavailable(&rt.state), None);
-            run(&mut rt, Command::ContextBelow);
-            run(&mut rt, Command::ContextAll);
-            assert_eq!(Command::ContextAll.unavailable(&rt.state).as_deref(), Some("No hidden context in this file."));
-            run(&mut rt, Command::Comment);
-            assert_eq!(rt.state.line_comment, Some(DraftKey::Line(id.clone(), file.id(), 1)));
-            assert!(rt.elements().iter().any(|e| e.focused && e.path.ends_with("/input")));
-            run(&mut rt, Command::Fold(true));
-            assert_eq!(Command::Fold(true).unavailable(&rt.state).as_deref(), Some("This file is already folded."));
-            assert_eq!(Command::Comment.unavailable(&rt.state).as_deref(), Some("Move to a hunk first."));
-            run(&mut rt, Command::Fold(false));
-            assert_eq!(Command::Fold(false).unavailable(&rt.state).as_deref(), Some("This file is already unfolded."));
-        }
+        let mut rt = window(|s| {
+            multi(s);
+            let id = s.store.selected_id.clone().unwrap();
+            let file = &s.store.diffs[&id].value().unwrap()[0];
+            let path = file.path().to_owned();
+            let head = "hunk-context";
+            s.store.diff_refs.insert(id, crate::data::models::DiffRefs { base_sha: "base".into(), start_sha: "base".into(), head_sha: head.into() });
+            s.store.insert_file_text(head, &path, &"unchanged\n".repeat(100));
+        });
+        assert_eq!(Command::Comment.unavailable(&rt.state).as_deref(), Some("Move to a hunk first."));
+        rt.update(|s, tx| go(s, tx, Jump::Tab(Tab::Overview)));
+        assert_eq!(Command::CopyPath.unavailable(&rt.state).as_deref(), Some("Open the Changes tab first."));
+        rt.update(|s, tx| go(s, tx, Jump::Tab(Tab::Changes)));
+        settle(&mut rt);
+        press(&mut rt, "l");
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        run(&mut rt, Command::CopyPath);
+        let id = rt.state.store.selected_id.clone().unwrap();
+        let file = rt.state.store.review_files(&id).unwrap().value().unwrap()[0].clone();
+        assert_eq!(clipboard.text().map(|text| text.to_string()).as_deref(), Some(file.path()));
+        assert_eq!(Command::Fold(false).unavailable(&rt.state).as_deref(), Some("This file is already unfolded."));
+        assert_eq!(Command::ContextAbove.unavailable(&rt.state), None);
+        run(&mut rt, Command::ContextAbove);
+        assert_eq!(Command::ContextAbove.unavailable(&rt.state).as_deref(), Some("No hidden context above this hunk."));
+        assert_eq!(Command::ContextBelow.unavailable(&rt.state), None);
+        run(&mut rt, Command::ContextBelow);
+        run(&mut rt, Command::ContextAll);
+        assert_eq!(Command::ContextAll.unavailable(&rt.state).as_deref(), Some("No hidden context in this file."));
+        run(&mut rt, Command::Comment);
+        assert_eq!(rt.state.line_comment, Some(DraftKey::Line(id.clone(), file.id(), 1)));
+        assert!(rt.elements().iter().any(|e| e.focused && e.path.ends_with("/input")));
+        run(&mut rt, Command::Fold(true));
+        assert_eq!(Command::Fold(true).unavailable(&rt.state).as_deref(), Some("This file is already folded."));
+        assert_eq!(Command::Comment.unavailable(&rt.state).as_deref(), Some("Move to a hunk first."));
+        run(&mut rt, Command::Fold(false));
+        assert_eq!(Command::Fold(false).unavailable(&rt.state).as_deref(), Some("This file is already unfolded."));
     }
 }

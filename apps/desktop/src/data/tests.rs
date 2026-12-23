@@ -1,6 +1,6 @@
 use chrono::Utc;
 
-use super::diff::{DiffLine, LineKind};
+use super::diff::{DiffLine, DiffMode, LineKind};
 use super::forge::Forge;
 use super::gitlab::{ActivityNote, request_notes};
 use super::models::*;
@@ -284,46 +284,10 @@ fn filter_matches_every_word() {
     assert!(!super::store::matches(&pull, "web zed"));
 }
 
-fn toy_lex(code: &str) -> Vec<(std::ops::Range<usize>, &'static str)> {
-    let comment = code.find("/*");
-    let mut out: Vec<_> = code.match_indices("let").filter(|(i, _)| comment.is_none_or(|c| *i < c)).map(|(i, _)| (i..i + 3, "keyword")).collect();
-    if let Some(c) = comment {
-        out.push((c..code.len(), "comment"));
-    }
-    out
-}
-
-#[test]
-fn hunks_are_lexed_apart() {
-    let lines = DiffLine::parse("@@ -1,2 +1,2 @@\n let a = 1\n+/* start\n@@ -10,1 +10,1 @@\n+let b = 2\n");
-    let styled = super::styler::styles(&lines, toy_lex);
-    assert_eq!(styled[4].tokens.first().map(|t| t.1), Some("keyword"));
-    assert_eq!(styled[4].tokens.first().map(|t| t.0.clone()), Some(0..3));
-}
-
-#[test]
-fn one_changed_word_on_each_side() {
-    let marks = super::styler::changed_ranges("let total = price * count;", "let total = price * quantity;").unwrap();
-    assert_eq!((marks.0.len(), marks.1.len()), (1, 1));
-    assert_eq!(&"let total = price * count;"[marks.0[0].clone()], "count");
-    assert_eq!(&"let total = price * quantity;"[marks.1[0].clone()], "quantity");
-    assert!(super::styler::changed_ranges("abc", "xyz completely different").is_none());
-    assert!(super::styler::changed_ranges("    return file.url;", "    // The export runs in the background now; poll until the file is there.").is_none());
-    assert!(super::styler::changed_ranges("    cursor: Option<RowId>,", "    cursor: Cursor,").is_some(), "half its words kept is still an edit");
-}
-
 #[test]
 fn emoji_survive() {
     let lines = DiffLine::parse("@@ -1 +1 @@\n+😀 \"é\"\n");
     assert_eq!(lines[1].text, "😀 \"é\"");
-    let styled = super::styler::styles(&lines, |code: &str| vec![(0..code.len(), ())]);
-    for (range, _) in &styled[1].tokens {
-        assert!(lines[1].text.is_char_boundary(range.start) && lines[1].text.is_char_boundary(range.end));
-    }
-    let marks = super::styler::changed_ranges("😀 é a", "😀 é b").unwrap();
-    for r in marks.0 {
-        assert!("😀 é a".is_char_boundary(r.start) && "😀 é a".is_char_boundary(r.end));
-    }
 }
 
 #[test]
@@ -1280,7 +1244,7 @@ fn verdicts_name_githubs_events() {
 }
 
 mod context {
-    use crate::data::diff::{self, DiffLine, Gap, Reveal, Shown};
+    use crate::data::diff::{self, DiffLine, Gap};
 
     const FROM_THE_TOP: &str = "@@ -1,3 +1,4 @@ fn main() {\n a\n+b\n c\n d\n@@ -10,2 +11,2 @@ fn other() {\n x\n-y\n+z\n";
 
@@ -1288,17 +1252,16 @@ mod context {
     fn a_hunk_at_the_first_line_leaves_no_gap_above_it() {
         let lines = DiffLine::parse(FROM_THE_TOP);
         let gaps = diff::gaps(&lines, Some(20));
-        assert_eq!(gaps, [Gap { at: 5, new_start: 5, old_start: 4, len: Some(6) }, Gap { at: lines.len(), new_start: 13, old_start: 12, len: Some(8) }]);
+        assert_eq!(gaps, [Gap { new_start: 5, old_start: 4, len: Some(6) }, Gap { new_start: 13, old_start: 12, len: Some(8) }]);
         assert_eq!(gaps[0].old_number(11), 10);
         assert_eq!(gaps[1].old_number(20), 19);
-        assert!(!gaps[0].is_first() && gaps[1].is_last(lines.len()));
     }
 
     #[test]
     fn the_gap_below_the_last_hunk_waits_for_the_file() {
         let lines = DiffLine::parse(FROM_THE_TOP);
         let gaps = diff::gaps(&lines, None);
-        assert_eq!(gaps.last(), Some(&Gap { at: lines.len(), new_start: 13, old_start: 12, len: None }));
+        assert_eq!(gaps.last(), Some(&Gap { new_start: 13, old_start: 12, len: None }));
         assert_eq!(diff::gaps(&lines, Some(12)).len(), 1);
     }
 
@@ -1306,16 +1269,12 @@ mod context {
     fn a_gap_above_the_first_hunk_and_one_after_a_deletion() {
         let lines = DiffLine::parse("@@ -5,4 +5,2 @@\n e\n-f\n-g\n h\n@@ -30 +28 @@\n-old\n+new\n");
         let gaps = diff::gaps(&lines, Some(28));
-        assert_eq!(gaps[0], Gap { at: 0, new_start: 1, old_start: 1, len: Some(4) });
-        assert!(gaps[0].is_first());
-        assert_eq!(gaps[1], Gap { at: 5, new_start: 7, old_start: 9, len: Some(21) });
+        assert_eq!(gaps[0], Gap { new_start: 1, old_start: 1, len: Some(4) });
+        assert_eq!(gaps[1], Gap { new_start: 7, old_start: 9, len: Some(21) });
         assert_eq!(gaps[1].old_number(27), 29, "the line above the second hunk sits two lower on the old side");
         assert_eq!(gaps.len(), 2, "the file ends at the second hunk");
         let removed = DiffLine::parse("@@ -3,2 +2,0 @@\n-a\n-b\n");
-        assert_eq!(
-            diff::gaps(&removed, Some(10)),
-            [Gap { at: 0, new_start: 1, old_start: 1, len: Some(2) }, Gap { at: removed.len(), new_start: 3, old_start: 5, len: Some(8) }]
-        );
+        assert_eq!(diff::gaps(&removed, Some(10)), [Gap { new_start: 1, old_start: 1, len: Some(2) }, Gap { new_start: 3, old_start: 5, len: Some(8) }]);
     }
 
     #[test]
@@ -1323,18 +1282,6 @@ mod context {
         assert_eq!(diff::hunk_range("@@ -7 +7,2 @@ impl"), Some((7, 1, 7, 2)));
         assert_eq!(diff::hunk_range("@@ -0,0 +1,6 @@"), Some((0, 0, 1, 6)));
         assert_eq!(diff::hunk_range("not a hunk"), None);
-    }
-
-    #[test]
-    fn a_gap_shows_from_both_ends_until_they_meet() {
-        let gap = Gap { at: 9, new_start: 100, old_start: 90, len: Some(50) };
-        let shown = Shown::default().reveal(Reveal::Down).reveal(Reveal::Up);
-        assert_eq!(shown.split(&gap), (100..120, Some(10), 130..150));
-        let shown = shown.reveal(Reveal::Up);
-        assert_eq!(shown.split(&gap), (100..120, Some(0), 120..150), "the ends meet and stop there");
-        assert_eq!(Shown::default().reveal(Reveal::All).split(&gap), (100..150, Some(0), 150..150));
-        let unknown = Gap { len: None, ..gap };
-        assert_eq!(Shown::default().reveal(Reveal::Down).split(&unknown).1, None);
     }
 
     #[test]
@@ -3100,6 +3047,20 @@ mod comes_back {
 }
 
 #[test]
+fn a_settings_file_that_says_inline_opens_as_unified_and_keeps_the_rest() {
+    let mut p = super::prefs::Prefs { diff_mode: DiffMode::Split, dark_theme: "abyssal-trench".into(), ask_model: "sonnet".into(), ..Default::default() };
+    p.viewed_files.insert("gitlab:a/b!1".into(), Default::default());
+    let mut file = serde_json::to_value(&p).unwrap();
+    assert_eq!(file["diffMode"], "split");
+    file["diffMode"] = "inline".into();
+    file["experimentalKitDiff"] = true.into();
+    let back: super::prefs::Prefs = serde_json::from_value(file).unwrap();
+    assert_eq!(back.diff_mode, DiffMode::Unified);
+    let told = |p: &super::prefs::Prefs| serde_json::to_value(super::prefs::Prefs { diff_mode: DiffMode::Unified, ..p.clone() }).unwrap();
+    assert_eq!(told(&back), told(&p));
+}
+
+#[test]
 fn prefs_round_trip_theme_ids() {
     let d = super::prefs::Prefs::default();
     assert_eq!((d.light_theme.as_str(), d.dark_theme.as_str()), ("mrow", "mrow"));
@@ -3110,94 +3071,6 @@ fn prefs_round_trip_theme_ids() {
     p.dark_theme = "abyssal-trench".into();
     let back: super::prefs::Prefs = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
     assert_eq!((back.light_theme.as_str(), back.dark_theme.as_str()), ("alpine-milk", "abyssal-trench"));
-}
-
-fn rows(diff: &str, mode: super::diff::DiffMode) -> Vec<super::diff::Item> {
-    let lines = DiffLine::parse(diff);
-    let styled = super::styler::styles(&lines, |_: &str| Vec::<(std::ops::Range<usize>, ())>::new());
-    super::styler::layout(&lines, mode, |l| !styled[l].marks.is_empty())
-}
-
-#[test]
-fn inline_merges_a_pair_that_shares_its_words() {
-    use super::diff::{DiffMode, Item};
-    let diff = "@@ -1,3 +1,3 @@\n keep\n-let total = price * count;\n+let total = price * quantity;\n tail\n";
-    assert_eq!(rows(diff, DiffMode::Inline), [Item::Line(0), Item::Line(1), Item::Merged { old: 2, new: 3 }, Item::Line(4)]);
-}
-
-#[test]
-fn inline_leaves_a_pair_that_shares_little_as_two_rows() {
-    use super::diff::{DiffMode, Item};
-    let diff = "@@ -1 +1 @@\n-abc\n+xyz completely different\n";
-    assert_eq!(rows(diff, DiffMode::Inline), [Item::Line(0), Item::Line(1), Item::Line(2)]);
-}
-
-#[test]
-fn a_pure_insertion_has_only_added_words() {
-    let a = "pub fn new(ledger: LedgerId) -> Self {";
-    let b = "pub fn new(ledger: LedgerId, batch: Batch) -> Self {";
-    let (old, new) = super::styler::changed_ranges(a, b).unwrap();
-    assert!(old.is_empty(), "nothing was removed");
-    assert_eq!(&b[new[0].clone()], ", batch: Batch");
-    use super::diff::{DiffMode, Item};
-    let diff = format!("@@ -1 +1 @@\n-{a}\n+{b}\n");
-    assert_eq!(rows(&diff, DiffMode::Inline), [Item::Line(0), Item::Merged { old: 1, new: 2 }]);
-}
-
-#[test]
-fn a_whitespace_only_edit_marks_only_whitespace() {
-    let (old, new) = super::styler::changed_ranges("    return x;", "  return x;").unwrap();
-    assert!(old.iter().all(|r| "    return x;"[r.clone()].trim().is_empty()));
-    assert!(new.iter().all(|r| "  return x;"[r.clone()].trim().is_empty()));
-}
-
-#[test]
-fn inline_pairs_by_position_and_keeps_the_extras() {
-    use super::diff::{DiffMode, Item};
-    let diff = "@@ -1,3 +1,2 @@\n-let a = 1;\n-let b = 2;\n-let c = 3;\n+let a = 10;\n+let b = 20;\n";
-    assert_eq!(rows(diff, DiffMode::Inline), [Item::Line(0), Item::Line(3), Item::Merged { old: 1, new: 4 }, Item::Merged { old: 2, new: 5 }]);
-}
-
-#[test]
-fn split_puts_each_removed_line_beside_the_added_one_in_its_place() {
-    use super::diff::{DiffMode, Item};
-    let diff = "@@ -1,3 +1,2 @@\n-a\n-b\n-c\n+x\n+y\n z\n+w\n";
-    assert_eq!(
-        rows(diff, DiffMode::Split),
-        [Item::Line(0), Item::Pair(Some(1), Some(4)), Item::Pair(Some(2), Some(5)), Item::Pair(Some(3), None), Item::Line(6), Item::Pair(None, Some(7))]
-    );
-    assert!(rows(diff, DiffMode::Unified).iter().enumerate().all(|(i, item)| *item == Item::Line(i)));
-}
-
-#[test]
-fn an_item_is_found_by_either_of_its_lines() {
-    use super::diff::Item;
-    let merged = Item::Merged { old: 4, new: 7 };
-    assert!(merged.has(4) && merged.has(7) && !merged.has(5));
-    assert_eq!(merged.anchor(), 7);
-    assert_eq!(Item::Pair(Some(3), None).anchor(), 3);
-}
-
-#[test]
-fn removed_words_go_back_just_before_their_replacement() {
-    let (old, new) = ("    cursor: Option<RowId>,", "    cursor: Cursor,");
-    let (a, b) = super::styler::changed_ranges(old, new).unwrap();
-    let merged = super::styler::merge_words(old, new, &a, &b);
-    assert_eq!(merged.text, "    cursor: Option<RowId>Cursor,");
-    assert_eq!(&merged.text[merged.removed[0].clone()], "Option<RowId>");
-    assert_eq!(merged.shift(b[0].start, true), merged.removed[0].end, "the new words start after the old");
-    assert_eq!(merged.shift(b[0].end, false), merged.text.len() - 1);
-}
-
-#[test]
-fn a_pure_insertion_puts_nothing_back_and_whitespace_is_not_struck() {
-    let (old, new) = ("new(a: A) -> Self {", "new(a: A, b: B) -> Self {");
-    let (a, b) = super::styler::changed_ranges(old, new).unwrap();
-    let merged = super::styler::merge_words(old, new, &a, &b);
-    assert_eq!((merged.text.as_str(), merged.removed.is_empty(), merged.whitespace), (new, true, false));
-    let (a, b) = super::styler::changed_ranges("    return x;", "  return x;").unwrap();
-    let merged = super::styler::merge_words("    return x;", "  return x;", &a, &b);
-    assert!(merged.whitespace && merged.text == "  return x;" && merged.removed.is_empty());
 }
 
 const GITLAB_COMMITS: &str = r#"[
@@ -3285,38 +3158,6 @@ fn commit_marks_persist_by_request_and_sha() {
     assert!(back.commits_mode);
     assert_eq!(back.commit_marks["gitlab:a/b!1"]["abc"], CommitMark::Skipped);
     assert!(!super::prefs::Prefs::default().commits_mode);
-}
-
-fn merged_reads_as_new(old: &str, new: &str) -> super::styler::Merge {
-    let (a, b) = super::styler::changed_ranges(old, new).unwrap();
-    let merged = super::styler::merge_words(old, new, &a, &b);
-    assert!(!merged.apart, "{old:?} → {new:?} placed its removed words");
-    let mut rest = String::new();
-    let mut last = 0;
-    for r in &merged.removed {
-        rest.push_str(&merged.text[last..r.start]);
-        last = r.end;
-    }
-    rest.push_str(&merged.text[last..]);
-    assert_eq!(rest, new);
-    for r in &b {
-        assert_eq!(&merged.text[merged.shift(r.start, true)..merged.shift(r.end, false)], &new[r.clone()]);
-    }
-    merged
-}
-
-#[test]
-fn a_space_both_sides_keep_between_changed_words_does_not_shift_the_merge() {
-    merged_reads_as_new("a =é=", " é");
-    merged_reads_as_new(" =é", "ab é é");
-    let merged = merged_reads_as_new("let count = old_total + 1;", "let count = new_total - 1;");
-    assert_eq!(merged.text, "let count = old_total +new_total - 1;", "the space between changed words goes with them");
-}
-
-#[test]
-fn removed_words_that_cannot_be_placed_leave_the_lines_apart() {
-    let merged = super::styler::merge_words("ab", "é", &[1..2], &[]);
-    assert!(merged.apart && merged.text == "é" && merged.removed.is_empty());
 }
 
 fn commit_file(path: &str) -> FileDiff {

@@ -8,15 +8,15 @@ use rune::{El, TextEdit, TextHighlight, Tx};
 use rune_kit::search::Fold;
 use rune_kit::{FindBar, FindBarAppearance, Highlight, Kit};
 
-use super::{Page, Room, Row, Tab, commits, context_rows, diff_place, filter, guide, page_rows, row_for, row_of, slot, waits_for_click};
+use super::{Page, Room, Tab, changed_files, commits, diff_view, guide, page_rows, slot};
 use crate::app::App;
-use crate::data::diff::Item;
 use crate::data::file_category::Filtered;
 use crate::data::find::{self, Hits, LIMIT};
 use crate::data::models::{FileDiff, MergeRequest};
+use crate::data::patch;
 use crate::data::prefs;
 use crate::data::store::Loadable;
-use crate::ui::{actions, diff, markdown};
+use crate::ui::{actions, markdown};
 
 const BAR: &str = "find-bar";
 const CURRENT: &str = "find-current";
@@ -40,7 +40,7 @@ pub struct Find {
 struct Stamp {
     query: String,
     tab: Tab,
-    version: u64,
+    version: (u64, u64),
 }
 
 #[derive(Default)]
@@ -54,31 +54,27 @@ enum Found {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Site {
     Line(usize),
-    Merged(usize, usize),
-    Shown(i64),
+    Shown(u32),
 }
 
 struct Cell {
     f: usize,
     site: Site,
     place: usize,
-    merged: Option<Rc<str>>,
 }
 
 struct Hay {
-    version: u64,
+    version: (u64, u64),
     files: Rc<Vec<FileDiff>>,
-    commits: bool,
     cells: Vec<Cell>,
-    texts: HashMap<usize, Rc<Vec<String>>>,
+    texts: HashMap<(usize, u32), String>,
 }
 
 impl Hay {
-    fn text<'a>(&'a self, cell: &'a Cell) -> &'a str {
+    fn text(&self, cell: &Cell) -> &str {
         match cell.site {
-            Site::Line(l) => self.files.get(cell.f).and_then(|file| file.lines.get(l)).map_or("", |line| line.text.as_str()),
-            Site::Merged(..) => cell.merged.as_deref().unwrap_or(""),
-            Site::Shown(new) => self.texts.get(&cell.f).and_then(|lines| lines.get((new - 1).max(0) as usize)).map_or("", String::as_str),
+            Site::Line(l) => &self.files[cell.f].lines[l].text,
+            Site::Shown(new) => self.texts.get(&(cell.f, new)).map_or("", String::as_str),
         }
     }
 }
@@ -96,7 +92,7 @@ struct Part {
 }
 
 struct Pages {
-    version: u64,
+    version: (u64, u64),
     tab: Tab,
     parts: Vec<Part>,
 }
@@ -166,7 +162,8 @@ impl Found {
         let (at, total) = match self {
             Found::Nothing => return 0,
             Found::Code(code) => {
-                let (f, place) = spy.first[slot(Tab::Changes)];
+                let Some(f) = spy.top else { return 0 };
+                let place = spy.first[slot(Tab::Changes)].1;
                 let cells = &code.hay.cells;
                 let from = cells
                     .iter()
@@ -290,22 +287,16 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-fn lists(s: &App, item: &MergeRequest) -> super::PageRows {
-    let store = &s.store;
-    let head = store.diff_refs.get(&item.id).map(|r| r.head_sha.clone());
-    let commits = commits::on().then(|| store.commits.get(&item.id).cloned().unwrap_or(Loadable::Loading));
-    page_rows(s, item, store.review_files(&item.id), store.discussions.get(&item.id), head, commits.as_ref())
-}
-
 fn stamp(s: &App, item: &MergeRequest, tab: Tab) -> Stamp {
     let version = if tab == Tab::Overview {
         let mut hash = DefaultHasher::new();
         item.description.hash(&mut hash);
         hash.finish()
     } else {
-        lists(s, item).version
+        page_rows(s, item).version
     };
-    Stamp { query: s.find.as_ref().map(|find| find.query.text.clone()).unwrap_or_default(), tab, version }
+    let revision = if tab == Tab::Changes { diff_view::revision(s, &item.id) } else { 0 };
+    Stamp { query: s.find.as_ref().map(|find| find.query.text.clone()).unwrap_or_default(), tab, version: (version, revision) }
 }
 
 fn search(s: &mut App, item: &MergeRequest, stamp: Stamp) {
@@ -339,72 +330,28 @@ fn search(s: &mut App, item: &MergeRequest, stamp: Stamp) {
     find.stamp = Some(stamp);
 }
 
-fn hay(s: &App, item: &MergeRequest, version: u64) -> Hay {
+fn hay(s: &App, item: &MergeRequest, version: (u64, u64)) -> Hay {
+    let files = changed_files(s, &item.id).cloned().unwrap_or_default();
+    let order = if commits::on() { (0..files.len()).collect() } else { guide::in_order(s, item, &files, &Filtered::off(files.len())) };
     let mut cells = Vec::new();
-    if commits::on() {
-        let lists = lists(s, item);
-        let files = match s.store.commits.get(&item.id) {
-            Some(Loadable::Loaded(set)) => set.files.clone(),
-            _ => Rc::default(),
-        };
-        if !files.is_empty() {
-            push_cells(&files, &lists.rows, &mut cells);
-        }
-        return Hay { version, files, commits: true, cells, texts: HashMap::new() };
-    }
-    let files = s.store.review_files(&item.id).and_then(Loadable::value).cloned().unwrap_or_default();
-    let mode = prefs::read(|p| p.diff_mode);
-    let scoped = s.store.scoped(&item.id);
-    let order = guide::listed(s, item, &files, &Filtered::off(files.len())).unwrap_or_else(|| (0..files.len()).collect());
     let mut texts = HashMap::new();
-    let mut rows = Vec::new();
     for f in order {
-        let file = &files[f];
-        if file.too_large || file.lines.is_empty() {
-            continue;
-        }
-        rows.clear();
-        if scoped {
-            rows.extend(diff::items(file, mode).iter().map(|i| row_of(f, *i, file, mode)));
-        } else {
-            context_rows(s, item, f, file, mode, &mut rows);
-        }
-        if rows.iter().any(|row| matches!(row, Row::Shown(..))) {
-            if let Some(text) = s.store.file_text(item, file).and_then(Loadable::value) {
-                texts.insert(f, text.clone());
+        match diff_view::cells(s, &item.id, f) {
+            Some(rows) => {
+                for cell in rows {
+                    if let (Site::Shown(new), Some(text)) = (cell.site, cell.shown) {
+                        texts.insert((f, new), text);
+                    }
+                    cells.push(Cell { f, site: cell.site, place: cell.row });
+                }
+            }
+            None => {
+                let lines = files[f].lines.iter().enumerate().filter(|(_, line)| patch::at(line).is_some());
+                cells.extend(lines.map(|(l, _)| Cell { f, site: Site::Line(l), place: l + 1 }));
             }
         }
-        push_cells(&files, &rows, &mut cells);
     }
-    Hay { version, files, commits: false, cells, texts }
-}
-
-fn push_cells(files: &[FileDiff], rows: &[Row], cells: &mut Vec<Cell>) {
-    let line = |f: usize, l: usize, place: usize| Cell { f, site: Site::Line(l), place, merged: None };
-    let mut last = 0;
-    for (i, row) in rows.iter().enumerate() {
-        if !matches!(row, Row::Line(..) | Row::Merged(..) | Row::Split(..) | Row::Shown(..)) {
-            continue;
-        }
-        let place = match diff_place(rows, i) {
-            (f, place) if Some(f) == row.file() => place,
-            _ => last,
-        };
-        last = place;
-        match *row {
-            Row::Line(f, l) => cells.push(line(f, l, place)),
-            Row::Merged(f, old, new) => match diff::code(&files[f], Item::Merged { old, new }) {
-                diff::Code::Merged(merge) => cells.push(Cell { f, site: Site::Merged(old, new), place, merged: Some(merge.text.into()) }),
-                _ => cells.extend([line(f, old, place), line(f, new, place)]),
-            },
-            Row::Split(f, old, new) => {
-                cells.extend(old.map(|l| line(f, l, place)));
-                cells.extend(new.filter(|&l| Some(l) != old).map(|l| line(f, l, place)));
-            }
-            Row::Shown(f, new, _) => cells.push(Cell { f, site: Site::Shown(new), place, merged: None }),
-            _ => {}
-        }
-    }
+    Hay { version, files, cells, texts }
 }
 
 fn code(hay: Rc<Hay>, query: &str) -> Code {
@@ -417,7 +364,7 @@ fn code(hay: Rc<Hay>, query: &str) -> Code {
     Code { hay, hits, by_site }
 }
 
-fn pages(s: &App, item: &MergeRequest, tab: Tab, version: u64) -> Pages {
+fn pages(s: &App, item: &MergeRequest, tab: Tab, version: (u64, u64)) -> Pages {
     let base = item.project_url();
     let mut parts = Vec::new();
     let mut read = |row: &str, thread: usize, key: &str, source: &str| {
@@ -461,7 +408,7 @@ fn prose(pages: Rc<Pages>, query: &str) -> Prose {
 }
 
 enum Target {
-    Code { f: usize, row: String, files: Rc<Vec<FileDiff>>, by_commit: bool, line: Option<usize> },
+    Code { f: usize, site: Site, files: Rc<Vec<FileDiff>> },
     Prose { tab: Tab, row: String, inside: Rc<[(String, bool)]> },
 }
 
@@ -476,21 +423,7 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
         Found::Nothing => return,
         Found::Code(code) => {
             let Some(cell) = code.hits.hits.get(at).map(|hit| &code.hay.cells[hit.cell]) else { return };
-            let (f, files) = (cell.f, code.hay.files.clone());
-            let Some(file) = files.get(f) else { return };
-            let mut row = match cell.site {
-                Site::Line(l) => format!("line:{f}:{}", row_for(&files, f, l).1),
-                Site::Merged(_, new) => format!("line:{f}:{new}"),
-                Site::Shown(new) => format!("shown:{}:{new}", file.id()),
-            };
-            if code.hay.commits {
-                row.push_str(&format!("@{f}"));
-            }
-            let line = match cell.site {
-                Site::Line(l) | Site::Merged(_, l) => Some(l),
-                Site::Shown(_) => None,
-            };
-            Target::Code { f, row, files, by_commit: code.hay.commits, line }
+            Target::Code { f: cell.f, site: cell.site, files: code.hay.files.clone() }
         }
         Found::Prose(prose) => {
             let Some(part) = prose.hits.get(at).map(|(p, _)| &prose.pages.parts[*p]) else { return };
@@ -498,38 +431,23 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
         }
     };
     let (tab, row) = match target {
-        Target::Code { f, row, files, by_commit, line } => {
-            if !by_commit {
-                let file = &files[f];
-                let fold = s.fold_key(&id, &file.id());
-                let waits = waits_for_click(file) && !s.expanded_large.contains(&fold);
-                let hidden = s.store.item(&id).is_some_and(|item| filter::current(s, item, &files).is_hidden(f));
-                if s.collapsed.contains(&fold) || waits || hidden {
-                    if !reveal {
-                        return;
-                    }
-                    filter::reveal(s, &id, &files, f);
-                    s.collapsed.remove(&fold);
-                    if waits {
-                        s.expanded_large.insert(fold);
-                    }
-                }
-                if reveal && let Some(l) = line {
-                    super::hunks::aim_at_line(s, &id, &files, f, l);
-                }
-                // Experimental: Rune's diff view scrolls itself to the line.
-                if let Some(l) = line
-                    && super::kit_diff::to_found(s, tx, &id, f, l)
-                {
-                    if let Some(find) = &mut s.find {
-                        find.current_shown = true;
-                    }
+        Target::Code { f, site, files } => {
+            if diff_view::folded(s, &id, f) {
+                if !reveal {
                     return;
                 }
-            } else if reveal && let Some(l) = line {
+                super::open_file(s, &id, &files, f);
+            }
+            if let Site::Line(l) = site
+                && reveal
+            {
                 super::hunks::aim_at_line(s, &id, &files, f, l);
             }
-            (Tab::Changes, row)
+            diff_view::to_found(s, tx, &id, f, site);
+            if let Some(find) = &mut s.find {
+                find.current_shown = true;
+            }
+            return;
         }
         Target::Prose { tab, row, inside } => {
             let folded = inside.iter().any(|(section, open)| !s.details.get(section).copied().unwrap_or(*open));
@@ -548,37 +466,12 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
     tx.scroll_center_highlight_unless_visible_in_instant(super::scroll_key(&id, tab), row, CURRENT);
 }
 
-pub(super) fn marked(s: &App, page: &Page, f: usize, sites: &[Site], row: El) -> El {
-    let Some(Find { found: Found::Code(code), current, item, .. }) = &s.find else { return row };
-    if *item != page.item.id || !Rc::ptr_eq(&code.hay.files, &page.files) {
-        return row;
-    }
-    let k = &*page.look.k;
-    let mut marks = Vec::new();
-    for site in sites {
-        let Some(&(first, count)) = code.by_site.get(&(f, *site)) else { continue };
-        let highlights: Vec<TextHighlight> = (first..first + count).map(|i| highlight(k, code.hits.hits[i].range.clone(), Some(i) == *current)).collect();
-        marks.push((code.hay.text(&code.hay.cells[code.hits.hits[first].cell]), highlights, false));
-    }
-    if marks.is_empty() {
-        return row;
-    }
-    row.highlight_texts(|content| {
-        let Some((_, highlights, drawn)) = marks.iter_mut().find(|(text, ..)| *text == content) else { return Vec::new() };
-        let mut highlights = highlights.clone();
-        if std::mem::replace(drawn, true) {
-            highlights.iter_mut().for_each(|h| h.key = None);
-        }
-        highlights
-    })
-}
-
-pub(super) fn on_line(s: &App, page: &Page, f: usize, l: usize) -> Vec<TextHighlight> {
+pub(super) fn on_line(s: &App, page: &Page, f: usize, site: Site) -> Vec<TextHighlight> {
     let Some(Find { found: Found::Code(code), current, item, .. }) = &s.find else { return Vec::new() };
     if *item != page.item.id || !Rc::ptr_eq(&code.hay.files, &page.files) {
         return Vec::new();
     }
-    let Some(&(first, count)) = code.by_site.get(&(f, Site::Line(l))) else { return Vec::new() };
+    let Some(&(first, count)) = code.by_site.get(&(f, site)) else { return Vec::new() };
     (first..first + count).map(|i| highlight(&page.look.k, code.hits.hits[i].range.clone(), Some(i) == *current)).collect()
 }
 
@@ -721,7 +614,7 @@ mod tests {
     }
 
     fn on_screen(rt: &Runtime<App>, line: &str) -> bool {
-        rt.elements().into_iter().any(|e| e.text.as_deref() == Some(line) && e.rect[1] > 100.0 && e.rect[1] + e.rect[3] < 820.0)
+        rt.elements().into_iter().any(|e| e.text.is_some_and(|t| t.replace('\u{200b}', "") == line) && e.rect[1] > 100.0 && e.rect[1] + e.rect[3] < 820.0)
     }
 
     fn title_of_find(rt: &Runtime<App>) -> String {
@@ -824,7 +717,7 @@ mod tests {
         let text = code.hay.text(cell);
         assert!(text[hit.range.clone()].eq_ignore_ascii_case("cursor"), "{text}");
         assert!(on_screen(&rt, text), "the first match's line is in view");
-        assert!(rt.find(&format!("{}/{CURRENT}", Tab::Changes.list_key())).is_some() || rt.find(CURRENT).is_some(), "its highlight answers to the key");
+        assert!(rt.find(CURRENT).is_some(), "its highlight answers to the key");
     }
 
     #[test]
@@ -884,7 +777,7 @@ mod tests {
     fn every_match_is_marked_in_each_diff_view() {
         use crate::data::diff::DiffMode;
         let _serial = crate::test_support::serial();
-        for mode in [DiffMode::Unified, DiffMode::Inline, DiffMode::Split] {
+        for mode in DiffMode::ALL {
             let mut rt = window(true, crate::scene_changes);
             rt.update(move |_, _| prefs::update(|p| p.diff_mode = mode));
             settle(&mut rt);
@@ -897,8 +790,8 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = window(true, crate::scene_diff_context);
         let id = rt.state.store.selected_id.clone().expect("a review");
-        let rows = lists(&rt.state, rt.state.store.item(&id).expect("the review")).rows;
-        assert!(rows.iter().any(|row| matches!(row, Row::Shown(..))), "the scene shows lines from a gap");
+        let cells = diff_view::cells(&rt.state, &id, 0).expect("the first file is open");
+        assert!(cells.iter().any(|cell| matches!(cell.site, Site::Shown(_))), "the scene shows lines from a gap");
         walk(&mut rt, "self", "diff with its context shown");
         let Found::Code(code) = &find(&rt).found else { panic!("the changes are code") };
         assert!(code.hits.hits.iter().any(|hit| matches!(code.hay.cells[hit.cell].site, Site::Shown(_))), "some of the matches are in the shown lines");

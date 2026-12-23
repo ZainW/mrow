@@ -1130,10 +1130,8 @@ mod tests {
     }
 
     #[test]
-    fn at_rest_a_request_in_a_window_keeps_its_colours() {
-        use crate::ui::{diff, rest};
+    fn a_request_in_a_window_keeps_its_diff_until_the_window_closes() {
         let _serial = crate::test_support::serial();
-        diff::forget_all_but(&Default::default(), &[]);
         let mut rt = app(true);
         let (first, second, _) = requests(&rt);
         rt.update(|s, _| {
@@ -1144,28 +1142,12 @@ mod tests {
         });
         let key = open_window(&mut rt, &first);
         frames(&mut rt);
-        let own = |s: &App, id: &str| -> usize {
-            let files = s.store.diffs.get(id).and_then(Loadable::value).expect("its changes");
-            files.iter().filter(|f| diff::is_kept(f)).count()
-        };
-        assert!(own(&rt.state, &first) > 0 && own(&rt.state, &second) > 0, "both were coloured as they were drawn");
-        let (in_window, in_main) = (own(&rt.state, &first), own(&rt.state, &second));
-
-        rt.update(|s, tx| assert!(!rest::rest(s, tx)));
-        assert_eq!((own(&rt.state, &first), own(&rt.state, &second)), (in_window, in_main), "both are on screen");
-        rt.with_window(&key, |w| {
-            w.update(|s, _| {
-                rest::trim(s);
-            })
-        });
-        assert_eq!((own(&rt.state, &first), own(&rt.state, &second)), (in_window, in_main));
-
+        let drawn = |rt: &Runtime<App>| [&first, &second].map(|id| rt.state.diff_view.of(id).is_some());
+        rt.update(|s, tx| assert!(!crate::ui::rest::rest(s, tx)));
+        assert_eq!(drawn(&rt), [true, true], "both are on screen");
         assert!(rt.request_close_window(&key));
         frames(&mut rt);
-        rt.update(|s, tx| {
-            rest::rest(s, tx);
-        });
-        assert_eq!((own(&rt.state, &first), own(&rt.state, &second)), (0, in_main));
+        assert_eq!(drawn(&rt), [false, true]);
     }
 
     #[test]

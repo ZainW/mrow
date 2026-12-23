@@ -133,17 +133,15 @@ fn state(old: Option<Side>, new: Option<Side>) -> State {
     State::Ready { old: shown(old), new: shown(new) }
 }
 
-pub(super) fn compare(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize) -> El {
+pub(super) fn compare(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize) -> Option<El> {
     let (item, file) = (&page.item, &page.files[f]);
-    let plain = || match super::unshown(item, file) {
-        Some(why) => super::notice(s, p, page, f, &why, false),
-        None => el(),
-    };
-    let Some((old, new)) = sources(s, item, file) else { return plain() };
+    let (old, new) = sources(s, item, file)?;
     let key = view_key(item, file);
     let lines_follow = !file.lines.is_empty();
-    let mut shell =
-        col().key(format!("picture-{key}")).w_full().h(HEIGHT).fill(p.paper).border_sides([0.0, 1.0, if lines_follow { 1.0 } else { 0.0 }, 1.0], p.strong_line);
+    let mut shell = col().key(format!("picture-{key}")).w_full().h(HEIGHT).fill(p.paper);
+    if lines_follow {
+        shell = shell.border_sides([0.0, 0.0, 1.0, 0.0], p.line);
+    }
     let seen = s.picture_views.seen.contains(&key);
     if !seen {
         let key = key.clone();
@@ -155,16 +153,17 @@ pub(super) fn compare(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize) -> El {
     }
     let look = |source: &ImageSource| if seen { images::side(s, source) } else { images::peek(s, source) };
     let (bar, stage, foot) = match state(old.as_ref().map(look), new.as_ref().map(look)) {
-        State::Plain => return plain(),
+        State::Plain => return None,
         State::Loading => loading(p, k, old.is_some() && new.is_some()),
-        State::TooLarge => return shell.child(said(too_large(item).build(k))),
-        State::Failed(why) => return shell.child(said(failed(p, &key, &why, [old, new]).build(k))),
+        State::TooLarge => return Some(shell.child(said(too_large(item).build(k)))),
+        State::Failed(why) => return Some(shell.child(said(failed(p, &key, &why, [old, new]).build(k)))),
         State::Ready { old: was, new: now } => compared(s, p, k, &key, file, [old, new], was, now, page.room),
     };
-    shell
+    let shell = shell
         .child(row().key("bar").w_full().h(BAR).px(PAD).gap(12.0).center_y().child(bar))
         .child(el().key("stage").w_full().h(STAGE).fill(p.well).border_sides([1.0, 0.0, 1.0, 0.0], p.line).child(stage))
-        .child(row().key("foot").w_full().h(FOOT).px(PAD).gap(12.0).center_y().child(foot))
+        .child(row().key("foot").w_full().h(FOOT).px(PAD).gap(12.0).center_y().child(foot));
+    Some(shell)
 }
 
 fn loading(p: &Pal, k: &Kit, both: bool) -> (El, El, El) {

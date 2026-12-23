@@ -90,6 +90,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         snapped = true;
         changed = true;
     }
+    changed |= ui::detail::diff_view::follow(s, tx);
     changed |= ui::detail::find::poll(s, tx);
     changed |= ui::detail::files::settle(s, tx);
     if s.ask_visible {
@@ -177,7 +178,6 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     changed |= ui::popup::follow(s, tx);
     changed |= ui::snooze_date::follow(s, tx);
     changed |= ui::overlay::follow(s);
-    changed |= ui::detail::kit_diff::follow(s, tx);
     changed |= data::drafts::poll(s, clock, tx);
     ui::rest::follow(s, tx);
     changed
@@ -404,29 +404,25 @@ fn scene_insights_quiet(s: &mut App) {
     s.store.accounts.entry(Forge::Gitlab).or_default().last_refreshed = Some(chrono::Utc::now());
 }
 
-fn scene_diff_mode(s: &mut App, mode: data::diff::DiffMode) {
-    fixture(s);
+fn split() {
     let mut p = prefs::get();
-    p.diff_mode = mode;
+    p.diff_mode = data::diff::DiffMode::Split;
     prefs::set_ephemeral(Some(p));
-    s.pending_jump = Some(Jump::Tab(Tab::Changes));
-}
-
-fn scene_diff_inline(s: &mut App) {
-    scene_diff_mode(s, data::diff::DiffMode::Inline);
 }
 
 fn scene_diff_split(s: &mut App) {
-    scene_diff_mode(s, data::diff::DiffMode::Split);
+    scene_changes(s);
+    split();
 }
 
 fn scene_hunk_mark(s: &mut App) {
-    scene_diff_mode(s, data::diff::DiffMode::Unified);
+    scene_changes(s);
     s.pending_jump = Some(Jump::Hunk(0, 0));
 }
 
 fn scene_hunk_mark_split(s: &mut App) {
-    scene_diff_mode(s, data::diff::DiffMode::Split);
+    scene_changes(s);
+    split();
     s.pending_jump = Some(Jump::Hunk(0, 0));
 }
 
@@ -524,32 +520,14 @@ fn scene_thread_fold(s: &mut App) {
     s.pending_jump = Some(Jump::File(Some(1)));
 }
 
-fn scene_thread_fold_inline(s: &mut App) {
-    scene_thread_fold(s);
-    let mut p = prefs::get();
-    p.diff_mode = data::diff::DiffMode::Inline;
-    prefs::set_ephemeral(Some(p));
-}
-
 fn scene_thread_fold_split(s: &mut App) {
     scene_thread_fold(s);
-    let mut p = prefs::get();
-    p.diff_mode = data::diff::DiffMode::Split;
-    prefs::set_ephemeral(Some(p));
-}
-
-fn scene_thread_line_inline(s: &mut App) {
-    scene_thread_line(s);
-    let mut p = prefs::get();
-    p.diff_mode = data::diff::DiffMode::Inline;
-    prefs::set_ephemeral(Some(p));
+    split();
 }
 
 fn scene_thread_line_split(s: &mut App) {
     scene_thread_line(s);
-    let mut p = prefs::get();
-    p.diff_mode = data::diff::DiffMode::Split;
-    prefs::set_ephemeral(Some(p));
+    split();
 }
 
 fn scene_thread_keys(s: &mut App) {
@@ -801,7 +779,7 @@ fn scene_line_range(s: &mut App) {
     prefs::set_ephemeral(Some(p));
     let id = s.store.selected_id.clone().unwrap_or_default();
     let Some(file) = s.store.diffs.get(&id).and_then(|l| l.value()).and_then(|f| f.first()).cloned() else { return };
-    s.line_comment = s.line_range.pick(&id, &file, 12, 14);
+    s.line_comment = s.line_range.pick(&id, &file, false, 12, 14);
 }
 
 fn scene_line_range_thread(s: &mut App) {
@@ -819,64 +797,6 @@ fn scene_line_range_thread(s: &mut App) {
         s.store.discussions.insert(id, data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
     }
     s.pending_jump = ui::detail::pick_thread(s, Tab::Changes, "t1");
-}
-
-fn with_kit_diff() {
-    let mut p = prefs::get();
-    p.experimental_kit_diff = true;
-    prefs::set_ephemeral(Some(p));
-}
-
-fn scene_kit_diff(s: &mut App) {
-    scene_thread_line(s);
-    with_kit_diff();
-}
-
-fn scene_kit_diff_top(s: &mut App) {
-    scene_changes(s);
-    with_kit_diff();
-}
-
-fn scene_kit_diff_split(s: &mut App) {
-    scene_diff_split(s);
-    with_kit_diff();
-}
-
-#[cfg(test)]
-fn scene_kit_diff_split_thread(s: &mut App) {
-    scene_kit_diff(s);
-    let mut p = prefs::get();
-    p.diff_mode = data::diff::DiffMode::Split;
-    prefs::set_ephemeral(Some(p));
-}
-
-#[cfg(test)]
-fn scene_kit_diff_context(s: &mut App) {
-    use crate::data::store::Loadable;
-    scene_kit_diff_top(s);
-    let Some(item) = s.store.selected().cloned() else { return };
-    let mut files = s.store.diffs.get(&item.id).and_then(|l| l.value()).map(|f| f.as_ref().clone()).unwrap_or_default();
-    let wide = fixtures::job_rs_wide();
-    files[0] = wide.clone();
-    s.store.diffs.insert(item.id.clone(), Loadable::Loaded(std::rc::Rc::new(files)));
-    let head = fixtures::HEAD.to_string();
-    s.store.diff_refs.insert(item.id.clone(), data::models::DiffRefs { base_sha: "a07c3e".into(), start_sha: "a07c3e".into(), head_sha: head.clone() });
-    s.store.insert_file_text(&head, &wide.new_path, fixtures::JOB_RS);
-}
-
-fn scene_kit_diff_picture(s: &mut App) {
-    scene_image_diff(s);
-    with_kit_diff();
-}
-
-fn scene_kit_diff_big(s: &mut App) {
-    scene_big_diff(s);
-    with_kit_diff();
-}
-
-fn scene_kit_diff_huge(s: &mut App) {
-    scene_huge_diff(s);
-    with_kit_diff();
 }
 
 fn scene_big_diff(s: &mut App) {
@@ -1016,7 +936,6 @@ fn scene_huge_diff(s: &mut App) {
 }
 
 fn scene_diff_context(s: &mut App) {
-    use crate::data::diff::Reveal;
     use crate::data::store::Loadable;
     scene_changes(s);
     let Some(item) = s.store.selected().cloned() else { return };
@@ -1027,11 +946,7 @@ fn scene_diff_context(s: &mut App) {
     let head = fixtures::HEAD.to_string();
     s.store.diff_refs.insert(item.id.clone(), data::models::DiffRefs { base_sha: "a07c3e".into(), start_sha: "a07c3e".into(), head_sha: head.clone() });
     s.store.insert_file_text(&head, &wide.new_path, fixtures::JOB_RS);
-    let gaps = s.store.gaps(&item, &wide);
-    if let Some(between) = gaps.get(1) {
-        s.store.reveal(&item, &wide, between, Reveal::Up);
-    }
-    s.pending_jump = Some(Jump::File(Some(0)));
+    s.pending_jump = Some(Jump::Gap(0, 1));
 }
 
 fn scene_ask(s: &mut App) {
@@ -1671,23 +1586,11 @@ fn scene_whats_new_latest(s: &mut App) {
 
 fn scene_whats_new_at(s: &mut App, demo: data::releases::Demo, chapter: usize) {
     fixture(s);
-    if let Some(release) = data::releases::RELEASES.iter().find(|r| r.hero.as_ref().is_some_and(|hero| hero.demo == demo)) {
+    if let Some(release) = data::releases::RELEASES.iter().find(|r| r.hero.as_ref().is_some_and(|hero| hero.demo == Some(demo))) {
         let mut tour = ui::whats_new::Tour::new(release, 0.0);
         tour.hold_at(chapter);
         s.whats_new = Some(tour);
     }
-}
-
-fn scene_whats_new_inline(s: &mut App) {
-    scene_whats_new_at(s, data::releases::Demo::CommitByCommit, 1);
-}
-
-fn scene_whats_new_split(s: &mut App) {
-    scene_whats_new_at(s, data::releases::Demo::CommitByCommit, 2);
-}
-
-fn scene_whats_new_commits(s: &mut App) {
-    scene_whats_new_at(s, data::releases::Demo::CommitByCommit, 3);
 }
 
 fn scene_whats_new_revisit(s: &mut App) {
@@ -1897,7 +1800,6 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("functions", scene_functions),
     ("guide-ask", scene_guide_ask),
     ("impact", scene_impact),
-    ("diff-inline", scene_diff_inline),
     ("diff-split", scene_diff_split),
     ("hunk-mark", scene_hunk_mark),
     ("hunk-mark-split", scene_hunk_mark_split),
@@ -1910,10 +1812,8 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("approve-failed", scene_approve_failed),
     ("start-file", scene_start_file),
     ("thread-line", scene_thread_line),
-    ("thread-line-inline", scene_thread_line_inline),
     ("thread-line-split", scene_thread_line_split),
     ("thread-fold", scene_thread_fold),
-    ("thread-fold-inline", scene_thread_fold_inline),
     ("thread-fold-split", scene_thread_fold_split),
     ("thread-keys", scene_thread_keys),
     ("talk-keys", scene_talk_keys),
@@ -2007,12 +1907,6 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("find-empty", scene_find_empty),
     ("find-discussion", scene_find_discussion),
     ("big-diff", scene_big_diff),
-    ("kit-diff", scene_kit_diff),
-    ("kit-diff-top", scene_kit_diff_top),
-    ("kit-diff-split", scene_kit_diff_split),
-    ("kit-diff-picture", scene_kit_diff_picture),
-    ("kit-diff-big", scene_kit_diff_big),
-    ("kit-diff-huge", scene_kit_diff_huge),
     ("big-diff-viewed", scene_big_diff_viewed),
     ("changes-tree-cursor", scene_changes_tree_cursor),
     ("changes-file-filter", scene_changes_file_filter),
@@ -2037,9 +1931,6 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("pipeline-log-search", scene_pipeline_log_search),
     ("whats-new", scene_whats_new),
     ("whats-new-latest", scene_whats_new_latest),
-    ("whats-new-inline", scene_whats_new_inline),
-    ("whats-new-split", scene_whats_new_split),
-    ("whats-new-commits", scene_whats_new_commits),
     ("whats-new-revisit", scene_whats_new_revisit),
     ("whats-new-threads", scene_whats_new_threads),
     ("whats-new-finish", scene_whats_new_finish),

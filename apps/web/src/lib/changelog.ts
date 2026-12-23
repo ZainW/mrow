@@ -5,7 +5,7 @@ export type Visual = 'agent-edits' | 'themes' | 'reviewers' | 'shape' | 'panes' 
 export type WhatsNew = {
   version: string
   headline: string
-  hero: { title: string; body: string; demo: string } | null
+  hero: { title: string; body: string; demo?: string } | null
   features: { title: string; body: string; visual: Visual }[]
   also: string[]
 }

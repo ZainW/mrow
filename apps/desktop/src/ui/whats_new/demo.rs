@@ -1,71 +1,45 @@
-mod returning;
+pub mod returning;
 
-use std::sync::LazyLock;
+use rune::{El, Spring, SpringPair, Transition, col, row, text};
+use rune_kit::Kit;
 
-use rune::{El, Spring, SpringPair, Transition, col, el, icon, row, text};
-use rune_kit::{Kit, SegmentedControl};
-
-use crate::data::diff::{DiffMode, Item, LineKind};
+use crate::app::App;
 use crate::data::models::FileDiff;
 use crate::data::releases::Demo;
-use crate::ui::components::{chip, filled_mark, keys};
-use crate::ui::diff;
-use crate::ui::icons as I;
-use crate::ui::theme::{CARD_RADIUS, GUTTER, MEDIUM, Pal, SEMIBOLD, mono, ui};
+use crate::ui::theme::{CARD_RADIUS, GUTTER, MEDIUM, Pal, ui};
 
 pub fn entry(demo: Demo) -> usize {
     match demo {
-        Demo::CommitByCommit => 1,
         Demo::ReturnVisit => 0,
     }
 }
 
 pub fn beats(demo: Demo, chapter: usize) -> &'static [f64] {
     match demo {
-        Demo::CommitByCommit => match chapter {
-            3 => &[0.0, 0.45, 1.6, 2.3, 3.7],
-            _ => &[0.0, 0.35],
-        },
         Demo::ReturnVisit => returning::beats(chapter),
     }
 }
 
 pub fn length(demo: Demo, chapter: usize) -> f64 {
     match demo {
-        Demo::CommitByCommit => {
-            if chapter == 3 {
-                4.8
-            } else {
-                3.4
-            }
-        }
         Demo::ReturnVisit => returning::length(chapter),
     }
 }
 
 pub fn still(demo: Demo, chapter: usize) -> usize {
     match demo {
-        Demo::CommitByCommit => {
-            if chapter == 3 {
-                3
-            } else {
-                entry(demo)
-            }
-        }
         Demo::ReturnVisit => returning::still(chapter),
     }
 }
 
 pub fn moves(demo: Demo, beat: usize) -> bool {
     match demo {
-        Demo::CommitByCommit => true,
         Demo::ReturnVisit => beat == 0,
     }
 }
 
 fn poster(demo: Demo) -> (usize, usize) {
     match demo {
-        Demo::CommitByCommit => (1, 1),
         Demo::ReturnVisit => (0, 0),
     }
 }
@@ -85,74 +59,11 @@ pub fn timing(demo: Demo) -> Timing {
     Timing { seconds: lengths(0..demo.chapters().len()), poster: lengths(0..chapter) + ends - lead - JUST_BEFORE }
 }
 
-pub enum Pose {
-    Diffs(Diffs),
-    Returning(returning::Pose),
-}
-
-pub struct Diffs {
-    commits: bool,
-    mode: DiffMode,
-    view: View,
-    key: bool,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum View {
-    File(DiffMode),
-    Commits { open: usize, viewed: usize },
-}
-
-const LAST: View = View::Commits { open: 1, viewed: 1 };
-
-pub fn pose(demo: Demo, chapter: usize, beat: usize) -> Pose {
+pub fn pose(demo: Demo, chapter: usize, beat: usize) -> returning::Pose {
     match demo {
-        Demo::CommitByCommit => {
-            let arrived = beat >= entry(demo);
-            let file = |mode, before| Diffs { commits: false, mode, view: if arrived { View::File(mode) } else { before }, key: false };
-            Pose::Diffs(match chapter {
-                0 => file(DiffMode::Unified, LAST),
-                1 => file(DiffMode::Inline, View::File(DiffMode::Unified)),
-                2 => file(DiffMode::Split, View::File(DiffMode::Inline)),
-                _ => {
-                    let view = match beat {
-                        0 => View::File(DiffMode::Split),
-                        1 => View::Commits { open: 0, viewed: 0 },
-                        2 => View::Commits { open: 0, viewed: 1 },
-                        _ => LAST,
-                    };
-                    Diffs { commits: true, mode: DiffMode::Split, view, key: beat == 3 }
-                }
-            })
-        }
-        Demo::ReturnVisit => Pose::Returning(returning::pose(chapter, beat)),
+        Demo::ReturnVisit => returning::pose(chapter, beat),
     }
 }
-
-const PATH: &str = "src/feeder.rs";
-
-const CHANGE: &str = "@@ -9,3 +9,4 @@ pub fn serve(cat: &Cat) -> Portion {
--    let grams = bowl.size / 2;
-+    let grams = cat.kg * PER_KG;
-+    cat.fed_at.set(now());
-     log::info!(\"{} ate\", cat);
--    Portion::dry(grams)
-+    Portion::wet(grams)
-";
-
-const COMMITS: [(&str, &str, &str); 3] = [
-    (
-        "a41c09e",
-        "Weigh each portion by the cat",
-        "@@ -9,2 +9,2 @@\n-    let grams = bowl.size / 2;\n+    let grams = cat.kg * PER_KG;\n     log::info!(\"{} ate\", cat);\n",
-    ),
-    ("7d2f6b1", "Serve wet food", "@@ -11,2 +11,2 @@\n-    Portion::dry(grams)\n+    Portion::wet(grams)\n }\n"),
-    (
-        "e90b3c4",
-        "Remember when each cat ate",
-        "@@ -9,2 +9,3 @@\n     let grams = cat.kg * PER_KG;\n+    cat.fed_at.set(now());\n     log::info!(\"{} ate\", cat);\n",
-    ),
-];
 
 fn file(path: &str, diff: &str, new_file: bool) -> FileDiff {
     FileDiff {
@@ -173,18 +84,10 @@ fn file(path: &str, diff: &str, new_file: bool) -> FileDiff {
     .prepared()
 }
 
-static CHANGE_FILE: LazyLock<FileDiff> = LazyLock::new(|| file(PATH, CHANGE, false));
-static COMMIT_FILES: LazyLock<Vec<FileDiff>> = LazyLock::new(|| COMMITS.iter().map(|(_, _, d)| file(PATH, d, false)).collect());
-
 const ROWS: SpringPair = SpringPair::new(Spring::new(0.3, 0.0), Spring::new(0.2, 0.0));
 
-const SWAP: SpringPair = SpringPair::new(Spring::new(0.25, 0.0), Spring::new(0.1, 0.0));
-
-pub fn stage(p: &Pal, k: &Kit, pose: &Pose) -> El {
-    match pose {
-        Pose::Diffs(pose) => diffs(p, k, pose),
-        Pose::Returning(pose) => returning::stage(p, k, pose),
-    }
+pub fn stage(s: &App, p: &Pal, k: &Kit, pose: &returning::Pose) -> El {
+    returning::stage(s, p, k, pose)
 }
 
 fn frame(p: &Pal, height: f32, inside: El) -> El {
@@ -193,160 +96,6 @@ fn frame(p: &Pal, height: f32, inside: El) -> El {
 
 fn card(p: &Pal) -> El {
     col().w_full().h_full().padding(14.0).radius(CARD_RADIUS).clip_rounded(CARD_RADIUS).fill(p.paper).border(1.0, p.line)
-}
-
-fn diffs(p: &Pal, k: &Kit, pose: &Diffs) -> El {
-    let bar = row()
-        .w_full()
-        .h(28.0)
-        .center_y()
-        .child(switch(k, &["Files", "Commits"], pose.commits as usize, "Review by"))
-        .child(el().grow(1.0))
-        .child(switch(k, &DiffMode::ALL.map(DiffMode::name), DiffMode::ALL.iter().position(|m| *m == pose.mode).unwrap_or(0), "Diff view"));
-    let view = match pose.view {
-        View::File(mode) => file_view(p, k, mode).key("files"),
-        View::Commits { open, viewed } => commits_view(p, k, pose.mode, open, viewed).key("commits"),
-    };
-    let mut card = card(p).gap(12.0).child(bar).child(el().w_full().grow(1.0).min_h(0.0).child(view.transition(Transition::opacity().springs(ROWS))));
-    if pose.key {
-        let cap = el()
-            .min_w(22.0)
-            .h(22.0)
-            .px(6.0)
-            .center()
-            .radius(5.0)
-            .fill(p.elevated)
-            .border_sides([1.0, 1.0, 2.0, 1.0], p.strong_line)
-            .child(text(keys("]")).font(mono(12.0, MEDIUM)).color(p.text).single_line());
-        card = card.child(key_tag(p, "keycap".to_string(), Some(cap), "Next commit"));
-    }
-    frame(p, 284.0, card)
-}
-
-fn switch(k: &Kit, labels: &[&str], at: usize, label: &str) -> El {
-    SegmentedControl::new(labels, Some(at)).label(label).fit().build(k)
-}
-
-fn file_view(p: &Pal, k: &Kit, mode: DiffMode) -> El {
-    let f = &*CHANGE_FILE;
-    let digits = diff::file_digits(f);
-    let mut rows = col().w_full();
-    for item in diff::items(f, mode).iter() {
-        rows = rows
-            .child(row_view(p, k, f, *item, mode, digits).key(format!("line-{}", item.anchor())).transition(Transition::opacity().hold_layout().springs(ROWS)));
-    }
-    col()
-        .w_full()
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .border(1.0, p.strong_line)
-        .fill(p.paper)
-        .child(file_header(p, f))
-        .child(el().w_full().h(1.0).fill(p.strong_line))
-        .child(rows)
-}
-
-fn row_view(p: &Pal, k: &Kit, f: &FileDiff, item: Item, mode: DiffMode, digits: usize) -> El {
-    let line = |l: usize| diff::line_view(p, &f.lines[l], diff::line_spans(p, k, f, l), digits, None);
-    let content = match item {
-        Item::Line(l) if mode == DiffMode::Split && f.lines[l].kind == LineKind::Context => {
-            diff::split_context(p, &f.lines[l], diff::line_spans(p, k, f, l), digits, None, None)
-        }
-        Item::Line(l) => line(l),
-        Item::Merged { old, new } => diff::merged_view(p, k, f, old, new, digits, None),
-        Item::Pair(old, new) => diff::split_view(p, k, f, old.map(|l| (l, None)), new.map(|l| (l, None)), digits, None),
-    };
-    el().w_full().child(content.key(format!("{mode:?}")).transition(Transition::opacity().springs(SWAP)))
-}
-
-fn file_header(p: &Pal, f: &FileDiff) -> El {
-    row()
-        .w_full()
-        .h(34.0)
-        .pl(12.0)
-        .pr(8.0)
-        .gap(8.0)
-        .center_y()
-        .child(icon(&I::CHEVRON_DOWN, 11.0).color(p.tertiary))
-        .child(text(f.new_path.clone()).font(mono(12.0, MEDIUM)).color(p.text).single_line())
-        .child(el().grow(1.0))
-        .child(counts(p, f.added, f.removed))
-        .child(
-            row()
-                .h(22.0)
-                .px(6.0)
-                .gap(5.0)
-                .center_y()
-                .child(icon(&I::SQUARE, 13.0).color(p.tertiary))
-                .child(text("Viewed").font(ui(12.0, MEDIUM)).color(p.secondary).single_line()),
-        )
-}
-
-fn counts(p: &Pal, added: usize, removed: usize) -> El {
-    let mut r = row().gap(6.0);
-    if added > 0 {
-        r = r.child(text(format!("+{added}")).font(mono(12.0, MEDIUM)).color(p.green).single_line());
-    }
-    if removed > 0 {
-        r = r.child(text(format!("−{removed}")).font(mono(12.0, MEDIUM)).color(p.removed).single_line());
-    }
-    r
-}
-
-fn commits_view(p: &Pal, k: &Kit, mode: DiffMode, open: usize, viewed: usize) -> El {
-    let mut list = col().w_full().gap(6.0);
-    for (c, (sha, title, _)) in COMMITS.iter().enumerate() {
-        let read = c < viewed;
-        let mut card = col()
-            .key(format!("commit-{c}"))
-            .w_full()
-            .radius(10.0)
-            .clip_rounded(10.0)
-            .border(1.0, p.strong_line)
-            .fill(p.paper)
-            .child(commit_header(p, sha, title, read));
-        if c == open {
-            let f = &COMMIT_FILES[c];
-            let digits = diff::file_digits(f);
-            let mut rows = col().w_full().child(el().w_full().h(1.0).fill(p.strong_line));
-            for item in diff::items(f, mode).iter().filter(|i| f.lines[i.anchor()].kind != LineKind::Hunk) {
-                rows = rows.child(row_view(p, k, f, *item, mode, digits).key(format!("line-{}", item.anchor())));
-            }
-            card = card.child(rows.key("diff").transition(Transition::opacity().hold_layout().springs(ROWS)));
-        }
-        list = list.child(card);
-    }
-    list
-}
-
-fn commit_header(p: &Pal, sha: &str, title: &str, read: bool) -> El {
-    let mark = if read { filled_mark(&I::DISC, &I::SMALL_CHECK, p.green, p.paper, 12.0) } else { icon(&I::PLAIN_CIRCLE, 12.0).color(p.tertiary) };
-    let check = if read { filled_mark(&I::ROUNDED_FILL, &I::SMALL_CHECK, p.green, p.paper, 13.0) } else { icon(&I::SQUARE, 13.0).color(p.tertiary) };
-    let mut viewed =
-        row().h(22.0).px(6.0).gap(5.0).center_y().radius(6.0).child(check).child(text("Viewed").font(ui(12.0, MEDIUM)).color(p.secondary).single_line());
-    if read {
-        viewed = viewed.fill(p.hover);
-    }
-    row()
-        .w_full()
-        .h(36.0)
-        .pl(12.0)
-        .pr(7.0)
-        .gap(8.0)
-        .center_y()
-        .child(mark)
-        .child(chip(p, None, sha, p.secondary, None, true))
-        .child(
-            text(title.to_string())
-                .font(ui(13.0, SEMIBOLD))
-                .color(if read { p.tertiary } else { p.text })
-                .single_line()
-                .truncate()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0),
-        )
-        .child(viewed)
 }
 
 fn key_tag(p: &Pal, key: String, caps: Option<El>, says: &str) -> El {
@@ -389,12 +138,6 @@ mod tests {
                 assert!(entry(demo) < beats.len() && still(demo, chapter) < beats.len(), "{demo:?} {chapter}");
             }
         }
-    }
-
-    #[test]
-    fn a_recording_of_commit_by_commit_is_timed_as_it_was() {
-        let timing = timing(Demo::CommitByCommit);
-        assert!((timing.seconds - 15.0).abs() < 1e-9 && (timing.poster - 6.4).abs() < 1e-9, "{} {}", timing.seconds, timing.poster);
     }
 
     #[test]

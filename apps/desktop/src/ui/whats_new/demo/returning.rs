@@ -1,20 +1,22 @@
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use rune::text::Span;
 use rune::{El, Transition, col, el, icon, rich, row, text};
 use rune_kit::Kit;
+use rune_kit::diff::{Annotation, DiffState, DiffView, LineRef, Side};
 
 use super::{ROWS, card, file, frame, key_tag};
-use crate::data::diff::DiffMode;
+use crate::app::App;
 use crate::data::forge::Forge;
 use crate::data::models::{FileDiff, PipelineStatus, Verdict};
+use crate::data::patch;
 use crate::data::since::{File as Revisit, Patch, Reason, Since, Update};
 use crate::data::store::Viewed;
 use crate::ui::actions;
 use crate::ui::components::{action_button, chip, filled_mark, forge_mark, forge_mark_quiet, pipeline_dot, rule};
-use crate::ui::detail::{outbox, since};
-use crate::ui::diff;
+use crate::ui::detail::{diff_view, outbox, since};
 use crate::ui::icons as I;
 use crate::ui::sidebar::both_marks;
 use crate::ui::theme::{self, CARD_RADIUS, GUTTER, LineHeight as _, MEDIUM, Pal, SEMIBOLD, mono, serif, ui};
@@ -79,10 +81,10 @@ pub fn pose(chapter: usize, beat: usize) -> Pose {
     Pose { view, key, press: beat }
 }
 
-pub fn stage(p: &Pal, k: &Kit, pose: &Pose) -> El {
+pub fn stage(s: &App, p: &Pal, k: &Kit, pose: &Pose) -> El {
     let view = match pose.view {
-        View::Since { viewed } => card(p).gap(8.0).child(since_head(p, viewed)).child(file_list(p, viewed)).child(next_file(p, k, viewed)).key("since"),
-        View::Thread { resolved } => card(p).child(thread_file(p, k, resolved)).key("thread"),
+        View::Since { viewed } => card(p).gap(8.0).child(since_head(p, viewed)).child(file_list(p, viewed)).child(next_file(s, p, k, viewed)).key("since"),
+        View::Thread { resolved } => card(p).child(thread_file(s, p, k, resolved)).key("thread"),
         View::Finish { sent } => finish(p, sent).key("finish"),
         View::Accounts { all } => window(p, all).key("accounts"),
     };
@@ -243,30 +245,46 @@ fn viewed_mark(p: &Pal, state: Viewed) -> El {
     }
 }
 
-fn next_file(p: &Pal, k: &Kit, viewed: usize) -> El {
-    let changed = &FILES[viewed];
-    let threads = changed.why.is_some_and(|(_, reply)| reply).then_some(true);
-    let mut c = file_box(p).key(format!("page-{viewed}")).child(file_bar(p, &changed.file, state(viewed, viewed), threads)).child(strong_rule(p));
-    for l in lines(&changed.file).into_iter().take(3) {
-        c = c.child(line(p, k, &changed.file, l, None));
-    }
-    c
+fn next_file(s: &App, p: &Pal, k: &Kit, viewed: usize) -> El {
+    let threads = FILES[viewed].why.is_some_and(|(_, reply)| reply).then_some(true);
+    code(s, p, k, viewed, state(viewed, viewed), threads, |_| el()).key(format!("page-{viewed}"))
 }
 
 fn file_box(p: &Pal) -> El {
     col().w_full().radius(10.0).clip_rounded(10.0).border(1.0, p.strong_line).fill(p.paper)
 }
 
-fn strong_rule(p: &Pal) -> El {
-    el().w_full().h(1.0).fill(p.strong_line)
+pub type Diffs = OnceCell<Vec<DiffState>>;
+
+const THREADED: usize = 3;
+
+fn built(diffs: &Diffs) -> &Vec<DiffState> {
+    diffs.get_or_init(|| {
+        let made = |f: usize| DiffState::new(vec![patch::file(&FILES[f].file)]);
+        let mut threaded = made(JOB);
+        threaded.set_annotations(vec![Annotation::new(0, LineRef::new(Side::New, THREAD_LINE), "thread")]);
+        vec![made(0), made(1), made(2), threaded]
+    })
 }
 
-fn lines(file: &FileDiff) -> Vec<usize> {
-    diff::items(file, DiffMode::Unified).iter().map(|item| item.anchor()).filter(|&l| file.lines[l].kind != crate::data::diff::LineKind::Hunk).collect()
-}
-
-fn line(p: &Pal, k: &Kit, file: &FileDiff, l: usize, mark: Option<El>) -> El {
-    diff::line_view_with(p, &file.lines[l], diff::line_spans(p, k, file, l), diff::file_digits(file), None, mark).key(format!("line-{l}"))
+fn code(s: &App, p: &Pal, k: &Kit, at: usize, state: Viewed, thread: Option<bool>, under: fn(&Pal) -> El) -> El {
+    let (pal, file) = (*p, &FILES[if at == THREADED { JOB } else { at }].file);
+    let view = DiffView::new(
+        move |s: &App| &built(&s.demo_diffs)[at],
+        move |s: &mut App| {
+            built(&s.demo_diffs);
+            &mut s.demo_diffs.get_mut().expect("built just above")[at]
+        },
+    );
+    let view = view
+        .key(format!("demo-diff-{at}"))
+        .look(diff_view::look(p, k))
+        .code_font(diff_view::code_font())
+        .header_height(diff_view::HEADER)
+        .whole(true)
+        .file_header(move |_: &App, _, _| diff_view::headed(&pal, file_bar(&pal, file, state, thread)))
+        .annotation(move |_: &App, _| under(&pal));
+    file_box(p).child(view.build(s, k))
 }
 
 fn file_bar(p: &Pal, file: &FileDiff, state: Viewed, thread: Option<bool>) -> El {
@@ -308,42 +326,18 @@ fn file_bar(p: &Pal, file: &FileDiff, state: Viewed, thread: Option<bool>) -> El
     bar.child(counts).child(viewed)
 }
 
-const THREAD_LINE: i64 = 28;
+const THREAD_LINE: u32 = 28;
 
 const ASKED: &str = "Does this flush after every batch?";
 const ANSWERED: &str = "Yes, so a slow reader never holds the writer for long.";
 
-fn thread_file(p: &Pal, k: &Kit, resolved: bool) -> El {
-    let file = &FILES[JOB].file;
-    let mut c = file_box(p).child(file_bar(p, file, Viewed::Changed, Some(!resolved))).child(strong_rule(p));
-    for l in lines(file) {
-        let on = file.lines[l].new_number == Some(THREAD_LINE);
-        let (glyph, ink) = if resolved { (&I::BUBBLE_LINE_12, p.secondary) } else { (&I::BUBBLE_12, p.accent) };
-        let mark = on.then(|| el().size(diff::MARK_TARGET, diff::MARK_TARGET).center().child(icon(glyph, 11.0).color(ink)));
-        c = c.child(line(p, k, file, l, mark));
-        if on {
-            let reach = diff::gutter_width(2, diff::file_digits(file));
-            let rail =
-                el().w(reach).self_stretch().child(el().pin(Some(reach - diff::MARK_ROOM / 2.0 - 0.5), Some(0.0), None, Some(0.0)).w(1.0).fill(if resolved {
-                    p.strong_line
-                } else {
-                    p.accent.alpha(0.6)
-                }));
-            let hung = if resolved { el().w_full().py(4.0).child(folded(p)) } else { el().w_full().py(8.0).child(thread_card(p)) };
-            c = c.child(
-                row()
-                    .key(if resolved { "folded" } else { "thread" })
-                    .w_full()
-                    .fill(p.well)
-                    .child(rail)
-                    .child(col().grow(1.0).shrink().min_w(0.0).pr(14.0).child(hung)),
-            );
-            if !resolved {
-                break;
-            }
-        }
-    }
-    c
+fn thread_file(s: &App, p: &Pal, k: &Kit, resolved: bool) -> El {
+    let under: fn(&Pal) -> El = if resolved { |p| hung(p, folded(p)).py(4.0) } else { |p| hung(p, thread_card(p)).py(8.0) };
+    code(s, p, k, THREADED, Viewed::Changed, Some(!resolved), under)
+}
+
+fn hung(p: &Pal, thread: El) -> El {
+    el().w_full().px(14.0).fill(p.well).child(thread)
 }
 
 fn face(p: &Pal, initials: &str, size: f32) -> El {

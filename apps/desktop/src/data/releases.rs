@@ -18,13 +18,12 @@ pub struct Release {
 pub struct Hero {
     pub title: String,
     pub body: String,
-    pub demo: Demo,
+    pub demo: Option<Demo>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Demo {
-    CommitByCommit,
     ReturnVisit,
 }
 
@@ -35,16 +34,10 @@ pub struct Chapter {
 
 impl Demo {
     #[cfg(test)]
-    pub const ALL: [Demo; 2] = [Demo::CommitByCommit, Demo::ReturnVisit];
+    pub const ALL: [Demo; 1] = [Demo::ReturnVisit];
 
     pub fn chapters(self) -> &'static [Chapter] {
         match self {
-            Demo::CommitByCommit => &[
-                Chapter { name: "Unified", caption: "One column, removed above added." },
-                Chapter { name: "Inline", caption: "Changed words marked in place." },
-                Chapter { name: "Split", caption: "Old on the left, new on the right." },
-                Chapter { name: "Commits", caption: "Step through commits with [ and ]." },
-            ],
             Demo::ReturnVisit => &[
                 Chapter { name: "Revisit", caption: "Changes says which files to read again, and why." },
                 Chapter { name: "Threads", caption: "A thread hangs from its line. Resolved, it folds." },
@@ -191,18 +184,16 @@ mod tests {
     }
 
     #[test]
-    fn the_table_is_newest_first_with_a_demo_per_hero() {
+    fn the_table_is_newest_first_and_every_demo_is_played() {
         for pair in RELEASES.windows(2) {
             assert!(newer(&pair[0].version, &pair[1].version), "{} comes before {}", pair[0].version, pair[1].version);
         }
         for r in RELEASES.iter() {
             assert!(r.hero.is_some() || !r.features.is_empty(), "{} has notes", r.version);
-            if let Some(hero) = &r.hero {
-                assert!(!hero.demo.chapters().is_empty());
-            }
         }
         for demo in Demo::ALL {
-            assert!(RELEASES.iter().any(|r| r.hero.as_ref().is_some_and(|hero| hero.demo == demo)), "{demo:?} is played by an entry");
+            assert!(!demo.chapters().is_empty());
+            assert!(RELEASES.iter().any(|r| r.hero.as_ref().is_some_and(|hero| hero.demo == Some(demo))), "{demo:?} is played by an entry");
         }
     }
 

@@ -1,9 +1,7 @@
-use std::collections::HashSet;
-
 use rune::Tx;
 
 use crate::app::App;
-use crate::ui::diff;
+use crate::ui::detail::diff_view;
 
 const LARGE: usize = 5_000;
 
@@ -13,32 +11,8 @@ pub struct Watch {
 }
 
 pub fn rest(s: &mut App, _: &mut Tx) -> bool {
-    trim(s);
-    crate::ui::detail::kit_diff::rest(s);
+    diff_view::rest(s);
     false
-}
-
-pub fn trim(s: &App) -> usize {
-    let heads: Vec<&str> = on_screen(s).into_iter().filter_map(|id| s.store.diff_refs.get(id)).map(|refs| refs.head_sha.as_str()).collect();
-    diff::forget_all_but(&showing(s), &heads)
-}
-
-fn on_screen(s: &App) -> Vec<&str> {
-    crate::ui::windows::on_screen(s)
-}
-
-fn showing(s: &App) -> HashSet<String> {
-    let mut keys = HashSet::new();
-    for id in on_screen(s) {
-        let lists = [s.store.diffs.get(id), s.store.review_files(id)];
-        for files in lists.into_iter().flatten().filter_map(|l| l.value()) {
-            keys.extend(files.iter().map(diff::file_key));
-        }
-        if let Some(set) = s.store.commits.get(id).and_then(|l| l.value()) {
-            keys.extend(set.files.iter().map(diff::file_key));
-        }
-    }
-    keys
 }
 
 fn lines(s: &App, id: &str) -> usize {
@@ -54,7 +28,6 @@ pub fn follow(s: &mut App, tx: &mut Tx) {
     if s.store.tabs.contains(&left) || s.store.windowed.contains(&left) || lines(s, &left) < LARGE {
         return;
     }
-    trim(s);
     tx.request_cold_trim();
 }
 
@@ -100,88 +73,16 @@ mod tests {
     }
 
     #[test]
-    fn at_rest_only_the_request_on_screen_keeps_its_colours() {
+    fn the_request_left_behind_gives_its_diff_back_and_the_one_on_screen_keeps_its_own() {
         let _serial = crate::test_support::serial();
-        diff::forget_all_but(&HashSet::new(), &[]);
-        let mut rt = window(crate::scene_changes);
-        let first = diff::kept().0;
-        assert!(first > 0, "the files on screen were coloured as they were drawn");
-        next_request(&mut rt);
-        let both = diff::kept().0;
-        assert!(both > first, "and the next request's beside them: {both} after {first}");
-
-        let on_screen = rt.find("rows").or(rt.find("changes")).is_some();
-        rt.update(|s, tx| assert!(!rest(s, tx), "nothing on screen changes"));
-        assert_eq!(both - diff::kept().0, first, "the request left behind gave its files back");
-        assert_eq!(diff::kept().0, both - first, "and the one on screen kept its own");
-
-        frames(&mut rt);
-        assert_eq!(diff::kept().0, both - first);
-        assert_eq!(rt.find("rows").or(rt.find("changes")).is_some(), on_screen);
-        assert_eq!(trim(&rt.state), 0, "and resting again finds nothing to give back");
-    }
-
-    #[test]
-    fn a_very_large_diff_is_given_back_as_its_left_unless_its_in_a_tab() {
-        let _serial = crate::test_support::serial();
-        diff::forget_all_but(&HashSet::new(), &[]);
         let mut rt = window(crate::scene_big_diff);
-        let big = rt.state.store.selected_id.clone().expect("a request");
-        assert!(lines(&rt.state, &big) >= LARGE, "{} lines", lines(&rt.state, &big));
-        let coloured = diff::kept().0;
-        assert!(coloured > 0);
-
-        rt.update({
-            let big = big.clone();
-            move |s, _| s.store.open_tab(&big, false)
-        });
+        let first = rt.state.store.selected_id.clone().expect("a request");
+        assert!(lines(&rt.state, &first) >= LARGE, "{} lines", lines(&rt.state, &first));
+        assert!(rt.state.diff_view.of(&first).is_some_and(|diff| diff.row_count() > LARGE));
         let next = next_request(&mut rt);
-        assert!(diff::kept().0 > coloured, "both are kept while the first is a tab away");
-
-        rt.update({
-            let big = big.clone();
-            move |s, _| {
-                s.store.select(Some(big.clone()));
-                s.store.close_tab(&big);
-                s.store.select(Some(big));
-            }
-        });
+        assert!(rt.state.diff_view.of(&first).is_none());
+        rt.update(|s, tx| assert!(!rest(s, tx), "nothing on screen changes"));
         frames(&mut rt);
-        rt.update(move |s, _| s.store.select(Some(next)));
-        frames(&mut rt);
-        let keys = showing(&rt.state);
-        assert!(!keys.is_empty());
-        assert!(diff::kept().0 <= keys.len(), "only the request on screen has files kept: {} of {}", diff::kept().0, keys.len());
-    }
-
-    #[test]
-    fn a_small_diff_is_kept_until_the_window_rests() {
-        let _serial = crate::test_support::serial();
-        diff::forget_all_but(&HashSet::new(), &[]);
-        let mut rt = window(crate::scene_changes);
-        let small = rt.state.store.selected_id.clone().expect("a request");
-        assert!(lines(&rt.state, &small) < LARGE);
-        let coloured = diff::kept().0;
-        next_request(&mut rt);
-        assert!(diff::kept().0 > coloured, "going back to it costs nothing");
-    }
-
-    #[test]
-    fn a_requests_commits_count_as_on_screen() {
-        let _serial = crate::test_support::serial();
-        diff::forget_all_but(&HashSet::new(), &[]);
-        let mut rt = window(crate::scene_commits_fresh);
-        let keys = showing(&rt.state);
-        let id = rt.state.store.selected_id.clone().expect("a request");
-        let set = rt.state.store.commits.get(&id).and_then(|l| l.value()).cloned().expect("commits");
-        assert!(!set.files.is_empty());
-        for file in set.files.iter() {
-            assert!(keys.contains(&diff::file_key(file)), "{}", file.new_path);
-        }
-        frames(&mut rt);
-        let coloured = diff::kept().0;
-        assert!(coloured > 0);
-        trim(&rt.state);
-        assert_eq!(diff::kept().0, coloured);
+        assert!(rt.state.diff_view.of(&next).is_some_and(|diff| diff.row_count() > 0));
     }
 }

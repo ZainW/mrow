@@ -1,5 +1,4 @@
-//! Mrow's changed files as rune-kit's diff model, for the experimental Rune's diff view
-//! (`ui::detail::kit_diff`).
+//! Mrow's changed files as rune-kit's diff model, which `ui::detail::diff_view` draws.
 //!
 //! The kit's `FileDiff`, `Hunk` and `Line` can't be built by hand (they're `#[non_exhaustive]`),
 //! so a file goes through `rune_kit::diff::parse` as a patch. That patch is written from the
@@ -70,7 +69,7 @@ pub fn file(file: &FileDiff) -> kit::FileDiff {
         patch.push_str(&hunks(file));
     }
     let mut parsed = kit::parse(&patch);
-    let mut out = if parsed.len() == 1 { parsed.remove(0) } else { kit::parse(HEADER).remove(0) };
+    let mut out = if parsed.len() == 1 { parsed.remove(0) } else { blank() };
     out.old_path = (!file.new_file).then(|| file.old_path.clone());
     out.new_path = (!file.deleted_file).then(|| file.new_path.clone());
     out.status = if file.new_file {
@@ -85,8 +84,8 @@ pub fn file(file: &FileDiff) -> kit::FileDiff {
     out
 }
 
-pub fn files(files: &[FileDiff]) -> Vec<kit::FileDiff> {
-    files.iter().map(file).collect()
+pub fn blank() -> kit::FileDiff {
+    kit::parse(HEADER).remove(0)
 }
 
 pub fn at(line: &DiffLine) -> Option<LineRef> {
@@ -98,13 +97,38 @@ pub fn at(line: &DiffLine) -> Option<LineRef> {
     Some(LineRef::new(side, u32::try_from(number).ok()?))
 }
 
-pub fn index(file: &FileDiff, at: LineRef) -> Option<usize> {
-    let number = Some(i64::from(at.line));
-    file.lines.iter().position(|l| match (l.kind, at.side) {
-        (LineKind::Added | LineKind::Context, Side::New) => l.new_number == number,
-        (LineKind::Removed | LineKind::Context, Side::Old) => l.old_number == number,
-        _ => false,
-    })
+/// Where a file's lines are: its hunk headers, and each numbered line by side.
+#[derive(Debug, Default)]
+pub struct Lines {
+    pub headers: Vec<usize>,
+    old: Vec<(u32, usize)>,
+    new: Vec<(u32, usize)>,
+}
+
+impl Lines {
+    pub fn of(file: &FileDiff) -> Lines {
+        let mut lines = Lines::default();
+        for (l, line) in file.lines.iter().enumerate() {
+            let number = |n: Option<i64>| Some((u32::try_from(n?).ok()?, l));
+            match line.kind {
+                LineKind::Hunk => lines.headers.push(l),
+                LineKind::Note => {}
+                LineKind::Context | LineKind::Added | LineKind::Removed => {
+                    lines.old.extend(number(line.old_number).filter(|_| line.kind != LineKind::Added));
+                    lines.new.extend(number(line.new_number).filter(|_| line.kind != LineKind::Removed));
+                }
+            }
+        }
+        lines.old.sort_by_key(|&(n, _)| n);
+        lines.new.sort_by_key(|&(n, _)| n);
+        lines
+    }
+
+    pub fn index(&self, at: LineRef) -> Option<usize> {
+        let side = if at.side == Side::Old { &self.old } else { &self.new };
+        let first = side.partition_point(|&(n, _)| n < at.line);
+        side.get(first).filter(|&&(n, _)| n == at.line).map(|&(_, l)| l)
+    }
 }
 
 #[cfg(test)]
@@ -254,25 +278,28 @@ mod tests {
     #[test]
     fn every_line_is_found_again_by_where_the_kit_has_it() {
         for file in changes() {
+            let lines = Lines::of(&file);
             for (l, line) in file.lines.iter().enumerate() {
                 let Some(at) = at(line) else {
                     assert!(matches!(line.kind, LineKind::Hunk | LineKind::Note));
                     continue;
                 };
-                assert_eq!(index(&file, at), Some(l), "{} line {l}", file.path());
+                assert_eq!(lines.index(at), Some(l), "{} line {l}", file.path());
             }
-            assert_eq!(index(&file, LineRef::new(Side::New, 9_999)), None);
+            assert_eq!(lines.index(LineRef::new(Side::New, 9_999)), None);
         }
     }
 
     #[test]
     fn an_unchanged_line_is_found_from_either_side() {
         let file = made("a.rs", "a.rs", "@@ -5,3 +7,3 @@\n same\n-old\n+new\n after\n");
-        assert_eq!(index(&file, LineRef::new(Side::Old, 5)), Some(1));
-        assert_eq!(index(&file, LineRef::new(Side::New, 7)), Some(1));
-        assert_eq!(index(&file, LineRef::new(Side::Old, 6)), Some(2));
-        assert_eq!(index(&file, LineRef::new(Side::New, 8)), Some(3));
-        assert_eq!(index(&file, LineRef::new(Side::New, 6)), None);
+        let lines = Lines::of(&file);
+        assert_eq!(lines.headers, [0]);
+        assert_eq!(lines.index(LineRef::new(Side::Old, 5)), Some(1));
+        assert_eq!(lines.index(LineRef::new(Side::New, 7)), Some(1));
+        assert_eq!(lines.index(LineRef::new(Side::Old, 6)), Some(2));
+        assert_eq!(lines.index(LineRef::new(Side::New, 8)), Some(3));
+        assert_eq!(lines.index(LineRef::new(Side::New, 6)), None);
         assert_eq!(at(&file.lines[1]), Some(LineRef::new(Side::New, 7)));
         assert_eq!(at(&file.lines[2]), Some(LineRef::new(Side::Old, 6)));
     }
