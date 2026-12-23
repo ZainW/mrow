@@ -21,7 +21,7 @@ pub(super) enum Side {
 }
 
 impl Side {
-    fn columns(self) -> usize {
+    fn number_columns(self) -> usize {
         if self == Side::Whole { 2 } else { 1 }
     }
 }
@@ -150,7 +150,7 @@ pub(super) fn hang(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[(u
         }
         let threads: Vec<&Discussion> = on.iter().map(|&t| &page.threads[t]).collect();
         let attention = threads.iter().any(|t| wants_eyes(s, item, t));
-        let reach = diff::gutter_width(side.columns(), digits);
+        let reach = diff::gutter_width(side.number_columns(), digits);
         let rail_ink = if attention { p.accent.alpha(0.6) } else { p.strong_line };
         let mut cards = col().grow(1.0).shrink().min_w(0.0).pr(14.0);
         for thread in threads {
@@ -268,9 +268,9 @@ fn card_height(thread: &Discussion) -> f32 {
     2.0 + notes.len() as f32 * 46.0 + words + notes.len().saturating_sub(1) as f32 + reply
 }
 
-pub(super) fn split_side(page: &Page, f: usize, l: usize, old: Option<usize>, new: Option<usize>) -> Side {
-    let _ = (page, f);
-    if old == Some(l) && old != new { Side::Left } else { Side::Right }
+pub(super) fn split_side(l: usize, old: Option<usize>, new: Option<usize>) -> Side {
+    let only_removed = old == Some(l) && old != new;
+    if only_removed { Side::Left } else { Side::Right }
 }
 
 #[cfg(test)]

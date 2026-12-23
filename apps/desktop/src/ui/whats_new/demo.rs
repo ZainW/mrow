@@ -75,12 +75,14 @@ pub struct Timing {
     pub poster: f64,
 }
 
+const JUST_BEFORE: f64 = 0.05;
+
 pub fn timing(demo: Demo) -> Timing {
     let lengths = |chapters: std::ops::Range<usize>| chapters.map(|c| length(demo, c)).sum::<f64>();
     let lead = beats(demo, 0)[entry(demo)];
     let (chapter, beat) = poster(demo);
     let ends = beats(demo, chapter).get(beat + 1).copied().unwrap_or_else(|| length(demo, chapter));
-    Timing { seconds: lengths(0..demo.chapters().len()), poster: lengths(0..chapter) + ends - lead - 0.05 }
+    Timing { seconds: lengths(0..demo.chapters().len()), poster: lengths(0..chapter) + ends - lead - JUST_BEFORE }
 }
 
 pub enum Pose {

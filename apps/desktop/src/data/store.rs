@@ -103,7 +103,7 @@ fn mark_resolved(threads: &mut [Discussion], thread: &str, resolved: bool) -> bo
     true
 }
 
-const MINE_PAGE_FLOOR: usize = 60;
+const FULL_MINE_LIST: usize = 2 * 30;
 
 type Undo = Box<dyn Fn(&mut MergeRequest, &MergeRequest)>;
 
@@ -2369,7 +2369,7 @@ impl Store {
                     me: a.me.as_ref().map_or("", |m| m.username.as_str()),
                     open: &a.open,
                     mine: a.mine_error.is_none().then_some(a.mine.as_slice()),
-                    mine_capped: a.mine.len() >= MINE_PAGE_FLOOR,
+                    mine_capped: a.mine.len() >= FULL_MINE_LIST,
                     ended,
                 })
             })
@@ -2670,7 +2670,7 @@ impl Store {
         let now = Utc::now();
         let mut holds = self.holds.clone();
         for forge in loaded {
-            let Some(a) = self.accounts.get(forge).filter(|a| a.error.is_none() && a.mine_error.is_none() && a.mine.len() < MINE_PAGE_FLOOR) else { continue };
+            let Some(a) = self.accounts.get(forge).filter(|a| a.error.is_none() && a.mine_error.is_none() && a.mine.len() < FULL_MINE_LIST) else { continue };
             let open: HashSet<&str> = a.open.iter().chain(&a.mine).filter(|m| m.is_open()).map(|m| m.id.as_str()).collect();
             let lagged = fresh.iter().filter(|(f, _)| f == forge).flat_map(|(_, l)| l);
             let ended: HashSet<&str> = a.done.iter().chain(lagged).map(|m| m.id.as_str()).collect();

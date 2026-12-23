@@ -33,25 +33,32 @@ impl Reach {
     }
 }
 
-const NATIVE: [(&str, &[&str], &[&str], &[&str]); 6] = [
-    ("read", &["read"], &["read"], &["Read", "NotebookRead"]),
-    ("search", &["grep", "find", "ls"], &["grep", "glob", "list", "codesearch"], &["Grep", "Glob", "LS"]),
-    ("fetch", &[], &["webfetch", "websearch"], &["WebFetch", "WebSearch"]),
-    ("edit", &["edit", "write"], &["edit"], &["Edit", "Write", "MultiEdit", "NotebookEdit"]),
-    ("execute", &["bash"], &["bash"], &["Bash", "BashOutput", "KillShell"]),
-    ("delegate", &[], &["task"], &["Task"]),
+struct NativeTools {
+    kind: &'static str,
+    pi: &'static [&'static str],
+    opencode: &'static [&'static str],
+    claude: &'static [&'static str],
+}
+
+const NATIVE: [NativeTools; 6] = [
+    NativeTools { kind: "read", pi: &["read"], opencode: &["read"], claude: &["Read", "NotebookRead"] },
+    NativeTools { kind: "search", pi: &["grep", "find", "ls"], opencode: &["grep", "glob", "list", "codesearch"], claude: &["Grep", "Glob", "LS"] },
+    NativeTools { kind: "fetch", pi: &[], opencode: &["webfetch", "websearch"], claude: &["WebFetch", "WebSearch"] },
+    NativeTools { kind: "edit", pi: &["edit", "write"], opencode: &["edit"], claude: &["Edit", "Write", "MultiEdit", "NotebookEdit"] },
+    NativeTools { kind: "execute", pi: &["bash"], opencode: &["bash"], claude: &["Bash", "BashOutput", "KillShell"] },
+    NativeTools { kind: "delegate", pi: &[], opencode: &["task"], claude: &["Task"] },
 ];
 
 /// pi's `--tools`: "read,grep,find,ls" to read.
 pub fn pi_tools(reach: Reach) -> String {
-    NATIVE.iter().filter(|(k, ..)| reach.allows(k)).flat_map(|(_, pi, ..)| pi.iter().copied()).collect::<Vec<_>>().join(",")
+    NATIVE.iter().filter(|t| reach.allows(t.kind)).flat_map(|t| t.pi).copied().collect::<Vec<_>>().join(",")
 }
 
 pub fn opencode_permissions() -> Value {
     let mut permission = serde_json::Map::new();
     permission.insert("*".into(), json!("deny"));
-    for (_, _, tools, _) in NATIVE.iter().filter(|(k, ..)| Reach::Read.allows(k)) {
-        for tool in tools.iter() {
+    for tools in NATIVE.iter().filter(|t| Reach::Read.allows(t.kind)) {
+        for tool in tools.opencode {
             let rule = if *tool == "read" { json!({"*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow"}) } else { json!("allow") };
             permission.insert(tool.to_string(), rule);
         }
@@ -60,7 +67,7 @@ pub fn opencode_permissions() -> Value {
 }
 
 pub fn claude_allowed(reach: Reach) -> Vec<&'static str> {
-    NATIVE.iter().filter(|(k, ..)| reach.allows(k)).flat_map(|(.., claude)| claude.iter().copied()).collect()
+    NATIVE.iter().filter(|t| reach.allows(t.kind)).flat_map(|t| t.claude).copied().collect()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]

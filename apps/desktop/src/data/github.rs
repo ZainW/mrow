@@ -830,12 +830,13 @@ fn threads_of(
 
 fn line_position(c: &GhComment) -> Position {
     let left = c.side.as_deref() == Some("LEFT");
+    let outdated = c.line.is_none();
     Position {
         new_path: c.path.clone(),
         old_path: c.path.clone(),
-        new_line: if c.line.is_some() { if left { None } else { c.line } } else { c.original_line },
-        old_line: if c.line.is_some() && left { c.line } else { None },
-        head_sha: if c.line.is_none() { Some(c.original_commit_id.clone().unwrap_or("outdated".into())) } else { None },
+        new_line: if outdated { c.original_line } else { c.line.filter(|_| !left) },
+        old_line: c.line.filter(|_| left),
+        head_sha: if outdated { Some(c.original_commit_id.clone().unwrap_or("outdated".into())) } else { None },
         line_range: line_range(c),
     }
 }

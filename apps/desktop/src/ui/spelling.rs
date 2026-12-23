@@ -79,7 +79,7 @@ fn closes(line: &str, mark: u8, len: usize) -> bool {
 
 fn within(line: &str, base: usize, out: &mut Vec<Range<usize>>) {
     let bytes = line.as_bytes();
-    let mut done = 0;
+    let mut skipped_to = 0;
     let last = |close: u8| bytes.iter().rposition(|b| *b == close).unwrap_or(0);
     let (last_paren, last_angle, last_runs) = (last(b')'), last(b'>'), last_runs(bytes));
     let mut i = 0;
@@ -94,8 +94,8 @@ fn within(line: &str, base: usize, out: &mut Vec<Range<usize>>) {
         };
         match found {
             Some((from, to)) => {
-                out.push(base + from.max(done)..base + to);
-                done = to;
+                out.push(base + from.max(skipped_to)..base + to);
+                skipped_to = to;
                 i = to;
             }
             None if bytes[i] == b'`' => i += ticks(bytes, i),

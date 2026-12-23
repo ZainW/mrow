@@ -485,9 +485,11 @@ fn diagram(s: &App, p: &Pal, k: &Kit, entry: &Entry, source: &str, window: [f32;
 }
 
 fn room(k: &Kit, window: [f32; 2]) -> [f32; 2] {
-    let side = (window[0] * 0.03).clamp(8.0, 36.0);
-    let band = 44.0 + (k.text_size(24.0) - 24.0).max(0.0) + 8.0;
-    [(window[0] - 2.0 * side - 24.0 - 4.0).max(120.0), (window[1] - 2.0 * band - 24.0 - 4.0).max(120.0)]
+    const PADDING_AND_EDGE: f32 = 24.0 + 4.0;
+    const LEAST: f32 = 120.0;
+    let side_margin = (window[0] * 0.03).clamp(8.0, 36.0);
+    let zoom_bar = 44.0 + (k.text_size(24.0) - 24.0).max(0.0) + 8.0;
+    [(window[0] - 2.0 * side_margin - PADDING_AND_EDGE).max(LEAST), (window[1] - 2.0 * zoom_bar - PADDING_AND_EDGE).max(LEAST)]
 }
 
 #[cfg(test)]

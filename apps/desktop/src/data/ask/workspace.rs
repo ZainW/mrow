@@ -61,7 +61,7 @@ fn prepare_in(root: &Path, clone: &Path, project: &str, source: Option<&str>, br
     let kept = existing.then(|| remote_of(&folder)).flatten();
     let mut remotes = remotes(&run(&["remote", "-v"])?, project, source);
     if fork {
-        remotes.retain(|(_, rank)| *rank == 0);
+        remotes.retain(|(_, of)| *of == RemoteOf::Source);
     }
     let mut remotes: Vec<String> = remotes.into_iter().map(|(name, _)| name).collect();
     if let Some(at) = kept.as_ref().and_then(|k| remotes.iter().position(|r| r == k)) {
@@ -177,7 +177,14 @@ fn worktrees(listing: &str) -> Vec<Worktree> {
         .collect()
 }
 
-fn remotes(listing: &str, project: &str, source: Option<&str>) -> Vec<(String, u8)> {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RemoteOf {
+    Source,
+    Project,
+    Another,
+}
+
+fn remotes(listing: &str, project: &str, source: Option<&str>) -> Vec<(String, RemoteOf)> {
     let mut found: Vec<(String, String)> = Vec::new();
     for line in listing.lines() {
         let mut words = line.split_whitespace();
@@ -187,13 +194,13 @@ fn remotes(listing: &str, project: &str, source: Option<&str>) -> Vec<(String, u
             }
         }
     }
-    let rank = |url: &str| match () {
-        _ if source.is_some_and(|s| checkouts::names(url, s)) => 0,
-        _ if checkouts::names(url, project) => 1,
-        _ => 2,
+    let of = |url: &str| match () {
+        _ if source.is_some_and(|s| checkouts::names(url, s)) => RemoteOf::Source,
+        _ if checkouts::names(url, project) => RemoteOf::Project,
+        _ => RemoteOf::Another,
     };
-    let mut ranked: Vec<(String, u8)> = found.into_iter().map(|(name, url)| (name, rank(&url))).collect();
-    ranked.sort_by_key(|(_, rank)| *rank);
+    let mut ranked: Vec<(String, RemoteOf)> = found.into_iter().map(|(name, url)| (name, of(&url))).collect();
+    ranked.sort_by_key(|(_, of)| *of);
     ranked
 }
 

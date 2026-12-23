@@ -179,10 +179,10 @@ fn decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
-fn encode(s: &str, keep_dots: bool) -> String {
+fn encode(s: &str, keep_unreserved: bool) -> String {
     let mut out = String::new();
     for b in s.bytes() {
-        let keep = b.is_ascii_alphanumeric() || (keep_dots && matches!(b, b'.' | b'-' | b'_' | b'~'));
+        let keep = b.is_ascii_alphanumeric() || (keep_unreserved && matches!(b, b'.' | b'-' | b'_' | b'~'));
         if keep {
             out.push(b as char);
         } else {

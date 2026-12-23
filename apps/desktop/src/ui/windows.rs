@@ -344,17 +344,17 @@ pub fn leave(s: &mut App, _: Option<&str>) {
 enum Place {
     Here,
     Close,
-    Main { about: bool },
+    Main { show_request: bool },
 }
 
 fn place(s: &App, id: &str) -> Place {
     match id {
         "close-tab" => Place::Close,
-        "find" if !detail::find::offered(s) => Place::Main { about: false },
+        "find" if !detail::find::offered(s) => Place::Main { show_request: false },
         "settings" | "whats-new" | "filter" | "close-others" | "mode-0" | "mode-1" | "mode-2" | "mode-3" | "account-0" | "account-1" | "account-all"
         | "sidebar" | "inbox" | "insights" | "next" | "previous" | "next-tab" | "previous-tab" | "mine-all" | "mine-ready" | "mine-needs-you"
-        | "mine-waiting" | "mine-draft" => Place::Main { about: false },
-        "ask" | "new-chat" | "choose-model" => Place::Main { about: true },
+        | "mine-waiting" | "mine-draft" => Place::Main { show_request: false },
+        "ask" | "new-chat" | "choose-model" => Place::Main { show_request: true },
         _ => Place::Here,
     }
 }
@@ -377,8 +377,8 @@ pub fn route(s: &mut App, tx: &mut Tx, id: &'static str, run: Run, menu_bar: boo
                 tx.close_window();
                 true
             }
-            Place::Main { about } => {
-                if about {
+            Place::Main { show_request } => {
+                if show_request {
                     s.windows.for_main.push(ForMain::Show(request));
                 }
                 s.windows.for_main.push(ForMain::Run(run));
@@ -1352,15 +1352,15 @@ mod tests {
             assert_eq!(place(s, id), Place::Here, "{id}");
         }
         for id in ["settings", "filter", "find", "mode-0", "account-1", "sidebar", "inbox", "insights", "next", "previous-tab", "mine-all", "mine-draft"] {
-            assert_eq!(place(s, id), Place::Main { about: false }, "{id}");
+            assert_eq!(place(s, id), Place::Main { show_request: false }, "{id}");
         }
         for id in ["ask", "new-chat", "choose-model"] {
-            assert_eq!(place(s, id), Place::Main { about: true }, "{id}");
+            assert_eq!(place(s, id), Place::Main { show_request: true }, "{id}");
         }
         assert_eq!(place(s, "close-tab"), Place::Close);
         prefs::update(|p| p.experimental_find = true);
         assert_eq!(place(s, "find"), Place::Here);
-        assert_eq!(place(s, "filter"), Place::Main { about: false });
+        assert_eq!(place(s, "filter"), Place::Main { show_request: false });
         assert_eq!(request_of(&key_of("gitlab:fieldnotes/ledger!214")), Some("gitlab:fieldnotes/ledger!214"));
         assert_eq!(request_of(MAIN), None);
     }

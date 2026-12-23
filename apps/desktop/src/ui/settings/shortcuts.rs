@@ -20,7 +20,7 @@ const NOTE_GAP: f32 = 4.0;
 #[derive(Default)]
 pub struct State {
     recorders: HashMap<&'static str, ShortcutRecorderState>,
-    pub resetting: bool,
+    pub reset_all_armed: bool,
 }
 
 impl State {
@@ -81,7 +81,7 @@ fn binding_row(s: &App, p: &Pal, b: &Binding) -> El {
         .label(b.title.clone())
         .width(RECORDER_WIDTH)
         .on_change(move |s: &mut App, keys: Option<&Shortcut>, _: &mut Tx| {
-            s.shortcuts.resetting = false;
+            s.shortcuts.reset_all_armed = false;
             actions::rebind(s, id, keys)
         })
         .error_message(move |error, keys| refusal(holder.as_deref(), error, keys))
@@ -92,7 +92,7 @@ fn binding_row(s: &App, p: &Pal, b: &Binding) -> El {
         ChromeButton::new(format!("shortcut-reset-{id}"), format!("Reset {} to {to}", b.title)).icon(&I::UNDO, 13.0).build(p).tab_always(true).on_press(
             move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
-                s.shortcuts.resetting = false;
+                s.shortcuts.reset_all_armed = false;
                 let own = actions::bindings(s).into_iter().find(|b| b.id == id).and_then(|b| b.own);
                 if actions::rebind(s, id, own.as_ref()).is_err() {
                     s.store.show("Those keys run another command now. Reset that one first.");
@@ -160,7 +160,7 @@ fn reset_all(p: &Pal, armed: bool, any: bool) -> El {
     if !armed {
         return action_button(p, "shortcuts-reset-all", None, "Reset All", false, any).on_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
-            s.shortcuts.resetting = true;
+            s.shortcuts.reset_all_armed = true;
             tx.focus("shortcuts-reset-all-confirm", false);
         });
     }
@@ -180,10 +180,10 @@ fn reset_all(p: &Pal, armed: bool, any: bool) -> El {
         .press_on_return()
         .focus_ring(2.0, 1.0, p.accent)
         .child(text("Reset All?").font(ui(13.0, MEDIUM)).color(p.red).single_line())
-        .on_focus_lost(|s: &mut App, _: &mut Tx| s.shortcuts.resetting = false)
+        .on_focus_lost(|s: &mut App, _: &mut Tx| s.shortcuts.reset_all_armed = false)
         .on_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
-            s.shortcuts.resetting = false;
+            s.shortcuts.reset_all_armed = false;
             actions::reset_shortcuts();
         })
 }
@@ -202,8 +202,8 @@ pub(super) fn pane(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         .gap(16.0)
         .center_y()
         .child(text(how).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap().grow(1.0).shrink().min_w(0.0))
-        .child(reset_all(p, s.shortcuts.resetting, any))
-        .on_unmount(|s: &mut App, _: &mut Tx| s.shortcuts.resetting = false);
+        .child(reset_all(p, s.shortcuts.reset_all_armed, any))
+        .on_unmount(|s: &mut App, _: &mut Tx| s.shortcuts.reset_all_armed = false);
     let mut out = vec![head];
     for (menu, heading) in [(None, "Mrow"), (Some("File"), "File"), (Some("View"), "View"), (Some("Review"), "Review"), (Some("Window"), "Window")] {
         let rows: Vec<El> = bindings.iter().filter(|b| b.menu == menu && !b.fixed).map(|b| binding_row(s, p, b)).collect();
@@ -396,18 +396,18 @@ mod tests {
         let mine = [("settings", "ctrl+alt+g"), ("find", "")].map(|(id, keys)| (id.to_string(), keys.to_string()));
         let mut rt = window(Prefs { shortcuts: mine.into(), ..on() });
         click(&mut rt, "shortcuts-reset-all");
-        assert!(rt.state.shortcuts.resetting);
+        assert!(rt.state.shortcuts.reset_all_armed);
         assert_eq!(prefs::read(|p| p.shortcuts.len()), 2, "the first press only asks");
         rt.update(|s, _| s.settings_tab = Tab::Experimental);
         frames(&mut rt);
-        assert!(!rt.state.shortcuts.resetting);
+        assert!(!rt.state.shortcuts.reset_all_armed);
         rt.update(|s, _| s.settings_tab = Tab::Shortcuts);
         frames(&mut rt);
 
         click(&mut rt, "shortcuts-reset-all");
         click(&mut rt, "shortcuts-reset-all-confirm");
         assert!(prefs::read(|p| p.shortcuts.is_empty()));
-        assert!(!rt.state.shortcuts.resetting);
+        assert!(!rt.state.shortcuts.reset_all_armed);
         assert_eq!(actions::keys_for("settings"), Some(keys("ctrl+comma")));
         assert_eq!(actions::keys_for("find"), Some(keys("ctrl+f")));
     }

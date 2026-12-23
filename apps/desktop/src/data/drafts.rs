@@ -212,17 +212,24 @@ fn find_line(files: &[FileDiff], file: &str, side: Side, number: i64, text: Opti
     }
 }
 
-fn place(draft: &SavedDraft, store: &Store) -> Result<Option<DraftKey>, ()> {
-    let files = store.diffs.get(draft.item()).and_then(Loadable::value).ok_or(())?;
+#[derive(Clone)]
+enum Place {
+    NotKnownYet,
+    Gone,
+    On(DraftKey),
+}
+
+fn place(draft: &SavedDraft, store: &Store) -> Place {
+    let Some(files) = store.diffs.get(draft.item()).and_then(Loadable::value) else { return Place::NotKnownYet };
     let head = head_of(store, draft.item());
     let same_head = draft.head.is_some() && draft.head == head;
     match &draft.key {
-        SavedKey::Line { item, file, side, line } => {
-            Ok(find_line(files, file, *side, *line, draft.line_text.as_deref(), same_head).map(|index| DraftKey::Line(item.clone(), file.clone(), index)))
-        }
-        SavedKey::Context { .. } if head.is_none() => Err(()),
-        SavedKey::Context { item, file, line } => Ok(same_head.then(|| DraftKey::Context(item.clone(), file.clone(), *line))),
-        _ => Err(()),
+        SavedKey::Line { item, file, side, line } => find_line(files, file, *side, *line, draft.line_text.as_deref(), same_head)
+            .map_or(Place::Gone, |index| Place::On(DraftKey::Line(item.clone(), file.clone(), index))),
+        SavedKey::Context { .. } if head.is_none() => Place::NotKnownYet,
+        SavedKey::Context { item, file, line } if same_head => Place::On(DraftKey::Context(item.clone(), file.clone(), *line)),
+        SavedKey::Context { .. } => Place::Gone,
+        _ => Place::NotKnownYet,
     }
 }
 
@@ -463,18 +470,20 @@ impl Saver {
         let mut changed = false;
         let unplaced = self.unplaced.len();
         let moved = self.follow(drafts, store, busy, wall);
-        let pending: Vec<(Result<Option<DraftKey>, ()>, SavedDraft)> =
-            std::mem::take(&mut self.pending).into_iter().map(|draft| (place(&draft, store), draft)).collect();
-        let twice = shared(pending.iter().filter_map(|(to, _)| to.clone().ok().flatten()));
-        for (to, draft) in pending {
-            match to {
-                Ok(to) => {
-                    let together = to.as_ref().is_some_and(|to| twice.contains(to));
-                    self.restore(draft, to, together, drafts, store);
-                    changed = true;
+        let pending: Vec<(Place, SavedDraft)> = std::mem::take(&mut self.pending).into_iter().map(|draft| (place(&draft, store), draft)).collect();
+        let twice = shared(pending.iter().filter_map(|(place, _)| if let Place::On(key) = place { Some(key.clone()) } else { None }));
+        for (place, draft) in pending {
+            let to = match place {
+                Place::NotKnownYet => {
+                    self.pending.push(draft);
+                    continue;
                 }
-                Err(()) => self.pending.push(draft),
-            }
+                Place::Gone => None,
+                Place::On(key) => Some(key),
+            };
+            let together = to.as_ref().is_some_and(|to| twice.contains(to));
+            self.restore(draft, to, together, drafts, store);
+            changed = true;
         }
         changed |= !moved.is_empty();
         if self.unplaced.len() != unplaced {

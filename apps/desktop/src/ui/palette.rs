@@ -47,7 +47,7 @@ pub struct Palette {
 
 pub enum Entry {
     Command(Listed),
-    Request { id: String, reference: String, title: String, forge: Forge, mode: QueueMode, mark: bool },
+    Request { id: String, reference: String, title: String, forge: Forge, mode: QueueMode, show_forge_mark: bool },
 }
 
 enum Line {
@@ -165,7 +165,7 @@ pub fn entries(s: &App) -> Vec<Entry> {
     let requests = if query.is_empty() { vec![] } else { search(s.store.listed_everywhere(), query) };
     let strong = query.chars().count() >= 3 && requests.first().is_some_and(|(n, ..)| *n >= 4000);
     let commands = ranked(actions::listed(s), |c| fit(query, &c.title).filter(|&n| !strong || n >= 2000));
-    let mark = s.store.forges().len() > 1;
+    let show_forge_mark = s.store.forges().len() > 1;
     let mut out: Vec<Entry> = commands.into_iter().map(Entry::Command).collect();
     out.extend(requests.into_iter().map(|(_, m, mode)| Entry::Request {
         id: m.id.clone(),
@@ -173,7 +173,7 @@ pub fn entries(s: &App) -> Vec<Entry> {
         title: m.title.clone(),
         forge: m.kind(),
         mode,
-        mark,
+        show_forge_mark,
     }));
     out
 }
@@ -254,16 +254,16 @@ fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool, reference_width: f32) ->
             };
             (label, r)
         }
-        Entry::Request { reference, title, forge, mode, mark, .. } => {
+        Entry::Request { reference, title, forge, mode, show_forge_mark, .. } => {
             let mut r = row().gap(8.0).center_y().grow(1.0).shrink().min_w(0.0);
-            if *mark {
+            if *show_forge_mark {
                 r = r.child(forge_mark(p, *forge, 14.0));
             }
             let r = r
                 .child(text(reference.clone()).font(mono(12.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line().truncate().w(reference_width))
                 .child(text(title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
                 .child(text(mode.title()).font(ui(12.0, 400.0)).color(p.tertiary).single_line());
-            let on = if *mark { format!(", {}", forge.name()) } else { String::new() };
+            let on = if *show_forge_mark { format!(", {}", forge.name()) } else { String::new() };
             (format!("Go to {reference}, {title}{on}, in {}", mode.title()), r.help(title.clone()))
         }
     };
@@ -421,7 +421,7 @@ mod tests {
             title: "A title".into(),
             forge: Forge::Gitlab,
             mode: QueueMode::Mine,
-            mark: false,
+            show_forge_mark: false,
         };
         assert_eq!(reference_width(&[]), 0.0);
         let short = reference_width(&[request("!61")]);
@@ -752,8 +752,8 @@ mod tests {
         assert!(has("!61", Forge::Gitlab, QueueMode::Mine), "one of mine, in a list that isn't on show");
         assert!(has("#39", Forge::Github, QueueMode::Done), "the other account's, and one that has ended");
         assert!(s.store.visible_items().iter().all(|m| m.kind() == Forge::Gitlab), "the list on show is GitLab's alone");
-        let Some(Entry::Request { mark, .. }) = entries(&s).into_iter().find(|e| matches!(e, Entry::Request { .. })) else { panic!("rows") };
-        assert!(mark, "with two accounts each row carries its forge's mark");
+        let Some(Entry::Request { show_forge_mark, .. }) = entries(&s).into_iter().find(|e| matches!(e, Entry::Request { .. })) else { panic!("rows") };
+        assert!(show_forge_mark, "with two accounts each row carries its forge's mark");
     }
 
     #[test]

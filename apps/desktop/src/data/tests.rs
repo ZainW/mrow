@@ -254,10 +254,9 @@ fn github_pull_maps_onto_the_shared_model() {
 }
 
 #[test]
-fn digest_is_fnv1a_and_stable() {
-    assert_eq!(fnv1a("+a\n"), fnv1a("+a\n"));
-    assert_ne!(fnv1a("+a\n"), fnv1a("+b\n"));
+fn viewed_marks_saved_before_still_match() {
     assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325_u64 as i64);
+    assert_eq!(fnv1a("foobar"), 0x8594_4171_f739_67e8_u64 as i64);
 }
 
 #[test]

@@ -134,6 +134,7 @@ impl PictureMode {
 }
 
 pub const SIDEBAR_WIDTH: f64 = 300.0;
+const FORMER_SIDEBAR_WIDTH: f64 = 340.0;
 pub const ASK_WIDTH: f64 = 400.0;
 
 impl Default for Prefs {
@@ -301,7 +302,7 @@ fn load() -> Prefs {
     let missing = matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
     if let Ok(bytes) = read {
         if let Ok(mut prefs) = serde_json::from_slice::<Prefs>(&bytes) {
-            if prefs.sidebar_width == 340.0 {
+            if prefs.sidebar_width == FORMER_SIDEBAR_WIDTH {
                 prefs.sidebar_width = SIDEBAR_WIDTH;
             }
             if prefs.fold_default_hosts() {

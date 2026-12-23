@@ -8,7 +8,7 @@ use rune::{El, TextEdit, TextHighlight, Tx};
 use rune_kit::search::Fold;
 use rune_kit::{FindBar, FindBarAppearance, Highlight, Kit};
 
-use super::{Page, Room, Row, Tab, commits, context_rows, diff_place, filter, guide, page_rows, row_for, row_of, waits_for_click};
+use super::{Page, Room, Row, Tab, commits, context_rows, diff_place, filter, guide, page_rows, row_for, row_of, slot, waits_for_click};
 use crate::app::App;
 use crate::data::diff::Item;
 use crate::data::file_category::Filtered;
@@ -33,7 +33,7 @@ pub struct Find {
     current: Option<usize>,
     stamp: Option<Stamp>,
     aim: bool,
-    landed: bool,
+    current_shown: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,7 +166,7 @@ impl Found {
         let (at, total) = match self {
             Found::Nothing => return 0,
             Found::Code(code) => {
-                let (f, place) = spy.first[0];
+                let (f, place) = spy.first[slot(Tab::Changes)];
                 let cells = &code.hay.cells;
                 let from = cells
                     .iter()
@@ -177,7 +177,7 @@ impl Found {
                 (code.hits.hits.partition_point(|h| h.cell < from), code.hits.hits.len())
             }
             Found::Prose(prose) => {
-                let thread = spy.first[1].0;
+                let thread = spy.first[slot(Tab::Conversation)].0;
                 (prose.hits.partition_point(|(p, _)| prose.pages.parts[*p].thread < thread), prose.hits.len())
             }
         };
@@ -226,7 +226,7 @@ pub fn open(s: &mut App, tx: &mut Tx) -> bool {
             current: None,
             stamp: None,
             aim: false,
-            landed: false,
+            current_shown: false,
         });
     }
     if let Some(find) = &mut s.find {
@@ -251,7 +251,7 @@ pub fn close(s: &mut App, tx: &mut Tx) -> bool {
 
 pub fn step(s: &mut App, tx: &mut Tx, forward: bool) -> bool {
     let Some(find) = &mut s.find else { return false };
-    if find.landed || find.current.is_none() {
+    if find.current_shown || find.current.is_none() {
         find.current = find::step(find.current, find.found.total(), forward);
     }
     if find.current.is_some() {
@@ -469,7 +469,7 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
     tx.instant();
     let Some(find) = &mut s.find else { return };
     find.aim = false;
-    find.landed = false;
+    find.current_shown = false;
     let Some(at) = find.current else { return };
     let id = find.item.clone();
     let target = match &find.found {
@@ -522,7 +522,7 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
                     && super::kit_diff::to_found(s, tx, &id, f, l)
                 {
                     if let Some(find) = &mut s.find {
-                        find.landed = true;
+                        find.current_shown = true;
                     }
                     return;
                 }
@@ -543,7 +543,7 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
         }
     };
     if let Some(find) = &mut s.find {
-        find.landed = true;
+        find.current_shown = true;
     }
     tx.scroll_center_highlight_unless_visible_in_instant(super::scroll_key(&id, tab), row, CURRENT);
 }
@@ -652,8 +652,17 @@ pub fn scene(s: &mut App, tab: Tab, query: &str, nth: usize) {
     prefs::set_ephemeral(Some(p));
     let Some(item) = s.store.selected_id.clone() else { return };
     s.pending_jump = Some(super::Jump::Tab(tab));
-    s.find =
-        Some(Find { item, tab, query: TextEdit::new(query), back: None, found: Found::Nothing, current: Some(nth), stamp: None, aim: true, landed: false });
+    s.find = Some(Find {
+        item,
+        tab,
+        query: TextEdit::new(query),
+        back: None,
+        found: Found::Nothing,
+        current: Some(nth),
+        stamp: None,
+        aim: true,
+        current_shown: false,
+    });
 }
 
 #[cfg(test)]

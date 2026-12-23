@@ -672,10 +672,10 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
                 }
             }
             if tab == Tab::Conversation {
-                spy.first[1] = talk_place(&rows, range.start);
+                spy.first[slot(Tab::Conversation)] = talk_place(&rows, range.start);
                 return unmarked;
             }
-            spy.first[0] = diff_place(&rows, range.start);
+            spy.first[slot(Tab::Changes)] = diff_place(&rows, range.start);
             spy.top = rows.get(range.start).and_then(Row::file);
             let top_hunk = hunks::at_row(&hunks, range.start, spy.top);
             unmarked |= spy.hunks.observe(top_hunk, s.review_history.user_turn(&seen, false));
@@ -996,6 +996,13 @@ struct PageRows {
     kept: Option<Rc<Vec<bool>>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fold {
+    Default,
+    Closed,
+    LargeShown,
+}
+
 struct Inputs {
     item: String,
     seen: Option<f64>,
@@ -1008,7 +1015,7 @@ struct Inputs {
     file_count: i64,
     viewed_revision: u64,
     viewer: Option<String>,
-    folds: Vec<u8>,
+    folds: Vec<Fold>,
     expanded_exports: Vec<usize>,
     folders: Vec<(String, bool)>,
     context: u64,
@@ -1091,18 +1098,18 @@ fn page_rows(
 ) -> PageRows {
     let files: &[FileDiff] = diffs.and_then(Loadable::value).map_or(&[], |f| f.as_slice());
     let folds = if s.collapsed.is_empty() && s.expanded_large.is_empty() {
-        vec![0; files.len()]
+        vec![Fold::Default; files.len()]
     } else {
         files
             .iter()
             .map(|file| {
                 let key = s.fold_key(&item.id, &file.id());
                 if s.collapsed.contains(&key) {
-                    1
+                    Fold::Closed
                 } else if s.expanded_large.contains(&key) {
-                    2
+                    Fold::LargeShown
                 } else {
-                    0
+                    Fold::Default
                 }
             })
             .collect()
@@ -1209,7 +1216,7 @@ fn page_rows(
             for f in order {
                 let file = &files[f];
                 rows.push(Row::FileHeader(f));
-                if inputs.folds[f] == 1 {
+                if inputs.folds[f] == Fold::Closed {
                     continue;
                 }
                 if !exported[f].is_empty() {
@@ -1226,7 +1233,7 @@ fn page_rows(
                     if !picture {
                         rows.push(Row::Notice(f, why, false));
                     }
-                } else if waits_for_click(file) && inputs.folds[f] != 2 {
+                } else if waits_for_click(file) && inputs.folds[f] != Fold::LargeShown {
                     rows.push(Row::Notice(f, format!("{} lines. Show the diff", file.lines.len()), true));
                 } else {
                     rows.push(Row::Top(f));
@@ -1562,7 +1569,7 @@ pub fn step_thread(s: &mut App, tx: &mut Tx, forward: bool, open: bool) -> bool 
     let (threads, places) = thread_places(s, &id, tab);
     let mut spy = s.spies.get(&id).cloned().unwrap_or_default();
     if tab == Tab::Changes && (commits::on() || s.store.scoped(&id)) {
-        spy.first[0] = if forward { (0, 0) } else { (usize::MAX, 0) };
+        spy.first[slot(Tab::Changes)] = if forward { (0, 0) } else { (usize::MAX, 0) };
     }
     let mut order: Vec<_> = places.iter().filter(|(_, t)| !open || is_open(&threads[*t])).copied().collect();
     if tab == Tab::Changes
@@ -1578,8 +1585,9 @@ pub fn step_thread(s: &mut App, tx: &mut Tx, forward: bool, open: bool) -> bool 
             *file = ranks[*file];
         }
         order.sort();
-        if let Some(rank) = ranks.get(spy.first[0].0) {
-            spy.first[0].0 = *rank;
+        let first = &mut spy.first[slot(Tab::Changes)].0;
+        if let Some(rank) = ranks.get(*first) {
+            *first = *rank;
         }
     }
     let on = spy.thread[slot(tab)].as_ref().and_then(|p| order.iter().find(|(_, t)| threads[*t].id == p.what)).copied();
@@ -1699,9 +1707,9 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
         walk::fold_takes_focus(s, tx, &item.id, f);
     }
     if now && guide::applies(s, &item, &files) {
-        let next = guide::plan(s, &item, &files, &filter).after(f);
+        let next_before_marking = guide::plan(s, &item, &files, &filter).after(f);
         set_viewed(s, &item, &files[f], true);
-        if let Some(next) = next {
+        if let Some(next) = next_before_marking {
             go(s, tx, Jump::File(Some(next)));
         } else {
             go(s, tx, Jump::Tab(Tab::Overview));
@@ -2806,7 +2814,7 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
         ranges::RowLines::sides(&item.id, file, line(old), line(new))
     });
     let card = col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(halves);
-    let hung: Vec<(usize, threads::Side)> = lines.iter().map(|&l| (l, threads::split_side(page, f, l, old, new))).collect();
+    let hung: Vec<(usize, threads::Side)> = lines.iter().map(|&l| (l, threads::split_side(l, old, new))).collect();
     under_lines(s, p, k, page, f, &hung, card)
 }
 

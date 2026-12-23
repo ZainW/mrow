@@ -163,7 +163,8 @@ pub fn changed(snooze: &Snooze, item: &MergeRequest) -> bool {
         let more_threads = matches!((was.threads, now.threads), (Some(a), Some(b)) if b > a);
         reviewed || !now.approved_by.is_subset(&was.approved_by) || (now.failed && !was.failed) || more_threads
     } else {
-        let pushed = was.size != (0, 0, 0) && now.size != (0, 0, 0) && now.size != was.size;
+        let size_known = |mark: &Mark| mark.size != (0, 0, 0);
+        let pushed = size_known(was) && size_known(&now) && now.size != was.size;
         asked_again(was, &now) || pushed
     }
 }

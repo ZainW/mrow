@@ -264,8 +264,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => {}
     }
     if matches!(&ev.key, Key::Enter) || matches!(&ev.key, Key::Text(t) if t == " ") {
-        let on_row = tx.focused().is_some_and(|key| key.starts_with("file-entry-") || key.starts_with("folder-"));
-        if !on_row {
+        let row_itself_focused = tx.focused().is_some_and(|key| key.starts_with("file-entry-") || key.starts_with("folder-"));
+        if !row_itself_focused {
             return false;
         }
     }
