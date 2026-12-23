@@ -8,6 +8,7 @@ use rune::{El, TextEdit, TextHighlight, Tx};
 use rune_kit::search::Fold;
 use rune_kit::{FindBar, FindBarAppearance, Highlight, Kit};
 
+use super::order::Order;
 use super::{Page, Room, Tab, changed_files, commits, diff_view, guide, page_rows};
 use crate::app::App;
 use crate::data::file_category::Filtered;
@@ -70,6 +71,7 @@ struct Cell {
 struct Hay {
     version: (u64, u64),
     files: Rc<Vec<FileDiff>>,
+    order: Order,
     cells: Vec<Cell>,
     texts: HashMap<(usize, Site), String>,
 }
@@ -167,20 +169,11 @@ impl Found {
             Found::Nothing => return 0,
             Found::Code(code) => {
                 let Some(f) = spy.top else { return 0 };
-                let place = spy.row;
-                let cells = &code.hay.cells;
-                let from = cells
-                    .iter()
-                    .position(|c| c.f == f && c.place >= place)
-                    .or_else(|| cells.iter().rposition(|c| c.f == f).map(|last| last + 1))
-                    .or_else(|| cells.iter().position(|c| c.f > f))
-                    .unwrap_or(0);
+                let (cells, rank) = (&code.hay.cells, |f| code.hay.order.rank(f));
+                let from = cells.partition_point(|c| (rank(c.f), c.place) < (rank(f), spy.row));
                 (code.hits.hits.partition_point(|h| h.cell < from), code.hits.hits.len())
             }
-            Found::Prose(prose) => {
-                let thread = spy.talk;
-                (prose.hits.partition_point(|(p, _)| prose.pages.parts[*p].thread < thread), prose.hits.len())
-            }
+            Found::Prose(prose) => (prose.hits.partition_point(|(p, _)| prose.pages.parts[*p].thread < spy.talk), prose.hits.len()),
         };
         if at == total { 0 } else { at }
     }
@@ -336,10 +329,10 @@ fn search(s: &mut App, item: &MergeRequest, stamp: Stamp) {
 
 fn hay(s: &App, item: &MergeRequest, version: (u64, u64)) -> Hay {
     let files = changed_files(s, &item.id).cloned().unwrap_or_default();
-    let order = if commits::on() { (0..files.len()).collect() } else { guide::in_order(s, item, &files, &Filtered::off(files.len())) };
+    let order: Vec<usize> = if commits::on() { (0..files.len()).collect() } else { guide::in_order(s, item, &files, &Filtered::off(files.len())) };
     let mut cells = Vec::new();
     let mut texts = HashMap::new();
-    for f in order {
+    for &f in &order {
         match diff_view::cells(s, &item.id, f) {
             Some(rows) => {
                 for cell in rows {
@@ -353,7 +346,7 @@ fn hay(s: &App, item: &MergeRequest, version: (u64, u64)) -> Hay {
             }
         }
     }
-    Hay { version, files, cells, texts }
+    Hay { version, files, order: Order::of(&order), cells, texts }
 }
 
 fn code(hay: Rc<Hay>, query: &str) -> Code {
@@ -621,6 +614,40 @@ mod tests {
 
     fn title_of_find(rt: &Runtime<App>) -> String {
         actions::listed(&rt.state).into_iter().find(|c| c.id == "find").expect("⌘F is always a command").title
+    }
+
+    #[test]
+    fn a_search_starts_from_the_first_match_drawn_below_the_top_of_the_view() {
+        use super::super::diff_view::tests::{diff, files};
+        use super::super::order::tests::{PLACES, reading, scroll, settle};
+        let _serial = crate::test_support::serial();
+        let mut rt = super::super::diff_view::tests::window(reading);
+        let all = files(&rt);
+        for y in PLACES {
+            rt.update(|s, tx| {
+                prefs::update(|p| p.experimental_find = true);
+                close(s, tx);
+            });
+            scroll(&mut rt, y);
+            let top = diff(&rt).visible_rows().start;
+            let row = |f: usize, l: usize| {
+                let e = diff(&rt).files().iter().position(|file| file.path() == all[f].path())?;
+                let at = patch::at(&all[f].lines[l])?;
+                diff(&rt).row_of_line(e, at.side, at.line)
+            };
+            let matches = all.iter().enumerate().flat_map(|(f, file)| (0..file.lines.len()).map(move |l| (f, l)));
+            let matches = matches.filter(|&(f, l)| all[f].lines[l].text.starts_with("added")).filter_map(|(f, l)| Some((row(f, l)?, f, l)));
+            let want = matches.filter(|(row, ..)| *row >= top).min().map(|(_, f, l)| (f, l));
+            rt.update(|s, tx| {
+                open(s, tx);
+                s.find.as_mut().unwrap().query = TextEdit::new("added");
+                changed(s, tx);
+            });
+            let find = rt.state.find.as_ref().unwrap();
+            let Some(Place::Code { f, site: Site::Line(l), .. }) = find.current.and_then(|i| find.found.place(i)) else { panic!("a match") };
+            assert_eq!(Some((f, l)), want, "from row {top}, {y} points down");
+            settle(&mut rt);
+        }
     }
 
     #[test]
