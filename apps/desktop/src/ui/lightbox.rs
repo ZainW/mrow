@@ -115,16 +115,16 @@ impl Lightbox {
 pub fn extract(docs: &[(String, &str)], base: Option<&str>) -> Vec<Entry> {
     let mut out = Vec::new();
     for (key, source) in docs {
-        collect(key, source, base, &mut out);
+        collect(key, source, base, 0, &mut out);
     }
     out
 }
 
-fn collect(key: &str, source: &str, base: Option<&str>, out: &mut Vec<Entry>) {
-    for (index, section) in markup::parse(source).into_iter().enumerate() {
+fn collect(key: &str, source: &str, base: Option<&str>, depth: usize, out: &mut Vec<Entry>) {
+    for (index, section) in markup::parse_inside(source, depth).into_iter().enumerate() {
         match section {
             Section::Markdown(text) => scan(key, &text, base, out),
-            Section::Details { body, .. } => collect(&format!("{key}#{index}"), &body, base, out),
+            Section::Details { body, .. } => collect(&format!("{key}#{index}"), &body, base, depth + 1, out),
         }
     }
 }

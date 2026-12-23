@@ -553,7 +553,7 @@ fn prose(pages: Rc<Pages>, query: &str) -> Prose {
 /// Where the current match is: the row to scroll to, and what has to unfold for it to be drawn.
 enum Target {
     Code { f: usize, row: String, files: Rc<Vec<FileDiff>>, by_commit: bool, line: Option<usize> },
-    Prose { tab: Tab, row: String, inside: Vec<(String, bool)> },
+    Prose { tab: Tab, row: String, inside: Rc<[(String, bool)]> },
 }
 
 /// Scrolls the current match into view, at once and only when it isn't there already, so the
@@ -634,7 +634,7 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
                 return;
             }
             if folded {
-                s.details.extend(inside.into_iter().map(|(section, _)| (section, true)));
+                s.details.extend(inside.iter().map(|(section, _)| (section.clone(), true)));
             }
             (tab, row)
         }

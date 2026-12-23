@@ -10,6 +10,8 @@ mod app;
 mod bench;
 mod data;
 mod fixtures;
+#[cfg(test)]
+mod hostile_tests;
 mod platform;
 #[cfg(test)]
 mod test_support;

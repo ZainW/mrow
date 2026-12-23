@@ -2,6 +2,7 @@
 //! `<details>` sections that fold and pictures loaded through the forge's CLI.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use rune::{El, InlineAlign, InlineBox, Tx, col, el, row, text};
 use rune_kit::markdown::Dialect;
@@ -65,7 +66,12 @@ pub fn style(p: &Pal, k: &Kit, size: f32, reading: bool) -> MarkdownStyle {
 }
 
 pub fn markdown(s: &App, p: &Pal, k: &Kit, doc: Doc<'_>) -> El {
-    let sections = markup::parse(doc.source);
+    markdown_inside(s, p, k, doc, 0)
+}
+
+/// `markdown`, for the body of a section that's the `depth`th inside another.
+fn markdown_inside(s: &App, p: &Pal, k: &Kit, doc: Doc<'_>, depth: usize) -> El {
+    let sections = markup::parse_inside(doc.source, depth);
     let mut c = col().w_full().gap(doc.size * 0.75);
     for (index, section) in sections.into_iter().enumerate() {
         match section {
@@ -73,7 +79,7 @@ pub fn markdown(s: &App, p: &Pal, k: &Kit, doc: Doc<'_>) -> El {
             Section::Details { summary, open, body } => {
                 let key = format!("{}#{index}", doc.key);
                 let expanded = s.details.get(&key).copied().unwrap_or(open);
-                c = c.child(details(s, p, k, &doc, key, &summary, expanded, &body));
+                c = c.child(details(s, p, k, &doc, key, &summary, expanded, &body, depth));
             }
         }
     }
@@ -92,7 +98,7 @@ pub struct Part {
     pub summary: bool,
     /// The sections it's inside, outermost first: the keys `App::details` opens them with, and
     /// whether each is written open.
-    pub inside: Vec<(String, bool)>,
+    pub inside: Rc<[(String, bool)]>,
 }
 
 /// The name of block `index` of the document `doc` (`Doc::key`).
@@ -103,22 +109,22 @@ pub fn block_key(doc: &str, index: usize) -> String {
 /// Every text `markdown` draws of `source`, the document `key`, folded sections' too.
 pub fn parts(key: &str, source: &str, base: Option<&str>) -> Vec<Part> {
     let mut out = Vec::new();
-    parts_in(key, source, base, &[], &mut out);
+    parts_in(key, source, base, &Rc::default(), &mut out);
     out
 }
 
-fn parts_in(key: &str, source: &str, base: Option<&str>, inside: &[(String, bool)], out: &mut Vec<Part>) {
-    for (index, section) in markup::parse(source).into_iter().enumerate() {
+fn parts_in(key: &str, source: &str, base: Option<&str>, inside: &Rc<[(String, bool)]>, out: &mut Vec<Part>) {
+    for (index, section) in markup::parse_inside(source, inside.len()).into_iter().enumerate() {
         match section {
             Section::Markdown(text) => {
                 let (source, _sizes) = markup::strip_sizes(&text);
                 let links = whole_links(&source, base);
-                out.push(Part { key: block_key(key, index), source, links, summary: false, inside: inside.to_vec() });
+                out.push(Part { key: block_key(key, index), source, links, summary: false, inside: inside.clone() });
             }
             Section::Details { summary, open, body } => {
                 let section = format!("{key}#{index}");
-                out.push(Part { key: section.clone(), source: summary, links: None, summary: true, inside: inside.to_vec() });
-                let inside = [inside, &[(section.clone(), open)]].concat();
+                out.push(Part { key: section.clone(), source: summary, links: None, summary: true, inside: inside.clone() });
+                let inside = inside.iter().cloned().chain([(section.clone(), open)]).collect();
                 parts_in(&section, &body, base, &inside, out);
             }
         }
@@ -145,7 +151,7 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
     let loaded = images::lookup(s);
     let (pal, mark, refs, size) = (*p, doc.forge, doc.base.clone(), doc.size);
     let cards = crate::ui::hover::references(s, doc.forge, doc.base.as_deref(), doc.key, &source);
-    let frames = std::rc::Rc::new(lightbox::Frames::new(s, doc.key, doc.base.clone(), doc.in_thread));
+    let frames = Rc::new(lightbox::Frames::new(s, doc.key, doc.base.clone(), doc.in_thread));
     let diagrams = frames.clone();
     let diagram_key = {
         let (key, in_thread, showing) = frames.diagram_key();
@@ -251,7 +257,7 @@ fn absolute_links(source: &str, base: &str) -> Vec<InputEdit> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str, expanded: bool, body: &str) -> El {
+fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str, expanded: bool, body: &str, depth: usize) -> El {
     let size = doc.size;
     let face = if doc.serif { serif(size, MEDIUM) } else { ui(size, MEDIUM) };
     let toggle_key = key.clone();
@@ -295,7 +301,7 @@ fn details(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, key: String, summary: &str,
                 .pl(7.0)
                 .gap(13.0)
                 .child(el().w(2.0).self_stretch().radius(1.0).fill(p.line))
-                .child(markdown(s, p, k, inner).grow(1.0).shrink().min_w(0.0)),
+                .child(markdown_inside(s, p, k, inner, depth + 1).grow(1.0).shrink().min_w(0.0)),
         );
     }
     fold.build(k)

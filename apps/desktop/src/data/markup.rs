@@ -10,8 +10,61 @@ pub enum Section {
     Details { summary: String, open: bool, body: String },
 }
 
+/// How many `<details>` fold inside one another. Each is drawn 22 points further in, so past this
+/// there's no room for a word, and a few hundred overflow the stack they're drawn on.
+pub const NESTED: usize = 32;
+
 pub fn parse(source: &str) -> Vec<Section> {
-    sections(&clean(source))
+    parse_inside(source, 0)
+}
+
+/// `parse`, for a body that's inside `depth` sections already. In the deepest, the words of
+/// further ones stay and their tags go.
+pub fn parse_inside(source: &str, depth: usize) -> Vec<Section> {
+    let text = clean(source);
+    sections(&if depth < NESTED { text } else { without_sections(&text) })
+}
+
+/// Where the next `needle` in `text` is, for a reader going front to back: what it finds, or that
+/// there's nothing more, holds until the reader is past it.
+struct Ahead<'a> {
+    text: &'a str,
+    needle: &'static str,
+    at: usize,
+}
+
+impl<'a> Ahead<'a> {
+    fn new(text: &'a str, needle: &'static str) -> Self {
+        Ahead { text, needle, at: find_ci(text, needle).unwrap_or(text.len()) }
+    }
+
+    fn from(&mut self, from: usize) -> Option<usize> {
+        if self.at < from {
+            self.at = find_ci(&self.text[from..], self.needle).map_or(self.text.len(), |at| from + at);
+        }
+        (self.at < self.text.len()).then_some(self.at)
+    }
+}
+
+/// `text` with a blank line in place of each tag of a `<details>` or its summary.
+fn without_sections(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut ends = Ahead::new(text, ">");
+    let mut from = 0;
+    for (at, _) in text.match_indices('<') {
+        let name = &text.as_bytes()[at + 1..];
+        let name = name.strip_prefix(b"/").unwrap_or(name);
+        let ours = name.get(..7).is_some_and(|name| name.eq_ignore_ascii_case(b"details") || name.eq_ignore_ascii_case(b"summary"));
+        if at >= from
+            && ours
+            && let Some(end) = ends.from(at)
+        {
+            out.push_str(&text[from..at]);
+            out.push_str("\n\n");
+            from = end + 1;
+        }
+    }
+    out + &text[from..]
 }
 
 /// Splits out top-level `<details>` elements, matching nested ones, and leaves the rest.
