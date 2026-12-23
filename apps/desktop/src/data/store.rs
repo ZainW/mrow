@@ -144,7 +144,7 @@ const MINE_PAGE_FLOOR: usize = 60;
 
 /// Puts back, from the request as it was, only what an edit changed: another action may have
 /// changed the rest since.
-type Undo = Box<dyn Fn(&mut MergeRequest, &MergeRequest) + Send>;
+type Undo = Box<dyn Fn(&mut MergeRequest, &MergeRequest)>;
 
 /// What an action changes here once the forge says it went through, before the lists or
 /// threads say so. Nothing of it shows when the action fails.
@@ -200,10 +200,13 @@ struct Overlay {
     saving: Option<Saving>,
 }
 
-/// An edit on its way: its ticket, and the request without it, as the forge last listed it.
+/// An edit on its way: its ticket, the request without it, as the forge last listed it, and what
+/// puts that back. Until the forge takes the edit, only the window has it: a refusal and what's
+/// kept on disk both go by this.
 struct Saving {
     ticket: u64,
     was: MergeRequest,
+    undo: Undo,
 }
 
 /// How long a walk waits on a part (a pipeline, usually) before it gives up.
@@ -304,10 +307,8 @@ pub enum Msg {
         key: (String, String),
         result: Result<Vec<Person>, String>,
     },
-    /// A change to one of my requests, already shown; `was` is the request before it, and
-    /// `undo` puts back what the change touched if the forge said no.
+    /// The forge's answer to a change to one of my requests, already shown (see `Saving`).
     Edited {
-        undo: Undo,
         result: Result<(), String>,
         message: String,
         ticket: u64,
@@ -2716,7 +2717,7 @@ impl Store {
                 Msg::People { key, result } => {
                     self.people.insert(key, result.map_or_else(Loadable::Failed, |found| Loadable::Loaded(Rc::new(found))));
                 }
-                Msg::Edited { undo, result, message, ticket } => self.landed_edit(undo, result, message, ticket),
+                Msg::Edited { result, message, ticket } => self.landed_edit(result, message, ticket),
                 Msg::FileText { key, request, result } => self.landed_file_text(key, request, result),
                 Msg::Cached { id, requests, detail } => {
                     let latest = self.is_latest("diffs", &id, requests.0) && self.is_latest("threads", &id, requests.1);
@@ -3585,7 +3586,7 @@ impl Store {
         label: &str,
         message: String,
         change: impl Fn(&mut MergeRequest) + 'static,
-        undo: impl Fn(&mut MergeRequest, &MergeRequest) + Send + 'static,
+        undo: impl Fn(&mut MergeRequest, &MergeRequest) + 'static,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> u64 {
         let ticket = self.ticket();
@@ -3598,14 +3599,14 @@ impl Store {
             return ticket;
         }
         let was = self.reshape(&item.key(), &change).unwrap_or_else(|| item.clone());
-        self.overlays.push(Overlay { key: item.key(), from: self.refresh_gen + 1, change: Rc::new(change), saving: Some(Saving { ticket, was }) });
+        let saving = Some(Saving { ticket, was, undo: Box::new(undo) });
+        self.overlays.push(Overlay { key: item.key(), from: self.refresh_gen + 1, change: Rc::new(change), saving });
         self.busy = Some(label.into());
-        let undo: Undo = Box::new(undo);
-        self.bg.spawn(move || Msg::Edited { undo, result: answer.unwrap_or_else(work), message, ticket });
+        self.bg.spawn(move || Msg::Edited { result: answer.unwrap_or_else(work), message, ticket });
         ticket
     }
 
-    fn landed_edit(&mut self, undo: Undo, result: Result<(), String>, message: String, ticket: u64) {
+    fn landed_edit(&mut self, result: Result<(), String>, message: String, ticket: u64) {
         self.busy = None;
         self.finished.insert(ticket, result.is_ok());
         let from = self.refresh_gen + 1;
@@ -3619,7 +3620,7 @@ impl Store {
                 self.show(&message);
             }
             Err(e) => {
-                if let Some(Overlay { key, saving: Some(Saving { was, .. }), .. }) = at.map(|at| self.overlays.remove(at)) {
+                if let Some(Overlay { key, saving: Some(Saving { was, undo, .. }), .. }) = at.map(|at| self.overlays.remove(at)) {
                     self.reshape(&key, |m| undo(m, &was));
                 }
                 self.show(&e);
@@ -3898,25 +3899,33 @@ impl Store {
         self.viewed_forges().iter().any(|f| self.saved.restored.contains(f))
     }
 
-    /// Every account as it stands, for the next launch.
+    /// Every account as the forges have it, for the next launch: without the edits still on their
+    /// way, which one may refuse once this Mrow has gone.
     fn saved_queue(&self) -> Option<SavedQueue> {
         if self.offline || self.saved.disk.is_none() {
             return None;
         }
-        let accounts = self
-            .accounts
-            .iter()
+        let mut accounts = self.accounts.clone();
+        // Last first: each goes back to what the ones before it left.
+        for o in self.overlays.iter().rev() {
+            let Some(saving) = &o.saving else { continue };
+            for account in accounts.values_mut() {
+                account.open.iter_mut().chain(&mut account.done).chain(&mut account.mine).filter(|m| m.is(&o.key)).for_each(|m| (saving.undo)(m, &saving.was));
+            }
+        }
+        let accounts = accounts
+            .into_iter()
             .filter_map(|(forge, a)| {
                 let account = SavedAccount {
-                    host: a.setting.clone(),
-                    me: a.me.clone()?,
-                    open: a.open.clone(),
-                    done: a.done.clone(),
-                    mine: a.mine.clone(),
-                    mine_error: a.mine_error.clone(),
+                    host: a.setting,
+                    me: a.me?,
+                    open: a.open,
+                    done: a.done,
+                    mine: a.mine,
+                    mine_error: a.mine_error,
                     refreshed_at: a.last_refreshed?,
                 };
-                Some((*forge, account))
+                Some((forge, account))
             })
             .collect();
         Some(SavedQueue { version: cache::VERSION, saved_at: Utc::now(), selected: self.selected_id.clone(), accounts })

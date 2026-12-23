@@ -2189,7 +2189,7 @@ mod saved {
     use crate::data::inbox::Kind;
     use crate::data::models::{Discussion, FileDiff, MergeRequest, ReviewState};
     use crate::data::prefs;
-    use crate::data::store::{Account, Loadable, Msg, Store};
+    use crate::data::store::{Account, Loadable, Msg, Store, Written};
 
     /// A folder of its own under the system's temporary one, gone afterwards, holding the
     /// settings for the test it belongs to: the inbox keeps its snapshot in them.
@@ -2453,6 +2453,44 @@ mod saved {
         wait(&mut store);
         assert!(loaded(&store));
         *TAPE.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn an_edit_the_forge_hasnt_taken_isnt_kept() {
+        let dir = Dir::new("unsaved");
+        let (accounts, ..) = crate::fixtures::load();
+        let mut store = live(&dir);
+        fetch(&mut store, &accounts);
+        let item = accounts[&Forge::Gitlab].mine[0].clone();
+        let kept = || {
+            let queue = dir.disk().read_queue().unwrap();
+            queue.accounts[&Forge::Gitlab].mine.iter().find(|m| m.id == item.id).unwrap().clone()
+        };
+        let retitle = |store: &mut Store, title: &str| {
+            let from = Written { title: item.title.clone(), description: item.description.clone() };
+            store.answer = Some(Ok(()));
+            store.edit_request(&item, &from, title, &item.description);
+        };
+        // Both still on their way: nothing answers.
+        retitle(&mut store, "Mine");
+        retitle(&mut store, "Mine, again");
+        fetch(&mut store, &accounts);
+        assert_eq!(store.item(&item.id).unwrap().title, "Mine, again", "it shows");
+        assert_eq!(kept(), item, "written as the refresh landed");
+        std::fs::remove_file(cache::queue_path(&dir.disk())).unwrap();
+        store.save_now();
+        assert_eq!(kept(), item, "and on quitting");
+
+        // One the forge took is kept, though no refresh has said so yet.
+        let mut store = live(&dir);
+        *TAPE.lock().unwrap() = Some(Vec::new());
+        store.hold_refreshes();
+        store.bg.inert = false;
+        retitle(&mut store, "Mine");
+        wait(&mut store);
+        *TAPE.lock().unwrap() = None;
+        store.save_now();
+        assert_eq!(kept().title, "Mine");
     }
 
     /// Three launches: the first refresh, a launch that finds the same, and one after a review
