@@ -4151,6 +4151,7 @@ mod all_accounts {
         assert!(!old.all_accounts, "a settings file from before it has only the old key");
         let mut store = store();
         store.offline = false;
+        store.bg.inert = true;
         store.set_all_accounts(false);
         store.set_all_accounts(true);
         assert!(prefs::read(|p| p.all_accounts));

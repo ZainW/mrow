@@ -253,6 +253,9 @@ impl Cli {
                 None => Err(format!("{} was not run: a self-test is listening.", self.name)),
             };
         }
+        if cfg!(test) && self.custom_path().is_empty() {
+            return Err(format!("{} was not run: tests never reach a forge.", self.name));
+        }
         let path = self.executable()?;
         let mut cmd = Command::new(&path);
         cmd.args(args);
