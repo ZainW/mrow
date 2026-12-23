@@ -195,9 +195,15 @@ struct Overlay {
     key: RequestKey,
     from: u64,
     change: Rc<dyn Fn(&mut MergeRequest)>,
-    /// The ticket of an edit still being saved. It shows before the forge answers, so no queue
-    /// that lands meanwhile was fetched after it.
-    saving: Option<u64>,
+    /// Set for an edit still being saved. It shows before the forge answers, so no queue that
+    /// lands meanwhile was fetched after it.
+    saving: Option<Saving>,
+}
+
+/// An edit on its way: its ticket, and the request without it, as the forge last listed it.
+struct Saving {
+    ticket: u64,
+    was: MergeRequest,
 }
 
 /// How long a walk waits on a part (a pipeline, usually) before it gives up.
@@ -301,7 +307,6 @@ pub enum Msg {
     /// A change to one of my requests, already shown; `was` is the request before it, and
     /// `undo` puts back what the change touched if the forge said no.
     Edited {
-        was: MergeRequest,
         undo: Undo,
         result: Result<(), String>,
         message: String,
@@ -1607,9 +1612,13 @@ impl Store {
         self.prune_holds(&loaded, &fresh);
         self.prune_moved_back(&loaded);
         // After the inbox has compared what the forge said with what it said last time.
-        let overlays = std::mem::take(&mut self.overlays);
-        for o in overlays.iter().filter(|o| loaded.contains(&o.key.forge)) {
-            self.reshape(&o.key, &*o.change);
+        let mut overlays = std::mem::take(&mut self.overlays);
+        for o in overlays.iter_mut().filter(|o| loaded.contains(&o.key.forge)) {
+            let was = self.reshape(&o.key, &*o.change);
+            // An edit that's refused goes back to what this queue says.
+            if let (Some(saving), Some(was)) = (&mut o.saving, was) {
+                saving.was = was;
+            }
         }
         self.overlays = overlays;
         self.advance_walks();
@@ -2697,7 +2706,7 @@ impl Store {
                 Msg::People { key, result } => {
                     self.people.insert(key, result.map_or_else(Loadable::Failed, |found| Loadable::Loaded(Rc::new(found))));
                 }
-                Msg::Edited { was, undo, result, message, ticket } => self.landed_edit(was, undo, result, message, ticket),
+                Msg::Edited { undo, result, message, ticket } => self.landed_edit(undo, result, message, ticket),
                 Msg::FileText { key, request, result } => self.landed_file_text(key, request, result),
                 Msg::Cached { id, detail } => {
                     if let Some(detail) = detail {
@@ -3575,18 +3584,18 @@ impl Store {
             return ticket;
         }
         let was = self.reshape(&item.key(), &change).unwrap_or_else(|| item.clone());
-        self.overlays.push(Overlay { key: item.key(), from: self.refresh_gen + 1, change: Rc::new(change), saving: Some(ticket) });
+        self.overlays.push(Overlay { key: item.key(), from: self.refresh_gen + 1, change: Rc::new(change), saving: Some(Saving { ticket, was }) });
         self.busy = Some(label.into());
         let undo: Undo = Box::new(undo);
-        self.bg.spawn(move || Msg::Edited { was, undo, result: answer.unwrap_or_else(work), message, ticket });
+        self.bg.spawn(move || Msg::Edited { undo, result: answer.unwrap_or_else(work), message, ticket });
         ticket
     }
 
-    fn landed_edit(&mut self, was: MergeRequest, undo: Undo, result: Result<(), String>, message: String, ticket: u64) {
+    fn landed_edit(&mut self, undo: Undo, result: Result<(), String>, message: String, ticket: u64) {
         self.busy = None;
         self.finished.insert(ticket, result.is_ok());
         let from = self.refresh_gen + 1;
-        let at = self.overlays.iter().position(|o| o.saving == Some(ticket));
+        let at = self.overlays.iter().position(|o| o.saving.as_ref().is_some_and(|s| s.ticket == ticket));
         match result {
             Ok(()) => {
                 if let Some(at) = at {
@@ -3596,8 +3605,9 @@ impl Store {
                 self.show(&message);
             }
             Err(e) => {
-                at.map(|at| self.overlays.remove(at));
-                self.reshape(&was.key(), |m| undo(m, &was));
+                if let Some(Overlay { key, saving: Some(Saving { was, .. }), .. }) = at.map(|at| self.overlays.remove(at)) {
+                    self.reshape(&key, |m| undo(m, &was));
+                }
                 self.show(&e);
             }
         }
@@ -3624,7 +3634,11 @@ impl Store {
                     m.reviewers.push(added.clone());
                 }
             },
-            move |m, _| m.reviewers.retain(|r| !same_reviewer(r, &undone)),
+            move |m, was| {
+                if !was.reviewers.iter().any(|r| same_reviewer(r, &undone)) {
+                    m.reviewers.retain(|r| !same_reviewer(r, &undone));
+                }
+            },
             move || it.kind().add_reviewer(&it, &who.username),
         );
     }
@@ -3645,9 +3659,9 @@ impl Store {
             format!("Removed {}", reviewer.person.name),
             move |m| m.reviewers.retain(|r| !same_reviewer(r, &gone)),
             move |m, was| {
-                if !m.reviewers.iter().any(|r| same_reviewer(r, &back)) {
-                    let at = was.reviewers.iter().position(|r| same_reviewer(r, &back)).unwrap_or(usize::MAX);
-                    m.reviewers.insert(at.min(m.reviewers.len()), back.clone());
+                let at = was.reviewers.iter().position(|r| same_reviewer(r, &back));
+                if let Some(at) = at.filter(|_| !m.reviewers.iter().any(|r| same_reviewer(r, &back))) {
+                    m.reviewers.insert(at.min(m.reviewers.len()), was.reviewers[at].clone());
                 }
             },
             move || it.kind().remove_reviewer(&it, &who),

@@ -5397,7 +5397,7 @@ mod landing_out_of_order {
     use super::finishing_a_review::scripted_on;
     use crate::app::App;
     use crate::data::forge::{Forge, QueueResult};
-    use crate::data::models::{MergeRequest, Person};
+    use crate::data::models::{MergeRequest, Person, ReviewState, Reviewer, ReviewerKind};
     use crate::data::prefs;
     use crate::data::store::{Account, Loadable, Store, Written, description_moved};
 
@@ -5640,5 +5640,39 @@ mod landing_out_of_order {
         assert!(!matches!(app.store.discussions.get(&first.id), Some(Loadable::Loaded(_))), "read before the refresh, and shown after it");
         let calls = scripted_on(&mut app, |app| &mut app.store, &old, |app| app.store.select(Some(first.id.clone())));
         assert!(calls.iter().any(|c| c.contains("merge_requests/214/discussions")), "its threads are read again: {calls:#?}");
+    }
+
+    #[test]
+    fn a_refused_title_goes_back_to_what_the_forge_last_said() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        let mut lists = store.accounts.clone();
+        there(&mut lists, &item.id, |m| m.title = "Theirs".into());
+        let fetch = store.start_refresh();
+        store.answer = Some(Err("no".into()));
+        retitle(&mut store, &item, "Mine");
+        // The refresh brings a title someone else gave it, then the forge refuses mine.
+        store.land_queue(fetch, queue(&lists));
+        settle(&mut store);
+        assert_eq!(title(&store, &item.id), "Theirs");
+        let next = store.start_refresh();
+        store.land_queue(next, queue(&lists));
+        assert_eq!(title(&store, &item.id), "Theirs", "and nothing of mine is left to come back");
+    }
+
+    #[test]
+    fn a_refused_ask_leaves_someone_a_refresh_found_already_asked() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        let zed = Reviewer { person: Person::new("zed", "Zed Zhao"), state: ReviewState::Approved, approved: true, kind: ReviewerKind::Person };
+        let mut lists = store.accounts.clone();
+        there(&mut lists, &item.id, |m| m.reviewers.push(zed.clone()));
+        let fetch = store.start_refresh();
+        store.answer = Some(Err("no".into()));
+        store.add_reviewer(&item, &zed.person);
+        store.land_queue(fetch, queue(&lists));
+        settle(&mut store);
+        let found: Vec<bool> = store.item(&item.id).unwrap().reviewers.iter().filter(|r| r.person.username == "zed").map(|r| r.approved).collect();
+        assert_eq!(found, [true], "as the forge has them");
     }
 }
