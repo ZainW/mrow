@@ -176,6 +176,8 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
         .image_frame(move |e, frame| frames.picture(e, frame))
         .diagram_frame(move |card, frame| diagrams.diagram(card, frame))
         .diagram_frame_key(diagram_key)
+        // One with no address, as `[a]()` or a definition there was no room for, is only its words.
+        .link_targets(|url| !url.is_empty())
         // All the handler reads, so rune-kit keeps a settled block with links as an answer arrives.
         .on_link_key(doc.base.as_deref())
         .on_link_tx(move |_: &mut App, url: &str, tx: &mut Tx| {
@@ -675,6 +677,21 @@ mod tests {
         let mut rt = window(crate::scene_to_review);
         describe(&mut rt, linked(|dest| resolve_link(dest, Some(&base))));
         assert_eq!(relative, drawn(&rt));
+    }
+
+    #[test]
+    fn a_link_with_no_address_is_only_its_words() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_to_review);
+        // There's room for the first address ten times, and for the second.
+        let past = "[past][a] ".repeat(12);
+        let source = format!("[nowhere]() then [somewhere](docs/a.md) then {past}\n\n[under][b]\n\n[a]: /{}\n[b]: docs/b.md", "a".repeat(10_000));
+        describe(&mut rt, source);
+        let elements = rt.elements();
+        let links: Vec<&str> = elements.iter().filter(|e| e.role == "link").filter_map(|e| e.label.as_deref()).collect();
+        assert_eq!(links, ["somewhere", "under"]);
+        let words = format!("nowhere then somewhere then {}", ["past"; 12].join(" "));
+        assert!(elements.iter().any(|e| e.text.as_deref() == Some(&words)), "the words of the others stay");
     }
 
     #[test]
