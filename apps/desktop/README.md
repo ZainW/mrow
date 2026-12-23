@@ -250,14 +250,22 @@ On Linux, Ctrl stands in for ⌘, and the account switch is Alt+1 / Alt+2 / Alt+
 ## Development
 
 ```sh
-cargo build && cargo test
+cargo build && scripts/test.sh
 target/debug/mrow --queue github        # live, read-only check of a forge mapping (or gitlab)
 target/debug/mrow --scene to-review --size 1240x820 --snap out.png   # fictional scene to PNG
 ```
 
 `src/data` holds forge access (`cli.rs`, `gitlab.rs`, `github.rs`), the models and the store;
 `src/data/paths.rs` is where per-platform folders and tool lookup live. `src/ui` is the view.
-Views stay forge-agnostic: use `kind.name()`, `.noun()` and `.reference_mark()`.
+
+To see why an agent or a window misbehaves: `mrow --ask-models [question]` checks the Ask agents,
+`MROW_ACP_LOG=<file>` logs what they and Mrow say to each other, and `~/.cache/mrow/rune.log` keeps
+what Rune reports about itself.
+
+To time it, build with `cargo build --profile perf --features profile`. `RUNE_FRAME_LOG=frames.jsonl`
+with `--script` and `--frames` writes each frame's timings, `mrow --bench-ask <folder>` times a long
+Ask chat on made-up data, and `mrow --bench <folder>` replays a recorded queue. Recordings are
+confidential: keep them out of the repository.
 
 `src/data/update.rs` is the updater. Only builds made with `MROW_UPDATES=1` (the release
 workflow sets it) update themselves. To try an update before publishing it, point a release

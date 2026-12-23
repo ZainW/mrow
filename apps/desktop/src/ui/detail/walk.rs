@@ -58,7 +58,23 @@ impl Drawn {
             Row::Composer => true,
             Row::Entry(f) => self.files.get(*f).and_then(|file| since::of(self.since.as_deref(), file.path())).is_some_and(since::stops),
             Row::Thread(t) => self.threads.get(*t).is_some_and(takes_replies),
-            _ => false,
+            Row::Header
+            | Row::Description
+            | Row::Standing
+            | Row::Loading
+            | Row::Failed(_)
+            | Row::Empty(_)
+            | Row::SinceHead
+            | Row::SinceNote
+            | Row::ListHead
+            | Row::ModeBar
+            | Row::CommitHead
+            | Row::CommitEntry(_)
+            | Row::Folder(_)
+            | Row::AllHidden
+            | Row::NoMatch
+            | Row::ListEnd
+            | Row::Pipeline => false,
         }
     }
 

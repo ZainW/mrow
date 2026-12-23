@@ -24,6 +24,10 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         # A run by hand has no pull request, so it scans every file.
         run: .github/scripts/hygiene.sh "$BASE"
+      - name: The code's own rules
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: .github/scripts/rules.sh "$BASE"
       # Boat's image doesn't ship shellcheck, unlike GitHub's hosted runners.
       - name: Shell scripts
         run: |
