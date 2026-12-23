@@ -1,170 +1,28 @@
 use std::ops::Range;
 
-use crate::data::diff::{DiffLine, DiffMode, Item, LineKind};
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LineStyle<T> {
-    pub tokens: Vec<(Range<usize>, T)>,
-    pub marks: Vec<Range<usize>>,
+/// An added line read as an edit of the removed one in its place. Only its spacing changed when
+/// both are empty.
+#[derive(Debug, PartialEq)]
+pub struct Edit {
+    pub inserted: Vec<Range<usize>>,
+    /// Where the added line's text is cut, and the words of the removed line that go there:
+    /// before what replaced them.
+    pub cuts: Vec<(usize, Range<usize>)>,
 }
 
-pub fn styles<T: Clone>(lines: &[DiffLine], lex: impl Fn(&str) -> Vec<(Range<usize>, T)>) -> Vec<LineStyle<T>> {
-    let mut out: Vec<LineStyle<T>> = vec![LineStyle { tokens: Vec::new(), marks: Vec::new() }; lines.len()];
-    let mut start = 0;
-    for index in 0..=lines.len() {
-        if index == lines.len() || lines[index].kind == LineKind::Hunk {
-            if index > start {
-                lex_hunk(start..index, lines, &lex, &mut out);
-            }
-            start = index + 1;
-        }
-    }
-    for (index, marks) in word_marks(lines) {
-        out[index].marks = marks;
-    }
-    out
+/// `None` when the two share too little, or a removed word has no place in the new text.
+pub fn edit(old: &str, new: &str) -> Option<Edit> {
+    let (removed, inserted) = changed_ranges(old, new)?;
+    place(old, new, &removed, &inserted)
 }
 
-fn lex_hunk<T: Clone>(range: Range<usize>, lines: &[DiffLine], lex: &impl Fn(&str) -> Vec<(Range<usize>, T)>, out: &mut [LineStyle<T>]) {
-    let mut new_text = String::new();
-    let mut old_text = String::new();
-    let mut starts: Vec<(usize, bool, usize)> = Vec::new();
-    for index in range {
-        let line = &lines[index];
-        match line.kind {
-            LineKind::Context => {
-                starts.push((index, true, new_text.len()));
-                new_text.push_str(&line.text);
-                new_text.push('\n');
-                old_text.push_str(&line.text);
-                old_text.push('\n');
-            }
-            LineKind::Added => {
-                starts.push((index, true, new_text.len()));
-                new_text.push_str(&line.text);
-                new_text.push('\n');
-            }
-            LineKind::Removed => {
-                starts.push((index, false, old_text.len()));
-                old_text.push_str(&line.text);
-                old_text.push('\n');
-            }
-            LineKind::Hunk | LineKind::Note => {}
-        }
-    }
-    let new_tokens = if new_text.is_empty() { Vec::new() } else { lex(&new_text) };
-    let old_tokens = if old_text.is_empty() { Vec::new() } else { lex(&old_text) };
-    if new_tokens.is_empty() && old_tokens.is_empty() {
-        return;
-    }
-    let (mut cursor_new, mut cursor_old) = (0, 0);
-    for (index, new, at) in starts {
-        let length = lines[index].text.len();
-        out[index].tokens = if new { slice(&new_tokens, at, length, &mut cursor_new) } else { slice(&old_tokens, at, length, &mut cursor_old) };
-    }
-}
-
-fn slice<T: Clone>(tokens: &[(Range<usize>, T)], start: usize, length: usize, cursor: &mut usize) -> Vec<(Range<usize>, T)> {
-    let end = start + length;
-    while *cursor < tokens.len() && tokens[*cursor].0.end <= start {
-        *cursor += 1;
-    }
-    let mut spans = Vec::new();
-    let mut index = *cursor;
-    while index < tokens.len() && tokens[index].0.start < end {
-        let (range, kind) = &tokens[index];
-        let from = range.start.max(start);
-        let to = range.end.min(end);
-        if to > from {
-            spans.push((from - start..to - start, kind.clone()));
-        }
-        index += 1;
-    }
-    spans
-}
-
-pub fn word_marks(lines: &[DiffLine]) -> Vec<(usize, Vec<Range<usize>>)> {
-    let mut marks = Vec::new();
-    let mut index = 0;
-    while index < lines.len() {
-        if lines[index].kind != LineKind::Removed {
-            index += 1;
-            continue;
-        }
-        let mut removed = Vec::new();
-        while index < lines.len() && lines[index].kind == LineKind::Removed {
-            removed.push(index);
-            index += 1;
-        }
-        let mut added = Vec::new();
-        while index < lines.len() && lines[index].kind == LineKind::Added {
-            added.push(index);
-            index += 1;
-        }
-        for (old, new) in removed.into_iter().zip(added) {
-            let Some((a, b)) = changed_ranges(&lines[old].text, &lines[new].text) else { continue };
-            if !a.is_empty() {
-                marks.push((old, a));
-            }
-            if !b.is_empty() {
-                marks.push((new, b));
-            }
-        }
-    }
-    marks
-}
-
-pub fn layout(lines: &[DiffLine], mode: DiffMode, marked: impl Fn(usize) -> bool) -> Vec<Item> {
-    let mut items = Vec::with_capacity(lines.len());
-    let mut index = 0;
-    while index < lines.len() {
-        if mode == DiffMode::Unified || !matches!(lines[index].kind, LineKind::Removed | LineKind::Added) {
-            items.push(Item::Line(index));
-            index += 1;
-            continue;
-        }
-        let mut removed = Vec::new();
-        while index < lines.len() && lines[index].kind == LineKind::Removed {
-            removed.push(index);
-            index += 1;
-        }
-        let mut added = Vec::new();
-        while index < lines.len() && lines[index].kind == LineKind::Added {
-            added.push(index);
-            index += 1;
-        }
-        if mode == DiffMode::Split {
-            items.extend((0..removed.len().max(added.len())).map(|i| Item::Pair(removed.get(i).copied(), added.get(i).copied())));
-            continue;
-        }
-        let merges = |i: usize| i < removed.len() && i < added.len() && (marked(removed[i]) || marked(added[i]));
-        items.extend(removed.iter().enumerate().filter(|&(i, _)| !merges(i)).map(|(_, &l)| Item::Line(l)));
-        items.extend(added.iter().enumerate().map(|(i, &new)| if merges(i) { Item::Merged { old: removed[i], new } } else { Item::Line(new) }));
-    }
-    items
-}
-
-#[derive(Debug, Default, PartialEq)]
-pub struct Merge {
-    pub text: String,
-    pub cuts: Vec<(usize, usize)>,
-    pub removed: Vec<Range<usize>>,
-    pub whitespace: bool,
-    pub apart: bool,
-}
-
-impl Merge {
-    pub fn shift(&self, at: usize, start: bool) -> usize {
-        at + self.cuts.iter().filter(|&&(pos, _)| pos < at || (start && pos == at)).map(|&(_, len)| len).sum::<usize>()
-    }
-}
-
-pub fn merge_words(old: &str, new: &str, removed: &[Range<usize>], inserted: &[Range<usize>]) -> Merge {
+/// As [`edit`], of two texts whose `changed_ranges` are known.
+pub fn place(old: &str, new: &str, removed: &[Range<usize>], inserted: &[Range<usize>]) -> Option<Edit> {
     let blank = |text: &str, r: &Range<usize>| text[r.clone()].trim().is_empty();
     if removed.iter().all(|r| blank(old, r)) && inserted.iter().all(|r| blank(new, r)) {
-        return Merge { text: new.to_string(), whitespace: true, ..Merge::default() };
+        return Some(Edit { inserted: Vec::new(), cuts: Vec::new() });
     }
-    let mut out = Merge::default();
+    let mut cuts = Vec::new();
     let mut last = 0;
     let mut gone = 0;
     for r in removed {
@@ -174,27 +32,27 @@ pub fn merge_words(old: &str, new: &str, removed: &[Range<usize>], inserted: &[R
             continue;
         }
         let mut added = 0;
-        let mut pos = None;
         for i in inserted {
             if kept <= i.start - added {
-                pos = Some(kept + added);
                 break;
             }
             added += i.len();
         }
-        let pos = pos.unwrap_or(kept + added).min(new.len());
-        if pos < last || !new.is_char_boundary(pos) {
-            return Merge { text: new.to_string(), apart: true, ..Merge::default() };
+        let at = (kept + added).min(new.len());
+        if at < last || !new.is_char_boundary(at) {
+            return None;
         }
-        out.text.push_str(&new[last..pos]);
-        last = pos;
-        let from = out.text.len();
-        out.text.push_str(&old[r.clone()]);
-        out.removed.push(from..out.text.len());
-        out.cuts.push((pos, r.len()));
+        last = at;
+        cuts.push((at, r.clone()));
     }
-    out.text.push_str(&new[last..]);
-    out
+    Some(Edit { inserted: inserted.to_vec(), cuts })
+}
+
+impl Edit {
+    /// The words of the removed line `old` that are struck, each as it's drawn.
+    pub fn struck(&self, old: &str) -> Vec<String> {
+        self.cuts.iter().map(|(_, r)| old[r.clone()].replace('\t', "    ")).collect()
+    }
 }
 
 struct Word<'a> {

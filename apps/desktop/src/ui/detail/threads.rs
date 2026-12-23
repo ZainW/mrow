@@ -1,31 +1,13 @@
 use rune::{El, Tx, col, el, icon, row, text};
-use rune_kit::Kit;
 
-use super::{Head, I, Page, Row, Tab, down_the_page, is_here, resolved, takes_replies, thread_card};
+use super::{I, Tab, down_the_page, resolved};
 use crate::app::App;
 use crate::data::models::{Discussion, MergeRequest, Note};
 use crate::ui::components::{avatar, reach_within};
-use crate::ui::diff::{self, MARK_ROOM, MARK_TARGET};
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, ui};
 use crate::ui::tips::Tip;
 
 const FOLDED_HEIGHT: f32 = 30.0;
-const MARGIN: f32 = 8.0;
-const FOLDED_MARGIN: f32 = 4.0;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Side {
-    Whole,
-    Left,
-    Right,
-}
-
-impl Side {
-    fn number_columns(self) -> usize {
-        if self == Side::Whole { 2 } else { 1 }
-    }
-}
-
 fn state_key(item: &str, thread: &str) -> String {
     format!("{item}|{thread}")
 }
@@ -44,7 +26,6 @@ pub(super) fn shows_open(s: &App, item: &MergeRequest, thread: &Discussion) -> b
 
 pub(super) fn set_open(s: &mut App, item: &str, thread: &str, open: bool) {
     s.thread_folds.insert(state_key(item, thread), open);
-    s.thread_folds_version += 1;
 }
 
 pub(super) fn unfold(s: &mut App, item: &str, thread: &str) {
@@ -100,86 +81,25 @@ fn named(thread: &Discussion) -> String {
     format!("{path} {at}")
 }
 
-pub(super) fn mark(s: &App, p: &Pal, page: &Page, f: usize, l: usize) -> Option<El> {
-    let item = &page.item;
-    if s.store.scoped(&item.id) {
-        return None;
-    }
-    let on = page.placed.on(f, l);
-    let threads: Vec<&Discussion> = on.iter().map(|&t| &page.threads[t]).collect();
-    let first = threads.first()?;
-    let open = threads.iter().any(|t| shows_open(s, item, t));
-    let attention = threads.iter().any(|t| wants_eyes(s, item, t));
-    let ink = if attention { p.accent } else { p.secondary };
-    let glyph = if attention { &I::BUBBLE_12 } else { &I::BUBBLE_LINE_12 };
-    let name = if threads.len() > 1 { format!("{} threads on {}", threads.len(), named(first)) } else { format!("Thread on {}", named(first)) };
-    let ids: Vec<String> = threads.iter().map(|t| t.id.clone()).collect();
-    let id = item.id.clone();
-    Some(
-        el().key("thread-mark")
-            .role("button")
-            .label(name)
-            .expanded(open)
-            .size(MARK_TARGET, MARK_TARGET)
-            .center()
-            .radius(4.0)
-            .hover(p.hover)
-            .help(if open { "Fold the thread" } else { "Show the thread" })
-            .child(icon(glyph, 11.0).color(ink))
-            .on_press(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                for thread in &ids {
-                    set_open(s, &id, thread, !open);
-                }
-            }),
-    )
+pub(super) fn fold_mark(p: &Pal, item: &MergeRequest, thread: &Discussion) -> El {
+    let (id, thread_id) = (item.id.clone(), thread.id.clone());
+    let mark = el()
+        .key("thread-mark")
+        .role("button")
+        .label(format!("Fold the thread on {}", named(thread)))
+        .expanded(true)
+        .size(18.0, 18.0)
+        .center()
+        .radius(4.0)
+        .hover(p.hover)
+        .child(icon(&I::CHEVRON_DOWN, 10.0).color(p.tertiary));
+    down_the_page(Tip::new("Fold the thread"), mark).on_press(move |s: &mut App, tx: &mut Tx| {
+        tx.instant();
+        set_open(s, &id, &thread_id, false);
+    })
 }
 
-pub(super) fn marks(s: &App, p: &Pal, page: &Page, f: usize, (first, second): (Option<usize>, Option<usize>)) -> (Option<El>, Option<El>) {
-    (first.and_then(|l| mark(s, p, page, f, l)), second.and_then(|l| mark(s, p, page, f, l)))
-}
-
-pub(super) fn hang(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[(usize, Side)]) -> Vec<El> {
-    let item = &page.item;
-    let digits = page.code.digits[f];
-    let mut blocks = Vec::new();
-    for &(l, side) in lines {
-        let on = page.placed.on(f, l);
-        if on.is_empty() {
-            continue;
-        }
-        let threads: Vec<&Discussion> = on.iter().map(|&t| &page.threads[t]).collect();
-        let attention = threads.iter().any(|t| wants_eyes(s, item, t));
-        let reach = diff::gutter_width(side.number_columns(), digits);
-        let rail_ink = if attention { p.accent.alpha(0.6) } else { p.strong_line };
-        let mut cards = col().grow(1.0).shrink().min_w(0.0).pr(14.0);
-        for thread in threads {
-            let here = is_here(s, item, Tab::Changes, thread);
-            if shows_open(s, item, thread) {
-                cards = cards.child(el().w_full().py(MARGIN).child(thread_card(s, p, k, item, thread, Head::Bare, here).max_w(760.0)));
-            } else {
-                cards = cards.child(el().w_full().py(FOLDED_MARGIN).child(folded(s, p, item, thread, here).max_w(760.0)));
-            }
-        }
-        let rail = el().w(reach).self_stretch().child(el().pin(Some(reach - MARK_ROOM / 2.0 - 0.5), Some(0.0), None, Some(0.0)).w(1.0).fill(rail_ink));
-        let block = row().w_full().child(rail).child(cards);
-        blocks.push(place(p, block, side));
-    }
-    blocks
-}
-
-fn place(p: &Pal, block: El, side: Side) -> El {
-    let band = row().w_full().fill(p.well);
-    let column = |inside: El| el().grow(1.0).flex_basis(0.0).min_w(0.0).child(inside);
-    let spacer = || el().grow(1.0).flex_basis(0.0).min_w(0.0);
-    match side {
-        Side::Whole => band.child(block),
-        Side::Left => band.child(column(block)).child(el().w(1.0).self_stretch().fill(p.line)).child(spacer()),
-        Side::Right => band.child(spacer()).child(el().w(1.0).self_stretch().fill(p.line)).child(column(block)),
-    }
-}
-
-fn folded(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, here: bool) -> El {
+pub(super) fn folded(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, here: bool) -> El {
     let notes: Vec<&Note> = thread.notes.iter().filter(|n| !n.system).collect();
     let mut people: Vec<&crate::data::models::Person> = Vec::new();
     for note in &notes {
@@ -234,43 +154,6 @@ fn folded(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, here: bool
         set_open(s, &id, &thread_id, true);
     });
     col().key(format!("thread-{}", thread.id)).w_full().child(line)
-}
-
-pub(super) fn estimate(s: &App, page: &Page, row: &Row) -> Option<f32> {
-    let item = &page.item;
-    if s.store.scoped(&item.id) || page.placed.is_empty() {
-        return None;
-    }
-    let (f, lines): (usize, Vec<usize>) = match row {
-        Row::Line(f, l) => (*f, vec![*l]),
-        Row::Merged(f, old, new) => (*f, vec![*old, *new]),
-        Row::Split(f, old, new) => (*f, old.iter().chain(new).copied().collect()),
-        _ => return None,
-    };
-    let mut lines = lines;
-    lines.dedup();
-    let mut extra = 0.0;
-    for l in lines {
-        for &t in page.placed.on(f, l) {
-            let thread = &page.threads[t];
-            extra += if shows_open(s, item, thread) { 2.0 * MARGIN + card_height(thread) } else { 2.0 * FOLDED_MARGIN + FOLDED_HEIGHT };
-        }
-    }
-    (extra > 0.0).then(|| LINE_HEIGHT + extra)
-}
-
-const LINE_HEIGHT: f32 = 20.0;
-
-fn card_height(thread: &Discussion) -> f32 {
-    let notes: Vec<&Note> = thread.notes.iter().filter(|n| !n.system).collect();
-    let words: f32 = notes.iter().map(|n| n.body.lines().map(|l| (l.chars().count() as f32 / 95.0).ceil().max(1.0)).sum::<f32>() * 22.0).sum();
-    let reply = if takes_replies(thread) { 33.0 } else { 0.0 };
-    2.0 + notes.len() as f32 * 46.0 + words + notes.len().saturating_sub(1) as f32 + reply
-}
-
-pub(super) fn split_side(l: usize, old: Option<usize>, new: Option<usize>) -> Side {
-    let only_removed = old == Some(l) && old != new;
-    if only_removed { Side::Left } else { Side::Right }
 }
 
 #[cfg(test)]
@@ -434,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn the_folded_row_and_the_gutter_mark_fold_and_unfold_with_a_press() {
+    fn the_folded_row_opens_with_a_press_and_the_mark_beside_its_card_folds_it_again() {
         let _serial = crate::test_support::serial();
         let mut rt = app(crate::scene_thread_fold);
         rt.update(|s, tx| go(s, tx, Jump::File(Some(1))));
@@ -444,33 +327,25 @@ mod tests {
         let name = row.accessible_name.clone().unwrap_or_default();
         assert!(name.contains("web/src/exports.ts line 7") && name.contains("Every two seconds"), "{name}");
         assert!((26.0..=34.0).contains(&row.rect[3]), "about thirty points: {:?}", row.rect);
-        let marks: Vec<ElementInfo> = rt
-            .elements()
-            .into_iter()
-            .filter(|e| e.key.as_deref() == Some("thread-mark") && e.rect[2] > 0.0 && e.accessible_name.as_deref().is_some_and(|n| n.contains("exports.ts")))
-            .collect();
-        assert_eq!(
-            marks.iter().map(|m| (m.expanded, m.accessible_name.clone().unwrap_or_default())).collect::<Vec<_>>(),
-            [(Some(true), "Thread on web/src/exports.ts line 6".to_string()), (Some(false), "Thread on web/src/exports.ts line 7".to_string()),]
-        );
-        assert!(marks.iter().all(|m| !m.focusable), "the mark is for the pointer; the folded row and the commands are the keyboard's");
+        let marks = |rt: &Runtime<App>| -> Vec<ElementInfo> {
+            rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("thread-mark") && !e.exiting && e.rect[2] > 0.0).collect()
+        };
+        let on = |rt: &Runtime<App>, line: &str| marks(rt).into_iter().find(|m| m.accessible_name.as_deref().is_some_and(|n| n.ends_with(line)));
+        let open_mark = on(&rt, "exports.ts line 6").expect("an open thread's mark");
+        assert_eq!((open_mark.expanded, open_mark.focusable), (Some(true), false), "the mark is for the pointer; the commands are the keyboard's");
+        assert!(on(&rt, "exports.ts line 7").is_none(), "a folded one is all row");
         click(&mut rt, &row);
         assert!(open(&rt, "t4"));
-        let mark = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("thread-mark") && e.accessible_name.as_deref().is_some_and(|n| n.ends_with("line 7")))
-            .unwrap();
-        assert_eq!(mark.expanded, Some(true));
+        let mark = on(&rt, "exports.ts line 7").expect("open, it has its mark");
         click(&mut rt, &mark);
         assert!(!open(&rt, "t4"));
         assert!(find(&rt, "thread-t4", "fold").is_some());
     }
 
     #[test]
-    fn a_threads_mark_sits_in_the_gutter_and_its_card_starts_at_the_code() {
+    fn a_threads_card_hangs_under_its_line_with_its_mark_in_the_margin() {
         let _serial = crate::test_support::serial();
-        for scene in [crate::scene_thread_fold as fn(&mut App), crate::scene_thread_fold_inline, crate::scene_thread_fold_split] {
+        for scene in [crate::scene_thread_fold as fn(&mut App), crate::scene_thread_fold_split] {
             let mut rt = app(scene);
             rt.update(|s, tx| go(s, tx, Jump::File(Some(1))));
             frames(&mut rt, 8);
@@ -478,34 +353,14 @@ mod tests {
                 .elements()
                 .into_iter()
                 .find(|e| e.key.as_deref() == Some("thread-mark") && e.accessible_name.as_deref().is_some_and(|n| n.ends_with("line 6")))
-                .unwrap();
-            let card = find(&rt, "thread-t5", "reply").expect("its card").rect;
+                .expect("its mark")
+                .rect;
+            let card = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("thread-t5") && e.rect[2] > 0.0).expect("its card").rect;
             let code = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("const done"))).expect("the line's code").rect;
-            assert!(card[0] >= mark.rect[0] + mark.rect[2] && card[0] - code[0] < 20.0, "mark {:?}, card {card:?}, code {code:?}", mark.rect);
-            assert!(mark.rect[1] >= code[1] - 4.0 && mark.rect[1] + mark.rect[3] <= code[1] + code[3] + 4.0, "{:?} {code:?}", mark.rect);
+            assert!(card[1] >= code[1] + code[3] - 1.0 && card[1] - code[1] - code[3] < 16.0, "card {card:?}, code {code:?}");
+            assert!(mark[0] + mark[2] <= card[0] && card[0] - mark[0] < 30.0, "mark {mark:?}, card {card:?}");
+            assert!(mark[1] >= card[1] - 1.0 && mark[1] < card[1] + 24.0, "mark {mark:?}, card {card:?}");
         }
-    }
-
-    #[test]
-    fn a_rows_height_estimate_is_near_what_it_measures_to_folded_and_open() {
-        let _serial = crate::test_support::serial();
-        let mut rt = app(crate::scene_thread_fold);
-        rt.update(|s, tx| go(s, tx, Jump::File(Some(1))));
-        frames(&mut rt, 8);
-        let (item, folded, open_thread) = (item(&rt), thread(&rt, "t4"), thread(&rt, "t5"));
-        let files = rt.state.store.diffs[&item.id].value().cloned().unwrap();
-        let key = |thread: &Discussion| {
-            let (f, l) = super::super::line_of(thread, None, &files).expect("on a line");
-            format!("line:{f}:{l}")
-        };
-        let row = |rt: &Runtime<App>, line: &str| {
-            rt.elements().into_iter().find(|e| e.key.as_deref() == Some(line) && e.path.ends_with(line)).map(|e| e.rect[3]).expect("the row")
-        };
-        let guess_folded = LINE_HEIGHT + 2.0 * FOLDED_MARGIN + FOLDED_HEIGHT;
-        let guess_open = LINE_HEIGHT + 2.0 * MARGIN + card_height(&open_thread);
-        let (seen_folded, seen_open) = (row(&rt, &key(&folded)), row(&rt, &key(&open_thread)));
-        assert!((seen_folded - guess_folded).abs() <= 3.0, "{seen_folded} against {guess_folded}");
-        assert!((seen_open - guess_open).abs() <= guess_open * 0.15, "{seen_open} against {guess_open}");
     }
 
     #[test]

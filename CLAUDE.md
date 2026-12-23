@@ -20,7 +20,7 @@ Start site, pnpm).
     show. Headless runs fail on duplicate sibling keys; `RUNE_STRICT_KEYS=1` does the same live.
   - Fictional scenes to PNG: `target/debug/mrow --scene <name> --size 1240x820 --snap <png>` (scenes
     include `to-review`, `changes`, `discussion` (a review's three tabs), `since-review` (files to revisit after a push), `load-failed` (a load that failed, as the card and Ask say it), `approve-waits` (Approve switched off while the changes load, its tip saying why), `approve-draft` and `approve-failed` (Approve drawn neutral on a draft and under a failed pipeline, its tip saying why), `unplaced-draft` (a comment that was being written on a line that has since changed, in its row under the bar), `start-file` and `thread-line`
-    (jumps into the Changes tab; `thread-line-inline` and `thread-line-split` are the same in those views; `thread-fold`, `thread-fold-inline` and `thread-fold-split` have a resolved thread folded to its row over an open one), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `ask`, `ask-chat`, `ask-review` (my held comments attached to Ask, "Check my review" typed and unsent), `hunk-ask` (a hunk's Ask and Explain, with Ask open beside it; they shrink to icons there, and `changes` at 1500 wide shows them written out), `ask-comment` (drafted comments with Add to Review, since the fixture's review holds comments), `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four pending comments, one on a line that has changed, and how much was viewed; `review-outbox-earlier` is the panel after an approval that wasn't sent because the pending comments were written on another commit, `review-outbox-many` has fifteen, so its list scrolls, `review-outbox-one` a single one, `review-outbox-mine` is the panel on a request of my own, where Comment is the only verdict, and `review-outbox-mine-summary` is that panel once the comments have gone out and the summary hasn't: nothing pending, and still there for the summary), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
+    (jumps into the Changes tab; `thread-line-inline` and `thread-line-split` are the same in those layouts; `thread-fold`, `thread-fold-inline` and `thread-fold-split` have a resolved thread folded to its row over an open one), `line-range` and `line-range-thread` (the experimental comment on several lines: lines picked with their box open, and a thread left on several), `big-diff`, `huge-diff`, `files-hidden` (the file list folded to its toolbar, on a full page), `ask`, `ask-chat`, `ask-review` (my held comments attached to Ask, "Check my review" typed and unsent), `hunk-ask` (a hunk's Ask and Explain, with Ask open beside it; they shrink to icons there, and `changes` at 1500 wide shows them written out), `ask-comment` (drafted comments with Add to Review, since the fixture's review holds comments), `ask-steer`, `ask-edit` (an agent that changed my own branch), `ask-long` (a chat of sixty turns, at its end), `review-outbox` (the review panel listing four pending comments, one on a line that has changed, and how much was viewed; `review-outbox-earlier` is the panel after an approval that wasn't sent because the pending comments were written on another commit, `review-outbox-many` has fifteen, so its list scrolls, `review-outbox-one` a single one, `review-outbox-mine` is the panel on a request of my own, where Comment is the only verdict, and `review-outbox-mine-summary` is that panel once the comments have gone out and the summary hasn't: nothing pending, and still there for the summary), `mine`, `mine-stack`, `diff-inline`, `diff-split`,
     `hunk-mark` and `hunk-mark-split` (the hunk H and L are on),
     `commits`, `commits-fresh` (review by commit), `find-changes`, `find-empty`, `find-discussion` (the experimental find in a review), `changes-filtered`, `changes-filter-open`,
     `changes-filtered-empty`, `changes-filtered-thread` (the quick filter in Changes), `overview-first` and `overview-return` (the one card that opens a review: a first visit with the author's walkthrough, and back after a push), `changes-reading` (the walkthrough's order and the line over the list), `changes-stacked` (everything the top of Changes can carry at once: new commits arrived, files hidden, five files to revisit, a walkthrough; `guide`, `comparison`, `functions`, `guide-ask` and `impact` are the experimental checkpoints and analysis), `changes-exports`
@@ -57,10 +57,6 @@ Start site, pnpm).
     commit), and `whats-new-revisit`, `whats-new-threads`, `whats-new-finish` and
     `whats-new-accounts` (0.7.0's return to a review).
     `review-stack` shows the second of four open requests, two of them there for context.
-    The experimental Rune's diff view has six: `kit-diff` (unified, at a thread's line with a
-    pending reply under it), `kit-diff-top` (as `changes` is), `kit-diff-split`, `kit-diff-picture`
-    (a changed picture compared in it), and `kit-diff-big` and `kit-diff-huge` (`big-diff` and
-    `huge-diff` in it, for timing one renderer against the other).
   - Review-window scenes (`window-review`, `window-review-changes`, `window-review-find`,
     `window-review-gone`) put a
     request in a second window. Add `--window 'review:gitlab:fieldnotes/ledger!214' --size 1040x780`
@@ -145,9 +141,10 @@ Start site, pnpm).
   Mac glyphs through `components::keys`, which relabels them off macOS. Whatever writes a key for
   a person to read asks `platform::keys_as_mac()` and never `cfg!(target_os = "macos")`: a
   shortcut through `tips::keycaps` or `tips::menu_written`, a hint through `components::keys`.
-- The Changes tab's file list is rows of the page's one virtual list, so no element stands around
-  it: `src/ui/detail/files.rs` roves focus over the rows instead (one Tab stop, rune-kit's headless
-  tree keys and `treeitem` semantics). Which rows there are is still `src/data/file_tree.rs`'s;
+- The Changes tab is a file list in a scroller of its own (`diff_view::FILES`) over one diff that
+  fills the rest. `src/ui/detail/files.rs` roves focus over the list's rows (one Tab stop,
+  rune-kit's headless tree keys and `treeitem` semantics). The toolbar's Hide Files
+  (`detail::list_toggle`, `prefs.files_hidden`) folds the list to the toolbar, in Commits too. Which rows there are is still `src/data/file_tree.rs`'s;
   what's open is still `App::folders`. It also holds the experimental filter over the list (Settings
   → Experimental → Filter changed files, `prefs.experimental_file_filter`), which narrows the list
   to the paths typed and never the diffs. Scenes: `changes-tree-cursor` (the keyboard on a row),
@@ -159,23 +156,24 @@ Start site, pnpm).
 - Every control is a Tab stop through `components::reach`, rune-kit's buttons and the ones drawn
   by hand alike: focus from the keyboard only, Return as Space, the accent ring (`reach_within`
   draws it inside a control that fills its row of a clipped card). In a review that's a file's
-  fold head and Viewed, a thread's place, Reply and Resolve, a long file's "Show the diff", a
+  fold head and Viewed, a thread's place, Reply and Resolve, a long file's "Show the diff", "Show more" under a file's last
+  hunk, a
   failed load's Try again, the branch chip, a job that opens on the forge, on a return visit a
   file row's reason that goes to its thread (`since::marks`: why a file wants another look is on
   its row of the list, and the Since your review card is one line) and, while hover cards
   are on, the people at its head (`hover::person_stop`). A diff's lines and the faces down its
-  threads stay out: C, N, P, R and E (resolve the thread the keys are on) reach those. A page is
-  one virtual list and Rune's Tab walks only the rows that are built, so `src/ui/detail/walk.rs`
-  sends a Tab that left the page on to the next row with a stop (a new kind of row with a control
-  needs a line in `Drawn::stops`), and hands the keyboard to a file's head when its rows fold from
-  under it. A stop every file or thread has (Viewed, a thread's place) keeps its tip for the
+  threads stay out: C, N, P, R and E (resolve the thread the keys are on) reach those, and the diff
+  itself is one stop, whose arrows move a line cursor that Return comments on. Rune's Tab walks only
+  the rows that are built, so `src/ui/detail/walk.rs` sends a Tab that left the list, the diff or
+  the Conversation on to the next row with a stop: a new kind of row with a control needs a line in
+  `Drawn::stops`, and one in the diff needs a line in `diff_view::next_stop`. A stop every file or thread has (Viewed, a thread's place) keeps its tip for the
   pointer (`detail::down_the_page`), so Tab down a long page opens no card at each; one-off stops
   show theirs on focus. A comment box takes the caret through `detail::focus_draft`: a thread on a line has a
   card on both tabs, and only the open tab's builds its box.
 - The What's New sheet (`src/ui/whats_new.rs`) plays its entry's demo on a timeline of chapters
   and beats, each beat a pose. `whats_new/demo.rs` says every demo's beats, lengths, stills and
   poster moment, and draws review commit by commit; `demo/returning.rs` draws the return to a
-  review. A demo is a `releases::Demo` variant drawn with the app's own pieces over made-up data,
+  review. Their code goes through `demo::code`, a `DiffView` that builds every row. A demo is a `releases::Demo` variant drawn with the app's own pieces over made-up data,
   on a stage that takes no pointer. `demo::moves` says which beats arrive with motion: a
   chapter's arrival always, and what happens inside one only where the app itself would move.
 - A list moved through from the search field over it (the command palette, the reviewer picker)
@@ -193,8 +191,8 @@ Start site, pnpm).
   last layout put them (the kit colours a whole series at once). Experimental: behind Settings → Experimental → Insights
   (`prefs.experimental_insights`), opened by the Insights command. It never asks a forge, and its
   colophon says what the loaded queue can't show.
-- A thread under a line of the Changes tab hangs from it (`src/ui/detail/threads.rs`): a mark in the line's gutter (the slot `diff::gutter` leaves at its right end, `MARK_ROOM`), a rule down from it, and the card starting at the line's code (`diff::gutter_width` says where that is, so a gutter's widths live in one place). In Split it hangs in the column of its side. The Conversation tab's cards stay as they were.
-- A thread folds to one row (`threads::folded`: faces, first words, replies, state; one Tab stop, `Drawn::stops` counts it). The state is `App::thread_folds`, keyed "request id|thread id" like `folders`, true when open, kept while the app runs and not saved; with no entry `threads::starts_open` decides (a resolved thread folds unless something in it is unseen or pending or a reply is being written). Jumps to a thread (`go(Jump::Line)`), R and a resolve unfold or pin it; Fold Thread, Fold All Threads and Unfold All Threads are commands with no default keys.
+- A thread under a line of the Changes tab is one of the kit's annotations (`diff_view::under_line`): its line is tinted, and its card stands `THREAD_INSET` in with the fold mark in that margin (`threads::fold_mark`). In Split it stands in its side's column. The Conversation tab's cards have no mark.
+- A thread folds to one row (`threads::folded`: faces, first words, replies, state; one Tab stop, which `next_stop` counts). The state is `App::thread_folds`, keyed "request id|thread id" like `folders`, true when open, kept while the app runs and not saved; with no entry `threads::starts_open` decides (a resolved thread folds unless something in it is unseen or pending or a reply is being written). Jumps to a thread (`go(Jump::Line)`), R and a resolve unfold or pin it; Fold Thread, Fold All Threads and Unfold All Threads are commands with no default keys.
 - Find in a review (`src/ui/detail/find.rs`, matching in `src/data/find.rs`) is rune-kit's `FindBar`
   floating over the open tab. Experimental: behind Settings → Experimental → Find in a review
   (`prefs.experimental_find`); off, ⌘F is the queue's filter. It searches the diff's own lines, so
@@ -207,10 +205,10 @@ Start site, pnpm).
   a press, a scroll, a key or a change of review takes it down.
 - A comment on several lines (`src/ui/detail/ranges.rs`): drag down the line numbers in Changes, or
   Shift-click one, and one comment goes on the lines between. Experimental: behind Settings →
-  Experimental → Comment on several lines (`prefs.experimental_line_ranges`). The gesture is
-  rune-kit's `line_selection` machine, kept on `App`; a line's gutter holds the press, never anything
-  around the code, since a drag there takes the code's text selection. A range keeps to one side and
-  one hunk. A thread's lines are `Position::line_range`, in GitLab's shape (GitHub's `start_line` is
+  Experimental → Comment on several lines (`prefs.experimental_line_ranges`). The gesture and the
+  lit lines are the kit's own selection; `ranges.rs` keeps what it picked to one side and one hunk.
+  The kit finds the line under a drag from its row estimates and doesn't scroll at the edge, so over
+  wrapped lines or a long way Shift-click is the exact one. A thread's lines are `Position::line_range`, in GitLab's shape (GitHub's `start_line` is
   put the same way); posting them is tested against the forges' documented shapes only.
 - The Ask chat (`src/ui/ask.rs`) is one virtual list: `rows_of` says which rows the entries make,
   by entry id, and `chat_row` builds a row only while it's in or near the view, so a chunk of an
@@ -232,21 +230,45 @@ Start site, pnpm).
   `Forge::file_bytes` through the CLI, up to `PICTURE_CAP`), asked for once its row has been on
   screen and never offline; `ui::images` says what it came to (`Side`). The row is one height in
   every state. It's in file mode only: by commit, a picture keeps its notice.
-- `src/ui/detail/kit_diff.rs` is the experimental Rune's diff view (Settings → Experimental →
-  Rune's diff view, `prefs.experimental_kit_diff`): the Changes tab's lines drawn by one rune-kit
-  `DiffView` under Mrow's own file list, as a trial beside Mrow's renderer. Its module doc is the
-  comparison (what each does that the other can't, and what only half works). `data/kit_diff.rs`
-  turns Mrow's files into the kit's through `rune_kit::diff::parse`; `kit_diff::follow` (in `poll`)
-  builds a request's `DiffState` once per version of its diff and keeps its folds, threads and
-  comment box in step; `detail::go` drives it for J, K, N, P and V. Inline, Commits, a comparison
-  between checkpoints, the reading order (while a request gives one) and the quick filter keep Mrow's renderer (`kit_diff::shows`).
-  A comment box there is found through `kit_diff::holds` (`detail::focus_draft`), and the page's
-  Tab walk (`detail::walk`) isn't on it: Tab stops at what the kit's view has built.
+- `src/ui/detail/diff_view.rs` draws every diff of the Changes tab with one rune-kit `DiffView` per
+  request: its files in the order they're to be read and as the quick filter leaves them, a
+  comparison between checkpoints, and Commits. `Entries` is the one map between the kit's file index
+  (`e`) and what it stands for (`Entry::File(f)`, or `Entry::Section(c)`, a commit's head, which is
+  a kit file with no lines); functions other modules call take `f`. `data/patch.rs` turns Mrow's
+  files into the kit's. `follow` (in `poll`) builds and lays out a request's `DiffState` when its
+  files, order, or two folds or more change, opening again whatever unchanged lines were open, and
+  keeps its threads, comment box and lit lines in step; `detail::go` drives it for every jump. What stands under a file's header (exports, an SVG's
+  pictures, the author's note, "Show the diff") is `under_header`, drawn on the row after it, since
+  the kit pins a header only once its whole row has scrolled away. Ask and Explain are laid over the
+  hunk's header by `decorate_row`, and so is `more` put under a file's last line: the kit draws
+  nothing for the lines after the last hunk until it has the file's text, so "Show more" stands
+  there, wherever `goes_on` says the file may go on, and reads it. A place in Changes is a file and a row within it
+  (`row_in_file`). A file's index `f` means nothing without its list: a comparison between
+  checkpoints has fewer files than All Changes, and commits have others again. `Jump::File` is a
+  place among the files on show and `Jump::Whole` one in All Changes, which is what threads, the
+  review panel and Since your review go by. `order::Rank` is a place in the order files are drawn
+  in, `App`'s `FoldKey` says which of the three lists a fold is of, `guide::viewed` reads the marks
+  of the list on show, and `Spy::follow` moves the marks when the list changes. The kit writes
+  zero-width spaces into long lines, so a test comparing drawn code strips them.
+- Inline is the kit's unified layout of other lines: `patch::inline` makes a removed line and the
+  added one the kit paired it with, when `styler::edit` reads one as an edit of the other, one
+  unchanged line holding the new text. So the kit gives the row both numbers, one cursor stop, the
+  new text to copy and the threads of either line. A row is an edited one when its two numbers are
+  two of Mrow's lines. The files as parsed stay in `Shown::parsed` meanwhile, for the way back.
+  `src/ui/detail/line_rows.rs` adds what the kit doesn't draw, in place in the kit's own row, from
+  `decorate_row`: the struck words, the tint, the screen reader's label, and in every layout the
+  sign beside a changed line's numbers, in the room the kit leaves there. It also has a long line
+  wrap as code: set in where it goes on, marked there, and no operator cut in two. A row it has
+  dressed is kept for as long as the kit keeps its own.
+- A copy from the diff is the lines' own text (`src/ui/detail/copying.rs`), read from the rows as
+  they're laid out, so neither a line that isn't drawn nor the size of the diff cuts it short: a
+  removed line counts in Unified and Inline, and Split copies the column a drag began in or a click
+  picked (`Shown::picked`). What stands between the lines isn't among them.
 - `src/ui/detail/hunks.rs` tracks the hunk keyed by the first visible diff row, or the one a jump
   aimed at until the reader scrolls. L and H move between hunks, within a single commit in
   Commits mode. Commands reach the current file, its context, and the hunk's first changed line.
   Go Back keeps 16 places per request in memory (`detail::history`).
-- The top of the Changes tab is built to keep code on the first screen. Under a review's bar is one pinned strip (`detail::moved::strip`, `strip_words`, `strip_button`): the notice that new commits arrived and the quick filter's "N hidden" are rows of it, and a new pinned row must be one too. "Since your review" (`src/ui/detail/since.rs`) is a head of one line and at most three files, ranked, with "N more" for the rest. Below the Wide room the list's toolbar stays one line (the diff's layout is `detail::diff_menu`). In the Wide room the quick filter's chips go on that toolbar while they measure to fit (`detail::chips_on_toolbar`, from `App::card_width`: whole, or tight with the viewed bar gone and the reading order's menu as "Order"), and keep their own row only when they don't; anything added to the toolbar must be counted there. A page is a virtual list, so every kind of row over the code has its height in `detail::row_estimate`: a new kind of row, or one whose height changes, needs its line there, and `the_rows_over_the_code_are_as_tall_as_the_list_is_told` compares estimate against what's drawn.
+- The top of the Changes tab is built to keep code on the first screen. Under a review's bar is one pinned strip (`detail::moved::strip`, `strip_words`, `strip_button`): the notice that new commits arrived and the quick filter's "N hidden" are rows of it, and a new pinned row must be one too. "Since your review" (`src/ui/detail/since.rs`) is a head of one line and at most three files, ranked, with "N more" for the rest. Below the Wide room the list's toolbar stays one line (the diff's layout is `detail::diff_menu`). In the Wide room the quick filter's chips go on that toolbar while they measure to fit (`detail::chips_on_toolbar`, from `App::card_width`: whole, tight with the viewed bar gone and the reading order's menu as "Order", or that with the diff's layout as the menu a narrow card has), and keep their own row only when they don't; anything added to the toolbar must be counted there, which `a_wider_card_never_has_the_taller_toolbar` checks.
 - Reading a review (`src/ui/detail/guide.rs`) is on for every open request I review (`guide::guided`): the Overview card (`guide::overview`, which leads with Since your review when there is one), the reading order (`guide::applies`: only while a file changed again or the author's walkthrough names one; `prefs.reading_order` turns it off from the line over the list, `guide::order_line`, or on a return visit from `guide::order_menu` in the list's toolbar), V going on through it and back to Overview, and the author's notes. What stays behind Settings → Experimental → Checkpoints and function analysis (`prefs.experimental_guided_review`, the key's old name kept) is `guide::local_tools`: checkpoints saved on this device, comparing two revisions and Analyze functions, all read from a clone. A new control of the first kind must not read that preference.
 - `src/data/mine.rs` works out where each of my own merge requests stands (`Standing`), its
   one-line next step, and stacks (requests targeting each other's branches), from the shared

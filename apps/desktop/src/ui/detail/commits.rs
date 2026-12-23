@@ -7,8 +7,8 @@ pub fn on() -> bool {
     prefs::read(|p| p.commits_mode)
 }
 
-pub(super) fn expand_key(item: &MergeRequest, set: &CommitSet, f: usize) -> String {
-    format!("{}|{}|{}", item.id, set.commits[set.owner[f]].sha, set.files[f].id())
+pub(super) fn fold_key(item: &MergeRequest, set: &CommitSet, f: usize) -> FoldKey {
+    FoldKey::in_commit(&item.id, &set.commits[set.owner[f]].sha, &set.files[f].id())
 }
 
 fn open_key(item: &MergeRequest, commit: &Commit) -> String {
@@ -24,73 +24,15 @@ fn folded(s: &App, item: &MergeRequest, set: &CommitSet, c: usize) -> bool {
     s.store.commit_mark(item, &commit.sha).is_some() && !s.commits_open.contains(&open_key(item, commit))
 }
 
-pub(super) fn view_state(s: &App, item: &MergeRequest, set: &CommitSet) -> Vec<u8> {
-    let mut state = Vec::new();
-    if s.store.commit_marks.contains_key(&item.id) {
-        state.extend((0..set.commits.len()).map(|c| folded(s, item, set, c) as u8));
-    }
-    let prefix = format!("{}|", item.id);
-    if s.expanded_large.iter().any(|k| k.starts_with(&prefix)) {
-        state.push(2);
-        state.extend((0..set.files.len()).map(|f| s.expanded_large.contains(&expand_key(item, set, f)) as u8));
-    }
-    state
+pub(super) fn folds(s: &App, item: &MergeRequest, set: &CommitSet) -> Vec<bool> {
+    (0..set.commits.len()).map(|c| folded(s, item, set, c)).collect()
 }
 
-pub(super) fn rows(s: &App, item: &MergeRequest, set: &CommitSet) -> Vec<Row> {
-    let n = set.commits.len();
-    if n == 0 {
+pub(super) fn rows(set: &CommitSet) -> Vec<Row> {
+    if set.commits.is_empty() {
         return vec![Row::ModeBar, Row::Empty("No commits.")];
     }
-    let mut rows = vec![Row::CommitHead];
-    rows.extend((0..n).map(Row::CommitEntry));
-    rows.push(Row::ListEnd);
-    for c in 0..n {
-        rows.push(Row::CommitSection(c));
-        if folded(s, item, set, c) {
-            continue;
-        }
-        for f in set.spans[c].clone() {
-            let file = &set.files[f];
-            rows.push(Row::CommitFile(f));
-            if file.too_large || (file.diff.is_empty() && file.collapsed) {
-                rows.push(Row::Notice(f, format!("This diff is too large to show here. Open it in {}.", item.kind().name()), false));
-            } else if file.lines.is_empty() {
-                let text = if file.renamed_file { "Renamed without changes." } else { "No changes to show (binary or mode change)." };
-                rows.push(Row::Notice(f, text.into(), false));
-            } else if waits_for_click(file) && !s.expanded_large.contains(&expand_key(item, set, f)) {
-                rows.push(Row::Notice(f, format!("{} lines. Show the diff", file.lines.len()), true));
-            } else {
-                rows.push(Row::Top(f));
-                let mode = prefs::read(|p| p.diff_mode);
-                rows.extend(diff::items(file, mode).iter().map(|&it| row_of(f, it, file, mode)));
-            }
-            rows.push(Row::Footer(f));
-        }
-    }
-    rows
-}
-
-pub(super) fn row_keys(rows: &[Row], set: &CommitSet) -> Vec<String> {
-    use std::fmt::Write;
-    rows.iter()
-        .map(|row| {
-            let mut key = row.key(&set.files, &[]);
-            if let Some(f) = row.file() {
-                let _ = write!(key, "@{f}");
-            }
-            key
-        })
-        .collect()
-}
-
-impl Row {
-    pub(super) fn commit(&self, set: &CommitSet) -> Option<usize> {
-        match self {
-            Row::CommitSection(c) => Some(*c),
-            _ => self.file().map(|f| set.owner[f]),
-        }
-    }
+    std::iter::once(Row::CommitHead).chain((0..set.commits.len()).map(Row::CommitEntry)).chain([Row::ListEnd]).collect()
 }
 
 pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
@@ -111,7 +53,7 @@ pub(super) fn mode_switch(k: &Kit, commits: bool) -> El {
                 } else if commits {
                     s.store.load_commits_if_needed(&item);
                 }
-                tx.scroll_to_instant(scroll_key(&item.id, Tab::Changes), 0.0, 0.0);
+                diff_view::to_top(s, tx, &item.id);
             }
         })
         .build(k)
@@ -126,11 +68,7 @@ fn set_of(page: &Page) -> &CommitSet {
     page.commits.as_deref().expect("commit rows are drawn for a page with commits")
 }
 
-pub(super) const ENTRY_HEIGHT: f32 = 28.0;
-
-pub(super) fn head_height(page: &Page) -> f32 {
-    6.0 + 34.0 + 9.0 + if set_of(page).cut.is_some() { 26.0 } else { 0.0 }
-}
+const ENTRY_HEIGHT: f32 = 28.0;
 
 pub(super) fn head(s: &App, p: &Pal, page: &Page) -> El {
     let set = set_of(page);
@@ -152,16 +90,19 @@ pub(super) fn head(s: &App, p: &Pal, page: &Page) -> El {
             text(said).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(if done { p.green } else { p.secondary }).single_line().truncate().shrink().min_w(0.0),
         )
         .child(progress_bar(p, if total == 0 { 0.0 } else { reviewed as f32 / total as f32 }, if narrow { 36.0 } else { 54.0 }).a11y_hidden());
-    let toolbar = row()
-        .min_h(34.0)
-        .px(12.0)
-        .gap(if narrow { 8.0 } else { 12.0 })
-        .center_y()
-        .flex_wrap()
-        .child(mode_switch(&page.look.k, true))
-        .child(progress)
-        .child(row().grow(1.0).justify_end().child(if narrow { diff_menu(p) } else { diff_switch(&page.look.k) }));
-    let edge = list_edge(p, true).child(toolbar).child(el().w_full().px(12.0).pt(4.0).pb(4.0).child(rule(p)));
+    let toolbar =
+        row().min_h(34.0).px(12.0).gap(if narrow { 8.0 } else { 12.0 }).center_y().flex_wrap().child(mode_switch(&page.look.k, true)).child(progress).child(
+            row().grow(1.0).gap(4.0).center_y().justify_end().children(list_toggle(p, page, narrow)).child(if narrow {
+                diff_menu(p)
+            } else {
+                diff_switch(&page.look.k)
+            }),
+        );
+    let edge = list_edge(p, true).child(toolbar);
+    if list_hidden(page) {
+        return edge;
+    }
+    let edge = edge.child(el().w_full().px(12.0).pt(4.0).pb(4.0).child(rule(p)));
     match set.cut {
         Some(cut) => edge.child(row().h(26.0).px(12.0).center_y().child(quiet(p, cut_said(cut, total)))),
         None => edge,
@@ -278,7 +219,7 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
     let mut top = row().w_full().gap(10.0).center_y().child(chip(p, None, commit.short(), p.secondary, None, true));
     top = top.child(title_of(p, commit, mark, 14.0, SEMIBOLD).wrap().selectable(true).selection_style(p.quiet_selection()).grow(1.0).shrink().min_w(0.0));
     top = top.child(viewed_box(p, &item.clone(), &commit.sha, mark)).child(skip_button(p, item, &commit.sha, mark));
-    let mut card = col().w_full().gap(10.0).px(14.0).py(12.0).fill(p.paper).radius(10.0).border(1.0, p.strong_line).selection_group(true).child(top);
+    let mut card = col().w_full().gap(10.0).px(14.0).py(12.0).fill(p.paper).selection_group(true).child(top);
     if !commit.body.is_empty() {
         card = card.child(
             text(commit.body.clone())
@@ -337,7 +278,7 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
             card = card.child(line);
         }
     }
-    el().w_full().pb(if fold { 14.0 } else { 10.0 }).child(card.key(format!("commit-{c}")))
+    card.key(format!("commit-{c}"))
 }
 
 fn viewed_box(p: &Pal, item: &MergeRequest, sha: &str, mark: Option<CommitMark>) -> El {
@@ -377,16 +318,7 @@ pub(super) fn file_header(p: &Pal, page: &Page, f: usize) -> El {
         name = name.child(chip(p, None, "Deleted", p.removed, None, false));
     }
     name = name.child(el().grow(1.0)).child(counts(p, file.added, file.removed));
-    let head = row()
-        .key(format!("commit-file-{f}"))
-        .w_full()
-        .center_y()
-        .fill(p.paper)
-        .corners([10.0, 10.0, 0.0, 0.0])
-        .border_sides([1.0, 1.0, 0.0, 1.0], p.strong_line)
-        .label(file.path().to_string())
-        .child(name);
-    el().w_full().child(head)
+    row().key(format!("commit-file-{f}")).w_full().center_y().fill(p.paper).label(file.path().to_string()).child(name)
 }
 
 fn here(s: &App, id: &str) -> Option<usize> {

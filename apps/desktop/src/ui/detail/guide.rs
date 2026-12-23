@@ -18,20 +18,20 @@ enum Chapter {
     Rest,
 }
 
-pub(super) fn offers(s: &App, item: &MergeRequest, files: &[FileDiff]) -> bool {
+pub(super) fn offers(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> bool {
     if !guided(s, item) {
         return false;
     }
-    let steps = steps(item);
-    files.iter().any(|file| steps.contains_key(file.path()) || viewed(s, file, item) == Viewed::Changed)
+    let (steps, scoped) = (steps(item), compares(s, item, files));
+    files.iter().any(|file| steps.contains_key(file.path()) || viewed_in(s, file, item, scoped) == Viewed::Changed)
 }
 
-pub(super) fn applies(s: &App, item: &MergeRequest, files: &[FileDiff]) -> bool {
+pub(super) fn applies(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> bool {
     prefs::read(|p| p.reading_order) && offers(s, item, files)
 }
 
-pub(super) fn listed(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Option<Vec<usize>> {
-    applies(s, item, files).then(|| order(s, item, files, filter))
+pub(super) fn in_order(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Vec<usize> {
+    if applies(s, item, files) { order(s, item, files, filter) } else { filter.shown() }
 }
 
 #[derive(Default)]
@@ -147,7 +147,7 @@ pub(super) fn steps(item: &MergeRequest) -> Rc<Steps> {
 pub(super) fn order(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Vec<usize> {
     let plan = plan(s, item, files, filter);
     let mut indices: Vec<_> = plan.order().collect();
-    let scoped = s.store.scoped(&item.id);
+    let scoped = compares(s, item, files);
     indices.extend(filter.shown().into_iter().filter(|&f| viewed_in(s, &files[f], item, scoped) == Viewed::Yes));
     indices
 }
@@ -170,8 +170,13 @@ fn viewed_in(s: &App, file: &FileDiff, item: &MergeRequest, scoped: bool) -> Vie
     }
 }
 
+/// Whether `files` are the ones of the comparison that's on, which keeps marks of its own.
+fn compares(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> bool {
+    s.store.scoped(&item.id) && s.store.scoped_files.as_ref().and_then(Loadable::value).is_some_and(|active| Rc::ptr_eq(active, files))
+}
+
 pub(super) fn plan(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Plan {
-    let scoped = s.store.scoped(&item.id) && s.store.scoped_files.as_ref().and_then(Loadable::value).is_some_and(|active| Rc::ptr_eq(active, files));
+    let scoped = compares(s, item, files);
     let mut plan = Plan::default();
     let steps = steps(item);
     for (f, file) in files.iter().enumerate() {
@@ -255,17 +260,14 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
         }
         if resumes_since {
             let keyboard = tx.focus_visible();
-            since::show_files(s, tx, &id, true);
+            since::show_files(s, tx, &id);
             if keyboard {
-                tx.focus_when_shown_in(Tab::Changes.list_key(), "since-all", true);
+                tx.focus_when_shown_in(scroll_key(&id, Tab::Changes), "since-all", true);
             }
             return;
         }
-        if commits::on() {
-            prefs::update(|p| p.commits_mode = false);
-        }
+        super::to_all_changes(s);
         s.spies.remove(&id);
-        s.store.scope = None;
         let target = s.store.selected().and_then(|m| first_unviewed(s, m));
         go(s, tx, Jump::File(target));
     });
@@ -335,7 +337,7 @@ pub(super) fn order_menu_width(s: &App, page: &Page, short: bool) -> Option<f32>
     } else {
         "As the Forge Lists Them"
     };
-    orders(s, page).then(|| rune::text::measure(now, &[], ui(13.0, MEDIUM).features("'tnum' 1"), None).0 + 37.0)
+    orders(s, page).then(|| super::menu_width(now))
 }
 
 pub(super) fn order_menu(s: &App, p: &Pal, page: &Page, short: bool) -> Option<El> {
@@ -362,8 +364,7 @@ pub(super) fn order_menu(s: &App, p: &Pal, page: &Page, short: bool) -> Option<E
     Some(choose)
 }
 
-pub(super) const ORDER_LINE_HEIGHT: f32 = 30.0;
-pub(super) const TOOLBAR_HEIGHT: f32 = 36.0;
+const ORDER_LINE_HEIGHT: f32 = 30.0;
 
 pub(super) fn shows_order_line(s: &App, page: &Page) -> bool {
     orders(s, page) && !since::marks_files(page.since.as_deref())
@@ -461,7 +462,7 @@ pub(super) fn toolbar(s: &App, p: &Pal, page: &Page) -> El {
                     s.store.scope = None;
                 }
                 s.spies.remove(&key);
-                tx.scroll_to_instant(scroll_key(&key, Tab::Changes), 0.0, 0.0);
+                diff_view::to_top(s, tx, &key);
             })
             .build(&page.look.k);
         bar = bar.child(switch.help(format!("{} · Switch to All Changes to comment on lines.", range.label())));
@@ -609,7 +610,22 @@ pub(super) fn disclosure(p: &Pal, label: String, key: String, expanded: bool) ->
 }
 
 pub(super) fn annotation_surface(p: &Pal) -> El {
-    col().w_full().fill(p.well).px(12.0).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line)
+    col().w_full().fill(p.well).px(12.0)
+}
+
+pub(super) fn authors_note(s: &App, p: &Pal, page: &Page, f: usize, ruled: bool) -> Option<El> {
+    if !guided(s, &page.item) {
+        return None;
+    }
+    let (_, note) = page.steps.get(page.files[f].path()).filter(|(_, note)| !note.is_empty())?;
+    let words = col()
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(3.0)
+        .child(text("Author’s note").font(ui(12.0, MEDIUM)).color(p.secondary))
+        .child(text(note.to_owned()).font(ui(13.0, 400.0)).color(p.text).wrap().selectable(true).selection_color(p.selection()));
+    Some(col().w_full().fill(p.well).child(words).children(ruled.then(|| rule(p))))
 }
 
 pub(super) fn annotations(s: &App, p: &Pal, page: &Page, f: usize) -> Option<El> {

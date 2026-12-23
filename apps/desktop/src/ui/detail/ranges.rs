@@ -1,109 +1,26 @@
 //! A range keeps to the side and the hunk it began in, since GitHub takes a comment only on lines
-//! of one hunk: a move past that leaves it where it last was.
+//! of one hunk: one dragged past that ends at the last line it could reach.
 
-use rune::{Drag, DragAutoScroll, El, Phase, Picked, Tx, el, row, text};
-use rune_kit::line_selection::{Column, LineEffect, LineEvent, LinePoint, LineSelection, Lines};
+use rune::{El, el, text};
 
-use super::{Page, Tab, slot};
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, LineKind};
-use crate::data::models::{CommentRange, Discussion, FileDiff, Position, fnv1a};
+use crate::data::models::{CommentRange, Discussion, FileDiff, Position};
 use crate::data::prefs;
-use crate::data::store::{Loadable, Store};
 use crate::ui::theme::{MEDIUM, Pal, ui};
 
 pub fn enabled() -> bool {
     prefs::read(|p| p.experimental_line_ranges)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Point {
-    file: i64,
-    old: bool,
-    number: i64,
-}
-
-impl LinePoint for Point {
-    fn joins(&self, other: &Point) -> bool {
-        self.file == other.file && self.old == other.old
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct End {
-    at: Point,
-    key: Option<DraftKey>,
-}
-
-impl End {
-    fn of(item: &str, file: &FileDiff, line: &DiffLine, old: bool, key: Option<DraftKey>) -> Option<End> {
-        let number = if old { line.old_number } else { line.new_number }?;
-        Some(End { at: Point { file: file_of(item, file), old, number }, key })
-    }
-}
-
-fn file_of(item: &str, file: &FileDiff) -> i64 {
-    fnv1a(&format!("{item}|{}", file.id()))
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RowLines {
-    old: Option<End>,
-    new: Option<End>,
-    split: bool,
-}
-
-impl RowLines {
-    pub fn line(item: &str, file: &FileDiff, line: &DiffLine, key: Option<DraftKey>) -> RowLines {
-        let side = |old: bool| End::of(item, file, line, old, key.clone());
-        match line.kind {
-            LineKind::Removed => RowLines { old: side(true), ..RowLines::default() },
-            LineKind::Added => RowLines { new: side(false), ..RowLines::default() },
-            LineKind::Context => RowLines { old: side(true), new: side(false), split: false },
-            LineKind::Hunk | LineKind::Note => RowLines::default(),
-        }
-    }
-
-    pub fn sides(item: &str, file: &FileDiff, old: Option<(&DiffLine, Option<DraftKey>)>, new: Option<(&DiffLine, Option<DraftKey>)>) -> RowLines {
-        RowLines {
-            old: old.and_then(|(line, key)| End::of(item, file, line, true, key)),
-            new: new.and_then(|(line, key)| End::of(item, file, line, false, key)),
-            split: false,
-        }
-    }
-}
-
-pub fn presses(gutter: El) -> El {
-    if !enabled() {
-        return gutter;
-    }
-    gutter.on_drag(drag).claims_drag_axis(false)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
-    file: i64,
-    old: bool,
+    pub old: bool,
     pub from: i64,
     pub to: i64,
 }
 
-impl Span {
-    fn of(lines: Lines<Point>) -> Span {
-        let (a, b) = (lines.start.number, lines.end.number);
-        Span { file: lines.start.file, old: lines.start.old, from: a.min(b), to: a.max(b) }
-    }
-
-    fn has(&self, at: Point) -> bool {
-        at.file == self.file && at.old == self.old && (self.from..=self.to).contains(&at.number)
-    }
-
-    fn label(&self) -> String {
-        label(self.old, self.from, self.to)
-    }
-}
-
-fn label(old: bool, from: i64, to: i64) -> String {
+fn label(Span { old, from, to }: Span) -> String {
     format!("{} {from}–{to}", if old { "Old lines" } else { "Lines" })
 }
 
@@ -116,113 +33,26 @@ pub struct Written {
 
 #[derive(Default)]
 pub struct State {
-    lines: LineSelection<Point>,
-    before: Option<Lines<Point>>,
-    seen: Vec<End>,
     pub written: Option<Written>,
 }
 
 impl State {
-    pub fn tracking(&self) -> bool {
-        self.lines.tracking()
-    }
-
-    pub fn picked(&self) -> Option<Span> {
-        self.lines.selected().map(Span::of)
-    }
-
-    fn key(&self, at: Point) -> Option<DraftKey> {
-        self.seen.iter().find(|e| e.at == at).and_then(|e| e.key.clone())
-    }
-
-    fn see(&mut self, end: End) {
-        if !self.seen.iter().any(|e| e.at == end.at) {
-            self.seen.push(end);
-        }
-    }
-
-    fn prune(&mut self) {
-        let kept = [self.lines.selected(), self.before];
-        self.seen.retain(|e| kept.iter().flatten().any(|l| l.start == e.at || l.end == e.at));
-    }
-
-    fn step(&mut self, event: LineEvent<Point>) -> Option<Option<Lines<Point>>> {
-        let mut ended = None;
-        for LineEffect::Ended(selected) in self.lines.step(event, |at| u32::try_from(at.number).ok()) {
-            ended = Some(selected);
-        }
-        ended
-    }
-
-    pub fn press(&mut self, end: End, shift: bool, near: impl Fn(&DraftKey, &DraftKey) -> bool) {
-        let Some(key) = end.key.clone() else { return };
-        let picked = self.lines.selected();
-        let extends = shift && picked.and_then(|l| self.key(l.start)).is_some_and(|from| near(&from, &key));
-        self.before = picked;
-        let at = end.at;
-        self.see(end);
-        self.step(LineEvent::Press { at, column: Column::Numbers, shift: extends });
-        self.prune();
-    }
-
-    pub fn move_to(&mut self, row: &RowLines, near: impl Fn(&DraftKey, &DraftKey) -> bool) -> bool {
-        let Some(was) = self.lines.selected().filter(|_| self.tracking()) else { return false };
-        let Some(end) = (if was.start.old { &row.old } else { &row.new }).clone() else { return false };
-        let (Some(from), Some(to)) = (self.key(was.start), &end.key) else { return false };
-        if !was.start.joins(&end.at) || !(end.at == was.start || near(&from, to)) {
-            return false;
-        }
-        let at = end.at;
-        self.see(end);
-        self.step(LineEvent::Move { at });
-        self.prune();
-        self.lines.selected() != Some(was)
-    }
-
-    pub fn release(&mut self) -> Option<Written> {
-        self.before = None;
-        let lines = self.step(LineEvent::Release)?.filter(|lines| lines.start != lines.end);
-        self.prune();
-        let lines = lines?;
-        let (first, last) = if lines.start.number <= lines.end.number { (lines.start, lines.end) } else { (lines.end, lines.start) };
-        self.key(first).zip(self.key(last)).map(|(first, key)| Written { key, first, span: Span::of(lines) })
-    }
-
-    pub fn cancel(&mut self) {
-        self.step(LineEvent::Cancel);
-        self.before = None;
-        self.prune();
-    }
-
-    pub fn clear(&mut self) -> bool {
-        let had = self.lines.selected().is_some();
-        self.step(LineEvent::Set(None));
-        self.before = None;
-        self.seen.clear();
-        had
-    }
-
-    pub fn alone(&mut self) {
-        self.written = None;
-        self.clear();
-    }
-
     pub fn forget(&mut self, key: &DraftKey) {
-        if self.written.as_ref().is_some_and(|w| &w.key == key) {
+        if self.written(key).is_some() {
             self.written = None;
-            self.clear();
         }
     }
 
-    pub fn pick(&mut self, item: &str, file: &FileDiff, first: usize, last: usize) -> Option<DraftKey> {
-        let old = file.lines.get(first)?.kind == LineKind::Removed;
-        let row = |l: usize| RowLines::line(item, file, &file.lines[l], Some(DraftKey::Line(item.into(), file.id(), l)));
-        let from = if old { row(first).old } else { row(first).new }?;
-        self.press(from, false, |_, _| true);
-        self.move_to(&row(last), |_, _| one_hunk(file, first, last));
-        let written = self.release()?;
-        self.written = Some(written.clone());
-        Some(written.key)
+    pub fn pick(&mut self, item: &str, file: &FileDiff, old: bool, start: usize, end: usize) -> Option<DraftKey> {
+        let number = |l: usize| if old { file.lines[l].old_number } else { file.lines[l].new_number };
+        let header = |line: &DiffLine| line.kind == LineKind::Hunk;
+        let top = file.lines[..start].iter().rposition(header).map_or(0, |l| l + 1);
+        let bottom = file.lines[start..].iter().position(header).map_or(file.lines.len(), |l| start + l);
+        let reach = (start.min(end).max(top)..(start.max(end) + 1).min(bottom)).filter(|&l| number(l).is_some());
+        let (first, last) = (reach.clone().next()?, reach.last()?);
+        let key = |l: usize| DraftKey::Line(item.into(), file.id(), l);
+        let written = Written { key: key(last), first: key(first), span: Span { old, from: number(first)?, to: number(last)? } };
+        (first < last).then(|| self.written.insert(written).key.clone())
     }
 
     pub fn written(&self, key: &DraftKey) -> Option<&Written> {
@@ -249,120 +79,11 @@ fn one_hunk(file: &FileDiff, a: usize, b: usize) -> bool {
     file.lines.get(a.min(b)..=a.max(b)).is_some_and(|run| run.iter().all(|l| l.kind != LineKind::Hunk))
 }
 
-fn near(store: &Store, a: &DraftKey, b: &DraftKey) -> bool {
-    let (DraftKey::Line(item, file, a), DraftKey::Line(other, other_file, b)) = (a, b) else { return false };
-    if item != other || file != other_file {
-        return false;
-    }
-    let files = store.diffs.get(item).and_then(Loadable::value);
-    files.and_then(|files| files.iter().find(|f| &f.id() == file)).is_some_and(|file| one_hunk(file, *a, *b))
-}
-
-pub(super) fn scrolls(s: &App, view: El) -> El {
-    if !(enabled() && s.line_range.tracking()) {
-        return view;
-    }
-    view.scroll_drag_auto_scroll(DragAutoScroll::new(DragAutoScroll::DEFAULT_EDGE_ZONE, DragAutoScroll::DEFAULT_MAX_SPEED).on_pointer_drag(true))
-}
-
-fn row_at(stack: &[Picked]) -> Option<&RowLines> {
-    stack.iter().find_map(|p| p.data::<RowLines>())
-}
-
-fn pressed(stack: &[Picked], x: f32) -> Option<End> {
-    let view = stack.iter().rfind(|p| p.data::<RowLines>().is_some())?;
-    let row = view.data::<RowLines>()?;
-    let [left, _, width, _] = view.rect();
-    let old = if row.split { x < left + width / 2.0 } else { row.new.is_none() };
-    if old { row.old.clone() } else { row.new.clone() }
-}
-
-fn drag(s: &mut App, d: &mut Drag, tx: &mut Tx) {
-    let [x, y] = d.window_point();
-    match d.phase {
-        Phase::Down => {
-            let shift = tx.mods().shift;
-            tx.drag_repeat_next_frame();
-            tx.elements_at(x, y, move |s: &mut App, stack: Vec<Picked>, tx: &mut Tx| {
-                let Some(end) = pressed(&stack, x).filter(|e| e.key.is_some()) else { return tx.live_only() };
-                let App { line_range, store, .. } = s;
-                line_range.press(end, shift, |a, b| near(store, a, b));
-            });
-        }
-        Phase::Move => {
-            if !s.line_range.tracking() {
-                return tx.live_only();
-            }
-            tx.live_only();
-            tx.drag_repeat_next_frame();
-            tx.elements_at(x, y, |s: &mut App, stack: Vec<Picked>, tx: &mut Tx| {
-                let App { line_range, store, .. } = s;
-                if !row_at(&stack).is_some_and(|row| line_range.move_to(row, |a, b| near(store, a, b))) {
-                    tx.live_only();
-                }
-            });
-        }
-        Phase::Up => {
-            if !s.line_range.tracking() {
-                return tx.live_only();
-            }
-            if d.escaped() {
-                return s.line_range.cancel();
-            }
-            released(s, tx);
-        }
-    }
-}
-
-fn released(s: &mut App, tx: &mut Tx) {
-    let Some(written) = s.line_range.release() else { return };
-    super::focus_draft(s, tx, &written.key);
-    s.line_comment = Some(written.key.clone());
-    s.line_range.written = Some(written);
-}
-
 pub fn posting(s: &App, key: &DraftKey, file: &FileDiff) -> Result<Option<CommentRange>, ()> {
     if !enabled() {
         return Ok(None);
     }
     s.line_range.range(key, file)
-}
-
-pub fn escape(s: &mut App) -> bool {
-    enabled() && s.line_range.written.is_none() && s.line_range.clear()
-}
-
-fn thread_span(s: &App, page: &Page, f: usize) -> Option<Span> {
-    let here = s.spies.get(&page.item.id)?.thread[slot(Tab::Changes)].as_ref()?;
-    let position = page.threads.iter().find(|t| t.id == here.what)?.position()?;
-    let (old, from, to) = position.lines()?;
-    let file = &page.files[f];
-    let path = if old { (&position.old_path, &file.old_path) } else { (&position.new_path, &file.new_path) };
-    (path.0.as_ref() == Some(path.1)).then(|| Span { file: file_of(&page.item.id, file), old, from, to })
-}
-
-fn tint(p: &Pal, lit: bool) -> El {
-    let cell = el().grow(1.0).min_w(0.0).h_full();
-    if !lit {
-        return cell;
-    }
-    cell.fill(p.amber.alpha(if p.dark { 0.055 } else { 0.05 })).child(el().pin(Some(0.0), Some(0.0), None, Some(0.0)).w(3.0).fill(p.amber))
-}
-
-pub(super) fn dress(s: &App, p: &Pal, page: &Page, f: usize, split: bool, view: El, lines: impl FnOnce() -> RowLines) -> El {
-    if !enabled() {
-        return view;
-    }
-    let lines = RowLines { split, ..lines() };
-    let spans = [s.line_range.picked(), s.line_range.written.as_ref().map(|w| w.span), thread_span(s, page, f)];
-    let lit = |side: &Option<End>| side.as_ref().is_some_and(|e| spans.iter().flatten().any(|span| span.has(e.at)));
-    let (old, new) = (lit(&lines.old), lit(&lines.new));
-    let view = view.data(lines);
-    if !(old || new) {
-        return view;
-    }
-    let over = row().key("lines-picked").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert();
-    view.child(if split { over.child(tint(p, old)).child(el().w(1.0)).child(tint(p, new)) } else { over.child(tint(p, true)) })
 }
 
 fn caption_text(p: &Pal, words: String) -> El {
@@ -371,7 +92,7 @@ fn caption_text(p: &Pal, words: String) -> El {
 
 pub fn caption(s: &App, p: &Pal, key: &DraftKey) -> Option<El> {
     let written = s.line_range.written(key).filter(|_| enabled())?;
-    Some(caption_text(p, written.span.label()).key("line-range").pb(6.0))
+    Some(caption_text(p, label(written.span)).key("line-range").pb(6.0))
 }
 
 pub fn placeholder(s: &App, key: &DraftKey, number: i64) -> String {
@@ -386,17 +107,25 @@ pub fn place(position: &Position) -> Option<String> {
     Some(format!(":{from}–{to}"))
 }
 
-pub fn thread_caption(p: &Pal, thread: &Discussion) -> Option<El> {
+pub fn span(thread: &Discussion) -> Option<Span> {
     let (old, from, to) = thread.position()?.lines().filter(|_| enabled())?;
-    Some(el().w_full().px(14.0).pt(10.0).child(caption_text(p, label(old, from, to))))
+    Some(Span { old, from, to })
+}
+
+pub fn thread_caption(p: &Pal, thread: &Discussion) -> Option<El> {
+    Some(el().w_full().px(14.0).pt(10.0).child(caption_text(p, label(span(thread)?))))
 }
 
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
 
+    use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, Runtime};
+
     use super::*;
-    use crate::data::models::MergeRequest;
+    use crate::data::models::{LineRange, MergeRequest, RangeEnd};
+    use crate::data::store::Loadable;
+    use crate::ui::detail::{Tab, diff_view, find, step_thread};
 
     const ITEM: &str = "mr";
 
@@ -412,152 +141,22 @@ mod tests {
         DraftKey::Line(ITEM.into(), file.id(), l)
     }
 
-    fn row_of(file: &FileDiff, l: usize) -> RowLines {
-        RowLines::line(ITEM, file, &file.lines[l], Some(key(file, l)))
-    }
-
-    fn end(file: &FileDiff, l: usize) -> End {
-        let row = row_of(file, l);
-        if file.lines[l].kind == LineKind::Removed { row.old } else { row.new }.expect("a line with a number")
-    }
-
-    fn hunks(file: &FileDiff) -> impl Fn(&DraftKey, &DraftKey) -> bool + '_ {
-        move |a, b| match (a, b) {
-            (DraftKey::Line(_, fa, a), DraftKey::Line(_, fb, b)) => fa == fb && fa == &file.id() && one_hunk(file, *a, *b),
-            _ => false,
-        }
-    }
-
-    fn several(written: Option<Written>) -> Written {
-        written.expect("several lines")
-    }
-
     #[test]
-    fn a_drag_down_the_numbers_picks_the_lines_it_crosses_and_ends_under_the_last() {
+    fn a_range_keeps_to_its_side_and_the_hunk_it_began_in_and_ends_under_the_bottom_line() {
         let file = two_hunks();
-        let mut s = State::default();
-        s.press(end(&file, 1), false, hunks(&file));
-        assert!(s.tracking());
-        assert_eq!(s.picked().map(|p| (p.from, p.to)), Some((1, 1)), "the pressed line is picked at once");
-        assert!(s.move_to(&row_of(&file, 2), hunks(&file)));
-        assert!(!s.move_to(&row_of(&file, 3), hunks(&file)), "a line of the other side leaves the range where it was");
-        assert_eq!(s.picked().map(|p| (p.from, p.to)), Some((1, 2)));
-        assert!(s.move_to(&row_of(&file, 6), hunks(&file)));
-        let written = several(s.release());
-        assert_eq!((written.span.from, written.span.to, written.span.old), (1, 5, false));
-        assert_eq!(written.key, key(&file, 6), "the box opens under the last line");
-        assert_eq!(written.span.label(), "Lines 1–5");
-        assert!(!s.tracking());
-        assert_eq!(s.picked(), Some(written.span), "the lines stay picked while their comment is written");
-        assert_eq!(s.written, None, "the caller keeps the range once the box is open");
-    }
-
-    #[test]
-    fn a_drag_up_still_ends_under_the_bottom_line() {
-        let file = two_hunks();
-        let mut s = State::default();
-        s.press(end(&file, 6), false, hunks(&file));
-        assert!(s.move_to(&row_of(&file, 5), hunks(&file)));
-        assert!(s.move_to(&row_of(&file, 1), hunks(&file)));
-        let written = several(s.release());
-        assert_eq!((written.span.from, written.span.to), (1, 5));
-        assert_eq!((written.key.clone(), written.first.clone()), (key(&file, 6), key(&file, 1)));
-    }
-
-    #[test]
-    fn a_click_on_a_number_picks_its_line_and_a_shift_click_goes_on_from_it() {
-        let file = two_hunks();
-        let mut s = State::default();
-        s.press(end(&file, 2), false, hunks(&file));
-        assert_eq!(s.release(), None, "one line opens no box");
-        assert_eq!(s.picked().map(|p| (p.from, p.to)), Some((2, 2)));
-        s.press(end(&file, 6), true, hunks(&file));
-        let written = several(s.release());
-        assert_eq!((written.span.from, written.span.to), (2, 5));
-        assert_eq!(written.first, key(&file, 2));
-        s.press(end(&file, 1), true, hunks(&file));
-        let written = several(s.release());
-        assert_eq!((written.span.from, written.span.to), (1, 5));
-        let mut s = State::default();
-        s.press(end(&file, 2), false, hunks(&file));
-        s.release();
-        s.press(end(&file, 2), false, hunks(&file));
-        assert_eq!(s.release(), None);
-        assert_eq!(s.picked(), None);
-    }
-
-    #[test]
-    fn a_range_keeps_to_the_side_the_file_and_the_hunk_it_began_in() {
-        let file = two_hunks();
-        let mut other = two_hunks();
-        other.new_path = "src/other.rs".into();
-        other.old_path = "src/other.rs".into();
-        let mut s = State::default();
-        s.press(end(&file, 3), false, hunks(&file));
-        assert_eq!(s.picked().map(|p| p.old), Some(true));
-        assert!(!s.move_to(&row_of(&file, 4), hunks(&file)), "an added line isn't on the old side");
-        assert!(s.move_to(&row_of(&file, 2), hunks(&file)));
-        assert_eq!(s.picked().map(|p| (p.old, p.from, p.to)), Some((true, 2, 3)));
-        assert_eq!(s.picked().map(|p| p.label()).as_deref(), Some("Old lines 2–3"));
-        assert!(!s.move_to(&row_of(&other, 1), hunks(&file)));
-        assert!(!s.move_to(&row_of(&file, 8), hunks(&file)), "the next hunk is another run of lines");
-        let written = several(s.release());
-        assert_eq!((written.span.from, written.span.to), (2, 3), "it ends where it last was");
-        s.press(end(&file, 8), true, hunks(&file));
-        assert_eq!(s.release(), None);
-        assert_eq!(s.picked().map(|p| (p.old, p.from, p.to)), Some((false, 21, 21)));
-    }
-
-    #[test]
-    fn escape_puts_back_what_a_drag_found_and_lets_go_of_what_is_picked() {
-        let file = two_hunks();
-        let mut s = State::default();
-        s.press(end(&file, 1), false, hunks(&file));
-        s.move_to(&row_of(&file, 2), hunks(&file));
-        let first = several(s.release());
-        s.press(end(&file, 6), false, hunks(&file));
-        s.move_to(&row_of(&file, 5), hunks(&file));
-        s.cancel();
-        assert!(!s.tracking());
-        assert_eq!(s.picked(), Some(first.span));
-        s.press(end(&file, 6), true, hunks(&file));
-        assert_eq!(several(s.release()).first, key(&file, 1));
-        assert!(s.clear());
-        assert_eq!(s.picked(), None);
-        assert!(!s.clear(), "nothing left to let go of");
-    }
-
-    #[test]
-    fn a_line_that_takes_no_comment_starts_nothing_and_a_box_of_its_own_lets_go_of_the_lines() {
-        let file = two_hunks();
-        let mut s = State::default();
-        s.press(End { key: None, ..end(&file, 5) }, false, hunks(&file));
-        assert!(!s.tracking());
-        s.press(end(&file, 1), false, hunks(&file));
-        s.move_to(&row_of(&file, 2), hunks(&file));
-        s.written = s.release();
-        assert!(s.written.is_some() && s.picked().is_some());
-        s.alone();
-        assert!(s.written.is_none() && s.picked().is_none());
-    }
-
-    #[test]
-    fn the_range_is_of_lines_whatever_rows_the_list_has_mounted() {
-        let file = crate::fixtures::big_diff(1, 600).remove(0);
-        let lines: Vec<usize> = (0..file.lines.len()).filter(|&l| file.lines[l].kind == LineKind::Context).collect();
-        let mut s = State::default();
-        let near = |_: &DraftKey, _: &DraftKey| true;
-        let row = |l: usize| RowLines::line(ITEM, &file, &file.lines[l], Some(DraftKey::Line(ITEM.into(), file.id(), l)));
-        s.press(row(lines[0]).new.unwrap(), false, near);
-        assert!(s.move_to(&row(lines[100]), near));
-        for &l in &lines[1..100] {
-            s.move_to(&row(l), near);
-            assert!(s.seen.len() <= 2, "the ends passed over are let go");
-        }
-        let written = several(s.release());
-        let number = |l: usize| file.lines[l].new_number.unwrap();
-        assert_eq!((written.span.from, written.span.to), (number(lines[0]), number(lines[99])));
-        assert_eq!(written.first, DraftKey::Line(ITEM.into(), file.id(), lines[0]));
+        let picked = |old: bool, start: usize, end: usize| {
+            let mut s = State::default();
+            let key = s.pick(ITEM, &file, old, start, end)?;
+            Some((key, s.written?.span))
+        };
+        let new = Span { old: false, from: 2, to: 5 };
+        assert_eq!(picked(false, 2, 6), Some((key(&file, 6), new)));
+        assert_eq!(picked(false, 6, 2), Some((key(&file, 6), new)), "dragged up");
+        assert_eq!(picked(false, 2, 10), Some((key(&file, 6), new)), "past the hunk's end");
+        assert_eq!(picked(false, 10, 1), Some((key(&file, 10), Span { old: false, from: 21, to: 22 })), "and past its head");
+        assert_eq!(picked(true, 2, 5), Some((key(&file, 3), Span { old: true, from: 2, to: 3 })), "the old side has no line past the removed one");
+        assert_eq!(picked(true, 3, 5), None, "one line of that side is a comment on a line");
+        assert_eq!(picked(false, 4, 4), None);
     }
 
     #[test]
@@ -565,32 +164,54 @@ mod tests {
         let file = two_hunks();
         let mut s = State::default();
         assert_eq!(s.range(&key(&file, 6), &file), Ok(None), "a comment on one line has no range");
-        s.press(end(&file, 3), false, hunks(&file));
-        s.move_to(&row_of(&file, 2), hunks(&file));
-        let written = several(s.release());
-        s.written = Some(written.clone());
-        assert_eq!(written.key, key(&file, 3));
-        let range = s.range(&written.key, &file).expect("the lines are where they were").expect("a range");
+        let last = s.pick(ITEM, &file, true, 2, 3).expect("two lines");
+        assert_eq!(last, key(&file, 3));
+        let range = s.range(&last, &file).expect("the lines are where they were").expect("a range");
         assert_eq!((range.first.clone(), range.old_side), (file.lines[2].clone(), true));
         assert_eq!(s.range(&key(&file, 6), &file), Ok(None), "another line's box isn't this range's");
         let mut moved = file.clone();
         moved.lines.insert(1, file.lines[1].clone());
-        assert_eq!(s.range(&written.key, &moved), Err(()));
+        assert_eq!(s.range(&last, &moved), Err(()));
         s.forget(&key(&file, 6));
         assert!(s.written.is_some(), "another box closing leaves it");
-        s.forget(&written.key);
-        assert!(s.written.is_none() && s.picked().is_none());
+        s.forget(&last);
+        assert!(s.written.is_none());
     }
 
-    fn changes(on: bool) -> (rune::Runtime<App>, MergeRequest, FileDiff) {
-        let mut settings = prefs::Prefs::default();
-        settings.experimental_line_ranges = on;
-        prefs::set_ephemeral(Some(settings));
+    #[test]
+    fn a_thread_on_several_lines_names_them_where_the_experiment_is_on() {
+        let _serial = crate::test_support::serial();
+        let end = |line: i64| RangeEnd { line_code: None, kind: Some("new".into()), old_line: None, new_line: Some(line) };
+        let position = Position {
+            new_path: Some("a.rs".into()),
+            old_path: Some("a.rs".into()),
+            new_line: Some(18),
+            old_line: None,
+            head_sha: None,
+            line_range: Some(LineRange { start: end(12), end: end(18) }),
+        };
+        for on in [true, false] {
+            prefs::set_ephemeral(Some(prefs::Prefs { experimental_line_ranges: on, ..prefs::Prefs::default() }));
+            assert_eq!(place(&position), on.then(|| ":12–18".to_string()), "experiment {on}");
+        }
+    }
+
+    fn window(on: bool, scene: impl FnOnce(&mut App) + 'static) -> Runtime<App> {
+        prefs::set_ephemeral(Some(prefs::Prefs { experimental_line_ranges: on, ..prefs::Prefs::default() }));
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
-        let files = crate::fixtures::big_diff(1, 600);
-        let shown = files.clone();
-        rt.update(move |app, _| {
+        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), Env::new(true, 1.0));
+        rt.update(|app, _| scene(app));
+        frames(&mut rt, 30);
+        rt
+    }
+
+    fn changes(on: bool) -> (Runtime<App>, MergeRequest, FileDiff) {
+        changes_to(on, crate::fixtures::big_diff(1, 600).remove(0))
+    }
+
+    fn changes_to(on: bool, file: FileDiff) -> (Runtime<App>, MergeRequest, FileDiff) {
+        let shown = vec![file.clone()];
+        let rt = window(on, move |app| {
             let (accounts, diffs, threads) = crate::fixtures::load();
             app.store.load_fixture(accounts, diffs, threads);
             let id = app.store.visible_items().first().map(|m| m.id.clone()).expect("a review");
@@ -599,41 +220,36 @@ mod tests {
             app.store.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(Vec::new())));
             app.detail_tabs.insert(id, Tab::Changes);
         });
-        frames(&mut rt, 30);
-        let item = rt.state.store.selected_id.as_deref().and_then(|id| rt.state.store.item(id)).cloned().expect("the review");
-        (rt, item, files.into_iter().next().unwrap())
+        let item = rt.state.store.selected().cloned().expect("the review");
+        (rt, item, file)
     }
 
-    fn frames(rt: &mut rune::Runtime<App>, n: usize) {
+    fn frames(rt: &mut Runtime<App>, n: usize) {
         for _ in 0..n {
             rt.frame(1.0 / 60.0);
         }
     }
 
-    fn line_at(rt: &rune::Runtime<App>, file: &FileDiff, l: usize) -> Option<(f32, f32)> {
-        let text = &file.lines[l].text;
-        let code = rt.elements().into_iter().find(|e| e.rect[1] > 150.0 && e.rect[1] < 780.0 && e.text.as_deref() == Some(text.as_str()))?;
-        Some((code.rect[0], code.rect[1] + code.rect[3] / 2.0))
+    fn code(rt: &Runtime<App>, file: &FileDiff, l: usize) -> Vec<[f32; 4]> {
+        let wanted = file.lines[l].text.as_str();
+        let says = |text: &str| text.replace('\u{200b}', "") == wanted;
+        let room = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(diff_view::CARD)).expect("the diff").rect;
+        let inside = |rect: &[f32; 4]| rect[1] > room[1] + 40.0 && rect[1] + rect[3] < room[1] + room[3];
+        let mut at: Vec<[f32; 4]> = rt.elements().into_iter().filter(|e| e.text.as_deref().is_some_and(says) && inside(&e.rect)).map(|e| e.rect).collect();
+        at.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        at
     }
 
-    fn gutter(rt: &rune::Runtime<App>, file: &FileDiff, l: usize, plus: bool) -> (f32, f32) {
-        let (x, y) = line_at(rt, file, l).unwrap_or_else(|| panic!("line {l} is on screen"));
-        let rect = rt
-            .elements()
-            .into_iter()
-            .find_map(|el| {
-                let [left, top, w, h] = el.rect;
-                (el.key.as_deref() == Some("gutter") && (left + w - x).abs() < 1.0 && (top..top + h).contains(&y)).then_some(el.rect)
-            })
-            .expect("the gutter beside the line");
-        (if plus { rect[0] + 15.0 } else { rect[0] + rect[2] - 30.0 }, y)
+    fn number(rt: &Runtime<App>, file: &FileDiff, l: usize) -> (f32, f32) {
+        let rect = *code(rt, file, l).last().unwrap_or_else(|| panic!("line {l} is on screen"));
+        (rect[0] - 24.0, rect[1] + rect[3] / 2.0)
     }
 
-    fn plain(file: &FileDiff) -> Vec<usize> {
+    fn context(file: &FileDiff) -> Vec<usize> {
         (0..file.lines.len()).filter(|&l| file.lines[l].kind == LineKind::Context).collect()
     }
 
-    fn drag(rt: &mut rune::Runtime<App>, from: (f32, f32), to: (f32, f32)) {
+    fn drag(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) {
         rt.pointer_move(from.0, from.1);
         rt.frame(1.0 / 60.0);
         rt.pointer_down(from.0, from.1);
@@ -644,166 +260,115 @@ mod tests {
         frames(rt, 3);
     }
 
-    fn caption(rt: &rune::Runtime<App>) -> Option<String> {
+    fn said(rt: &Runtime<App>) -> Option<String> {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some("line-range")).and_then(|e| e.text)
+    }
+
+    fn lit(rt: &Runtime<App>) -> Option<(bool, i64, i64)> {
+        let range = rt.state.diff_view.of(rt.state.store.selected_id.as_ref()?)?.selection()?;
+        Some((range.start.side == rune_kit::diff::Side::Old, range.start.line.min(range.end.line).into(), range.start.line.max(range.end.line).into()))
+    }
+
+    fn escape(rt: &mut Runtime<App>) {
+        rt.key(KeyEvent::from(Key::Escape));
+        frames(rt, 2);
     }
 
     #[test]
     fn dragging_down_the_numbers_opens_one_box_under_the_last_line() {
         let _serial = crate::test_support::serial();
         let (mut rt, item, file) = changes(true);
-        let lines = plain(&file);
-        let (first, last) = (lines[2], lines[5]);
-        let (from, to) = (gutter(&rt, &file, first, false), gutter(&rt, &file, last, false));
-        rt.pointer_move(from.0, from.1);
-        rt.pointer_down(from.0, from.1);
-        rt.frame(1.0 / 60.0);
-        rt.pointer_move(to.0, to.1);
-        frames(&mut rt, 2);
-        let tinted = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("lines-picked")).count();
-        let between = file.lines[first..=last].iter().filter(|l| l.kind != LineKind::Removed).count();
-        assert_eq!(tinted, between, "the new side's lines from the first to the last are tinted as the pointer crosses them");
-        rt.pointer_up(to.0, to.1);
-        frames(&mut rt, 3);
+        let lines = context(&file);
+        let (first, last) = (lines[1], lines[3]);
+        let (from, to) = (number(&rt, &file, first), number(&rt, &file, last));
+        drag(&mut rt, from, to);
         let key = DraftKey::Line(item.id.clone(), file.id(), last);
         assert_eq!(rt.state.line_comment, Some(key.clone()), "the box is under the last line");
-        let number = |l: usize| file.lines[l].new_number.unwrap();
-        let written = rt.state.line_range.written(&key).expect("the box's range");
-        assert_eq!((written.span.from, written.span.to), (number(first), number(last)));
-        assert_eq!(caption(&rt), Some(format!("Lines {}–{}", number(first), number(last))));
-        let field = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("input") && e.path.contains("changes-rows")).expect("the box").rect;
-        rt.pointer_down(field[0] + 20.0, field[1] + 12.0);
-        rt.pointer_up(field[0] + 20.0, field[1] + 12.0);
-        rt.frame(1.0 / 60.0);
-        rt.key(rune::KeyEvent::from(rune::Key::Escape));
-        frames(&mut rt, 2);
-        assert!(rt.state.line_comment.is_none() && rt.state.line_range.picked().is_none() && caption(&rt).is_none());
+        let numbered = |l: usize| file.lines[l].new_number.unwrap();
+        assert_eq!(rt.state.line_range.written(&key).map(|w| (w.span.from, w.span.to)), Some((numbered(first), numbered(last))));
+        assert_eq!(said(&rt), Some(format!("Lines {}–{}", numbered(first), numbered(last))));
+        assert_eq!(lit(&rt), Some((false, numbered(first), numbered(last))), "its lines stay lit while it's written");
+        escape(&mut rt);
+        assert!(rt.state.line_comment.is_none() && lit(&rt).is_none() && said(&rt).is_none());
     }
 
     #[test]
-    fn a_drag_goes_on_when_the_row_it_began_on_has_left_the_list() {
+    fn a_drag_past_the_hunk_lights_only_the_lines_the_comment_is_on() {
         let _serial = crate::test_support::serial();
-        let (mut rt, item, file) = changes(true);
-        let lines = plain(&file);
-        let first = lines[2];
-        let from = gutter(&rt, &file, first, false);
-        rt.pointer_move(from.0, from.1);
-        rt.pointer_down(from.0, from.1);
-        rt.frame(1.0 / 60.0);
-        assert!(rt.state.line_range.tracking());
-        for _ in 0..40 {
-            rt.wheel(800.0, 500.0, -300.0);
-            rt.frame(1.0 / 60.0);
-        }
-        frames(&mut rt, 20);
-        assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some(file.lines[first].text.as_str())), "the row the press began on is gone");
-        assert!(rt.state.line_range.tracking(), "and the press is still held");
-        let under = rt.state.line_range.picked().expect("the lines so far");
-        assert!(under.to > under.from + 50, "it reached the lines scrolled under it: {under:?}");
-        let last = *lines.iter().find(|&&l| line_at(&rt, &file, l).is_some_and(|(_, y)| y > 400.0)).expect("a line on screen");
-        let to = gutter(&rt, &file, last, false);
-        rt.pointer_move(to.0, to.1);
-        rt.frame(1.0 / 60.0);
-        rt.pointer_up(to.0, to.1);
-        frames(&mut rt, 3);
-        let key = DraftKey::Line(item.id.clone(), file.id(), last);
-        let written = rt.state.line_range.written(&key).expect("the range ends on the line let go over");
-        assert_eq!((written.span.from, written.span.to), (file.lines[first].new_number.unwrap(), file.lines[last].new_number.unwrap()));
-        assert_eq!(rt.state.line_comment, Some(key));
-    }
-
-    #[test]
-    fn a_press_held_at_the_edge_scrolls_the_page_and_one_held_still_rebuilds_nothing() {
-        let _serial = crate::test_support::serial();
-        let (mut rt, _, file) = changes(true);
-        rt.check_live_only(false);
-        let at = gutter(&rt, &file, plain(&file)[2], false);
-        rt.pointer_move(at.0, at.1);
-        rt.pointer_down(at.0, at.1);
-        frames(&mut rt, 3);
-        let commits = rt.stats.commits;
-        frames(&mut rt, 20);
-        assert_eq!(rt.stats.commits, commits, "the pointer is asked for every frame, and the view isn't");
-        let key = crate::ui::detail::scroll_key(&rt.state.store.selected_id.clone().unwrap(), Tab::Changes);
-        let offset = |rt: &rune::Runtime<App>| rt.scroll_offset_f64(&key).unwrap().1;
-        let top = offset(&rt);
-        rt.pointer_move(at.0, 805.0);
-        frames(&mut rt, 30);
-        assert!(offset(&rt) > top + 100.0, "the page scrolls under a press held at its bottom edge");
-        let picked = rt.state.line_range.picked().expect("the lines so far");
-        assert!(picked.to - picked.from > 20, "and the range goes on with it: {picked:?}");
-        rt.key(rune::KeyEvent::from(rune::Key::Escape));
-        frames(&mut rt, 2);
-        assert!(!rt.state.line_range.tracking() && rt.state.line_range.picked().is_none(), "Escape ends the press and puts back what it found");
-        let rest = offset(&rt);
-        frames(&mut rt, 10);
-        assert_eq!(offset(&rt), rest, "and the page is still");
+        let (mut rt, item, file) = changes_to(true, two_hunks());
+        let (from, to) = (number(&rt, &file, 2), number(&rt, &file, 10));
+        drag(&mut rt, from, to);
+        assert_eq!(rt.state.line_comment, Some(DraftKey::Line(item.id.clone(), file.id(), 6)));
+        assert_eq!(lit(&rt), Some((false, 2, 5)));
     }
 
     #[test]
     fn shift_click_picks_through_to_another_number_and_escape_lets_go() {
         let _serial = crate::test_support::serial();
         let (mut rt, item, file) = changes(true);
-        let lines = plain(&file);
-        let at = gutter(&rt, &file, lines[1], false);
+        let lines = context(&file);
+        let numbered = |l: usize| file.lines[l].new_number.unwrap();
+        let at = number(&rt, &file, lines[1]);
         drag(&mut rt, at, at);
         assert!(rt.state.line_comment.is_none(), "a click on a number opens nothing");
-        assert_eq!(rt.state.line_range.picked().map(|p| p.to - p.from), Some(0));
-        rt.key(rune::KeyEvent::from(rune::Key::Escape));
-        frames(&mut rt, 2);
-        assert_eq!(rt.state.line_range.picked(), None, "Escape lets go of the line");
+        assert_eq!(lit(&rt), Some((false, numbered(lines[1]), numbered(lines[1]))));
+        escape(&mut rt);
+        assert_eq!(lit(&rt), None, "Escape lets go of the line");
         drag(&mut rt, at, at);
-        rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods { shift: true, ..Default::default() }));
-        let to = gutter(&rt, &file, lines[4], false);
+        rt.physical_input(PhysicalInput::Modifiers(Mods { shift: true, ..Default::default() }));
+        let to = number(&rt, &file, lines[3]);
         drag(&mut rt, to, to);
-        rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
-        let key = DraftKey::Line(item.id.clone(), file.id(), lines[4]);
-        let written = rt.state.line_range.written(&key).expect("the range");
-        assert_eq!(written.span.from, file.lines[lines[1]].new_number.unwrap());
+        rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+        let key = DraftKey::Line(item.id.clone(), file.id(), lines[3]);
+        assert_eq!(rt.state.line_range.written(&key).map(|w| w.span.from), Some(numbered(lines[1])));
         assert_eq!(rt.state.line_comment, Some(key));
     }
 
     #[test]
-    fn a_click_on_the_comment_button_comments_on_its_line_as_ever() {
+    fn shift_click_reaches_a_line_that_was_scrolled_to() {
         let _serial = crate::test_support::serial();
-        for on in [true, false] {
-            let (mut rt, item, file) = changes(on);
-            let line = plain(&file)[3];
-            let at = gutter(&rt, &file, line, true);
-            drag(&mut rt, at, at);
-            let key = DraftKey::Line(item.id.clone(), file.id(), line);
-            assert_eq!(rt.state.line_comment, Some(key), "experiment {on}");
-            assert!(rt.state.line_range.written.is_none() && rt.state.line_range.picked().is_none() && caption(&rt).is_none());
+        let (mut rt, item, file) = changes(true);
+        let first = context(&file)[1];
+        let from = number(&rt, &file, first);
+        drag(&mut rt, from, from);
+        for _ in 0..40 {
+            rt.wheel(800.0, 600.0, -300.0);
+            rt.frame(1.0 / 60.0);
         }
+        frames(&mut rt, 20);
+        assert!(code(&rt, &file, first).is_empty());
+        let last = *context(&file).iter().find(|&&l| code(&rt, &file, l).first().is_some_and(|at| at[1] > 600.0)).expect("a line on screen");
+        let to = number(&rt, &file, last);
+        rt.physical_input(PhysicalInput::Modifiers(Mods { shift: true, ..Default::default() }));
+        drag(&mut rt, to, to);
+        rt.physical_input(PhysicalInput::Modifiers(Mods::default()));
+        let numbered = |l: usize| file.lines[l].new_number.unwrap();
+        let written = rt.state.line_range.written(&DraftKey::Line(item.id.clone(), file.id(), last)).map(|w| (w.span.from, w.span.to));
+        assert_eq!(written, Some((numbered(first), numbered(last))));
     }
 
     #[test]
     fn in_a_split_diff_each_column_picks_its_own_side() {
         let _serial = crate::test_support::serial();
-        let (mut rt, item, file) = changes(true);
+        let (mut rt, item, file) = changes_to(true, two_hunks());
         rt.update(|_, _| prefs::update(|p| p.diff_mode = crate::data::diff::DiffMode::Split));
         frames(&mut rt, 10);
-        let lines = plain(&file);
-        let (first, last) = (lines[2], lines[4]);
-        let column = |rt: &rune::Runtime<App>, l: usize, old: bool| {
-            let text = file.lines[l].text.as_str();
-            let mut codes: Vec<[f32; 4]> =
-                rt.elements().into_iter().filter(|e| e.rect[1] > 150.0 && e.rect[1] < 780.0 && e.text.as_deref() == Some(text)).map(|e| e.rect).collect();
-            codes.sort_by(|a, b| a[0].total_cmp(&b[0]));
-            assert_eq!(codes.len(), 2, "line {l} on both sides");
-            let code = codes[usize::from(!old)];
-            (code[0] - 20.0, code[1] + 8.0)
-        };
+        let (first, last) = (1, 2);
         for old in [true, false] {
-            let (from, to) = (column(&rt, first, old), column(&rt, last, old));
+            let column = |rt: &Runtime<App>, l: usize| {
+                let both = code(rt, &file, l);
+                assert_eq!(both.len(), 2, "line {l} on both sides");
+                let rect = both[usize::from(!old)];
+                (rect[0] - 24.0, rect[1] + rect[3] / 2.0)
+            };
+            let (from, to) = (column(&rt, first), column(&rt, last));
             drag(&mut rt, from, to);
             let key = DraftKey::Line(item.id.clone(), file.id(), last);
-            let written = rt.state.line_range.written(&key).unwrap_or_else(|| panic!("a range on the {} side", if old { "old" } else { "new" }));
-            let number = |l: usize| if old { file.lines[l].old_number } else { file.lines[l].new_number }.unwrap();
-            assert_eq!((written.span.old, written.span.from, written.span.to), (old, number(first), number(last)));
-            let said = if old { "Old lines" } else { "Lines" };
-            assert_eq!(caption(&rt), Some(format!("{said} {}–{}", number(first), number(last))));
+            let numbered = |l: usize| if old { file.lines[l].old_number } else { file.lines[l].new_number }.unwrap();
+            assert_eq!(rt.state.line_range.written(&key).map(|w| w.span), Some(Span { old, from: numbered(first), to: numbered(last) }));
+            assert_eq!(said(&rt), Some(format!("{} {}–{}", if old { "Old lines" } else { "Lines" }, numbered(first), numbered(last))));
             assert_eq!(rt.state.line_range.range(&key, &file).map(|r| r.map(|r| r.old_side)), Ok(Some(old)));
+            escape(&mut rt);
         }
     }
 
@@ -811,157 +376,107 @@ mod tests {
     fn a_comment_that_lands_lets_go_of_its_lines() {
         let _serial = crate::test_support::serial();
         let (mut rt, item, file) = changes(true);
-        let lines = plain(&file);
-        let (from, to) = (gutter(&rt, &file, lines[2], false), gutter(&rt, &file, lines[3], false));
+        let lines = context(&file);
+        let (from, to) = (number(&rt, &file, lines[1]), number(&rt, &file, lines[2]));
         drag(&mut rt, from, to);
-        let key = DraftKey::Line(item.id.clone(), file.id(), lines[3]);
-        assert!(rt.state.line_range.written(&key).is_some());
+        let key = DraftKey::Line(item.id.clone(), file.id(), lines[2]);
+        assert!(rt.state.line_range.written(&key).is_some() && lit(&rt).is_some());
         rt.update(move |s, _| {
             s.posting.insert(7, key);
             s.store.finished.insert(7, true);
             s.settle_posts();
         });
         frames(&mut rt, 2);
-        assert!(rt.state.line_comment.is_none() && rt.state.line_range.written.is_none() && rt.state.line_range.picked().is_none());
-        assert_eq!(caption(&rt), None);
+        assert!(rt.state.line_comment.is_none() && rt.state.line_range.written.is_none() && lit(&rt).is_none() && said(&rt).is_none());
     }
 
     #[test]
-    fn a_thread_on_several_lines_names_them_where_the_experiment_is_on() {
+    fn the_lines_of_the_thread_the_keys_are_on_are_lit_until_they_move_on() {
         let _serial = crate::test_support::serial();
-        let end = |line: i64| crate::data::models::RangeEnd { line_code: None, kind: Some("new".into()), old_line: None, new_line: Some(line) };
-        let position = Position {
-            new_path: Some("a.rs".into()),
-            old_path: Some("a.rs".into()),
-            new_line: Some(18),
-            old_line: None,
-            head_sha: None,
-            line_range: Some(crate::data::models::LineRange { start: end(12), end: end(18) }),
-        };
-        for on in [true, false] {
-            let mut settings = prefs::Prefs::default();
-            settings.experimental_line_ranges = on;
-            prefs::set_ephemeral(Some(settings));
-            assert_eq!(place(&position), on.then(|| ":12–18".to_string()), "experiment {on}");
-        }
-        assert_eq!(label(false, 12, 18), "Lines 12–18");
+        let mut rt = window(true, crate::scene_line_range_thread);
+        assert_eq!(lit(&rt), Some((false, 24, 28)));
+        rt.update(|s, tx| assert!(step_thread(s, tx, true, false)));
+        frames(&mut rt, 10);
+        assert_eq!(lit(&rt), None);
     }
 
     #[test]
-    fn the_comment_button_keeps_its_own_press_and_a_drag_from_it_picks_lines() {
-        let _serial = crate::test_support::serial();
-        let (mut rt, item, file) = changes(true);
-        let lines = plain(&file);
-        let line = lines[3];
-        let pressed = rt.accessibility_action_by_role_in(&format!("line:0:{line}"), "button", "Comment on this line", rune::a11y::Action::Click, None);
-        assert_eq!(pressed.ok(), Some(true), "the button takes a press of its own");
-        frames(&mut rt, 3);
-        assert_eq!(rt.state.line_comment, Some(DraftKey::Line(item.id.clone(), file.id(), line)));
-        assert!(rt.state.line_range.written.is_none() && rt.state.line_range.picked().is_none());
-        let (first, last) = (lines[0], lines[2]);
-        let (from, to) = (gutter(&rt, &file, first, true), gutter(&rt, &file, last, true));
-        rt.pointer_move(from.0, from.1);
-        rt.frame(1.0 / 60.0);
-        rt.pointer_down(from.0, from.1);
-        rt.frame(1.0 / 60.0);
-        assert!(!rt.state.line_range.tracking(), "the press is the button's until it drags");
-        for step in 1..=8 {
-            let t = step as f32 / 8.0;
-            rt.pointer_move(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
-            rt.frame(1.0 / 60.0);
-        }
-        rt.pointer_up(to.0, to.1);
-        frames(&mut rt, 3);
-        let key = DraftKey::Line(item.id.clone(), file.id(), last);
-        let written = rt.state.line_range.written(&key).expect("a range from the button's line");
-        assert_eq!((written.span.from, written.span.to), (file.lines[first].new_number.unwrap(), file.lines[last].new_number.unwrap()));
-        assert_eq!(rt.state.line_comment, Some(key), "and the button's own press didn't fire");
-    }
-
-    #[test]
-    fn escape_lets_go_of_the_lines_picked_before_it_closes_find() {
+    fn escape_lets_go_of_the_line_picked_before_it_closes_find() {
         let _serial = crate::test_support::serial();
         let (mut rt, _, file) = changes(true);
-        rt.update(|s, _| crate::ui::detail::find::scene(s, Tab::Changes, "entry_", 0));
+        rt.update(|s, _| find::scene(s, Tab::Changes, "entry_", 0));
         rt.update(|_, _| prefs::update(|p| p.experimental_line_ranges = true));
         frames(&mut rt, 20);
-        assert!(crate::ui::detail::find::is_open(&rt.state));
-        let line = *plain(&file).iter().find(|&&l| line_at(&rt, &file, l).is_some()).expect("a line on screen");
-        let at = gutter(&rt, &file, line, false);
+        let line = *context(&file).iter().find(|&&l| !code(&rt, &file, l).is_empty()).expect("a line on screen");
+        let at = number(&rt, &file, line);
         drag(&mut rt, at, at);
-        assert!(rt.state.line_range.picked().is_some() && crate::ui::detail::find::is_open(&rt.state), "picking a line leaves find open");
-        assert_eq!(rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("lines-picked")).count(), 1);
-        rt.key(rune::KeyEvent::from(rune::Key::Escape));
-        frames(&mut rt, 2);
-        assert!(rt.state.line_range.picked().is_none() && crate::ui::detail::find::is_open(&rt.state));
-        rt.key(rune::KeyEvent::from(rune::Key::Escape));
-        frames(&mut rt, 2);
-        assert!(!crate::ui::detail::find::is_open(&rt.state));
+        assert!(lit(&rt).is_some() && find::is_open(&rt.state), "picking a line leaves find open");
+        escape(&mut rt);
+        assert!(lit(&rt).is_none() && find::is_open(&rt.state));
+        escape(&mut rt);
+        assert!(!find::is_open(&rt.state));
     }
 
     #[test]
-    fn a_press_on_a_number_takes_a_hover_card_down_and_none_opens_while_it_is_held() {
-        let _serial = crate::test_support::serial();
-        crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-        prefs::set_ephemeral(Some(prefs::Prefs::default()));
-        let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
-        rt.update(|s, _| {
-            crate::scene_line_range_thread(s);
-            prefs::update(|p| p.experimental_hover_cards = true);
-        });
-        frames(&mut rt, 40);
-        let card = |rt: &rune::Runtime<App>| rt.elements().into_iter().any(|e| e.key.as_deref() == Some(crate::ui::hover::SURFACE) && !e.exiting);
-        let face =
-            rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("hover-person-note-t1-"))).expect("a picture in the thread").rect;
-        let face = (face[0] + face[2] / 2.0, face[1] + face[3] / 2.0);
-        rt.pointer_move(face.0, face.1);
-        frames(&mut rt, 60);
-        assert!(card(&rt), "resting on a picture opens its card");
-        let code = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.trim() == "out.flush()?;")).expect("a line on screen").rect;
-        let number = (code[0] - 30.0, code[1] + 8.0);
-        rt.pointer_move(number.0, number.1);
-        rt.pointer_down(number.0, number.1);
-        frames(&mut rt, 3);
-        assert!(rt.state.line_range.tracking());
-        assert!(!card(&rt), "the press takes the card down");
-        rt.pointer_move(face.0, face.1);
-        frames(&mut rt, 60);
-        assert!(!card(&rt) && rt.state.hover.idle(), "and none opens while the lines are being picked");
-        rt.pointer_up(face.0, face.1);
-        frames(&mut rt, 3);
-        assert!(!rt.state.line_range.tracking());
-    }
-
-    #[test]
-    fn with_the_experiment_off_the_numbers_pick_nothing() {
+    fn with_the_experiment_off_a_drag_down_the_numbers_opens_no_box() {
         let _serial = crate::test_support::serial();
         let (mut rt, _, file) = changes(false);
-        let lines = plain(&file);
-        let (from, to) = (gutter(&rt, &file, lines[2], false), gutter(&rt, &file, lines[5], false));
+        let lines = context(&file);
+        let (from, to) = (number(&rt, &file, lines[1]), number(&rt, &file, lines[3]));
         drag(&mut rt, from, to);
-        assert!(rt.state.line_comment.is_none() && rt.state.line_range.picked().is_none() && !rt.state.line_range.tracking());
+        assert!(rt.state.line_comment.is_none() && rt.state.line_range.written.is_none());
     }
 
     #[test]
     fn the_code_still_selects_as_text_with_the_experiment_on() {
         let _serial = crate::test_support::serial();
         let (mut rt, _, file) = changes(true);
-        let lines = plain(&file);
-        let (a, b) = (lines[2], lines[3]);
-        let (from, to) = (line_at(&rt, &file, a).unwrap(), line_at(&rt, &file, b).unwrap());
+        let lines = context(&file);
+        let (a, b) = (code(&rt, &file, lines[1])[0], code(&rt, &file, lines[1] + 1)[0]);
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
-        rt.pointer_move(from.0 + 0.5, from.1);
-        rt.pointer_down(from.0 + 0.5, from.1);
+        drag(&mut rt, (a[0] + 0.5, a[1] + 8.0), (b[0] + b[2] - 0.5, b[1] + 8.0));
+        rt.key(KeyEvent { key: Key::Command('c'), mods: Mods { cmd: true, ..Default::default() } });
         rt.frame(1.0 / 60.0);
-        rt.pointer_move(to.0 + 400.0, to.1);
-        rt.frame(1.0 / 60.0);
-        rt.pointer_up(to.0 + 400.0, to.1);
-        rt.frame(1.0 / 60.0);
-        rt.key(rune::KeyEvent { key: rune::Key::Command('c'), mods: rune::Mods { cmd: true, ..Default::default() } });
-        rt.frame(1.0 / 60.0);
-        let copied = clipboard.text().expect("copying wrote the clipboard").to_string();
-        assert!(copied.starts_with(file.lines[a].text.as_str()), "{copied:?}");
-        assert!(copied.lines().count() >= 2 && rt.state.line_range.picked().is_none() && rt.state.line_comment.is_none());
+        let copied = clipboard.text().expect("the code was copied").to_string();
+        assert!(copied.contains(file.lines[lines[1]].text.trim()), "{copied}");
+        assert!(rt.state.line_comment.is_none() && rt.state.line_range.written.is_none());
+
+        let pasted = Rc::new(std::cell::RefCell::new(None));
+        let kept = pasted.clone();
+        rt.update(move |_, tx| tx.read_primary_selection(move |_: &mut App, text, _| *kept.borrow_mut() = text));
+        frames(&mut rt, 2);
+        assert_eq!(pasted.borrow_mut().take(), Some(copied), "a middle click pastes what a copy takes");
+    }
+
+    #[test]
+    fn a_press_on_a_number_takes_a_hover_card_down_and_none_opens_while_it_is_held() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(true, |app| {
+            crate::scene_line_range_thread(app);
+            prefs::update(|p| p.experimental_hover_cards = true);
+        });
+        frames(&mut rt, 10);
+        let card = |rt: &Runtime<App>| rt.elements().into_iter().any(|e| e.key.as_deref() == Some(crate::ui::hover::SURFACE) && !e.exiting);
+        let face =
+            rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("hover-person-note-t1-"))).expect("a picture in the thread").rect;
+        let face = (face[0] + face[2] / 2.0, face[1] + face[3] / 2.0);
+        rt.pointer_move(face.0, face.1);
+        frames(&mut rt, 60);
+        assert!(card(&rt), "resting on a picture opens its card");
+        let code = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_deref().is_some_and(|t| t.replace('\u{200b}', "").trim() == "out.write_rows(&rows)?;"))
+            .expect("a line on screen")
+            .rect;
+        rt.pointer_move(code[0] - 24.0, code[1] + 8.0);
+        rt.pointer_down(code[0] - 24.0, code[1] + 8.0);
+        frames(&mut rt, 3);
+        assert!(!card(&rt), "the press takes the card down");
+        rt.pointer_move(face.0, face.1);
+        frames(&mut rt, 60);
+        assert!(!card(&rt), "and none opens while the lines are being picked");
+        rt.pointer_up(face.0, face.1);
     }
 }

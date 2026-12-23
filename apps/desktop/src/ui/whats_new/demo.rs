@@ -1,15 +1,19 @@
 mod returning;
 
+use std::cell::OnceCell;
 use std::sync::LazyLock;
 
 use rune::{El, Spring, SpringPair, Transition, col, el, icon, row, text};
+use rune_kit::diff::{DiffRowKind, DiffState, DiffView};
 use rune_kit::{Kit, SegmentedControl};
 
-use crate::data::diff::{DiffMode, Item, LineKind};
+use crate::app::App;
+use crate::data::diff::DiffMode;
 use crate::data::models::FileDiff;
+use crate::data::patch::{self, Lines};
 use crate::data::releases::Demo;
 use crate::ui::components::{chip, filled_mark, keys};
-use crate::ui::diff;
+use crate::ui::detail::{diff_view, line_rows};
 use crate::ui::icons as I;
 use crate::ui::theme::{CARD_RADIUS, GUTTER, MEDIUM, Pal, SEMIBOLD, mono, ui};
 
@@ -86,11 +90,11 @@ pub fn timing(demo: Demo) -> Timing {
 }
 
 pub enum Pose {
-    Diffs(Diffs),
+    Change(Change),
     Returning(returning::Pose),
 }
 
-pub struct Diffs {
+pub struct Change {
     commits: bool,
     mode: DiffMode,
     view: View,
@@ -109,8 +113,8 @@ pub fn pose(demo: Demo, chapter: usize, beat: usize) -> Pose {
     match demo {
         Demo::CommitByCommit => {
             let arrived = beat >= entry(demo);
-            let file = |mode, before| Diffs { commits: false, mode, view: if arrived { View::File(mode) } else { before }, key: false };
-            Pose::Diffs(match chapter {
+            let file = |mode, before| Change { commits: false, mode, view: if arrived { View::File(mode) } else { before }, key: false };
+            Pose::Change(match chapter {
                 0 => file(DiffMode::Unified, LAST),
                 1 => file(DiffMode::Inline, View::File(DiffMode::Unified)),
                 2 => file(DiffMode::Split, View::File(DiffMode::Inline)),
@@ -121,7 +125,7 @@ pub fn pose(demo: Demo, chapter: usize, beat: usize) -> Pose {
                         2 => View::Commits { open: 0, viewed: 1 },
                         _ => LAST,
                     };
-                    Diffs { commits: true, mode: DiffMode::Split, view, key: beat == 3 }
+                    Change { commits: true, mode: DiffMode::Split, view, key: beat == 3 }
                 }
             })
         }
@@ -180,10 +184,10 @@ const ROWS: SpringPair = SpringPair::new(Spring::new(0.3, 0.0), Spring::new(0.2,
 
 const SWAP: SpringPair = SpringPair::new(Spring::new(0.25, 0.0), Spring::new(0.1, 0.0));
 
-pub fn stage(p: &Pal, k: &Kit, pose: &Pose) -> El {
+pub fn stage(s: &App, p: &Pal, k: &Kit, pose: &Pose) -> El {
     match pose {
-        Pose::Diffs(pose) => diffs(p, k, pose),
-        Pose::Returning(pose) => returning::stage(p, k, pose),
+        Pose::Change(pose) => tour(s, p, k, pose),
+        Pose::Returning(pose) => returning::stage(s, p, k, pose),
     }
 }
 
@@ -195,7 +199,7 @@ fn card(p: &Pal) -> El {
     col().w_full().h_full().padding(14.0).radius(CARD_RADIUS).clip_rounded(CARD_RADIUS).fill(p.paper).border(1.0, p.line)
 }
 
-fn diffs(p: &Pal, k: &Kit, pose: &Diffs) -> El {
+fn tour(s: &App, p: &Pal, k: &Kit, pose: &Change) -> El {
     let bar = row()
         .w_full()
         .h(28.0)
@@ -204,8 +208,8 @@ fn diffs(p: &Pal, k: &Kit, pose: &Diffs) -> El {
         .child(el().grow(1.0))
         .child(switch(k, &DiffMode::ALL.map(DiffMode::name), DiffMode::ALL.iter().position(|m| *m == pose.mode).unwrap_or(0), "Diff view"));
     let view = match pose.view {
-        View::File(mode) => file_view(p, k, mode).key("files"),
-        View::Commits { open, viewed } => commits_view(p, k, pose.mode, open, viewed).key("commits"),
+        View::File(mode) => file_view(s, p, k, mode).key("files"),
+        View::Commits { open, viewed } => commits_view(s, p, k, open, viewed).key("commits"),
     };
     let mut card = card(p).gap(12.0).child(bar).child(el().w_full().grow(1.0).min_h(0.0).child(view.transition(Transition::opacity().springs(ROWS))));
     if pose.key {
@@ -227,36 +231,73 @@ fn switch(k: &Kit, labels: &[&str], at: usize, label: &str) -> El {
     SegmentedControl::new(labels, Some(at)).label(label).fit().build(k)
 }
 
-fn file_view(p: &Pal, k: &Kit, mode: DiffMode) -> El {
-    let f = &*CHANGE_FILE;
-    let digits = diff::file_digits(f);
-    let mut rows = col().w_full();
-    for item in diff::items(f, mode).iter() {
-        rows = rows
-            .child(row_view(p, k, f, *item, mode, digits).key(format!("line-{}", item.anchor())).transition(Transition::opacity().hold_layout().springs(ROWS)));
-    }
-    col()
-        .w_full()
-        .radius(10.0)
-        .clip_rounded(10.0)
-        .border(1.0, p.strong_line)
-        .fill(p.paper)
-        .child(file_header(p, f))
-        .child(el().w_full().h(1.0).fill(p.strong_line))
-        .child(rows)
+/// A diff of the demos' made-up files. They're built once, the first time a demo is on screen.
+struct Drawn {
+    file: FileDiff,
+    lines: Lines,
+    diff: DiffState,
 }
 
-fn row_view(p: &Pal, k: &Kit, f: &FileDiff, item: Item, mode: DiffMode, digits: usize) -> El {
-    let line = |l: usize| diff::line_view(p, &f.lines[l], diff::line_spans(p, k, f, l), digits, None);
-    let content = match item {
-        Item::Line(l) if mode == DiffMode::Split && f.lines[l].kind == LineKind::Context => {
-            diff::split_context(p, &f.lines[l], diff::line_spans(p, k, f, l), digits, None, None)
-        }
-        Item::Line(l) => line(l),
-        Item::Merged { old, new } => diff::merged_view(p, k, f, old, new, digits, None),
-        Item::Pair(old, new) => diff::split_view(p, k, f, old.map(|l| (l, None)), new.map(|l| (l, None)), digits, None),
-    };
-    el().w_full().child(content.key(format!("{mode:?}")).transition(Transition::opacity().springs(SWAP)))
+impl Drawn {
+    fn new(file: &FileDiff, mode: DiffMode) -> Drawn {
+        let drawn = patch::file(file);
+        let mut diff = DiffState::new(vec![if mode == DiffMode::Inline { patch::inline(&drawn) } else { drawn }]);
+        diff.set_mode(diff_view::kit_mode(mode));
+        Drawn { file: file.clone(), lines: Lines::of(file), diff }
+    }
+}
+
+#[derive(Default)]
+pub struct Diffs(OnceCell<Vec<Drawn>>);
+
+const COMMIT: usize = DiffMode::ALL.len();
+const RETURNING: usize = COMMIT + COMMITS.len();
+
+impl Diffs {
+    fn drawn(&self) -> &Vec<Drawn> {
+        self.0.get_or_init(|| {
+            let mut drawn: Vec<Drawn> = DiffMode::ALL.iter().map(|&mode| Drawn::new(&CHANGE_FILE, mode)).collect();
+            drawn.extend(COMMIT_FILES.iter().map(|file| Drawn::new(file, DiffMode::Split)));
+            drawn.extend(returning::diffs());
+            drawn
+        })
+    }
+}
+
+type Header = Box<dyn Fn(&FileDiff) -> El>;
+
+/// With no `header` it's the lines alone.
+fn code(s: &App, p: &Pal, k: &Kit, at: usize, header: Option<Header>, under: fn(&Pal) -> El) -> El {
+    let (pal, bare) = (*p, header.is_none());
+    let view = DiffView::new(
+        move |s: &App| &s.demo_diffs.drawn()[at].diff,
+        move |s: &mut App| {
+            s.demo_diffs.drawn();
+            &mut s.demo_diffs.0.get_mut().expect("built just above")[at].diff
+        },
+    );
+    view.key(format!("demo-diff-{at}"))
+        .look(diff_view::look(p, k))
+        .code_font(diff_view::code_font())
+        .header_height(diff_view::HEADER)
+        .whole(true)
+        .file_header(move |s: &App, _, _| header.as_ref().map_or_else(el, |header| header(&s.demo_diffs.drawn()[at].file)))
+        .annotation(move |_: &App, _| under(&pal))
+        .decorate_row(move |s: &App, meta, row| {
+            if bare && meta.kind != DiffRowKind::Line {
+                return el();
+            }
+            let drawn = &s.demo_diffs.drawn()[at];
+            line_rows::dress(&pal, &drawn.file, &drawn.lines, &drawn.diff, meta, None, |_| Vec::new(), row)
+        })
+        .build(s, k)
+}
+
+fn file_view(s: &App, p: &Pal, k: &Kit, mode: DiffMode) -> El {
+    let at = DiffMode::ALL.iter().position(|m| *m == mode).unwrap_or(0);
+    let pal = *p;
+    let code = code(s, p, k, at, Some(Box::new(move |file| diff_view::headed(&pal, file_header(&pal, file)))), |_| el());
+    col().w_full().radius(10.0).clip_rounded(10.0).border(1.0, p.strong_line).fill(p.paper).child(code.transition(Transition::opacity().springs(SWAP)))
 }
 
 fn file_header(p: &Pal, f: &FileDiff) -> El {
@@ -293,7 +334,7 @@ fn counts(p: &Pal, added: usize, removed: usize) -> El {
     r
 }
 
-fn commits_view(p: &Pal, k: &Kit, mode: DiffMode, open: usize, viewed: usize) -> El {
+fn commits_view(s: &App, p: &Pal, k: &Kit, open: usize, viewed: usize) -> El {
     let mut list = col().w_full().gap(6.0);
     for (c, (sha, title, _)) in COMMITS.iter().enumerate() {
         let read = c < viewed;
@@ -306,12 +347,7 @@ fn commits_view(p: &Pal, k: &Kit, mode: DiffMode, open: usize, viewed: usize) ->
             .fill(p.paper)
             .child(commit_header(p, sha, title, read));
         if c == open {
-            let f = &COMMIT_FILES[c];
-            let digits = diff::file_digits(f);
-            let mut rows = col().w_full().child(el().w_full().h(1.0).fill(p.strong_line));
-            for item in diff::items(f, mode).iter().filter(|i| f.lines[i.anchor()].kind != LineKind::Hunk) {
-                rows = rows.child(row_view(p, k, f, *item, mode, digits).key(format!("line-{}", item.anchor())));
-            }
+            let rows = col().w_full().child(el().w_full().h(1.0).fill(p.strong_line)).child(code(s, p, k, COMMIT + c, None, |_| el()));
             card = card.child(rows.key("diff").transition(Transition::opacity().hold_layout().springs(ROWS)));
         }
         list = list.child(card);

@@ -7,7 +7,7 @@ use rune_kit::headless::tree::{TreeItemAria, TreeNavAction, TreeNodeState, decod
 use rune_kit::search::Fold;
 use rune_kit::{Kit, TextInput};
 
-use super::{Jump, Page, Row, Tab, commits, filter, folder_key, folder_open, go, guide, kept_page, list_edge, set_viewed};
+use super::{Jump, Page, Row, commits, diff_view, filter, folder_key, folder_open, go, guide, kept_page, list_edge, set_viewed};
 use crate::app::App;
 use crate::data::file_tree::{FileTree, Node};
 use crate::data::models::{FileDiff, MergeRequest};
@@ -241,9 +241,8 @@ impl Listing {
             Node::Folder(d) => (Row::Folder(d), format!("folder-{d}")),
             Node::File(f) => (Row::Entry(f), format!("file-entry-{f}")),
         };
-        let list = Tab::Changes.list_key();
-        tx.scroll_into_view_in(list, row.key(&self.files, &[]));
-        tx.focus_when_shown_in(list, element, true);
+        tx.scroll_into_view_in(diff_view::FILES, row.key(&self.files, &[]));
+        tx.focus_when_shown_in(diff_view::FILES, element, true);
     }
 }
 
@@ -406,7 +405,7 @@ pub(super) fn no_match(s: &App, p: &Pal, page: &Page) -> El {
 mod tests {
     use rune::Runtime;
 
-    use super::super::kept_pages;
+    use super::super::{Tab, kept_pages};
     use super::*;
 
     fn window(prefs: prefs::Prefs, files: Vec<FileDiff>) -> (Runtime<App>, String) {
@@ -742,8 +741,8 @@ mod tests {
             "the matches, whatever their case, under the folders that lead to them, open"
         );
         assert!(rt.state.folders.is_empty(), "nothing is remembered as opened by hand");
-        let headers = kept_page(&id, |_, page| Some(page.rows.iter().filter(|r| matches!(r, Row::FileHeader(_))).count()));
-        assert_eq!(headers, Some(40), "every file's diff is still under the list");
+        let drawn = rt.state.diff_view.of(&id).map(|diff| diff.files().len());
+        assert_eq!(drawn, Some(40), "every file's diff is still under the list");
         let says = |rt: &Runtime<App>, said: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(said));
         assert!(says(&rt, "0 of 40 viewed"), "and the count is of every file");
         assert!(says(&rt, "6 of 40"), "of the forty listed");

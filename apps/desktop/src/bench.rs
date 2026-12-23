@@ -7,11 +7,13 @@ use rune::{TextEdit, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use rune_kit::diff::PreparedDiff;
+
 use crate::app::App;
 use crate::data::forge::Forge;
 use crate::data::models::{Discussion, FileDiff, MergeRequest, Person};
 use crate::data::store::{Account, QueueMode, Store};
-use crate::data::{gitlab, markup, styler};
+use crate::data::{gitlab, markup, patch};
 use crate::ui::detail;
 
 /// Swift's `Date` counts from 2001-01-01; Unix time from 1970.
@@ -208,12 +210,10 @@ pub fn run(folder: &Path, label: &str) -> i32 {
     stats.push(measure("decode + parse every diff", 7, || diffs = recording.diffs()));
     let files: Vec<&FileDiff> = diffs.values().flatten().collect();
     let lines: usize = files.iter().map(|f| f.lines.len()).sum();
-    stats.push(measure(format!("highlight every diff ({} files, {lines} lines)", files.len()), 7, || {
-        for file in &files {
-            std::hint::black_box(crate::ui::diff::style_file(file));
-        }
+    stats.push(measure(format!("lay out every diff ({} files, {lines} lines)", files.len()), 7, || {
+        std::hint::black_box(PreparedDiff::new(files.iter().map(|file| patch::file(file)).collect()));
     }));
-    stats.push(measure("  … of which lexing alone", 7, || {
+    stats.push(measure("lex every diff", 7, || {
         for file in &files {
             if let Some(lang) = rune_kit::syntax::lang_for_path(&file.new_path) {
                 let code: Vec<&str> = file.lines.iter().map(|l| l.text.as_str()).collect();
@@ -222,16 +222,8 @@ pub fn run(folder: &Path, label: &str) -> i32 {
         }
     }));
     let big = synthetic_file(6000);
-    let tokens: usize = crate::ui::diff::style_file(&big).iter().map(|l| l.tokens.len()).sum();
-    println!("the 6,000-line diff lexes into {tokens} tokens");
-    stats.push(measure("highlight one 6,000-line TypeScript diff", 7, || {
-        std::hint::black_box(crate::ui::diff::style_file(&big));
-    }));
-    let pairs = synthetic_pairs(2000);
-    stats.push(measure("word diff 2,000 long line pairs", 7, || {
-        for (a, b) in &pairs {
-            std::hint::black_box(styler::changed_ranges(a, b));
-        }
+    stats.push(measure("lay out one 6,000-line TypeScript diff", 7, || {
+        std::hint::black_box(PreparedDiff::new(vec![patch::file(&big)]));
     }));
     let texts: Vec<&str> = recording
         .all()
@@ -441,7 +433,7 @@ impl Driver {
             }
             Step::Show { id, tab, cold } => {
                 if cold {
-                    crate::ui::diff::forget_styles();
+                    s.diff_view = Default::default();
                 }
                 s.detail_tabs.insert(
                     id.clone(),
@@ -456,7 +448,7 @@ impl Driver {
                 }
             }
             Step::Scroll { id, y } => {
-                tx.scroll_to_instant(detail::scroll_key(&id, s.tab(&id)), 0.0, y);
+                tx.scroll_to_instant(detail::diff_view::scroll_key(&id), 0.0, y);
                 tx.wake_after(Duration::from_millis(16));
                 return false;
             }
@@ -745,14 +737,32 @@ fn synthetic_file(lines: usize) -> FileDiff {
     gitlab::file_diffs_from_json(json.to_string().as_bytes()).expect("synthetic diff").remove(0)
 }
 
-fn synthetic_pairs(count: usize) -> Vec<(String, String)> {
-    (0..count)
-        .map(|i| {
-            let words: Vec<String> = (0..45).map(|j| format!("word{}", (j * 7 + i) % 13)).collect();
-            let mut changed = words.clone();
-            changed[i % 45] = "changed".into();
-            changed[(i * 3) % 45] = "edited".into();
-            (words.join(" "), changed.join(" "))
-        })
-        .collect()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::detail::diff_view::tests::{diff, id, window};
+
+    #[test]
+    fn the_scroll_steps_take_the_changes_to_their_end_and_say_how_far_that_was() {
+        let _serial = crate::test_support::serial();
+        let out = std::env::temp_dir().join(format!("mrow-marks-{}.json", std::process::id()));
+        let mut rt = window(crate::scene_big_diff);
+        let id = id(&rt);
+        let steps = |y: f32| (Some("scroll".to_string()), Step::Scroll { id: id.clone(), y });
+        let plan: Plan = (1..=40).map(|i| steps(240.0 * i as f32)).chain((1..=20).map(|i| steps(20_000.0 * i as f32))).collect();
+        let driver = Driver { plan, at: 0, scrolled: false, chat_end: 0.0, marks: Vec::new(), out: out.clone() };
+        rt.update(move |s, _| s.bench = Some(driver));
+        for frame in 0..80 {
+            rt.frame(1.0 / 60.0);
+            if frame == 39 {
+                assert!(diff(&rt).visible_rows().start > 100, "each step moves it: {:?}", diff(&rt).visible_rows());
+            }
+        }
+        assert_eq!(diff(&rt).visible_rows().end, diff(&rt).row_count());
+        let marks: Vec<(String, f64)> = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        let marks: HashMap<String, f64> = marks.into_iter().collect();
+        std::fs::remove_file(out).unwrap();
+        assert_eq!(marks["@scrolled"], marks["@page height"]);
+        assert!(marks["@scrolled"] > 20.0 * diff(&rt).row_count() as f64 * 0.9);
+    }
 }

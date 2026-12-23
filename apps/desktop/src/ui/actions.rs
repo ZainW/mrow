@@ -1006,10 +1006,10 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             s.confirm = None;
             true
         }
-        rune::Key::Escape if crate::ui::detail::ranges::escape(s) => true,
+        rune::Key::Escape if crate::ui::detail::diff_view::lets_go(s) => true,
         rune::Key::Escape if crate::ui::detail::find::is_open(s) => crate::ui::detail::find::close(s, tx),
         _ if letter.is_some() => letter.is_some_and(|run| run(s, tx)),
-        _ if !covered && crate::ui::detail::kit_diff::on_key(s, ev, tx) => true,
+        _ if !covered && crate::ui::detail::diff_view::on_key(s, ev, tx) => true,
         _ if cfg!(not(target_os = "macos")) => match chorded(ev, tx) {
             Some(command) => {
                 dispatch(s, tx, command.id, command.run);

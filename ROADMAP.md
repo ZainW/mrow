@@ -79,6 +79,7 @@ roughly by value.
 - **Exported changes** marks files whose `pub` or `export` declarations changed, expands under a file header to jump to those lines, and filters Changes to those files.
 - Changes gives code more room, sets hunk ranges and their context apart, makes changed words and file names easier to read, and puts the viewed progress beside its count.
 - Wrapped code is indented with a continuation mark in the gutter, gutters fit the line numbers, and long lines fade at the side they scroll past.
+- Rune's own diff view draws every diff in Changes, as Unified, Inline or Split; the experiment's switch is gone. The file list stays over the diff in a scroller of its own, and **Hide Files** folds it to its toolbar.
 
 ### Keyboard and accessibility
 
@@ -107,7 +108,6 @@ roughly by value.
 - Review windows (experimental): open a request in a window of its own.
 - Comment on several lines (experimental): drag down line numbers or Shift-click one to leave one comment on the lines between.
 - Compare changed pictures (experimental): see a picture's old and new versions side by side, under a divider, or one over the other.
-- Rune's diff view (experimental): draw the Changes tab's unified or split diffs with Rune's own diff view, beside Mrow's.
 
 ## Not verified against a live forge
 

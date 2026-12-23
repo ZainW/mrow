@@ -1,4 +1,4 @@
-mod demo;
+pub mod demo;
 
 use std::cell::Cell;
 
@@ -262,7 +262,7 @@ fn stage_block(s: &App, p: &Pal, k: &Kit, tour: &Tour, demo: Demo, title: &str, 
     let chapters = demo.chapters();
     let pose = demo::pose(demo, tour.chapter, if reduced { demo::still(demo, tour.chapter) } else { tour.beat });
     let caption = chapters.get(tour.chapter).map_or("", |c| c.caption);
-    let stage = demo::stage(p, k, &pose).key("whats-new-stage").role("img").label(format!("{title}: {caption}"));
+    let stage = demo::stage(s, p, k, &pose).key("whats-new-stage").role("img").label(format!("{title}: {caption}"));
     let mut pills = row().key("whats-new-chapters").role("tablist").label(title.to_string()).focus_group().gap(4.0);
     for (i, chapter) in chapters.iter().enumerate() {
         pills = pills.child(pill(s, p, tour, i, chapter, reduced));
