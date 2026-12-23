@@ -1,5 +1,3 @@
-//! GitLab through `glab`: one GraphQL query for the queue, REST for diffs, threads and actions.
-
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -25,7 +23,6 @@ const MR_FIELDS: &str = "
       nodes { body createdAt author { username name avatarUrl } }
     }";
 
-/// What only matters on my own merge requests: how many threads are open, and which job failed.
 const MINE_FIELDS: &str = "
     resolvableDiscussionsCount resolvedDiscussionsCount autoMergeEnabled
     headPipeline { jobs(statuses: FAILED, first: 3) { nodes { name } } }";
@@ -37,8 +34,6 @@ const MINE_FIELDS: &str = "
 /// `default_branch` are unknown, which the app already takes as "can't tell".
 const OPTIONAL: &[(&str, &str)] = &[("diffHeadSha", " diffHeadSha"), ("rootRef", " repository { rootRef }")];
 
-/// The queue's query: the merge requests I'm asked to review, or (`mine`) the ones I wrote,
-/// without the optional fields the host is `lacking`.
 fn queue_query(mine: bool, lacking: &[&str]) -> String {
     let (list, extra) = if mine { ("authoredMergeRequests", MINE_FIELDS) } else { ("reviewRequestedMergeRequests", "") };
     let fields = OPTIONAL.iter().filter(|(field, _)| lacking.contains(field)).fold(MR_FIELDS.to_string(), |fields, (_, asks)| fields.replace(asks, ""));
@@ -57,7 +52,6 @@ fn queue_query(mine: bool, lacking: &[&str]) -> String {
     )
 }
 
-/// Older activity for one merge request, when its newest 100 notes didn't include my request.
 const MORE_NOTES: &str = "query($path: ID!, $iid: String!, $before: String) {
       project(fullPath: $path) {
         mergeRequest(iid: $iid) {
@@ -68,8 +62,6 @@ const MORE_NOTES: &str = "query($path: ID!, $iid: String!, $before: String) {
         }
       }
     }";
-
-// MARK: GraphQL payloads
 
 #[derive(Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -248,11 +240,8 @@ fn cli() -> Cli {
     Cli::glab()
 }
 
-// MARK: Queue
-
 pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     let since = chrono::Utc::now() - chrono::Duration::days(done_days);
-    // Read once: every fetch asks the same host, and each request records it.
     let host = cli().host();
     let on = cli().on(Some(host.clone()));
     let (a, b, c, d) = (on.clone(), on.clone(), on.clone(), on.clone());
@@ -276,7 +265,6 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
     let open = build_all(&opened.1);
     let mut done = build_all(&merged.1);
     done.extend(build_all(&closed.1));
-    // My own are a second ask: if it fails, the reviews above still show.
     let (mine, mine_error) = match authored {
         Ok(found) => (found.1.iter().map(|n| build(n, &me.username, &[], &host)).collect(), None),
         Err(e) => (vec![], Some(e)),
@@ -313,8 +301,6 @@ fn fetch(cli: &Cli, state: &str, since: Option<Date>, pages: usize, mine: bool) 
     Ok((user, nodes))
 }
 
-/// Busy merge requests can have more than 100 activity notes, and only the newest 100 come
-/// with the queue; page back through older ones until the review request turns up.
 fn fetch_missing_request_notes(cli: &Cli, nodes: &[MrNode], me: &str) -> std::collections::HashMap<String, Vec<ActivityNote>> {
     let missing: Vec<MrNode> = nodes
         .iter()
@@ -381,7 +367,6 @@ fn is_push(body: &str) -> bool {
     words.next().is_some_and(|n| n.parse::<u32>().is_ok()) && words.next().is_some_and(|w| w.trim_end_matches(':').starts_with("commit"))
 }
 
-/// When I last gave a verdict, and when commits last landed after that (None if none did).
 pub fn review_activity(notes: &[ActivityNote], me: &str) -> (Option<Date>, Option<Date>) {
     let mine = |n: &&ActivityNote| n.author.as_ref().is_some_and(|a| a.username.eq_ignore_ascii_case(me));
     let reviewed = notes.iter().filter(mine).filter(|n| is_verdict(&n.body)).map(|n| n.created_at).max();
@@ -395,10 +380,8 @@ fn mentions(text: &str, username: &str) -> bool {
     let mut from = 0;
     while let Some(at) = lower[from..].find(&handle) {
         let end = from + at + handle.len();
-        // "@zain42" shouldn't match "@zain42bot".
         let mut next = lower[end..].chars();
         let first = next.clone().next();
-        // A "." only continues the handle if more of it follows ("@alex.smith", not "@alex.").
         let continues = first.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-')
             || (first == Some('.') && {
                 next.next();
@@ -478,8 +461,6 @@ fn build(node: &MrNode, me: &str, extra: &[ActivityNote], host: &str) -> MergeRe
     }
 }
 
-// MARK: Details
-
 pub(super) fn stack_parts(item: &MergeRequest, direction: Direction, branch: &str) -> Result<Vec<Part>, String> {
     stack_parts_from_json(&item.cli().api(&[stack_path(item, direction, branch)], None)?)
 }
@@ -539,9 +520,6 @@ struct RestDiff {
     generated_file: Option<bool>,
 }
 
-/// The diffs come from two endpoints, so the commits are read on both sides of the diffs: if a
-/// push landed in between, try again, and failing that, leave the commits out (which turns off
-/// comments on lines until a reload).
 pub fn diffs(item: &MergeRequest) -> Result<(Vec<FileDiff>, Option<DiffRefs>), String> {
     for _ in 0..2 {
         let before = diff_refs(item).ok().flatten();
@@ -559,7 +537,6 @@ fn file_diffs(item: &MergeRequest) -> Result<Vec<FileDiff>, String> {
     Ok(files.into_iter().map(file_diff).collect())
 }
 
-/// A recorded `/diffs` response (all pages in one array), for the benchmark.
 pub fn file_diffs_from_json(raw: &[u8]) -> Result<Vec<FileDiff>, String> {
     let files: Vec<RestDiff> = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
     Ok(files.into_iter().map(file_diff).collect())
@@ -604,7 +581,6 @@ pub fn list_commits(item: &MergeRequest) -> Result<(Vec<Commit>, Option<Cut>), S
     Ok((newest_first.into_iter().rev().map(rest_commit).collect(), more.then_some(Cut::Oldest)))
 }
 
-/// One commit's files, the first 1000 at most, and whether it changed more.
 pub fn files_of_commit(item: &MergeRequest, sha: &str) -> Result<(Vec<FileDiff>, bool), String> {
     let cli = item.cli();
     let path = format!("projects/{}/repository/commits/{sha}/diff", item.project_id());
@@ -619,7 +595,6 @@ fn rest_commit(c: RestCommit) -> Commit {
     Commit::new(c.id, &c.message, Person::new(&c.author_name, &c.author_name), c.authored_date, Vec::new())
 }
 
-/// A page of `/commits`, newest first, as commits oldest first with no files yet.
 #[cfg(test)]
 pub fn commit_list(raw: &[u8]) -> Result<Vec<Commit>, String> {
     let list: Vec<RestCommit> = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
@@ -665,13 +640,10 @@ struct RestAuthor {
 struct RestDraft {
     id: i64,
     note: String,
-    /// The thread it replies to.
     discussion_id: Option<String>,
     position: Option<Position>,
 }
 
-/// The threads, with my pending drafts in place: a reply in its thread, the rest as threads of
-/// their own at the end.
 pub fn discussions(item: &MergeRequest) -> Result<Vec<Discussion>, String> {
     let drafts_path = format!("{}/draft_notes", base(item));
     let cli = item.cli();
@@ -687,7 +659,6 @@ pub fn discussions(item: &MergeRequest) -> Result<Vec<Discussion>, String> {
     Ok(with_drafts(threads, drafts, &Person { username: me.username, name: me.name, avatar_url: me.avatar_url }, chrono::Utc::now()))
 }
 
-/// Recorded `/discussions` and `/draft_notes` responses, for the self-tests.
 #[cfg(test)]
 pub fn discussions_with_drafts_from_json(threads: &str, drafts: &str, me: &Person, now: Date) -> Result<Vec<Discussion>, String> {
     let threads: Vec<RestDiscussion> = serde_json::from_str(threads).map_err(|e| e.to_string())?;
@@ -720,7 +691,6 @@ fn with_drafts(mut threads: Vec<Discussion>, drafts: Vec<RestDraft>, me: &Person
     threads
 }
 
-/// A recorded `/discussions` response, for the benchmark.
 pub fn discussions_from_json(raw: &[u8]) -> Result<Vec<Discussion>, String> {
     let threads: Vec<RestDiscussion> = serde_json::from_slice(raw).map_err(|e| e.to_string())?;
     Ok(threads.into_iter().map(discussion).collect())
@@ -749,8 +719,6 @@ fn discussion(d: RestDiscussion) -> Discussion {
         node_id: None,
     }
 }
-
-// MARK: Actions
 
 /// Approves the commit `sha`: GitLab refuses with a 409 when it isn't the head any more.
 pub fn approve(item: &MergeRequest, sha: &str) -> Result<(), String> {
@@ -797,14 +765,12 @@ pub fn mark_ready(item: &MergeRequest) -> Result<(), String> {
     mutate(item, query, "mergeRequestSetDraft")
 }
 
-/// Runs a mutation on the merge request that answers with a list of `errors` under `field`.
 fn mutate(item: &MergeRequest, query: &str, field: &str) -> Result<(), String> {
     let payload: Value = item.cli().graphql(query, &[("path", Some(item.project_path.clone())), ("iid", Some(item.iid.clone()))], &[])?;
     let errors: Vec<&str> = payload[field]["errors"].as_array().map(|e| e.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
 }
 
-/// Points it at another branch: what a stacked merge request needs once the one below it merged.
 pub fn retarget(item: &MergeRequest, branch: &str) -> Result<(), String> {
     item.cli().send(&base(item), "PUT", &json!({ "target_branch": branch })).map(drop)
 }
@@ -873,7 +839,6 @@ fn line_code(file: &FileDiff, line: &DiffLine) -> Option<String> {
             for l in &file.lines {
                 match l.kind {
                     LineKind::Hunk => {
-                        // @@ -343,8 +343,8 @@ context
                         let mut starts = l
                             .text
                             .split(' ')
@@ -906,8 +871,6 @@ pub fn reply(item: &MergeRequest, thread: &Discussion, body: &str) -> Result<(),
 pub fn set_resolved(item: &MergeRequest, thread: &Discussion, resolved: bool) -> Result<(), String> {
     item.cli().send(&format!("{}/discussions/{}", base(item), thread.id), "PUT", &json!({ "resolved": resolved })).map(drop)
 }
-
-// MARK: Reviews
 
 pub fn draft_comment(item: &MergeRequest, body: &str) -> Result<(), String> {
     item.cli().send(&format!("{}/draft_notes", base(item)), "POST", &json!({ "note": body })).map(drop)
@@ -947,7 +910,6 @@ pub fn delete_draft(item: &MergeRequest, note: &Note) -> Result<(), String> {
 pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Option<&str>) -> Result<(), Stopped> {
     let mut sent = Sent::default();
     let stopped = |at: ReviewStep, sent: Sent| move |error: String| Stopped { at, sent, error };
-    // Read before anything is sent: whether there are comments to publish.
     let drafts: Vec<RestDraft> = paged_rest(&item.cli(), &format!("{}/draft_notes", base(item)), 5).map_err(Stopped::whole)?;
     if verdict == Verdict::Approve {
         let sha = sha.ok_or_else(|| Stopped::whole(super::store::NOT_LOADED))?;
@@ -969,8 +931,6 @@ pub fn submit_review(item: &MergeRequest, verdict: Verdict, body: &str, sha: Opt
     Ok(())
 }
 
-// MARK: Files
-
 /// A file's bytes at a commit. The commit can be on a fork's branch: the project keeps a ref to
 /// each merge request's head, so its commits are found here too.
 pub fn file_at(item: &MergeRequest, path: &str, sha: &str) -> Result<Vec<u8>, String> {
@@ -986,9 +946,6 @@ pub(super) fn file_args(id: &str, path: &str, rev: &str, lfs: bool) -> Vec<Strin
     vec![format!("projects/{id}/repository/files/{path}/raw?ref={rev}{}", if lfs { "&lfs=true" } else { "" })]
 }
 
-// MARK: Managing my own
-
-/// A project member, as `/members/all` lists them.
 #[derive(Deserialize)]
 struct RestMember {
     username: String,
@@ -998,7 +955,6 @@ struct RestMember {
     state: Option<String>,
 }
 
-/// Escapes text for a query string.
 fn escape(text: &str) -> String {
     text.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
@@ -1007,7 +963,6 @@ pub fn review_requests(item: &MergeRequest) -> Result<ReviewRequests, String> {
     review_requests_from_json(&item.cli().api(&[base(item)], None)?)
 }
 
-/// A `/merge_requests/:iid` response.
 pub fn review_requests_from_json(raw: &[u8]) -> Result<ReviewRequests, String> {
     #[derive(Deserialize)]
     struct Now {
@@ -1028,7 +983,6 @@ pub fn find_people(item: &MergeRequest, query: &str) -> Result<Vec<Person>, Stri
     people_from_json(&item.cli().api(&[path], None)?)
 }
 
-/// A `/members/all` response, active members only, each once.
 pub fn people_from_json(raw: &[u8]) -> Result<Vec<Person>, String> {
     let members: Vec<RestMember> = serde_json::from_slice(raw).map_err(|e| format!("GitLab sent something unexpected: {e}"))?;
     let mut seen = std::collections::HashSet::new();
@@ -1136,10 +1090,6 @@ pub fn edit(item: &MergeRequest, title: Option<&str>, description: Option<&str>,
     item.cli().send(&base(item), "PUT", &body).map(drop)
 }
 
-// MARK: My comments
-//
-// A note is addressed by its own id under the merge request, in a thread or not.
-
 pub fn edit_note(item: &MergeRequest, note: &Note, body: &str) -> Result<(), String> {
     item.cli().send(&format!("{}/notes/{}", base(item), note.id), "PUT", &json!({ "body": body })).map(drop)
 }
@@ -1147,8 +1097,6 @@ pub fn edit_note(item: &MergeRequest, note: &Note, body: &str) -> Result<(), Str
 pub fn delete_note(item: &MergeRequest, note: &Note) -> Result<(), String> {
     item.cli().api(&["-X".into(), "DELETE".into(), format!("{}/notes/{}", base(item), note.id)], None).map(drop)
 }
-
-// MARK: Jobs
 
 #[derive(Deserialize)]
 struct RestPipeline {
@@ -1174,7 +1122,6 @@ fn job_path(item: &MergeRequest, job: &Job) -> String {
     format!("projects/{project}/jobs/{}", job.id)
 }
 
-/// The jobs of the merge request's latest pipeline, without the ones retried since.
 pub fn jobs(item: &MergeRequest) -> Result<Vec<Job>, String> {
     let latest: Vec<RestPipeline> = item.cli().api_json(&format!("{}/pipelines?per_page=1", base(item)))?;
     let Some(pipeline) = latest.first() else { return Ok(vec![]) };
@@ -1189,7 +1136,6 @@ pub fn jobs(item: &MergeRequest) -> Result<Vec<Job>, String> {
     Ok(jobs)
 }
 
-/// A recorded `/pipelines/:id/jobs` response, for the self-tests.
 #[cfg(test)]
 pub fn jobs_from_json(raw: &str) -> Result<Vec<Job>, String> {
     Ok(gitlab_jobs(serde_json::from_str(raw).map_err(|e| e.to_string())?))
@@ -1221,13 +1167,11 @@ fn gitlab_jobs(mut rest: Vec<RestJob>) -> Vec<Job> {
     by_stage(jobs)
 }
 
-/// Retries a finished job, or runs a manual one.
 pub fn retry_job(item: &MergeRequest, job: &Job) -> Result<(), String> {
     let verb = if job.status == PipelineStatus::Manual { "play" } else { "retry" };
     item.cli().send(&format!("{}/{verb}", job_path(item, job)), "POST", &json!({})).map(drop)
 }
 
-/// The job's whole log, as plain text.
 pub fn job_log(item: &MergeRequest, job: &Job) -> Result<Vec<u8>, String> {
     item.cli().api(&[format!("{}/trace", job_path(item, job))], None)
 }

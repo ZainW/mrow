@@ -1,20 +1,3 @@
-//! Comments the agent drafts for the merge request. The agent has no way to post: it writes each
-//! comment in a fence, and the chat shows it as a card the user edits and posts, or leaves.
-//!
-//! ````text
-//! ```comment
-//! A comment on the whole merge request.
-//! ```
-//!
-//! ```comment src/export/job.rs:42
-//! A comment on line 42 of the new version of that file.
-//! ```
-//! ````
-//!
-//! A comment holding a code block (a GitHub `suggestion`) uses a longer fence around it.
-
-/// The instructions that go with the first question; `outside` when the forge takes comments
-/// on lines the diff doesn't show.
 pub fn instructions(outside: bool) -> String {
     let unshown = if outside {
         "A line the diff doesn't show works too, in a file the diff changes, numbered as in the new version of the file."
@@ -34,7 +17,6 @@ pub struct Proposal {
     pub path: Option<String>,
     pub line: Option<i64>,
     pub body: String,
-    /// Still streaming: its fence hasn't closed.
     pub open: bool,
 }
 
@@ -44,7 +26,6 @@ pub enum Segment {
     Comment(Proposal),
 }
 
-/// The opening fence of a comment: its fence and what follows `comment`.
 fn opening(line: &str) -> Option<(String, &str)> {
     let trimmed = line.trim_start();
     let mark = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
@@ -60,20 +41,14 @@ fn opening(line: &str) -> Option<(String, &str)> {
     Some((mark.to_string().repeat(count), rest.trim()))
 }
 
-/// "src/x.rs:42" → (path, line). A range ("src/x.rs:40-42") is its first line. Agents also
-/// write "src/x.rs:L42", "src/x.rs#L42", "src/x.rs:42:7" and "src/x.rs line 42", so those read
-/// the same. A bare path, or one with a line that isn't a number, keeps its path, so the
-/// comment names its file.
 fn target(info: &str) -> (Option<String>, Option<i64>) {
     let info = info.trim().trim_matches('`').trim();
     if info.is_empty() {
         return (None, None);
     }
-    // Split at the last mark, so a path holding a space, `:` or `#` keeps its line.
     let colon = || {
         let (rest, last) = info.rsplit_once(':')?;
         let last = line_number(last)?;
-        // "x.rs:42:7": the last number is a column.
         match rest.rsplit_once(':').and_then(|(path, line)| Some((path, line_number(line)?))) {
             Some((path, line)) if !path.is_empty() => Some((path, line)),
             _ => Some((rest, last)),
@@ -92,7 +67,6 @@ fn target(info: &str) -> (Option<String>, Option<i64>) {
     }
 }
 
-/// "42", "L42", " line 42", "40-42", "L40-L42" → the first line, if that's what it is.
 fn line_number(text: &str) -> Option<i64> {
     let text = text.trim();
     let text = text.strip_prefix("lines").or_else(|| text.strip_prefix("line")).unwrap_or(text).trim_start();
@@ -104,7 +78,6 @@ fn line_number(text: &str) -> Option<i64> {
     digits.parse().ok().filter(|n| *n > 0)
 }
 
-/// An answer split into its text and the comments drafted in it, in order.
 pub fn split(text: &str) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     let mut prose: Vec<&str> = Vec::new();
@@ -138,8 +111,6 @@ pub fn split(text: &str) -> Vec<Segment> {
 }
 
 impl Proposal {
-    /// Names this comment across launches: the merge request, its place and its text as drafted.
-    /// A reopened chat gives its entries new ids, so this is how a posted comment stays posted.
     pub fn key(&self, item: &str) -> String {
         let line = self.line.map(|l| l.to_string()).unwrap_or_default();
         let place = self.path.as_deref().unwrap_or("");
@@ -178,7 +149,6 @@ mod tests {
             other => panic!("{other:?}"),
         };
         let first = draft("```comment a.rs:3\nCheck this.\n```");
-        // Replayed after a relaunch: the same text, under a new entry id.
         assert_eq!(first.key("gid://mr/1"), draft("```comment a.rs:3\nCheck this.\n```").key("gid://mr/1"));
         assert_ne!(first.key("gid://mr/1"), draft("```comment a.rs:4\nCheck this.\n```").key("gid://mr/1"));
         assert_ne!(first.key("gid://mr/1"), first.key("gid://mr/2"));

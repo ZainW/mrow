@@ -1,12 +1,3 @@
-//! The "What's new" sheet, shown once after an update: the release's headline, its lead feature
-//! played as a live demo on a small stage, the other features as cards, and Continue.
-//!
-//! The demo runs on a timeline kept here: a chapter and a beat within it, stamped with the frame
-//! clock and stepped from the poll hook. Each beat is a pose the stage draws; Rune's layout and
-//! presence motion carry it from one pose to the next. It holds still while the pointer is on
-//! the stage or the window is in the background, and under Reduce Motion it moves only when a
-//! chapter is picked.
-
 mod demo;
 
 use std::cell::Cell;
@@ -26,19 +17,14 @@ const WIDTH: f32 = 760.0;
 const PAD: f32 = 28.0;
 const PILL_WIDTH: f32 = 84.0;
 
-/// The sheet while it's open: which release, and where its demo is.
 pub struct Tour {
     pub release: &'static Release,
     chapter: usize,
     beat: usize,
-    /// The clock when the chapter started, moved on by the time it spent paused.
     start: f64,
-    /// While paused, the clock when it paused.
     held: Option<f64>,
     hovered: bool,
-    /// The window is in the background.
     away: bool,
-    /// The view's Reduce Motion, for the poll, which has no `Cx`.
     reduced: Cell<bool>,
 }
 
@@ -61,7 +47,6 @@ impl Tour {
         self.hovered || self.away || self.reduced.get()
     }
 
-    /// Starts or ends a pause to match why it should be paused.
     fn repause(&mut self, clock: f64) {
         match (self.paused(), self.held) {
             (true, None) => self.held = Some(clock),
@@ -77,8 +62,6 @@ impl Tour {
         self.held.unwrap_or(now) - self.start
     }
 
-    /// Goes to `chapter` as a pick does: its first change already made, the clock running from
-    /// there (or held there, while paused).
     fn jump(&mut self, chapter: usize, clock: f64) {
         let Some(demo) = self.demo() else { return };
         self.chapter = chapter;
@@ -89,8 +72,6 @@ impl Tour {
         }
     }
 
-    /// Holds the demo on `chapter`'s still pose, as the pointer resting on the stage would.
-    /// For scenes, which draw one moment.
     pub fn hold_at(&mut self, chapter: usize) {
         let Some(demo) = self.demo() else { return };
         self.chapter = chapter;
@@ -107,7 +88,6 @@ impl Tour {
         }
     }
 
-    /// Moves the timeline to `clock`: whether the pose changed, and when it next will.
     fn tick(&mut self, clock: f64) -> (bool, Option<f64>) {
         const SLACK: f64 = 1e-6;
         self.repause(clock);
@@ -119,7 +99,6 @@ impl Tour {
         let mut changed = false;
         loop {
             let length = demo::length(demo, self.chapter);
-            // A wake lands on `start + length` exactly; rounding mustn't leave it just short.
             if clock - self.start < length - SLACK {
                 break;
             }
@@ -136,30 +115,22 @@ impl Tour {
         (changed, Some(self.start + next))
     }
 
-    /// Whether the pose the demo just came to arrives with motion, or lands at once.
     fn moves(&self) -> bool {
         self.demo().is_some_and(|demo| demo::moves(demo, self.beat))
     }
 
-    /// How far through its chapter the demo is, 0 to 1.
     fn progress(&self, now: f64) -> f32 {
         let Some(demo) = self.demo() else { return 0.0 };
         (self.elapsed(now) / demo::length(demo, self.chapter)).clamp(0.0, 1.0) as f32
     }
 }
 
-/// One loop of `release`'s demo as a recording of the sheet runs, for the script that records
-/// it: `{"version", "seconds", "poster"}`. None for an entry with no demo.
 pub fn timing(release: &Release) -> Option<String> {
     let timing = demo::timing(release.hero.as_ref()?.demo);
-    // To the hundredth: beats are written in tenths, and their sums pick up rounding.
     let hundredths = |seconds: f64| (seconds * 100.0).round() / 100.0;
     Some(serde_json::json!({ "version": release.version, "seconds": hundredths(timing.seconds), "poster": hundredths(timing.poster) }).to_string())
 }
 
-// MARK: Opening and closing
-
-/// At launch, in a real window: opens the notes for this version if they haven't been seen.
 pub fn open_at_launch(s: &mut App, clock: f64) -> bool {
     match releases::at_launch() {
         Some(release) => {
@@ -170,7 +141,6 @@ pub fn open_at_launch(s: &mut App, clock: f64) -> bool {
     }
 }
 
-/// "What's New…": the newest notes, whatever this version is.
 pub fn show(s: &mut App, tx: &mut Tx) {
     let Some(release) = RELEASES.first() else { return };
     crate::ui::settings::close(s, tx);
@@ -184,14 +154,12 @@ fn close(s: &mut App, _: &mut Tx) {
     }
 }
 
-/// Every change in this release, on the site. The sheet stays open behind the browser.
 fn open_changelog(s: &mut App, tx: &mut Tx) {
     if let Some(tour) = &s.whats_new {
         let _ = tx.open_url(&releases::changelog_url(&tour.release.version));
     }
 }
 
-/// The demo's next pose, from the poll hook. Returns whether it changed.
 pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let Some(tour) = &mut s.whats_new else { return false };
     let (changed, wake) = tour.tick(clock);
@@ -199,14 +167,11 @@ pub fn tick(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_at(at);
     }
     if changed && tour.moves() {
-        // A beat is the demo moving on its own: animate it as an input would.
         tx.animated();
     }
     changed
 }
 
-/// The keys while the sheet is open: ← and → through the chapters. Return and Escape close it
-/// through its default button and its modal.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let Some(tour) = &mut s.whats_new else { return false };
     let by = match ev.key {
@@ -219,7 +184,6 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// The window came to the front or went to the back.
 pub fn window_focus(s: &mut App, focused: bool, tx: &mut Tx) {
     if let Some(tour) = &mut s.whats_new {
         tour.away = !focused;
@@ -245,9 +209,6 @@ fn pick(s: &mut App, tx: &mut Tx, chapter: usize) {
     tour.jump(chapter, tx.clock());
 }
 
-// MARK: Sheet
-
-/// The scrim and the sheet, as layers over the window.
 pub fn sheet(s: &App, p: &Pal, k: &Kit, tour: &Tour, reduced: bool) -> Vec<El> {
     tour.reduced.set(reduced);
     let release = tour.release;
@@ -256,8 +217,6 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, tour: &Tour, reduced: bool) -> Vec<El> {
         content = content.child(stage_block(s, p, k, tour, hero.demo, &hero.title, reduced));
     }
     if !release.features.is_empty() {
-        // Three cards to a row at most, so a fuller entry makes rows instead of slivers: four
-        // go two and two, and a short last row's cards share its width.
         let across = match release.features.len() {
             4 => 2,
             n => n.min(3),
@@ -272,7 +231,6 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, tour: &Tour, reduced: bool) -> Vec<El> {
         }
         content = content.child(cards);
     }
-    // As tall as what it holds, shrinking to fit the window; everything above the footer scrolls.
     let dialog = Dialog::new("whats-new", format!("What’s new in Mrow {}", release.version))
         .content_key("whats-new")
         .width(WIDTH)
@@ -284,7 +242,6 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, tour: &Tour, reduced: bool) -> Vec<El> {
     overlay::sheet(k, dialog)
 }
 
-/// The version over the headline on the left; the lead feature, said plainly, on the right.
 fn head(p: &Pal, release: &Release) -> El {
     let title = col()
         .w(300.0)
@@ -301,8 +258,6 @@ fn head(p: &Pal, release: &Release) -> El {
     r
 }
 
-/// The stage, its chapters under it and the current one's caption. The pointer anywhere on it
-/// holds the demo still.
 fn stage_block(s: &App, p: &Pal, k: &Kit, tour: &Tour, demo: Demo, title: &str, reduced: bool) -> El {
     let chapters = demo.chapters();
     let pose = demo::pose(demo, tour.chapter, if reduced { demo::still(demo, tour.chapter) } else { tour.beat });
@@ -323,7 +278,6 @@ fn stage_block(s: &App, p: &Pal, k: &Kit, tour: &Tour, demo: Demo, title: &str, 
     col().w_full().gap(12.0).child(stage).child(row().w_full().gap(16.0).center_y().child(pills).child(said)).on_hover_change(hover_stage)
 }
 
-/// A chapter's pill, which fills from the left as its chapter plays and goes to it when pressed.
 fn pill(s: &App, p: &Pal, tour: &Tour, i: usize, chapter: &Chapter, reduced: bool) -> El {
     let current = i == tour.chapter;
     let (offset, motion) = if !current {
@@ -333,7 +287,6 @@ fn pill(s: &App, p: &Pal, tour: &Tour, i: usize, chapter: &Chapter, reduced: boo
     } else if tour.held.is_some() {
         (-(1.0 - tour.progress(s.now)) * PILL_WIDTH, Anim::INSTANT)
     } else {
-        // The fill runs out the chapter's time at one speed, from wherever it is.
         let left = (1.0 - tour.progress(s.now)) as f64 * tour.demo().map_or(0.0, |d| demo::length(d, tour.chapter));
         (0.0, Anim::new(Curve::tween(left as f32, Easing::LINEAR)))
     };
@@ -357,10 +310,7 @@ fn pill(s: &App, p: &Pal, tour: &Tour, i: usize, chapter: &Chapter, reduced: boo
         .on_press(move |s: &mut App, tx: &mut Tx| pick(s, tx, i))
 }
 
-// MARK: Features
-
 fn card(p: &Pal, feature: &Feature) -> El {
-    // The picture's well sits 6 points in, so its corners follow the card's: 12 − 6.
     col()
         .grow(1.0)
         .min_w(0.0)
@@ -392,8 +342,6 @@ fn visual(p: &Pal, v: Visual) -> El {
     }
 }
 
-/// An Ask chat's steps on a branch of mine, as its activity draws them: a glyph on a rule, the
-/// verb, then what it acted on.
 fn agent_steps(p: &Pal) -> El {
     let steps: [(&'static rune::Icon, &str, &str); 3] =
         [(&I::PENCIL_SQUARE, "Edit", "src/feeder.rs"), (&I::PENCIL_SQUARE, "Edit", "tests/feeder.rs"), (&I::TERMINAL, "Run", "cargo test")];
@@ -418,7 +366,6 @@ fn agent_steps(p: &Pal) -> El {
     c
 }
 
-/// A few of the themes, each a window in its own colours with a card of text on it.
 fn theme_row(p: &Pal) -> El {
     const SHOWN: [&str; 5] = ["porcelain-morning", "abyssal-trench", "terracotta-noon", "velvet-dusk", "glacier-mint"];
     let mut r = row().w_full().h_full().px(12.0).py(12.0).gap(6.0);
@@ -442,7 +389,6 @@ fn theme_row(p: &Pal) -> El {
     r
 }
 
-/// A reviewer picker with two favourites starred above the rest, one of them the default.
 fn reviewer_picks(p: &Pal) -> El {
     let people: [(&str, bool); 3] = [("Maya Lindqvist", true), ("Robin Okafor", true), ("Devika Rao", false)];
     let mut list = col().w_full().h_full().px(14.0).py(9.0).justify_center().gap(5.0);
@@ -455,7 +401,6 @@ fn reviewer_picks(p: &Pal) -> El {
             .child(icon(if starred { &I::STAR_FILL } else { &I::STAR }, 10.0).color(if starred { p.accent } else { p.tertiary }))
             .child(text(name).font(ui(12.0, if i == 0 { MEDIUM } else { 400.0 })).color(if starred { p.text } else { p.secondary }).single_line());
         if i == 0 {
-            // The default sits at the end of its row, away from the names.
             line = line.child(el().grow(1.0)).child(
                 row().h(15.0).px(5.0).radius(4.0).center_y().fill(p.accent_soft).child(text("Default").font(ui(10.0, MEDIUM)).color(p.text).single_line()),
             );
@@ -465,7 +410,6 @@ fn reviewer_picks(p: &Pal) -> El {
     list
 }
 
-/// The Shape tab's ledger: a projection open on one file, another below it.
 fn shape_rows(p: &Pal) -> El {
     let line = |glyph: &'static rune::Icon, name: &'static str, added: &'static str, removed: &'static str| {
         row()
@@ -497,8 +441,6 @@ fn shape_rows(p: &Pal) -> El {
     ))
 }
 
-/// The window in small: the sidebar, the card, and the Ask panel caught halfway in from the
-/// right, its slot narrower than the panel so its far side is still out of view.
 fn panes(p: &Pal) -> El {
     let bar = |w: f32, color| el().w(w).h(3.0).radius(1.5).fill(color);
     let sidebar = col().w(34.0).h_full().gap(5.0).pt(4.0).child(bar(26.0, p.secondary)).child(bar(20.0, p.tertiary)).child(bar(24.0, p.tertiary));
@@ -530,7 +472,6 @@ fn panes(p: &Pal) -> El {
     row().w_full().h_full().padding(10.0).gap(6.0).fill(p.chrome).child(sidebar).child(card).child(slot)
 }
 
-/// A mark as small as a card's words: a key, or a button of the comment box.
 fn tab(p: &Pal, says: &str, filled: bool) -> El {
     let (fill, ink, edge) = if filled { (p.accent, p.paper, p.accent) } else { (p.paper, p.secondary, p.line) };
     row()
@@ -544,7 +485,6 @@ fn tab(p: &Pal, says: &str, filled: bool) -> El {
         .child(text(says.to_string()).font(ui(10.0, MEDIUM)).color(ink).single_line())
 }
 
-/// A line of code as a card has room for it: its number, its sign, and what it says.
 fn code_line(p: &Pal, number: &str, code: &str) -> El {
     row()
         .w_full()
@@ -559,8 +499,6 @@ fn code_line(p: &Pal, number: &str, code: &str) -> El {
         .child(text(code.to_string()).font(mono(11.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
 }
 
-/// Two hunks of a diff with the keys that move between them, the reader on the second, and the
-/// key that goes back to where a jump left from.
 fn hunk_keys(p: &Pal) -> El {
     let hunk = |range: &'static str, inside: &'static str, on: bool, key: &'static str| {
         row()
@@ -592,8 +530,6 @@ fn hunk_keys(p: &Pal) -> El {
         .child(back)
 }
 
-/// A hunk's header with Ask and Explain at its end, a line of the hunk, and Check My Review as
-/// the Finish Review panel offers it.
 fn hunk_ask(p: &Pal) -> El {
     let act = |glyph: &'static rune::Icon, name: &'static str, ink| {
         row().gap(4.0).center_y().child(icon(glyph, 11.0).color(ink)).child(text(name).font(ui(11.0, MEDIUM)).color(ink).single_line())
@@ -626,8 +562,6 @@ fn hunk_ask(p: &Pal) -> El {
         .child(check)
 }
 
-/// Three rows of the inbox, a request each: what happened to it, with the glyph of its kind,
-/// and which request it is.
 fn inbox_rows(p: &Pal) -> El {
     let rows: [(El, &str, &str); 3] = [
         (filled_mark(&I::DISC, &I::SMALL_CHECK, p.green, p.well, 11.0), "Ready to merge", "ledger!231"),
@@ -651,8 +585,6 @@ fn inbox_rows(p: &Pal) -> El {
     list
 }
 
-/// A line of a diff with the comment that was being written on it in its box, the caret after
-/// its last word, over the box's two ways to keep it.
 fn kept_comment(p: &Pal) -> El {
     let words = row()
         .w_full()
@@ -685,11 +617,8 @@ fn kept_comment(p: &Pal) -> El {
         .child(buttons)
 }
 
-/// The header's Search field with the palette's keys on its face, over what the palette found:
-/// a request from each forge, with its mark, its reference and the list it's in, the first picked.
 fn search(p: &Pal) -> El {
     let written = keys("⇧⌘P");
-    // A Mac's glyphs get a cap each, as the field draws them; "Ctrl+Shift+P" reads as one.
     let caps: Vec<String> = if crate::platform::keys_as_mac() { written.chars().map(String::from).collect() } else { vec![written] };
     let mut field = row()
         .w_full()
@@ -724,14 +653,9 @@ fn search(p: &Pal) -> El {
                 .child(text(list_name).font(ui(10.0, 400.0)).color(p.tertiary).single_line()),
         );
     }
-    // A card alone in its row is far wider than the field is: the picture keeps to the middle.
     col().w_full().h_full().px(14.0).items_center().justify_center().child(col().w_full().max_w(320.0).gap(4.0).child(field).child(list))
 }
 
-// MARK: Footer
-
-/// What else changed, and the two ways on, in the sheet's footer band: inset to line up with
-/// what scrolls above it.
 fn footer(p: &Pal, k: &Kit, release: &Release) -> El {
     let mut also = col().grow(1.0).min_w(0.0).gap(3.0);
     for line in &release.also {
@@ -749,7 +673,6 @@ fn footer(p: &Pal, k: &Kit, release: &Release) -> El {
 mod tests {
     use super::*;
 
-    /// A sheet for each entry that has a demo.
     fn tours() -> Vec<Tour> {
         RELEASES.iter().filter(|r| r.hero.is_some()).map(|r| Tour::new(r, 10.0)).collect()
     }
@@ -808,8 +731,6 @@ mod tests {
         assert_eq!(timed("0.6.0"), None, "an entry with no demo has nothing to record");
     }
 
-    /// Every entry's sheet drawn in the window, in both themes: a card's picture is drawn only
-    /// here, and a headless frame fails on one that puts two parts under one key.
     #[test]
     fn each_entry_is_drawn_with_a_card_for_every_feature() {
         let _serial = crate::test_support::serial();
@@ -832,8 +753,6 @@ mod tests {
         }
     }
 
-    /// Each demo drawn in the window at every beat of its loop: the stage says the chapter it's
-    /// on, and a pose never puts two rows under one key (a headless frame fails on that).
     #[test]
     fn each_demo_is_drawn_at_every_beat() {
         let _serial = crate::test_support::serial();
@@ -849,12 +768,10 @@ mod tests {
             });
             rt.frame(1.0 / 60.0);
             let mut clock = 1.0 / 60.0;
-            // The sheet opens on its first chapter's entry beat, that far into the chapter.
             let mut start = -demo::beats(demo, 0)[demo::entry(demo)];
             for (chapter, said) in demo.chapters().iter().enumerate() {
                 for (beat, at) in demo::beats(demo, chapter).iter().enumerate() {
                     let to = start + at + 0.05;
-                    // The beat before the sheet's first isn't played.
                     if to < clock {
                         continue;
                     }

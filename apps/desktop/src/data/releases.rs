@@ -1,7 +1,3 @@
-//! What's new in each version, newest first, from `releases.json`: the "What's new" sheet shows
-//! the newest entry for the running version or earlier, once, after an update, and the site's
-//! /changelog shows every entry. A release with no entry shows nothing.
-
 use std::sync::LazyLock;
 
 use serde::Deserialize;
@@ -12,13 +8,9 @@ use super::update::{VERSION, newer};
 #[derive(Debug, Deserialize)]
 pub struct Release {
     pub version: String,
-    /// The sheet's serif headline.
     pub headline: String,
-    /// The feature the sheet leads with, played as a live demo.
     pub hero: Option<Hero>,
-    /// The others, as small cards under the demo.
     pub features: Vec<Feature>,
-    /// One-line changes too small for a card.
     pub also: Vec<String>,
 }
 
@@ -29,18 +21,13 @@ pub struct Hero {
     pub demo: Demo,
 }
 
-/// A demo the sheet can play. Each is drawn with the app's own views over made-up data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Demo {
-    /// The Changes tab's three diff views, then review by commit.
     CommitByCommit,
-    /// A review come back to after a push: what to read again, a thread on its line, the
-    /// review reread and sent, then both accounts in one list.
     ReturnVisit,
 }
 
-/// One step of a demo: its name on the chapter pills, and the caption under the stage.
 pub struct Chapter {
     pub name: &'static str,
     pub caption: &'static str,
@@ -75,48 +62,31 @@ pub struct Feature {
     pub visual: Visual,
 }
 
-/// The small picture on a feature's card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Visual {
-    /// An Ask chat's steps: files edited, then the tests run.
     AgentEdits,
-    /// A few Rex themes, each in its own colours.
     Themes,
-    /// A reviewer picker with two favourites starred at the top, one of them the default.
     Reviewers,
-    /// The Shape tab's ledger: a projection open on one file, another below it.
     Shape,
-    /// The window in small: the sidebar, the card, and the Ask panel halfway in from the right.
     Panes,
-    /// Two hunk headers with the keys that move between them, and the key that goes back.
     HunkKeys,
-    /// A hunk's header with Ask and Explain, a line of it, and Check My Review.
     HunkAsk,
-    /// Three rows of the inbox, a request each, saying what happened to it.
     Inbox,
-    /// A line of a diff with a half-written comment in the box under it.
     KeptComment,
-    /// The header's Search field with its keys, over two requests the palette found, one from
-    /// each forge, with the list each is in.
     Search,
 }
 
-/// Every entry, parsed once from `releases.json`, which the site's /changelog reads too.
 pub static RELEASES: LazyLock<Vec<Release>> = LazyLock::new(|| serde_json::from_str(include_str!("releases.json")).expect("releases.json parses"));
 
-/// Where a version's entry sits in the site's changelog (git-cliff's list of every change).
 pub fn changelog_url(version: &str) -> String {
     format!("https://mrow.wania.app/changelog#v{}", version.replace('.', "-"))
 }
 
-/// The entry for exactly `version`, if it has one.
 pub fn entry(version: &str) -> Option<&'static Release> {
     RELEASES.iter().find(|r| r.version == version)
 }
 
-/// An entry as Markdown, for the top of its GitHub release: the sheet's words, with `demo` (a
-/// recording of the hero's demo) under the hero's title when there is one.
 pub fn markdown(r: &Release, demo: Option<&str>) -> String {
     let mut md = format!("## {}\n\n", r.headline);
     if let Some(hero) = &r.hero {
@@ -139,9 +109,6 @@ pub fn markdown(r: &Release, demo: Option<&str>) -> String {
     md
 }
 
-/// The notes to show at launch: the newest entry for `running` or earlier, if it's newer than
-/// the version whose notes were last seen (`seen`, blank for none). A fresh install has seen
-/// nothing worth showing.
 pub fn due<'a>(notes: &'a [Release], running: &str, seen: &str, fresh: bool) -> Option<&'a Release> {
     if fresh {
         return None;
@@ -150,8 +117,6 @@ pub fn due<'a>(notes: &'a [Release], running: &str, seen: &str, fresh: bool) -> 
     (seen.is_empty() || newer(&newest.version, seen)).then_some(newest)
 }
 
-/// Run once at launch: the notes due, if any. A fresh install records this version instead, so
-/// the next update is the first to show notes.
 pub fn at_launch() -> Option<&'static Release> {
     let fresh = prefs::fresh_install();
     let notes = due(&RELEASES, VERSION, &prefs::read(|p| p.whats_new_seen.clone()), fresh);
@@ -161,7 +126,6 @@ pub fn at_launch() -> Option<&'static Release> {
     notes
 }
 
-/// Remembers that this version's notes, and every earlier one's, have been seen.
 pub fn mark_seen() {
     prefs::update(|p| {
         if p.whats_new_seen.is_empty() || newer(VERSION, &p.whats_new_seen) {
@@ -190,7 +154,6 @@ mod tests {
 
     #[test]
     fn an_update_from_before_the_sheet_existed_shows_the_notes() {
-        // 0.3.1 never stored a version.
         assert_eq!(shown("0.4.0", "", false), Some("0.4.0".to_string()));
     }
 
@@ -202,9 +165,7 @@ mod tests {
     #[test]
     fn a_version_with_no_notes_shows_nothing_new() {
         assert_eq!(shown("0.4.1", "0.4.0", false), None);
-        // Skipping straight past a release with notes still shows them.
         assert_eq!(shown("0.4.1", "0.3.1", false), Some("0.4.0".to_string()));
-        // An older build never shows a newer release's notes.
         assert_eq!(shown("0.3.1", "", false), Some("0.2.0".to_string()));
         assert_eq!(shown("0.1.0", "", false), None);
     }
@@ -240,8 +201,6 @@ mod tests {
                 assert!(!hero.demo.chapters().is_empty());
             }
         }
-        // The recorder and the `whats-new` scene show the newest entry with a demo: every demo
-        // has an entry that plays it.
         for demo in Demo::ALL {
             assert!(RELEASES.iter().any(|r| r.hero.as_ref().is_some_and(|hero| hero.demo == demo)), "{demo:?} is played by an entry");
         }

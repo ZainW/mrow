@@ -1,16 +1,3 @@
-//! The keyboard in the Changes tab's file list, and the experimental filter that narrows it
-//! (Settings → Experimental → Filter changed files).
-//!
-//! The list is rows of the page's one virtual list, so nothing stands around it to hold the
-//! keyboard the way rune-kit's `Tree` view holds its own. Focus roves instead: every row can take
-//! it, one of them is the Tab stop (the row the keyboard was last on, or the first), and the keys
-//! move it as a tree's do. What a key means is rune-kit's (`headless::tree::decode_tree_key`), and
-//! so is how a row tells a screen reader what it is (`TreeItemAria`). Which rows there are is
-//! still `data::file_tree`'s, and what's open stays where it was, in `App::folders`.
-//!
-//! The filter narrows the list only. The diffs under it stay whole, and so do the viewed count
-//! and the keys through the files. Off, none of it is drawn or read.
-
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -29,51 +16,38 @@ use crate::data::store::{Loadable, Viewed};
 use crate::ui::icons as I;
 use crate::ui::theme::{Pal, ui};
 
-/// The key of the filter's field, which the keys go to and come back from.
 const FIELD: &str = "file-filter";
 
-/// Where the keyboard is in each request's file list, and what each list is narrowed to.
 #[derive(Default)]
 pub struct State {
-    /// For each request, the path of the row the keyboard was last on. A folder's ends in a slash.
     cursor: HashMap<String, String>,
-    /// For each request, what the filter's field holds.
     find: HashMap<String, TextEdit>,
-    /// For each request, the folders closed by hand while its list is narrowed. Other words open
-    /// them again: a filter shows what it found.
     closed: HashMap<String, HashSet<String>>,
-    /// A scene asked for the keyboard on the cursor's row, to draw it there.
     show: bool,
 }
 
 impl State {
-    /// Puts the keyboard on the row at `path` of request `id`'s list once it's drawn, as the
-    /// arrows would: for scenes, which have no keys to press.
     pub fn show(&mut self, id: &str, path: &str) {
         self.cursor.insert(id.to_string(), path.to_string());
         self.show = true;
     }
 
-    /// Narrows request `id`'s list to `words`, as typing them in the field would.
     pub fn narrow(&mut self, id: &str, words: &str) {
         self.find.insert(id.to_string(), TextEdit::new(words.to_string()));
         self.closed.remove(id);
     }
 }
 
-/// What a narrowed list is made of, for the page's rows to be worked out again when it changes.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Narrowing {
     words: String,
     closed: Vec<String>,
 }
 
-/// Whether the experiment is on where it has a say: Commits mode lists no files.
 pub(super) fn on() -> bool {
     !commits::on() && prefs::read(|p| p.experimental_file_filter)
 }
 
-/// The words request `id`'s list is narrowed by, if any.
 fn words<'a>(s: &'a App, id: &str) -> Option<&'a str> {
     let words = s.file_list.find.get(id)?.text.trim();
     (!words.is_empty() && on()).then_some(words)
@@ -86,26 +60,21 @@ pub(super) fn narrowing(s: &App, id: &str) -> Option<Narrowing> {
     Some(Narrowing { words, closed })
 }
 
-/// Which of `files` have `words` somewhere in their path, whatever the case.
 fn has_words(files: &[FileDiff], words: &str) -> Vec<bool> {
     let fold = Fold::default();
     files.iter().map(|file| !fold.find(file.path(), words).is_empty()).collect()
 }
 
-/// Which of `files` a narrowed list keeps.
 pub(super) fn matching(files: &[FileDiff], find: &Narrowing) -> Vec<bool> {
     has_words(files, &find.words)
 }
 
-/// What a folder's row says of the folder: its files, and their lines.
 pub(super) struct Listed {
     pub files: Vec<usize>,
     pub added: usize,
     pub removed: usize,
 }
 
-/// Folder `d` as its row counts it: every file in it, or in a narrowed list the files the words
-/// keep, since a row over one listed file that said "2 files" would count what isn't shown.
 pub(super) fn folder(page: &Page, d: usize) -> Listed {
     let folder = &page.tree.folders[d];
     match &page.kept {
@@ -118,10 +87,6 @@ pub(super) fn folder(page: &Page, d: usize) -> Listed {
     }
 }
 
-/// How many of the listed files a narrowed list keeps ("14 of 40"), at the end of the field as
-/// a find bar counts its matches. The viewed count beside the field stays of every file, so this
-/// is the one number that follows the words. It sits inside the field because the head has no
-/// room to spare: beside it, the first letter typed would wrap the head onto a second line.
 fn found(p: &Pal, page: &Page) -> Option<El> {
     let kept = page.kept.as_ref()?;
     let listed = page.filter.shown();
@@ -131,9 +96,6 @@ fn found(p: &Pal, page: &Page) -> Option<El> {
     Some(text(format!("{found} of {all}")).key("files-found").label(spoken).font(ui(11.5, 400.0).features("'tnum' 1")).color(p.tertiary).single_line())
 }
 
-/// The file list's rows between its head and its end: the walkthrough's `guided` order when it
-/// has one, else the tree's rows as its folders are open; narrowed to what `find` matches, and
-/// one row saying so when that's nothing.
 pub(super) fn rows(s: &App, item: &MergeRequest, tree: &FileTree, guided: Option<&[usize]>, find: Option<&[bool]>) -> Vec<Row> {
     let kept = |f: usize| find.is_none_or(|keep| keep[f]);
     let rows: Vec<Row> = match guided {
@@ -147,19 +109,14 @@ pub(super) fn rows(s: &App, item: &MergeRequest, tree: &FileTree, guided: Option
             })
             .collect(),
     };
-    // With every file hidden by the quick filter, that says so in its own row.
     if rows.is_empty() && find.is_some() && !tree.roots.is_empty() { vec![Row::NoMatch] } else { rows }
 }
 
-/// Whether the folder at `path` shows open in a narrowed list: every folder that leads to a match
-/// does until it's closed by hand. None when the list isn't narrowed, and `App::folders` decides.
 pub(super) fn narrowed_open(s: &App, id: &str, path: &str) -> Option<bool> {
     words(s, id)?;
     Some(!s.file_list.closed.get(id).is_some_and(|closed| closed.contains(path)))
 }
 
-/// Opens or closes the folder at `path` of request `id`'s list, at once: by hand for good, or in
-/// a narrowed list until the words change.
 pub(super) fn set_open(s: &mut App, tx: &mut Tx, id: &str, path: &str, open: bool) {
     tx.instant();
     if words(s, id).is_some() {
@@ -172,27 +129,21 @@ pub(super) fn set_open(s: &mut App, tx: &mut Tx, id: &str, path: &str, open: boo
     } else {
         s.folders.insert(folder_key(id, path), open);
     }
-    // A row the keyboard was on inside a folder that closes is gone: the folder takes its place.
     if !open && s.file_list.cursor.get(id).is_some_and(|at| at.len() > path.len() && at.starts_with(path)) {
         s.file_list.cursor.insert(id.to_string(), path.to_string());
     }
 }
 
-/// A press on a row: the keyboard, when it next comes to the list, starts from there.
 pub(super) fn pressed(s: &mut App, id: &str, path: &str) {
     s.file_list.cursor.insert(id.to_string(), path.to_string());
 }
 
-/// Where a row stands with the keyboard.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Seat {
-    /// The keyboard was last on this row.
     on: bool,
-    /// Tab stops here: on that row, or on the list's first while there is none.
     stop: bool,
 }
 
-/// Where row `i` of `rows`, a row of the file list, stands with the keyboard.
 pub(super) fn seat(s: &App, page: &Page, rows: &[Row], i: usize) -> Seat {
     fn path<'a>(page: &'a Page, row: &Row) -> Option<&'a str> {
         match row {
@@ -203,16 +154,11 @@ pub(super) fn seat(s: &App, page: &Page, rows: &[Row], i: usize) -> Seat {
     }
     let cursor = s.file_list.cursor.get(&page.item.id).map(String::as_str);
     let on = cursor.is_some() && path(page, &rows[i]) == cursor;
-    // The first row stands in while the keyboard hasn't been here, or was on a row that has gone
-    // (its folder closed, the list narrowed): one look down the list, for that row alone.
     let first = i > 0 && rows[i - 1] == Row::ListHead;
     let stop = on || (first && !cursor.is_some_and(|at| rows[i..].iter().map_while(|row| path(page, row)).any(|p| p == at)));
     Seat { on, stop }
 }
 
-/// A row of the list as an item of a tree: `depth` folders in, a folder `expanded` or not. It can
-/// take the keyboard, which shows on it as a ring and never from a click, and Tab reaches the one
-/// its `seat` says.
 pub(super) fn item(e: El, p: &Pal, seat: Seat, depth: usize, expanded: Option<bool>) -> El {
     TreeItemAria { label: None, level: depth as u32 + 1, expanded, selected: seat.on, pos_in_set: None }
         .apply(e)
@@ -225,13 +171,11 @@ pub(super) fn item(e: El, p: &Pal, seat: Seat, depth: usize, expanded: Option<bo
         .on_key(on_key)
 }
 
-/// A row's name, `path` from `label_at` on, with what the filter found of its words marked.
 pub(super) fn name(s: &App, p: &Pal, id: &str, path: &str, label_at: usize) -> El {
     let label = path[label_at..].to_string();
     let spans: Vec<Span> = words(s, id)
         .into_iter()
         .flat_map(|words| Fold::default().find(path, words))
-        // A match can start in the folders above the row: the row marks the part it shows.
         .filter(|found| found.end > label_at)
         .map(|found| Span {
             color: Some(p.text),
@@ -244,7 +188,6 @@ pub(super) fn name(s: &App, p: &Pal, id: &str, path: &str, label_at: usize) -> E
     if spans.is_empty() { text(label) } else { rich(label, spans) }
 }
 
-/// The rows of the list as the page last drew them, for the keys to walk.
 struct Listing {
     nodes: Vec<Node>,
     tree: Rc<FileTree>,
@@ -252,8 +195,6 @@ struct Listing {
 }
 
 impl Listing {
-    /// Request `id`'s list, read from the rows the page keeps; none in Commits mode, before the
-    /// changes arrive, or with no file to list.
     fn now(id: &str) -> Option<Listing> {
         kept_page(id, |inputs, page| {
             let files = inputs.diffs.as_ref().and_then(Loadable::value)?.clone();
@@ -279,15 +220,11 @@ impl Listing {
         }
     }
 
-    /// The row the keyboard is on: the one it was last on, or the first, which Tab reaches while
-    /// there is none.
     fn at(&self, s: &App, id: &str) -> usize {
         let cursor = s.file_list.cursor.get(id);
         cursor.and_then(|at| self.nodes.iter().position(|&node| self.path(node) == at)).unwrap_or(0)
     }
 
-    /// What the arrows need to know of row `r`: a folder, open or not, and the folder it's in. In
-    /// the walkthrough's flat list no row is in one.
     fn state(&self, s: &App, item: &MergeRequest, r: usize) -> TreeNodeState {
         let node = self.nodes[r];
         let expanded = matches!(node, Node::Folder(d) if folder_open(s, item, &self.tree, d));
@@ -296,7 +233,6 @@ impl Listing {
         TreeNodeState { is_branch: matches!(node, Node::Folder(_)), expanded, has_visible_children: expanded, parent_row }
     }
 
-    /// Moves the keyboard to row `r`, scrolling the page only as far as shows it.
     fn go(&self, s: &mut App, tx: &mut Tx, id: &str, r: usize) {
         let node = self.nodes[r];
         s.file_list.cursor.insert(id.to_string(), self.path(node).to_string());
@@ -311,10 +247,6 @@ impl Listing {
     }
 }
 
-/// The keys on a row of the list, as a tree's: Up and Down move, Right opens a folder or goes into
-/// it, Left closes it or goes to the folder it's in, Home and End go to the ends, Return and
-/// Space open a folder or go to a file's diff. Letters stay the review's (V marks the row's file),
-/// and Page Up and Page Down the page's: the list is part of it, with no screen of its own.
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(item) = s.store.selected().cloned() else { return false };
     let id = &item.id;
@@ -331,8 +263,6 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => {}
     }
-    // Return and Space on a control inside a row (a reason that goes to its thread) are that
-    // control's own.
     if matches!(&ev.key, Key::Enter) || matches!(&ev.key, Key::Text(t) if t == " ") {
         let on_row = tx.focused().is_some_and(|key| key.starts_with("file-entry-") || key.starts_with("folder-"));
         if !on_row {
@@ -354,7 +284,6 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             true
         }
-        // A held key goes on moving; it doesn't go on opening.
         TreeNavAction::Activate { .. } if tx.key_repeat() => true,
         TreeNavAction::Activate { row } => {
             match list.nodes[row] {
@@ -364,8 +293,6 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 Node::File(f) => {
                     pressed(s, id, list.path(list.nodes[row]));
-                    // The reader is in the diff now: the arrows are the page's again, and Tab
-                    // comes back to this row.
                     tx.blur();
                     go(s, tx, Jump::File(Some(f)));
                 }
@@ -375,9 +302,6 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// V with the keyboard on a row of the list: marks that row's file viewed, or not, and stays in
-/// the list. A folder's row has no one file to mark. False with the keyboard elsewhere, where V
-/// is for the file the reader is on.
 pub(super) fn toggle_viewed(s: &mut App, tx: &Tx, item: &MergeRequest, files: &[FileDiff]) -> bool {
     let Some(focused) = tx.focused() else { return false };
     if focused.strip_prefix("folder-").is_some_and(|d| d.parse::<usize>().is_ok()) {
@@ -389,7 +313,6 @@ pub(super) fn toggle_viewed(s: &mut App, tx: &Tx, item: &MergeRequest, files: &[
     true
 }
 
-/// Puts the keyboard on the row a scene asked for, once the page has drawn its rows.
 pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     if !s.file_list.show {
         return false;
@@ -401,8 +324,6 @@ pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-/// The words changed: the list narrows at once, the folders closed under the old words open, and
-/// a screen reader hears how many files are left.
 fn changed(s: &mut App, tx: &mut Tx, id: &str) {
     tx.instant();
     s.file_list.closed.remove(id);
@@ -429,18 +350,14 @@ fn clear(s: &mut App, tx: &mut Tx, id: &str) {
     changed(s, tx, id);
 }
 
-/// From the field into the list: the row the keyboard was last on, or the first.
 fn into_list(s: &mut App, tx: &mut Tx, id: &str) {
     if let Some(list) = Listing::now(id) {
         list.go(s, tx, id, list.at(s, id));
     }
 }
 
-/// How wide the filter's field is on the list's toolbar.
 pub(super) const FIELD_WIDTH: f32 = 190.0;
 
-/// The filter's field in the list's head, with the experiment on: what's typed narrows the list
-/// to the paths that have it. Escape empties it, Down and Return go on into the list.
 pub(super) fn field(s: &App, p: &Pal, k: &Kit, page: &Page) -> Option<El> {
     if !on() || page.files.is_empty() {
         return None;
@@ -479,7 +396,6 @@ pub(super) fn field(s: &App, p: &Pal, k: &Kit, page: &Page) -> Option<El> {
     Some(el().key(FIELD).child(input.build(k)))
 }
 
-/// In place of the list when the filter's words are in no file's path.
 pub(super) fn no_match(s: &App, p: &Pal, page: &Page) -> El {
     let words = words(s, &page.item.id).unwrap_or_default();
     let said = text(format!("No changed file has \u{201c}{words}\u{201d} in its path.")).font(ui(12.0, 400.0)).color(p.tertiary).single_line().truncate();
@@ -493,7 +409,6 @@ mod tests {
     use super::super::kept_pages;
     use super::*;
 
-    /// The window on the first review's changes: forty files in folders, short enough to draw fast.
     fn window(prefs: prefs::Prefs, files: Vec<FileDiff>) -> (Runtime<App>, String) {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         prefs::set_ephemeral(Some(prefs));
@@ -536,7 +451,6 @@ mod tests {
         frames(rt);
     }
 
-    /// Puts the keyboard on the row at `path`, as the arrows would.
     fn on_row(rt: &mut Runtime<App>, id: &str, path: &str) {
         rt.update(|s, tx| {
             s.file_list.show(id, path);
@@ -545,17 +459,14 @@ mod tests {
         frames(rt);
     }
 
-    /// The paths of the list's rows, top to bottom.
     fn listed(id: &str) -> Vec<String> {
         Listing::now(id).map(|list| list.nodes.iter().map(|&node| list.path(node).to_string()).collect()).unwrap_or_default()
     }
 
-    /// The key of whatever has the keyboard.
     fn focus(rt: &Runtime<App>) -> Option<String> {
         rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
     }
 
-    /// The path of the row the keyboard is on, if it's on one.
     fn focused(rt: &Runtime<App>, id: &str) -> Option<String> {
         let key = focus(rt)?;
         let list = Listing::now(id)?;
@@ -578,7 +489,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let (mut rt, id) = window(prefs::Prefs::default(), big());
         assert_eq!(listed(&id), AT_REST, "forty files fold to their top level");
-        // Tab comes to the list's first row, and the next Tab is out of the list again.
         let mut stops = Vec::new();
         for _ in 0..60 {
             key(&mut rt, Key::Tab);
@@ -593,7 +503,6 @@ mod tests {
         key(&mut rt, Key::Down);
         key(&mut rt, Key::Down);
         assert_eq!(focused(&rt, &id).as_deref(), Some("migrations/"));
-        // Right opens a folder, then goes into it; Left comes back out, then closes it.
         key(&mut rt, Key::Right);
         assert_eq!(rt.state.folders.get(&format!("{id}|migrations/")), Some(&true), "where a click remembers it");
         assert_eq!(focused(&rt, &id).as_deref(), Some("migrations/"));
@@ -612,7 +521,6 @@ mod tests {
         assert_eq!(focused(&rt, &id).as_deref(), Some("web/"), "it stops at the end");
         key(&mut rt, Key::Home);
         assert_eq!(focused(&rt, &id).as_deref(), Some("Cargo.toml"));
-        // Tab away and back: the stop is the row the keyboard was last on.
         key(&mut rt, Key::Down);
         key(&mut rt, Key::Tab);
         assert_eq!(focused(&rt, &id), None);
@@ -634,7 +542,6 @@ mod tests {
         key(&mut rt, Key::Text(" ".into()));
         assert_eq!(rt.state.folders.get(&format!("{id}|tests/")), Some(&true));
         assert_eq!(focused(&rt, &id).as_deref(), Some("tests/"));
-        // Page Down is the page's: the list has no screen of its own to move by.
         let before = focused(&rt, &id);
         key(&mut rt, Key::PageDown);
         assert_eq!(focused(&rt, &id), before);
@@ -653,7 +560,6 @@ mod tests {
         assert_eq!(focused(&rt, &id).as_deref(), Some("docs/exports.md"), "and the keyboard stays in the list");
         key(&mut rt, Key::Text("v".into()));
         assert_eq!(rt.state.store.viewed(&files[1], &item), Viewed::No);
-        // A folder's row has no one file to mark.
         on_row(&mut rt, &id, "src/");
         key(&mut rt, Key::Text("v".into()));
         assert_eq!(rt.state.store.viewed_count(&files, &item), 0);
@@ -670,12 +576,9 @@ mod tests {
         assert_eq!(rt.state.folders.get(&format!("{id}|migrations/")), Some(&true), "a click opens it, as ever");
         assert!(!ringed(&rt), "the ring is the keyboard's");
         assert_eq!(focused(&rt, &id), None);
-        // The keyboard starts from the row last pressed.
         on_row(&mut rt, &id, "migrations/");
         key(&mut rt, Key::Down);
         assert_eq!(focused(&rt, &id).as_deref(), Some("migrations/0042_cursor_columns.sql"));
-        // What a screen reader is told of a row: its role, its level, whether it's open, and
-        // whether the keyboard is on it.
         let told = |rt: &Runtime<App>, key: &str| {
             let tree = rt.a11y_json();
             let at = tree.find(&format!("/{key}\",")).unwrap_or_else(|| panic!("{key} is in the tree"));
@@ -706,13 +609,10 @@ mod tests {
         assert_eq!(rt.state.file_list.cursor.get(&id).map(String::as_str), Some("migrations/"));
     }
 
-    /// With a second request in a window of its own, each window's keys walk its own rows:
-    /// what the other window drew last is not in their way.
     #[test]
     fn the_arrows_walk_the_list_whatever_another_window_has_drawn() {
         let _serial = crate::test_support::serial();
         let (mut rt, id) = window(prefs::Prefs { experimental_windows: true, ..Default::default() }, big());
-        // Another request's changes in a window of its own, drawn after the main window's.
         let other = rt.state.store.visible_items().iter().map(|m| m.id.clone()).find(|other| *other != id).expect("a second request");
         rt.update(|s, tx| {
             s.store.diffs.insert(other.clone(), Loadable::Loaded(Rc::new(crate::fixtures::filter_files(&["src/a.rs", "src/b.rs"]))));
@@ -728,8 +628,6 @@ mod tests {
         both(&mut rt);
         assert_eq!(listed(&id), AT_REST, "the main window's list is still its own");
         assert_eq!(listed(&other), ["src/a.rs", "src/b.rs"], "and the review window's is the other request's");
-        // The keyboard on a row of the main window's list, then an arrow, with the other
-        // window drawing between every key.
         rt.update(|s, tx| {
             s.file_list.show(&id, "Cargo.toml");
             assert!(settle(s, tx), "the list is drawn");
@@ -743,7 +641,6 @@ mod tests {
         assert_eq!(focused(&rt, &id).as_deref(), Some("web/"));
     }
 
-    /// The rows kept are those of the requests on screen, and no others.
     #[test]
     fn rows_are_kept_only_for_the_requests_on_screen() {
         let _serial = crate::test_support::serial();
@@ -770,7 +667,6 @@ mod tests {
         on_row(&mut rt, &id, "src/export.rs");
         key(&mut rt, Key::Down);
         assert_eq!(focused(&rt, &id).as_deref(), Some("src/export.test.ts"));
-        // No folders to open, close or climb to.
         key(&mut rt, Key::Left);
         key(&mut rt, Key::Right);
         assert_eq!(focused(&rt, &id).as_deref(), Some("src/export.test.ts"));
@@ -809,7 +705,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let (mut rt, id) = window(prefs::Prefs::default(), big());
         assert!(rt.find(FIELD).is_none());
-        // Words left from when it was on narrow nothing.
         rt.update(|s, _| s.file_list.narrow(&id, "export"));
         frames(&mut rt);
         assert_eq!(listed(&id), AT_REST);
@@ -825,7 +720,6 @@ mod tests {
         let (mut rt, id) = window(filtering(), big());
         assert!(rt.find(FIELD).is_some());
         assert_eq!(listed(&id), AT_REST, "empty, it narrows nothing");
-        // Slash on a row goes to the field; what's typed there narrows the list.
         on_row(&mut rt, &id, "Cargo.toml");
         key(&mut rt, Key::Text("/".into()));
         key(&mut rt, Key::Text("Ledger".into()));
@@ -852,12 +746,10 @@ mod tests {
         assert_eq!(headers, Some(40), "every file's diff is still under the list");
         let says = |rt: &Runtime<App>, said: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(said));
         assert!(says(&rt, "0 of 40 viewed"), "and the count is of every file");
-        // The head says how many files the words keep, and a folder counts those alone.
         assert!(says(&rt, "6 of 40"), "of the forty listed");
         let src = kept_page(&id, |_, page| page.tree.folders.iter().position(|folder| folder.path == "src/")).unwrap();
         assert!(rt.a11y_json().contains("src/, 4 files"), "folder {src} counts the four it lists, not the twenty-two it holds");
         assert!(says(&rt, "4 files") && !says(&rt, "22 files"));
-        // Down from the field goes into the list; Escape there empties the field.
         key(&mut rt, Key::Down);
         assert_eq!(focused(&rt, &id).as_deref(), Some("src/"));
         key(&mut rt, Key::Down);

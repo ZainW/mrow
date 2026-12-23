@@ -1,6 +1,3 @@
-//! The window's commands, as plain functions so the menu bar, the buttons and the keyboard all
-//! run the same code.
-
 use std::collections::BTreeMap;
 
 use rune::{MenuItem, Tx};
@@ -23,7 +20,6 @@ pub fn show_settings(s: &mut App, tx: &mut Tx) {
     tx.focus_when_shown(s.settings_tab.key(), false);
 }
 
-/// ⌘L: shows the chat beside the card with the caret in its composer, or hides it.
 pub fn toggle_ask(s: &mut App, tx: &mut Tx) {
     if s.store.selected().is_none() {
         return;
@@ -36,7 +32,6 @@ pub fn toggle_ask(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// ⇧⌘L: a fresh chat about the selected merge request.
 pub fn new_chat(s: &mut App, tx: &mut Tx) {
     let Some(id) = s.store.selected_id.clone() else { return };
     if s.ask_visible {
@@ -49,11 +44,8 @@ pub fn new_chat(s: &mut App, tx: &mut Tx) {
     crate::ui::ask::focus_composer(tx);
 }
 
-/// ⌥⌘L: the model menu, from the composer's model button.
 pub fn choose_model(s: &mut App, tx: &mut Tx) {
     let Some(id) = s.store.selected_id.clone() else { return };
-    // The menu opens at once from the composer's model button, so the panel can't slide in
-    // under it.
     tx.instant();
     s.set_ask_visible(true);
     crate::ui::ask::open_model_menu(s, tx, &id);
@@ -66,10 +58,7 @@ pub fn toggle_sidebar(s: &mut App, tx: &mut Tx) {
     s.inbox_open &= v;
 }
 
-/// Shows the sidebar and puts the caret in its filter.
 pub fn focus_filter(s: &mut App, tx: &mut Tx) {
-    // The first-run card stands where the list would: there's no filter to go to, and asking
-    // for it would leave the caret waiting to jump there once an account works.
     if crate::data::first_run::rows(&s.store).is_some() {
         return;
     }
@@ -82,15 +71,11 @@ pub fn focus_filter(s: &mut App, tx: &mut Tx) {
         s.set_sidebar_visible(true);
     }
     crate::ui::settings::close(s, tx);
-    // Once shown: from the palette, its closing would otherwise hand focus back where it was.
     tx.focus_when_shown("filter", true);
     s.filter.set_selection(0, s.filter.text.len());
 }
 
-/// ⌘F: finds in the open review where that experiment is on, and otherwise goes to the queue's
-/// filter, as it always has.
 pub fn find(s: &mut App, tx: &mut Tx) {
-    // A job log being searched keeps the keyboard: ⌘F there selects its own query.
     if crate::ui::detail::find::enabled() && crate::ui::pipeline::refocus_find(s, tx) {
         return;
     }
@@ -99,9 +84,6 @@ pub fn find(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// ⌘G and ⇧⌘G step through the find the keyboard is in: a job log's own search while the caret
-/// is in its bar, and otherwise the review's. Each is there on its own setting, so neither
-/// waits on the other's.
 fn find_step(s: &mut App, tx: &mut Tx, forward: bool) {
     if !crate::ui::pipeline::step_focused_find(s, tx, forward) && crate::ui::detail::find::enabled() {
         crate::ui::detail::find::step(s, tx, forward);
@@ -133,8 +115,6 @@ pub fn copy(s: &mut App, tx: &mut Tx, value: String) {
     s.store.show("Copied");
 }
 
-/// Approves at once; with comments pending in a review, opens the review panel instead, so they
-/// don't go out unseen. With the panel open already, the keyboard goes to its Approve.
 pub fn approve(s: &mut App, tx: &mut Tx) {
     let Some(item) = s.store.selected().cloned() else { return };
     if s.store.pending_count(&item) > 0 {
@@ -148,7 +128,6 @@ pub fn approve(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Opens the panel that finishes the review, with the caret in its summary, or closes it.
 pub fn review(s: &mut App, tx: &mut Tx) {
     let Some(item) = s.store.selected().cloned() else { return };
     tx.animated();
@@ -188,7 +167,6 @@ pub fn keep_in_tab(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Closes the merge request's tab; with nothing open, the window.
 pub fn close_tab(s: &mut App, tx: &mut Tx) {
     if s.settings_open {
         tx.animated();
@@ -223,7 +201,6 @@ fn mode(s: &mut App, tx: &mut Tx, mode: QueueMode) {
     s.store.set_mode(mode);
 }
 
-/// Shows the Mine list standing one way, or all of it.
 fn mine_filter(s: &mut App, tx: &mut Tx, standing: Option<Standing>) {
     tx.instant();
     s.store.mine_filter = standing;
@@ -316,7 +293,6 @@ pub fn check_for_updates(s: &mut App, _: &mut Tx) {
     }
 }
 
-/// Puts a downloaded update in place and starts it.
 pub fn restart_to_update(s: &mut App, tx: &mut Tx) {
     let Some(ready) = s.updater.ready().cloned() else { return };
     if let Err(e) = crate::data::update::install(&ready) {
@@ -337,14 +313,12 @@ pub fn release_notes(s: &mut App, tx: &mut Tx) {
     let _ = tx.open_url(&url);
 }
 
-/// Holds the selected request out of its list, as the row menu's items do.
 fn hold_selected(s: &mut App, tx: &mut Tx, picked: &str) {
     let Some(item) = s.store.selected().cloned() else { return };
     let held = s.store.hold_of(&item.id).map(|h| h.hold);
     let fits = match picked {
         "unsnooze" => held.is_some_and(|h| !h.muted()),
         "unmute" => held.is_some_and(|h| h.muted()),
-        // A snooze can be moved or made a mute; a mute only ends with Unmute.
         _ => !held.is_some_and(|h| h.muted()) && s.store.can_snooze(&item),
     };
     if fits {
@@ -371,7 +345,6 @@ pub fn snooze_until_it_changes(s: &mut App, tx: &mut Tx) {
     hold_selected(s, tx, "snooze-change");
 }
 
-/// Opens the experimental calendar for the selected request, as the menus' Pick a Date… does.
 pub fn snooze_until_a_date(s: &mut App, tx: &mut Tx) {
     if !crate::ui::snooze_date::enabled() {
         return s.store.show(crate::ui::snooze_date::TURN_ON);
@@ -383,7 +356,6 @@ pub fn unsnooze(s: &mut App, tx: &mut Tx) {
     hold_selected(s, tx, "unsnooze");
 }
 
-/// Moves the selected request I asked changes on back to To review, as the row menu's item does.
 pub fn review_again(s: &mut App, tx: &mut Tx) {
     let Some(id) = s.store.selected().filter(|m| s.store.waits(m)).map(|m| m.id.clone()) else {
         s.store.show("It isn’t waiting on its author.");
@@ -410,9 +382,6 @@ pub fn toggle_drafts(_: &mut App, _: &mut Tx) {
     prefs::update(|p| p.show_drafts = !p.show_drafts);
 }
 
-/// One command: where it sits in the menu bar, and its keys. `keys` is the macOS menu shortcut;
-/// off macOS, where there's no native menu bar, the same keys with Ctrl for ⌘ are matched in
-/// `on_key`, unless `other` gives that platform its own.
 struct Command {
     menu: Option<&'static str>,
     id: &'static str,
@@ -422,7 +391,6 @@ struct Command {
     run: fn(&mut App, &mut Tx),
 }
 
-/// A separator in a menu, written as a command with no id.
 const fn sep(menu: &'static str) -> Command {
     Command { menu: Some(menu), id: "", title: "", keys: None, other: None, run: |_, _| {} }
 }
@@ -436,14 +404,12 @@ const V: Option<&str> = Some("View");
 const R: Option<&str> = Some("Review");
 const W: Option<&str> = Some("Window");
 
-/// The Swift app's commands, with the same key equivalents.
 const COMMANDS: &[Command] = &[
     cmd(None, "settings", "Settings…", Some("cmd+comma"), show_settings),
     cmd(None, "check-updates", "Check for Updates…", None, check_for_updates),
     cmd(None, "whats-new", "What’s New…", None, crate::ui::whats_new::show),
     cmd(F, "filter", "Filter", Some("cmd+k"), focus_filter),
     cmd(F, "find", "Find", Some("cmd+f"), find),
-    // Experimental (Settings → Experimental → Find in a review): they step through an open find.
     cmd(F, "find-next", "Find Next", Some("cmd+g"), find_next),
     cmd(F, "find-previous", "Find Previous", Some("cmd+shift+g"), find_previous),
     sep("File"),
@@ -457,14 +423,12 @@ const COMMANDS: &[Command] = &[
     cmd(V, "mode-1", "Reviewed", Some("cmd+2"), |s, tx| mode(s, tx, QueueMode::Reviewed)),
     cmd(V, "mode-2", "Mine", Some("cmd+3"), |s, tx| mode(s, tx, QueueMode::Mine)),
     cmd(V, "mode-3", "Done", Some("cmd+4"), |s, tx| mode(s, tx, QueueMode::Done)),
-    // The Mine list's filters, which its chips press too (`mine::filters`).
     cmd(V, "mine-all", "Show Mine: All", None, |s, tx| mine_filter(s, tx, None)),
     cmd(V, "mine-ready", "Show Mine: Ready", None, |s, tx| mine_filter(s, tx, Some(Standing::Ready))),
     cmd(V, "mine-needs-you", "Show Mine: Needs You", None, |s, tx| mine_filter(s, tx, Some(Standing::NeedsYou))),
     cmd(V, "mine-waiting", "Show Mine: Waiting", None, |s, tx| mine_filter(s, tx, Some(Standing::Waiting))),
     cmd(V, "mine-draft", "Show Mine: Draft", None, |s, tx| mine_filter(s, tx, Some(Standing::Draft))),
     sep("View"),
-    // Ctrl+1 is "To review" off macOS, so the accounts take Alt there.
     Command { other: Some("alt+1"), ..cmd(V, "account-0", "Account 1", Some("ctrl+1"), |s, tx| account(s, tx, 0)) },
     Command { other: Some("alt+2"), ..cmd(V, "account-1", "Account 2", Some("ctrl+2"), |s, tx| account(s, tx, 1)) },
     Command { other: Some("alt+0"), ..cmd(V, "account-all", "All Accounts", Some("ctrl+0"), all_accounts) },
@@ -530,7 +494,6 @@ const COMMANDS: &[Command] = &[
     cmd(R, "close-request", "Close Without Merging…", None, crate::ui::manage::close),
     cmd(R, "reopen", "Reopen", None, crate::ui::manage::reopen),
     sep("Review"),
-    // Snoozing and muting. Mute has no key: it's the stronger, rarer one.
     cmd(R, "snooze-morning", "Snooze Until Morning", Some("cmd+shift+s"), snooze_until_tomorrow),
     cmd(R, "snooze-change", "Snooze Until It Changes", None, snooze_until_it_changes),
     cmd(R, crate::ui::snooze_date::PICK, "Snooze Until a Date…", None, snooze_until_a_date),
@@ -547,16 +510,10 @@ const COMMANDS: &[Command] = &[
     cmd(W, "previous-tab", "Show Previous Tab", Some("cmd+shift+bracketleft"), previous_tab),
 ];
 
-/// The commands that step through an open find.
 const FIND_STEPS: [&str; 2] = ["find-next", "find-previous"];
 
-/// Whether the command `id` belongs to an experiment that's switched off. Such a command is out
-/// of the menu bar and out of the palette (`not_now`): an item that could only say "turn it on
-/// in Settings" is the experiment showing while it's off. This is the one place that says so;
-/// switching an experiment named here rebuilds the menu (`settings::check_menu`).
 fn switched_off(p: &prefs::Prefs, id: &str) -> bool {
     match id {
-        // The steps have somewhere to go with either find on: the review's, or a job log's.
         id if FIND_STEPS.contains(&id) => !(p.experimental_find || p.experimental_log_search),
         "insights" => !p.experimental_insights,
         crate::ui::snooze_date::PICK => !p.experimental_snooze_date,
@@ -564,7 +521,6 @@ fn switched_off(p: &prefs::Prefs, id: &str) -> bool {
     }
 }
 
-/// Where the experiment that the command `id` belongs to is switched on, for `switched_off`.
 fn turn_on(id: &str) -> &'static str {
     match id {
         "insights" => "Turn on Insights in Settings → Experimental.",
@@ -573,7 +529,6 @@ fn turn_on(id: &str) -> &'static str {
     }
 }
 
-/// A command as the palette lists it: its title, and the keys it answers to here.
 pub struct Listed {
     pub id: &'static str,
     pub title: String,
@@ -581,8 +536,6 @@ pub struct Listed {
     pub run: fn(&mut App, &mut Tx),
 }
 
-/// The commands the palette offers, in the table's order: those that would do something now.
-/// The rest are left out rather than dimmed, so every row the keyboard lands on runs.
 pub fn listed(s: &App) -> Vec<Listed> {
     COMMANDS
         .iter()
@@ -591,14 +544,11 @@ pub fn listed(s: &App) -> Vec<Listed> {
         .collect()
 }
 
-/// The menu's title, or one that says more out of the menu's context: which account, which list,
-/// which tab.
 fn title(s: &App, c: &Command) -> String {
     let account = match c.id {
         "account-0" => 0,
         "account-1" => 1,
         "account-all" => return "Show All Accounts".into(),
-        // Friday's morning after is Monday's.
         "snooze-morning" => return format!("Snooze Until {}", crate::data::snooze::morning_word(&chrono::Local::now())),
         "mode-0" | "mode-1" | "mode-2" | "mode-3" => return format!("Show {}", c.title),
         "go-overview" | "go-changes" | "go-conversation" => return format!("Show {}", c.title),
@@ -614,9 +564,6 @@ fn title(s: &App, c: &Command) -> String {
     s.store.forges().get(account).map_or_else(|| c.title.to_string(), |f| format!("Switch to {}", f.name()))
 }
 
-/// The plain keys through a review (see `LETTERS`), by command. They take no modifier, so a
-/// menu or a recorded shortcut can't carry them: they're the same for everyone. Undo's ⌘Z is
-/// here with them: text fields keep it (`KEPT`), so `on_key` answers to it and no menu does.
 fn letter_keys(id: &str) -> Option<&'static str> {
     match id {
         "undo" => Some("mod+z"),
@@ -638,23 +585,16 @@ fn letter_keys(id: &str) -> Option<&'static str> {
     }
 }
 
-/// My own keys by command id ("" for none), or None while Settings → Experimental → Custom
-/// shortcuts is off: then whatever the settings hold is ignored.
 fn mine(p: &prefs::Prefs) -> Option<&BTreeMap<String, String>> {
     p.experimental_shortcuts.then_some(&p.shortcuts)
 }
 
-/// The command's own keys on `platform`: its menu shortcut on macOS; elsewhere `other`, or the
-/// same keys with Ctrl for ⌘.
 fn own_keys(c: &Command, platform: rune::KeyPlatform) -> Option<rune::Shortcut> {
     let keys =
         if platform == rune::KeyPlatform::Mac { c.keys?.to_string() } else { c.other.map(str::to_string).or_else(|| Some(c.keys?.replace("cmd", "mod")))? };
     Some(rune::Shortcut::parse_on(&keys, platform).expect("shortcut"))
 }
 
-/// The keys the menu bar (macOS) or `on_key` (elsewhere) answers to for `c`: mine when I've
-/// set them, else its own. Keys of mine that no longer read as a shortcut (a settings file
-/// edited by hand) count as not set. None for the review letters, which `LETTERS` matches.
 fn bound(c: &Command, mine: Option<&BTreeMap<String, String>>, platform: rune::KeyPlatform) -> Option<rune::Shortcut> {
     if letter_keys(c.id).is_some() {
         return None;
@@ -666,9 +606,6 @@ fn bound(c: &Command, mine: Option<&BTreeMap<String, String>>, platform: rune::K
     }
 }
 
-/// The keys the command `id` answers to on this platform, mine or its own. Everything that
-/// runs a command by its keys or shows them asks here: the menu bar, `on_key`, the palette,
-/// the tips.
 pub fn keys_for(id: &str) -> Option<rune::Shortcut> {
     let command = COMMANDS.iter().find(|c| c.id == id)?;
     match letter_keys(id) {
@@ -677,16 +614,10 @@ pub fn keys_for(id: &str) -> Option<rune::Shortcut> {
     }
 }
 
-/// The command's keys as this platform writes them ("⇧⌘A", "Ctrl+Shift+A"); empty with none.
 pub fn keys_label(id: &str) -> String {
     keys_for(id).map(|keys| crate::ui::tips::menu_written(&keys)).unwrap_or_default()
 }
 
-/// The keys a Mac has where this platform has `keys`, for a scene that writes keys as a Mac does
-/// (`platform::keys_as_mac`) off macOS. A command's own keys are the ones it has there, which
-/// aren't always these with ⌘ for Ctrl (All Accounts is Alt+0 here and ⌃0 there), and so are
-/// the keys Mrow keeps (⌃Tab stays ⌃Tab). Any others, mine among them, trade Ctrl for ⌘ as the
-/// commands' own do. Only for writing them: nothing answers to what this returns.
 pub fn on_a_mac(keys: &rune::Shortcut) -> rune::Shortcut {
     static THERE: std::sync::OnceLock<Vec<(rune::Shortcut, rune::Shortcut)>> = std::sync::OnceLock::new();
     let (here, mac) = (rune::KeyPlatform::current(), rune::KeyPlatform::Mac);
@@ -701,7 +632,6 @@ pub fn on_a_mac(keys: &rune::Shortcut) -> rune::Shortcut {
     }
 }
 
-/// The command that shows a detail tab, whose keys the tab's tip draws.
 pub fn tab_command(tab: Tab) -> &'static str {
     match tab {
         Tab::Overview => "go-overview",
@@ -710,8 +640,6 @@ pub fn tab_command(tab: Tab) -> &'static str {
     }
 }
 
-/// Why the command `id` would do nothing in this state, or None when it would run. Most act on
-/// the selected request; some on a request of mine, or one I can still review.
 fn not_now(s: &App, id: &str) -> Option<String> {
     let store = &s.store;
     let noun = store.noun();
@@ -720,7 +648,6 @@ fn not_now(s: &App, id: &str) -> Option<String> {
     if prefs::read(|p| switched_off(p, id)) {
         return Some(turn_on(id).into());
     }
-    // Commands that need nothing selected.
     match id {
         "next-hunk" => return DiffCommand::Step(true).unavailable(s),
         "previous-hunk" => return DiffCommand::Step(false).unavailable(s),
@@ -762,7 +689,6 @@ fn not_now(s: &App, id: &str) -> Option<String> {
                 .is_none()
                 .then(|| "There’s no request in that direction in this stack.".into());
         }
-        // The sidebar's filter isn't drawn while the first-run card shows.
         "filter" | "find" => return crate::data::first_run::rows(store).map(|_| "Connect a forge first: there’s no list to filter yet.".into()),
         "toasts" => return s.toasts.is_empty().then(|| "No message is showing.".into()),
         "undo" => return crate::ui::toasts::undo_title(s).is_none().then(|| crate::ui::toasts::NOTHING_TO_UNDO.into()),
@@ -854,7 +780,6 @@ fn not_now(s: &App, id: &str) -> Option<String> {
     }
 }
 
-/// Commands the palette leaves out now, with why, for a query that finds only those.
 pub fn unavailable(s: &App) -> Vec<(String, String)> {
     COMMANDS.iter().filter(|c| !c.id.is_empty() && c.id != "palette").filter_map(|c| Some((title(s, c), not_now(s, c.id)?))).collect()
 }
@@ -874,16 +799,12 @@ fn menu_keys(c: &Command, mine: Option<&BTreeMap<String, String>>, platform: run
     c.keys.map(|keys| rune::Shortcut::parse_on(keys, platform).expect("shortcut"))
 }
 
-/// The menu bar, built from `COMMANDS` and the keys each answers to now. An experiment's
-/// commands are in it while the experiment is on (`switched_off`).
 pub fn menu_items() -> Vec<MenuItem<App>> {
     let platform = rune::KeyPlatform::current();
     let shown: Vec<(&Command, Option<rune::Shortcut>)> =
         prefs::read(|p| COMMANDS.iter().filter(|c| !switched_off(p, c.id)).map(|c| (c, menu_keys(c, mine(p), platform))).collect());
     shown
         .into_iter()
-        // Only the palette can decide which stack steps are available in the current review.
-        // Keep a native menu item when it has to carry a custom shortcut.
         .filter(|(c, keys)| keys.is_some() || !matches!(c.id, "next-in-stack" | "previous-in-stack"))
         .map(|(c, keys)| {
             let item = if c.id.is_empty() {
@@ -908,39 +829,29 @@ pub fn menu_items() -> Vec<MenuItem<App>> {
         .collect()
 }
 
-/// The command whose keys `ev` is, where there's no native menu bar to carry them.
 fn chorded(ev: &rune::KeyEvent, tx: &Tx) -> Option<&'static Command> {
     prefs::read(|p| answering(p, rune::KeyPlatform::current(), |chord| chord.matches_tx(ev, tx)))
 }
 
-/// The command that answers to the chord `pressed` says was pressed. A command of an experiment
-/// that's off answers to nothing: its keys go on to whatever else wants them, as they do on
-/// macOS, where the command isn't in the menu bar to take them.
 fn answering(p: &prefs::Prefs, platform: rune::KeyPlatform, pressed: impl Fn(&rune::Chord) -> bool) -> Option<&'static Command> {
     COMMANDS.iter().filter(|c| !switched_off(p, c.id)).find(|c| bound(c, mine(p), platform).is_some_and(|keys| pressed(&keys.to_chord())))
 }
 
-/// A command as Settings → Shortcuts lists it.
 pub struct Binding {
     pub id: &'static str,
-    /// The menu it sits in; None for the application's own.
     pub menu: Option<&'static str>,
     pub title: String,
-    /// The keys it answers to now, and the ones it came with.
     pub keys: Option<rune::Shortcut>,
     pub own: Option<rune::Shortcut>,
-    /// A review letter: shown, never changed.
     pub fixed: bool,
 }
 
 impl Binding {
-    /// Whether its keys are mine rather than the ones it came with.
     pub fn changed(&self) -> bool {
         self.keys != self.own
     }
 }
 
-/// Every command with the keys it answers to, in the table's order.
 pub fn bindings(s: &App) -> Vec<Binding> {
     let platform = rune::KeyPlatform::current();
     COMMANDS
@@ -949,11 +860,8 @@ pub fn bindings(s: &App) -> Vec<Binding> {
         .map(|c| {
             let fixed = letter_keys(c.id).is_some();
             let own = if fixed { keys_for(c.id) } else { own_keys(c, platform) };
-            // The menu's title, less its ellipsis, saying which account, list or tab as the palette does.
             let title = match c.id {
-                // Whatever thread is picked behind the sheet, the keys are for both.
                 "snooze-morning" | "resolve-thread" => c.title.to_string(),
-                // The settings sheet covers the review, but these are the keys that find in it.
                 "find" if crate::ui::detail::find::enabled() => "Find in Review".to_string(),
                 _ => title(s, c),
             };
@@ -962,8 +870,6 @@ pub fn bindings(s: &App) -> Vec<Binding> {
         .collect()
 }
 
-/// Keys that already mean something everywhere in Mrow, which no command may take: the
-/// clipboard's and undo's, quitting, and ⌃Tab between tabs (see `on_key`).
 const KEPT: &[(&str, &str)] = &[
     ("mod+c", "Copy"),
     ("mod+x", "Cut"),
@@ -979,8 +885,6 @@ const KEPT: &[(&str, &str)] = &[
 /// macOS keeps these for every app's own menus.
 const KEPT_ON_MAC: &[(&str, &str)] = &[("cmd+h", "Hide Mrow"), ("cmd+alt+h", "Hide Others"), ("cmd+m", "Minimize"), ("cmd+ctrl+f", "Enter Full Screen")];
 
-/// What already answers to `keys`, other than the command `id`: another command, or something
-/// Mrow or the system keeps. None when they're free.
 pub fn holder(s: &App, id: &str, keys: &rune::Shortcut) -> Option<String> {
     let platform = rune::KeyPlatform::current();
     let kept = KEPT.iter().chain(if platform == rune::KeyPlatform::Mac { KEPT_ON_MAC } else { &[] });
@@ -990,9 +894,6 @@ pub fn holder(s: &App, id: &str, keys: &rune::Shortcut) -> Option<String> {
     bindings(s).into_iter().find(|b| b.id != id && b.keys.as_ref() == Some(keys)).map(|b| b.title)
 }
 
-/// Gives the command `id` the keys `keys` (None for no keys at all), and puts them to work at
-/// once. Keys that are the command's own leave nothing of mine behind. Refused as a conflict
-/// when something else answers to them (`holder` names it).
 pub fn rebind(s: &App, id: &str, keys: Option<&rune::Shortcut>) -> Result<(), rune::ShortcutError> {
     let command = COMMANDS.iter().find(|c| c.id == id && letter_keys(id).is_none()).ok_or(rune::ShortcutError::UnknownId)?;
     if keys.is_some_and(|keys| holder(s, id, keys).is_some()) {
@@ -1010,14 +911,11 @@ pub fn rebind(s: &App, id: &str, keys: Option<&rune::Shortcut>) -> Result<(), ru
     Ok(())
 }
 
-/// Gives every command back the keys it came with.
 pub fn reset_shortcuts() {
     prefs::update(|p| p.shortcuts.clear());
     crate::platform::rebuild_menu();
 }
 
-/// Runs the command `id` from the keyboard or the palette: in the window that has them, unless
-/// it's a review window and the command is the main window's (see `windows::route`).
 pub fn dispatch(s: &mut App, tx: &mut Tx, id: &'static str, run: fn(&mut App, &mut Tx)) {
     if !crate::ui::windows::route(s, tx, id, run, false) {
         run(s, tx);
@@ -1068,15 +966,10 @@ const LETTERS: &[Letter] = &[
     (letter('c'), crate::ui::detail::write_comment),
 ];
 
-/// Keys the menu bar doesn't carry: ⌃Tab between tabs, Escape out of a confirmation, the
-/// letters through a review, and off macOS every command's keys.
 pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
-    // A hover card goes at a key, as a tooltip does; the Escape that closed it is spent.
     if crate::ui::hover::key(s, ev) {
         return true;
     }
-    // An open menu has the keyboard: nothing behind it, Escape included, hears a key. Only the
-    // shortcuts its own items show work, picking them.
     if s.popup.is_some() {
         return crate::ui::popup::pick_by_key(s, ev, tx);
     }
@@ -1085,15 +978,12 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if crate::ui::toasts::undo_key(s, ev, tx) {
         return true;
     }
-    // The experimental calendar keeps the keyboard while it's open, as a menu does.
     if crate::ui::snooze_date::on_key(s, ev, tx) {
         return true;
     }
     if s.whats_new.is_some() {
         return crate::ui::whats_new::on_key(s, ev, tx);
     }
-    // The panels that hang from the card's buttons, while they're on screen: one left behind by
-    // its request (`overlay::follow` closes it at the next poll) has no say over the keys.
     let panel = crate::ui::detail::reviewing(s).is_some() || crate::ui::manage::picker_request(s).is_some();
     let sheet = s.settings_open || crate::ui::insights::is_open(s);
     let covered = sheet || s.inbox_open || panel || s.confirm_delete.is_some();
@@ -1107,8 +997,6 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             }
             true
         }
-        // A sheet or a panel closes itself on Escape (`ui::overlay`), the topmost one first:
-        // nothing behind one takes the key.
         rune::Key::Escape if sheet || s.inbox_open || panel => false,
         rune::Key::Escape if s.confirm_delete.is_some() => {
             crate::ui::detail::cancel_delete(s, tx);
@@ -1118,13 +1006,9 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             s.confirm = None;
             true
         }
-        // Under every sheet and panel above, Escape takes one thing at a time, the most passing
-        // first: lines picked for a comment (a drag still picking them hears Escape itself), then
-        // the find bar.
         rune::Key::Escape if crate::ui::detail::ranges::escape(s) => true,
         rune::Key::Escape if crate::ui::detail::find::is_open(s) => crate::ui::detail::find::close(s, tx),
         _ if letter.is_some() => letter.is_some_and(|run| run(s, tx)),
-        // Experimental: Rune's diff view has a line cursor of its own, under Mrow's keys.
         _ if !covered && crate::ui::detail::kit_diff::on_key(s, ev, tx) => true,
         _ if cfg!(not(target_os = "macos")) => match chorded(ev, tx) {
             Some(command) => {
@@ -1141,10 +1025,6 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 mod tests {
     use super::*;
 
-    // Tests that read the keys through settings name the ones commands have off macOS; the
-    // tables above them are checked for both.
-
-    /// Commands as (id, keys) on `platform`, with `mine` over their own.
     fn table(mine: Option<&BTreeMap<String, String>>, platform: rune::KeyPlatform) -> Vec<(&'static str, rune::Shortcut)> {
         COMMANDS.iter().filter_map(|c| Some((c.id, bound(c, mine, platform)?))).collect()
     }
@@ -1202,17 +1082,14 @@ mod tests {
         };
         let answers = |p: &prefs::Prefs, keys: &str| answering(p, platform, pressed(keys)).map(|c| c.id);
         let off = prefs::Prefs::default();
-        // Ctrl+G and Ctrl+Shift+G are Find Next and Find Previous only while Find in a review is on.
         assert_eq!(answers(&off, "ctrl+g"), None, "off, the press isn't swallowed");
         assert_eq!(answers(&off, "ctrl+shift+g"), None);
         assert_eq!(answers(&off, "ctrl+f"), Some("find"), "a command of no experiment still answers");
         let on = prefs::Prefs { experimental_find: true, ..Default::default() };
         assert_eq!(answers(&on, "ctrl+g"), Some("find-next"));
         assert_eq!(answers(&on, "ctrl+shift+g"), Some("find-previous"));
-        // A job log's find is stepped through with the same keys, on its own setting.
         let log = prefs::Prefs { experimental_log_search: true, ..Default::default() };
         assert_eq!(answers(&log, "ctrl+g"), Some("find-next"));
-        // Keys of my own on an experiment's command go quiet with the experiment too.
         let mut mine = prefs::Prefs { experimental_shortcuts: true, ..Default::default() };
         mine.shortcuts.insert("insights".into(), "ctrl+alt+i".into());
         assert_eq!(answers(&mine, "ctrl+alt+i"), None);
@@ -1231,7 +1108,6 @@ mod tests {
         assert!(off.iter().any(|i| i == "find"), "⌘F itself is always a command");
         let experiments: [(prefs::Prefs, &[&str]); 4] = [
             (prefs::Prefs { experimental_find: true, ..Default::default() }, &FIND_STEPS),
-            // A job log's find is stepped through with the same keys, on its own setting.
             (prefs::Prefs { experimental_log_search: true, ..Default::default() }, &FIND_STEPS),
             (prefs::Prefs { experimental_insights: true, ..Default::default() }, &["insights"]),
             (prefs::Prefs { experimental_snooze_date: true, ..Default::default() }, &[crate::ui::snooze_date::PICK]),
@@ -1245,7 +1121,6 @@ mod tests {
             assert_eq!(on.len(), off.len() + commands.len(), "and nothing else comes or goes");
         }
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
-        // What the menu leaves out is what the palette leaves out for the same reason.
         let s = App::default();
         for id in FIND_STEPS.into_iter().chain(["insights", crate::ui::snooze_date::PICK]) {
             assert!(not_now(&s, id).is_some_and(|why| why.contains("Settings → Experimental")), "{id}");
@@ -1335,31 +1210,25 @@ mod tests {
         let _serial = crate::test_support::serial();
         prefs::set_ephemeral(Some(prefs::Prefs { experimental_shortcuts: true, ..Default::default() }));
         let s = App::default();
-        // Another command's keys, and keys Mrow keeps.
         assert_eq!(holder(&s, "approve", &keys("ctrl+r")).as_deref(), Some("Refresh"));
         assert_eq!(rebind(&s, "approve", Some(&keys("ctrl+r"))), Err(rune::ShortcutError::Conflict));
         assert_eq!(holder(&s, "approve", &keys("ctrl+c")).as_deref(), Some("Copy"));
         assert_eq!(holder(&s, "approve", &keys("ctrl+shift+tab")).as_deref(), Some("Show Previous Tab"));
-        // Every command can be given back its own keys while nothing else has taken them.
         for b in bindings(&s).into_iter().filter(|b| !b.fixed) {
             assert_eq!(b.own.as_ref().and_then(|own| holder(&s, b.id, own)), None, "{}", b.id);
         }
         assert_eq!(keys_for("approve"), Some(keys("ctrl+shift+a")), "a refused change leaves the keys as they were");
-        // Its own keys are no conflict, and free ones are taken.
         assert_eq!(holder(&s, "approve", &keys("ctrl+shift+a")), None);
         assert_eq!(rebind(&s, "approve", Some(&keys("ctrl+shift+y"))), Ok(()));
         assert_eq!(keys_for("approve"), Some(keys("ctrl+shift+y")));
-        // The keys it gave up are free for another command, and its new ones aren't.
         assert_eq!(rebind(&s, "mute", Some(&keys("ctrl+shift+a"))), Ok(()));
         assert_eq!(holder(&s, "refresh", &keys("ctrl+shift+y")).as_deref(), Some("Approve"));
-        // Cleared, then given back its own: nothing of mine is left behind.
         assert_eq!(rebind(&s, "mute", None), Ok(()));
         assert_eq!(rebind(&s, "approve", None), Ok(()));
         assert_eq!(keys_for("approve"), None);
         assert_eq!(prefs::read(|p| p.shortcuts.clone()), overrides(&[("approve", "")]));
         assert_eq!(rebind(&s, "approve", Some(&keys("ctrl+shift+a"))), Ok(()));
         assert!(prefs::read(|p| p.shortcuts.is_empty()));
-        // Reset All drops every one of mine.
         rebind(&s, "approve", Some(&keys("ctrl+shift+y"))).unwrap();
         rebind(&s, "refresh", None).unwrap();
         reset_shortcuts();
@@ -1374,14 +1243,11 @@ mod tests {
             menu_keys(COMMANDS.iter().find(|c| c.id == id).unwrap(), mine, platform).map(|k| k.to_string())
         };
         let (mac, linux) = (rune::KeyPlatform::Mac, rune::KeyPlatform::Linux);
-        // Untouched, each platform's items are as they always were.
         assert_eq!(item("approve", None, mac).as_deref(), Some("shift+super+a"));
         assert_eq!(item("approve", None, linux).as_deref(), Some("shift+super+a"));
         assert_eq!(item("review", Some(&mine), linux).as_deref(), Some("shift+super+r"));
-        // On macOS the menu bar is what answers to my keys.
         assert_eq!(item("approve", Some(&mine), mac).as_deref(), Some("ctrl+shift+y"));
         assert_eq!(item("refresh", Some(&mine), mac), None);
-        // Elsewhere `on_key` answers to them, and the item gives up the keys I took away.
         assert_eq!(item("approve", Some(&mine), linux), None);
         assert_eq!(item("refresh", Some(&mine), linux), None);
     }
@@ -1407,7 +1273,6 @@ mod tests {
         for (id, label) in [("approve", "Ctrl+Shift+A"), ("next", "Ctrl+Alt+]"), ("sidebar", "Ctrl+S"), ("settings", "Ctrl+,"), ("palette", "Ctrl+Shift+P")] {
             assert_eq!(keys_label(id), label);
         }
-        // The review letters read as the keys they are.
         for (id, label) in [("next-file", "J"), ("next-commit", "]"), ("next-thread", "Shift+N")] {
             assert_eq!(keys_label(id), label);
         }
@@ -1449,8 +1314,6 @@ mod tests {
 
     #[test]
     fn every_review_letter_has_its_menu_command() {
-        // The plain letters' commands sit in the View menu with no key equivalent, so the menu
-        // bar never takes the letter from a text field.
         for id in [
             "next-file",
             "previous-file",

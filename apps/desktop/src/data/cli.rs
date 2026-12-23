@@ -1,5 +1,5 @@
 //! A forge's command-line client (`glab` or `gh`), which holds the token in the keychain so this
-//! app never sees it. Calls block; run them off the UI thread.
+//! app never sees it.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -16,34 +16,22 @@ use super::prefs;
 
 #[derive(Clone, Debug)]
 pub struct Cli {
-    /// "glab", "gh".
     pub name: &'static str,
-    /// "GitLab", "GitHub", for messages.
     pub service: &'static str,
     pub env: &'static [(&'static str, &'static str)],
     pub login_command: &'static str,
     is_gitlab: bool,
-    /// The host to ask instead of the one in Settings.
     on: Option<String>,
 }
 
-/// Found once per CLI; the first fetches run at the same time, hence the lock.
 static RESOLVED: LazyLock<Mutex<HashMap<&'static str, String>>> = LazyLock::new(Default::default);
 
-/// While a self-test holds one, no CLI runs: each call is written here instead, by the CLI's
-/// name and with what it was sent, so the test can say which forge an action reached. Hold `test_support::serial()`.
 #[cfg(test)]
 pub(crate) static TAPE: Mutex<Option<Vec<(&'static str, String)>>> = Mutex::new(None);
 
-/// What the tape answers in place of its refusal: a call whose words contain a marker gets the
-/// answer beside the first marker that matches, so a self-test can follow an action past its
-/// first call. A marker given more than once answers in turn, the last from then on. Empty it
-/// when the test is done.
 #[cfg(test)]
 pub(crate) static REPLIES: Mutex<Vec<(&'static str, Result<String, String>)>> = Mutex::new(Vec::new());
 
-/// The fields each host's schema has been found without (see `Cli::graphql_sparing`), by CLI and
-/// host, for as long as the app runs. An upgraded forge is asked for them again at the next launch.
 static LACKING: LazyLock<Mutex<std::collections::HashSet<(&'static str, String, &'static str)>>> = LazyLock::new(Default::default);
 
 /// Whether a GraphQL error is the schema saying it has no `field`. Both forges run graphql-ruby,
@@ -54,7 +42,6 @@ fn is_unknown_field(error: &str, field: &str) -> bool {
     error.contains(&format!("Field '{field}' doesn't exist on type"))
 }
 
-/// Longer than any sane request; a stuck CLI (network, keychain prompt) is stopped after this.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 impl Cli {
@@ -77,14 +64,11 @@ impl Cli {
         prefs::read(|p| if self.is_gitlab { p.glab_path.trim().to_string() } else { p.gh_path.trim().to_string() })
     }
 
-    /// Asks `host` whatever Settings says, blank being the CLI's default. None leaves
-    /// Settings' host.
     pub fn on(mut self, host: Option<String>) -> Cli {
         self.on = host;
         self
     }
 
-    /// The host from Settings (or the one given to `on`), blank for the CLI's default.
     pub fn host(&self) -> String {
         match &self.on {
             Some(host) => host.trim().to_string(),
@@ -127,18 +111,14 @@ impl Cli {
         format!("{} isn’t at ", self.name)
     }
 
-    /// Whether an error is `executable`'s: the tool isn't installed. What tells that from being
-    /// signed out, which is the CLI answering.
     pub fn is_missing(&self, error: &str) -> bool {
         error.starts_with(&self.not_found())
     }
 
-    /// Whether an error is `executable`'s other one: Settings names a path with no tool at it.
     pub fn is_off_path(&self, error: &str) -> bool {
         error.starts_with(&self.not_at_prefix())
     }
 
-    /// Whether an error is the CLI saying it has no usable sign-in (see `tidy`).
     pub fn is_signed_out(&self, error: &str) -> bool {
         error == self.rejected()
     }
@@ -156,13 +136,10 @@ impl Cli {
         }
     }
 
-    /// `<cli> api …` against `host`, returning the response body.
     pub fn api(&self, args: &[String], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
         self.run(&self.api_args(args), input)
     }
 
-    /// `api` for a body that may be too long to take: none once it passes `cap` bytes, the CLI
-    /// stopped there instead of read to its end.
     pub fn api_up_to(&self, args: &[String], cap: usize) -> Result<Option<Vec<u8>>, String> {
         self.run_up_to(&self.api_args(args), None, cap)
     }
@@ -249,7 +226,6 @@ impl Cli {
                 Err(error) => error,
                 ok => return ok,
             };
-            // Each turn leaves out one more field, so this ends.
             match optional.iter().find(|field| !lacking.contains(field) && is_unknown_field(&error, field)) {
                 Some(field) => LACKING.lock().unwrap_or_else(|e| e.into_inner()).insert((self.name, host.clone(), field)),
                 None => return Err(error),
@@ -261,7 +237,6 @@ impl Cli {
         Ok(self.run_up_to(args, input, usize::MAX)?.unwrap_or_default())
     }
 
-    /// `run`, with none for an output longer than `cap` bytes.
     fn run_up_to(&self, args: &[String], input: Option<&[u8]>, cap: usize) -> Result<Option<Vec<u8>>, String> {
         #[cfg(test)]
         if let Some(tape) = TAPE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -271,7 +246,6 @@ impl Cli {
                 let marker = replies[at].0;
                 if replies[at + 1..].iter().any(|(later, _)| *later == marker) { replies.remove(at).1 } else { replies[at].1.clone() }
             });
-            // Ahead of the call, which ends in its path as it's run.
             let sent = input.map(|body| format!("{} ", String::from_utf8_lossy(body))).unwrap_or_default();
             tape.push((self.name, sent + &said));
             return match reply {
@@ -313,7 +287,6 @@ impl Cli {
         }
         let text = lines.join(" ");
         let lower = text.to_lowercase();
-        // The HTTP status, not any "401" (merge request !401, line 4010…).
         let auth = lower.contains("unauthorized")
             || lower.contains("invalid_token")
             || lower.contains("bad credentials")
@@ -329,7 +302,6 @@ impl Cli {
         text
     }
 
-    /// What a rate limit becomes: the plain message, with the time of day when the CLI gave a wait.
     fn slowed_down(&self, hit: super::limits::Hit) -> String {
         let now = chrono::Local::now();
         super::limits::message(self.service, hit.wait.map(|wait| now + wait))
@@ -340,16 +312,11 @@ impl Cli {
 /// connection kept open for reuse, say) may hold its pipes open long after.
 const DRAIN: Duration = Duration::from_secs(2);
 
-/// Runs a command whose stdout and stderr are piped (and stdin, when there's `input`), reading
-/// both pipes while it runs so a large output can't stall it. The status is None when it ran
-/// past `timeout` and was stopped, along with anything it started.
 pub fn run_within(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration) -> std::io::Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>)> {
     let (status, out, err, _) = run_capped(cmd, input, timeout, usize::MAX)?;
     Ok((status, out, err))
 }
 
-/// `run_within` for a command whose output may be too long to take: once its stdout passes `cap`
-/// bytes it's stopped, as one that ran past `timeout` is, and the last value says so.
 pub fn run_capped(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration, cap: usize) -> std::io::Result<(Option<ExitStatus>, Vec<u8>, Vec<u8>, bool)> {
     use std::os::unix::process::CommandExt;
     let mut child = cmd.process_group(0).spawn()?;
@@ -381,8 +348,6 @@ pub fn run_capped(cmd: &mut Command, input: Option<&[u8]>, timeout: Duration, ca
     Ok((status, out, err, over.load(Ordering::Relaxed)))
 }
 
-/// Reads a pipe to its end on a thread of its own. The returned call gives what was read, waiting
-/// until the given time for the end. Past `cap` bytes it stops reading and sets `over`.
 fn drain(mut pipe: impl Read + Send + 'static, cap: usize, over: std::sync::Arc<AtomicBool>) -> impl FnOnce(Instant) -> Vec<u8> {
     let read = std::sync::Arc::new(Mutex::new(Vec::new()));
     let (done, ended) = std::sync::mpsc::channel::<()>();
@@ -417,7 +382,6 @@ fn is_executable(path: &str) -> bool {
     Path::new(path).metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Pages through a REST list 100 at a time.
 pub fn paged_rest<T: DeserializeOwned>(cli: &Cli, path: &str, max_pages: usize) -> Result<Vec<T>, String> {
     let mut all = Vec::new();
     let joiner = if path.contains('?') { '&' } else { '?' };
@@ -433,9 +397,6 @@ pub fn paged_rest<T: DeserializeOwned>(cli: &Cli, path: &str, max_pages: usize) 
     Ok(all)
 }
 
-/// Reads a list 100 at a time, up to `max_pages` pages, and says whether it goes on past them:
-/// when the last page comes full, the one item after it is asked for. `page` gets the page size
-/// and the page number.
 pub fn pages<T>(max_pages: usize, mut page: impl FnMut(usize, usize) -> Result<Vec<T>, String>) -> Result<(Vec<T>, bool), String> {
     let mut all = Vec::new();
     for n in 1..=max_pages {
@@ -450,7 +411,6 @@ pub fn pages<T>(max_pages: usize, mut page: impl FnMut(usize, usize) -> Result<V
     Ok((all, !past.is_empty()))
 }
 
-/// `f` over each of `items`, at most `at_once` at a time, the results in order.
 pub fn parallel_map<I: Sync, T: Send>(items: &[I], at_once: usize, f: impl Fn(&I) -> T + Sync) -> Vec<T> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results: std::sync::Mutex<Vec<Option<T>>> = std::sync::Mutex::new(items.iter().map(|_| None).collect());
@@ -469,7 +429,6 @@ pub fn parallel_map<I: Sync, T: Send>(items: &[I], at_once: usize, f: impl Fn(&I
     results.into_inner().unwrap().into_iter().map(|r| r.expect("every item ran")).collect()
 }
 
-/// Runs jobs on their own threads and collects the results in order.
 pub fn parallel<T: Send + 'static>(jobs: Vec<Box<dyn FnOnce() -> T + Send>>) -> Vec<T> {
     let handles: Vec<_> = jobs.into_iter().map(std::thread::spawn).collect();
     handles.into_iter().map(|h| h.join().expect("worker panicked")).collect()
@@ -490,7 +449,6 @@ mod tests {
         let gh = Cli::gh();
         let said = gh.tidy("gh: API rate limit exceeded for user ID 1. (HTTP 403)\n", 1);
         assert_eq!(said, "GitHub asked Mrow to slow down. Try again in a few minutes.");
-        // glab's own wait becomes a time of day.
         let said = Cli::glab().tidy("glab: HTTP 429\nglab: rate limited by search_rate_limit, retry after 5m0s\n", 1);
         assert!(said.starts_with("GitLab asked Mrow to slow down. Try again after "), "{said}");
         assert!(super::super::limits::is_slow_down(&said));
@@ -500,10 +458,8 @@ mod tests {
             "GitHub rejected gh’s token. Run `gh auth login` in a terminal, then refresh."
         );
         assert_eq!(gh.tidy("", 7), "gh exited with status 7.");
-        // A schema's refusal of a field keeps the words `graphql_sparing` knows it by.
         let said = Cli::glab().tidy("glab: Field 'diffHeadSha' doesn't exist on type 'MergeRequest'\n", 1);
         assert!(is_unknown_field(&said, "diffHeadSha") && !is_unknown_field(&said, "draft"), "{said}");
-        // Each tool's own words for having no sign-in say the same thing.
         let signed_out = "GitLab rejected glab’s token. Run `glab auth login` in a terminal, then refresh.";
         for said in [
             "unable to initialize GitLab Client because no authentication source is provided. Login first",
@@ -517,13 +473,11 @@ mod tests {
 
     #[test]
     fn a_helper_holding_the_pipes_doesnt_hold_the_caller() {
-        // Stopped at the timeout, the helper it started along with it.
         let start = Instant::now();
         let (status, ..) = run_within(&mut sh("sleep 30 & sleep 30"), None, Duration::from_millis(200)).unwrap();
         assert!(status.is_none());
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
 
-        // Finished, with a helper still writing nowhere: its output is what it said.
         let start = Instant::now();
         let (status, out, _) = run_within(&mut sh("echo hi; sleep 5 &"), None, Duration::from_secs(10)).unwrap();
         assert!(status.is_some_and(|s| s.success()));
@@ -533,7 +487,6 @@ mod tests {
 
     #[test]
     fn an_output_past_its_cap_stops_the_command_instead_of_being_read_to_its_end() {
-        // Endless output: without the cap this would run to the timeout, holding all of it.
         let start = Instant::now();
         let (status, out, _, over) = run_capped(&mut sh("yes picture"), None, Duration::from_secs(30), 64 * 1024).unwrap();
         assert!(over);
@@ -541,7 +494,6 @@ mod tests {
         assert!(out.len() < 2 * 1024 * 1024, "{} bytes kept", out.len());
         assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
 
-        // Under the cap it's the output, as `run_within` gives it.
         let (status, out, _, over) = run_capped(&mut sh("printf abc"), None, Duration::from_secs(10), 3).unwrap();
         assert!(status.is_some_and(|s| s.success()) && !over);
         assert_eq!(out, b"abc");

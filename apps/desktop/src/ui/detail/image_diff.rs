@@ -1,21 +1,3 @@
-//! A changed picture in the Changes tab: its old and new versions compared, where a file with no
-//! lines says "No changes to show". Experimental: behind Settings → Experimental → Compare
-//! changed pictures (`prefs.experimental_image_diff`); off, the tab lists no row of this kind, so
-//! nothing here runs and nothing is fetched.
-//!
-//! The two sides are files at commits (`ImageSource::File`): where the file was at the commit the
-//! changes start from, and where it is at their head. They're read through the forge's CLI by
-//! `ui::images`: a few at a time, what failed remembered, nothing at all in a snapshot. A row
-//! asks for its sides only once some of it has been on screen: the list builds rows well past
-//! the view's edge, and a request that changes a hundred pictures shouldn't fetch the lot. What
-//! was fetched is shared, so a request open in two windows fetches once; where a picture's
-//! divider and opacity were left is `Views`, by request and file, and the way of comparing is
-//! one setting for every picture.
-//!
-//! The row is `HEIGHT` tall whatever it shows, so nothing under it moves when the pictures land.
-//! The one exception is a file that turns out not to be a picture, which gets the notice it would
-//! have had.
-//!
 //! Three views, built from picture elements, rune-kit's `SegmentedControl` and `Slider`, and its
 //! headless slider under the swipe's divider. rune-kit's `MediaViewer` has a two-up and a wipe,
 //! but it's a surface for reviewing shots: it fits both sides to one aspect ratio (a picture that
@@ -39,39 +21,27 @@ use crate::ui::images::{self, Side};
 use crate::ui::lightbox::{self, Entry};
 use crate::ui::theme::{MEDIUM, Pal, ui};
 
-/// The control over the pictures, the pictures, and their captions under them.
 const BAR: f32 = 46.0;
 const STAGE: f32 = 280.0;
 const FOOT: f32 = 42.0;
-/// The row's height, in every state.
 pub const HEIGHT: f32 = BAR + STAGE + FOOT;
 const PAD: f32 = 14.0;
-/// The tallest a picture is drawn.
 const ROOM: f32 = STAGE - 2.0 * PAD;
-/// A picture smaller than this on its longer side is drawn larger, pixel for pixel, up to it.
 const SMALL: f32 = 96.0;
-/// One square of the checks behind a picture's see-through parts.
 const CHECK: f32 = 8.0;
-/// How far an arrow key moves the swipe's divider.
 const NUDGE: f32 = 0.02;
 
-/// Whether changed pictures are compared.
 pub fn enabled() -> bool {
     prefs::read(|p| p.experimental_image_diff)
 }
 
-/// Whether `file`'s change is drawn as pictures once comparing is on: a picture by its name
-/// whose diff has no lines (a binary one), and an SVG, whose lines stay under it.
 pub fn compares(file: &FileDiff) -> bool {
     pictures::is_picture(file.path()) && (file.lines.is_empty() || pictures::is_svg(file.path()))
 }
 
-/// Where a picture's divider and opacity were left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
-    /// How far across the frame the swipe's divider is: the old picture shows left of it.
     pub swipe: f32,
-    /// How opaque the new picture is over the old.
     pub onion: f32,
 }
 
@@ -81,8 +51,6 @@ impl Default for View {
     }
 }
 
-/// What's kept of each changed picture, by request and file: its `View` once it was moved, and
-/// whether its row has been on screen, which is when its sides are asked for.
 #[derive(Default)]
 pub struct Views {
     moved: HashMap<String, View>,
@@ -98,13 +66,11 @@ impl Views {
         self.moved.entry(key.to_string()).or_default()
     }
 
-    /// Whether `file`'s row in `item` has been on screen.
     #[cfg(test)]
     pub fn seen(&self, item: &MergeRequest, file: &FileDiff) -> bool {
         self.seen.contains(&view_key(item, file))
     }
 
-    /// Leaves `file`'s picture in `item` at `view`, as a drag would have.
     pub fn set(&mut self, item: &MergeRequest, file: &FileDiff, view: View) {
         *self.at(&view_key(item, file)) = view;
     }
@@ -114,12 +80,8 @@ fn view_key(item: &MergeRequest, file: &FileDiff) -> String {
     format!("{}|{}", item.id, file.id())
 }
 
-/// The two sides of `file`: as it was where the changes on screen start, and as it is at their
-/// head. An added file has no old side and a deleted one no new. None when the commits aren't
-/// known.
 pub fn sources(s: &App, item: &MergeRequest, file: &FileDiff) -> Option<(Option<ImageSource>, Option<ImageSource>)> {
     let refs = s.store.diff_refs.get(&item.id)?;
-    // A comparison from a checkpoint starts there, not where the branch did.
     let from = match &s.store.scope {
         Some(range) if s.store.scoped(&item.id) => &range.from,
         _ => &refs.base_sha,
@@ -129,33 +91,23 @@ pub fn sources(s: &App, item: &MergeRequest, file: &FileDiff) -> Option<(Option<
     (old.is_some() || new.is_some()).then_some((old, new))
 }
 
-/// One side, decoded.
 #[derive(Clone)]
 struct Shown {
     image: Image,
-    /// In its own pixels (an SVG's as it's written).
     size: [f32; 2],
     bytes: Option<usize>,
-    /// An SVG with text in it, which isn't drawn.
     text_lost: bool,
 }
 
-/// What the row shows, from what its sides came to.
 #[derive(Clone)]
 enum State {
     Loading,
-    Ready {
-        old: Option<Shown>,
-        new: Option<Shown>,
-    },
+    Ready { old: Option<Shown>, new: Option<Shown> },
     TooLarge,
     Failed(String),
-    /// Not a picture after all, or one that can't be fetched: the notice it would have had.
     Plain,
 }
 
-/// The worst of the two decides: a side that failed is said before one still on its way, and
-/// the pictures show only when every side there is has arrived.
 fn state(old: Option<Side>, new: Option<Side>) -> State {
     let sides = [&old, &new];
     let any = |is: fn(&Side) -> bool| sides.iter().any(|side| side.as_ref().is_some_and(is));
@@ -181,10 +133,8 @@ fn state(old: Option<Side>, new: Option<Side>) -> State {
     State::Ready { old: shown(old), new: shown(new) }
 }
 
-/// The row of file `f`.
 pub(super) fn compare(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize) -> El {
     let (item, file) = (&page.item, &page.files[f]);
-    // An SVG's lines are under it either way; anything else says what it always said.
     let plain = || match super::unshown(item, file) {
         Some(why) => super::notice(s, p, page, f, &why, false),
         None => el(),
@@ -194,8 +144,6 @@ pub(super) fn compare(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize) -> El {
     let lines_follow = !file.lines.is_empty();
     let mut shell =
         col().key(format!("picture-{key}")).w_full().h(HEIGHT).fill(p.paper).border_sides([0.0, 1.0, if lines_follow { 1.0 } else { 0.0 }, 1.0], p.strong_line);
-    // Built isn't seen: until some of the row shows, it draws what's already known of its sides
-    // (another window may have fetched them) and asks for nothing.
     let seen = s.picture_views.seen.contains(&key);
     if !seen {
         let key = key.clone();
@@ -209,7 +157,6 @@ pub(super) fn compare(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize) -> El {
     let (bar, stage, foot) = match state(old.as_ref().map(look), new.as_ref().map(look)) {
         State::Plain => return plain(),
         State::Loading => loading(p, k, old.is_some() && new.is_some()),
-        // Nothing to compare: the message has the row to itself.
         State::TooLarge => return shell.child(said(too_large(item).build(k))),
         State::Failed(why) => return shell.child(said(failed(p, &key, &why, [old, new]).build(k))),
         State::Ready { old: was, new: now } => compared(s, p, k, &key, file, [old, new], was, now, page.room),
@@ -220,9 +167,6 @@ pub(super) fn compare(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize) -> El {
         .child(row().key("foot").w_full().h(FOOT).px(PAD).gap(12.0).center_y().child(foot))
 }
 
-// MARK: Waiting, and what went wrong
-
-/// The row's outline while its sides are on their way: the control, a picture a side, a caption each.
 fn loading(p: &Pal, k: &Kit, both: bool) -> (El, El, El) {
     let bar = |w: f32, h: f32| Skeleton::new().size(w, h).radius(4.0).color(p.hover).build(k);
     let pane = |key: &'static str| {
@@ -239,7 +183,6 @@ fn loading(p: &Pal, k: &Kit, both: bool) -> (El, El, El) {
     (bar(if both { 236.0 } else { 64.0 }, 24.0), stage, foot)
 }
 
-/// A message in the pictures' place, in their room.
 fn said(message: El) -> El {
     el().w_full().h_full().padding(PAD).center().child(message.max_w(560.0))
 }
@@ -255,7 +198,6 @@ fn too_large(item: &MergeRequest) -> Callout {
 fn failed(p: &Pal, key: &str, why: &str, sides: [Option<ImageSource>; 2]) -> Callout {
     let again = action_button(p, format!("picture-retry-{key}"), Some(&I::REFRESH), "Try Again", false, true).focusable(true).press_on_return().on_press(
         move |s: &mut App, tx: &mut Tx| {
-            // The side that arrived stays; the one that didn't is asked for again.
             for side in sides.iter().flatten() {
                 if images::ready_source(s, side).is_none() {
                     images::retry(s, side);
@@ -267,39 +209,26 @@ fn failed(p: &Pal, key: &str, why: &str, sides: [Option<ImageSource>; 2]) -> Cal
     Callout::danger().role("alert").title("Couldn\u{2019}t load this picture").description(why.trim().to_string()).action(again)
 }
 
-// MARK: The pictures
-
-/// The frame both sides are drawn in: the larger of their widths and of their heights, in their
-/// own pixels, so each keeps its size beside the other.
 fn frame(sides: [Option<[f32; 2]>; 2]) -> [f32; 2] {
     let of = |axis: usize| sides.iter().flatten().map(|size| size[axis]).fold(1.0_f32, f32::max);
     [of(0), of(1)]
 }
 
-/// How much larger than its pixels a `frame` is drawn: 1 for anything a person can see, more for
-/// an icon, whose pixels are then drawn as squares.
 fn enlarged(frame: [f32; 2]) -> f32 {
     (SMALL / frame[0].max(frame[1])).clamp(1.0, 8.0)
 }
 
-/// A box the shape of `frame`, as large as fits `ROOM` points of height and all the width it's
-/// given, and no larger than the frame's own pixels (times `enlarged`). Its width is set and its
-/// height follows, so it needs no size from its row: the parts in it are placed by fractions.
 fn canvas(frame: [f32; 2]) -> El {
     let ratio = frame[0] / frame[1];
     let height = (frame[1] * enlarged(frame)).min(ROOM);
     el().w(height * ratio).max_w_full().aspect_ratio(ratio)
 }
 
-/// Where a side sits in the frame, as fractions of it `[left, top, width, height]`: in the middle
-/// beside its other version, and from the top left under or over it, where a screenshot that
-/// grew still lines up with what it was.
 fn placed(size: [f32; 2], frame: [f32; 2], centred: bool) -> [f32; 4] {
     let (w, h) = (size[0] / frame[0], size[1] / frame[1]);
     if centred { [(1.0 - w) / 2.0, (1.0 - h) / 2.0, w, h] } else { [0.0, 0.0, w, h] }
 }
 
-/// The checks that show through a picture, filling whatever they're put in.
 fn checks(s: &App, p: &Pal) -> El {
     let e = el().absolute(0.0, 0.0).w_full().h_full().a11y_hidden();
     match images::checks(s, p.dark) {
@@ -308,21 +237,16 @@ fn checks(s: &App, p: &Pal) -> El {
     }
 }
 
-/// A side's pixels, filling whatever they're put in.
 fn pixels(side: &Shown, crisp: bool) -> El {
     let e = el().absolute(0.0, 0.0).w_full().h_full().pixels(side.image.pixels());
     if crisp { e.image_filter(ImageFilter::Nearest) } else { e }
 }
 
-/// A side at `at` (fractions of what it's put in), over its checks when `checked`.
 fn picture(s: &App, p: &Pal, side: &Shown, at: [f32; 4], crisp: bool, checked: bool) -> El {
     let e = el().absolute_frac(at[0], at[1]).w_frac(at[2]).h_frac(at[3]);
     if checked { e.child(checks(s, p)).child(pixels(side, crisp)) } else { e.child(pixels(side, crisp)) }
 }
 
-/// The control, the pictures and their captions. A card without the room says less: how the
-/// bytes changed in place of the whole sentence (nothing beside the control in the tightest),
-/// and the onion's slider between the two words alone.
 #[allow(clippy::too_many_arguments)]
 fn compared(
     s: &App,
@@ -339,13 +263,11 @@ fn compared(
     let frame = frame([old.as_ref().map(|side| side.size), new.as_ref().map(|side| side.size)]);
     let crisp = enlarged(frame) > 1.0;
     let name = file.path().rsplit('/').next().unwrap_or(file.path());
-    // The viewer steps from the old to the new: each side is a place in it.
     let entries: Vec<Entry> = [(&sources[0], "before"), (&sources[1], "after")]
         .into_iter()
         .filter_map(|(source, when)| Some(Entry::file(source.clone()?, &format!("{name}, {when}"))))
         .collect();
     let (Some(was), Some(now)) = (&old, &new) else {
-        // Added or deleted: the one version there is.
         let (side, word, tint) = match (&old, &new) {
             (None, Some(now)) => (now, "Added", p.green),
             (Some(was), _) => (was, "Deleted", p.removed),
@@ -396,7 +318,6 @@ fn compared(
     let foot = match mode {
         PictureMode::Side => row().w_full().child(el().w_frac(0.5).min_w(0.0).center().child(before)).child(el().w_frac(0.5).min_w(0.0).center().child(after)),
         PictureMode::Swipe => row().w_full().gap(12.0).center_y().child(before).child(el().grow(1.0)).child(after),
-        // The slider runs from the old picture alone to the new one whole, between their captions.
         PictureMode::Onion if roomy => {
             row().w_full().gap(14.0).center_y().child(before).child(el().grow(1.0)).child(opacity(k, key, view.onion, false)).child(el().grow(1.0)).child(after)
         }
@@ -411,12 +332,10 @@ fn compared(
     (bar, stage, foot)
 }
 
-/// A share of the stage's width with what it shows in its middle.
 fn pane(key: &'static str, share: f32, content: El) -> El {
     el().key(key).w_frac(share).h_full().padding(PAD).center().child(content)
 }
 
-/// Side by Side, Swipe and Onion as one control; a pick redraws every picture at once.
 fn switch(k: &Kit, now: PictureMode) -> El {
     let names: Vec<&str> = PictureMode::ALL.iter().map(|m| m.title()).collect();
     SegmentedControl::new(&names, PictureMode::ALL.iter().position(|&m| m == now))
@@ -429,16 +348,10 @@ fn switch(k: &Kit, now: PictureMode) -> El {
         .build(k)
 }
 
-/// One frame with the old picture left of a divider and the new right of it. The frame is a
-/// slider: a press anywhere on it puts the divider under the pointer and a drag keeps it there,
-/// the arrow keys move it a step (Page Up and Down ten, Home and End to an edge), Escape puts a
-/// drag back, and a double-click returns it to the middle.
 #[allow(clippy::too_many_arguments)]
 fn swipe(s: &App, p: &Pal, key: &str, was: &Shown, now: &Shown, frame: [f32; 2], crisp: bool, at: f32) -> El {
     let at = at.clamp(0.0, 1.0);
     let mut inside = canvas(frame).cursor(Cursor::ResizeEw).focus_ring(2.0, 2.0, p.accent);
-    // Each side is cut by a box that ends at the divider, and placed in that box as it would be
-    // in the frame: its place and size as fractions of the box, which is `share` of the frame.
     let cut = |name: &'static str, side: &Shown, left: f32, share: f32| {
         let [x, y, w, h] = placed(side.size, frame, false);
         el().key(name)
@@ -494,8 +407,6 @@ fn swipe(s: &App, p: &Pal, key: &str, was: &Shown, now: &Shown, frame: [f32; 2],
         })
 }
 
-/// How opaque the new picture is over the old: 200 points of slider, or with `fill` all the
-/// width it's given.
 fn opacity(k: &Kit, key: &str, now: f32, fill: bool) -> El {
     let moved = key.to_string();
     let slider = Slider::new(format!("picture-onion-{key}"), now).label("Opacity of the new picture").hide_label().value_text(percent(now));
@@ -507,15 +418,11 @@ fn opacity(k: &Kit, key: &str, now: f32, fill: bool) -> El {
         .build(k)
 }
 
-// MARK: Words
-
-/// "Before  640 × 400 · 12.4 KB".
 fn caption(p: &Pal, which: Option<&str>, side: &Shown) -> El {
     let mut said = dimensions(side.size);
     if let Some(bytes) = side.bytes {
         said = format!("{said} · {}", size_text(bytes));
     }
-    // In a narrow card the numbers give way before the word does.
     let numbers = text(said).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.secondary).single_line().truncate().shrink().min_w(0.0);
     match which {
         Some(which) => {
@@ -525,8 +432,6 @@ fn caption(p: &Pal, which: Option<&str>, side: &Shown) -> El {
     }
 }
 
-/// What changed between the two, in words: its dimensions if they did, how its bytes did, and
-/// what the drawing of an SVG leaves out.
 fn summary(was: &Shown, now: &Shown) -> String {
     let mut parts = Vec::new();
     if dimensions(was.size) != dimensions(now.size) {
@@ -539,19 +444,16 @@ fn summary(was: &Shown, now: &Shown) -> String {
         parts.push("its text isn\u{2019}t drawn".to_string());
     }
     let mut said = parts.join(" · ");
-    // The first word leads the line, whichever part it is.
     if let Some(first) = said.get(..1).map(str::to_uppercase) {
         said.replace_range(..1, &first);
     }
     said
 }
 
-/// "640 × 400", in the picture's own pixels.
 fn dimensions(size: [f32; 2]) -> String {
     format!("{} × {}", size[0].round() as i64, size[1].round() as i64)
 }
 
-/// A file's length as a person says it: "812 bytes", "12.4 KB", "3.2 MB".
 fn size_text(bytes: usize) -> String {
     const KB: f64 = 1024.0;
     let n = bytes as f64;
@@ -564,7 +466,6 @@ fn size_text(bytes: usize) -> String {
     }
 }
 
-/// How the file's length changed: "+12% bytes", "−8% bytes", "same bytes".
 fn bytes_change(old: usize, new: usize) -> String {
     if old == new {
         return "same bytes".into();

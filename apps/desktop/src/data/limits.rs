@@ -24,24 +24,18 @@ use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
 
 use super::forge::Forge;
 
-/// What the CLI said about how long to wait, when it said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub wait: Option<Duration>,
 }
 
-/// The first wait with no time given; each one after it without a success in between doubles.
 const FIRST_BACKOFF: Duration = Duration::minutes(1);
 const LONGEST_BACKOFF: Duration = Duration::minutes(30);
-/// A wait a CLI asks for is believed up to this: an hour is the longest a primary limit lasts,
-/// and the time is shown as a clock time, which can't say tomorrow.
 const LONGEST_WAIT: Duration = Duration::hours(24);
 
 const PHRASE: &str = "asked Mrow to slow down";
 const TRY_AGAIN: &str = "Try again after ";
 
-/// Whether a CLI's output is a rate limit: a 429, or the words GitHub and GitLab put in one
-/// (a 403 alone is a permission, never a limit).
 pub fn recognize(output: &str) -> Option<Hit> {
     let lower = output.to_lowercase();
     let limited = lower.contains("http 429")
@@ -89,9 +83,6 @@ fn wait_in(lower: &str) -> Option<Duration> {
     (parts > 0).then(|| Duration::milliseconds((seconds * 1000.0) as i64).min(LONGEST_WAIT))
 }
 
-/// What a person is told, and what an action that hit a limit shows in place of the CLI's own
-/// text. The clock time is rounded up to the minute, so reading it back (`resume_at`) never
-/// lands before the limit is over.
 pub fn message<Tz: TimeZone>(service: &str, resume: Option<DateTime<Tz>>) -> String
 where
     Tz::Offset: Display,
@@ -102,12 +93,10 @@ where
     }
 }
 
-/// Whether an error is the plain message above: the one thing the store matches on.
 pub fn is_slow_down(error: &str) -> bool {
     error.contains(PHRASE)
 }
 
-/// The next time on the clock the message names (it says no date), counted from `now`.
 pub fn resume_at<Tz: TimeZone>(error: &str, now: DateTime<Tz>) -> Option<DateTime<Utc>> {
     if !is_slow_down(error) {
         return None;
@@ -129,7 +118,6 @@ where
     up.format("%H:%M").to_string()
 }
 
-/// How long to wait after the `streak`th hit in a row with no time given.
 fn backoff(streak: u32) -> Duration {
     (FIRST_BACKOFF * 2_i32.saturating_pow(streak.min(8))).min(LONGEST_BACKOFF)
 }
@@ -137,19 +125,15 @@ fn backoff(streak: u32) -> Duration {
 #[derive(Clone, Copy, Debug)]
 struct Held {
     until: DateTime<Utc>,
-    /// Hits since the last success that gave no time, so what the next one waits.
     streak: u32,
 }
 
-/// Each forge's pause: automatic refreshes leave it alone until `until`. Every call is given the
-/// time, so a test holds the clock.
 #[derive(Clone, Debug, Default)]
 pub struct Slowdowns {
     held: BTreeMap<Forge, Held>,
 }
 
 impl Slowdowns {
-    /// A refresh hit a limit. `said` is when the forge said it would be over, if it did.
     pub fn hit(&mut self, forge: Forge, said: Option<DateTime<Utc>>, now: DateTime<Utc>) {
         let streak = self.held.get(&forge).map_or(0, |h| h.streak);
         let held = match said.filter(|at| *at > now) {
@@ -159,12 +143,10 @@ impl Slowdowns {
         self.held.insert(forge, held);
     }
 
-    /// A refresh worked: the next limit starts over at the first wait.
     pub fn succeeded(&mut self, forge: Forge) {
         self.held.remove(&forge);
     }
 
-    /// When `forge`'s automatic refreshes may go on, while they're waiting.
     pub fn until(&self, forge: Forge, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         self.held.get(&forge).map(|h| h.until).filter(|at| *at > now)
     }
@@ -173,19 +155,16 @@ impl Slowdowns {
         self.until(forge, now).is_some()
     }
 
-    /// The forge to tell about and when it's over: `first` if it's waiting, else any that is.
     pub fn waiting(&self, first: Forge, now: DateTime<Utc>) -> Option<(Forge, DateTime<Utc>)> {
         let order = std::iter::once(first).chain(Forge::ALL.into_iter().filter(|f| *f != first));
         order.into_iter().find_map(|f| self.until(f, now).map(|at| (f, at)))
     }
 
-    /// The soonest a pause ends, to wake for.
     pub fn next_end(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         Forge::ALL.into_iter().filter_map(|f| self.until(f, now)).min()
     }
 }
 
-/// "14:32", the way the footer and the message give a time of day.
 pub fn time_of_day(at: DateTime<Utc>) -> String {
     clock(&at.with_timezone(&chrono::Local))
 }
@@ -226,7 +205,6 @@ mod tests {
         let said = "glab: HTTP 429\nglab: rate limited by throttle_authenticated_api, retry after 17s";
         assert_eq!(recognize(said), Some(Hit { wait: Some(Duration::seconds(17)) }));
         assert_eq!(recognize("glab: HTTP 429\nglab: rate limited, retry after 1h2m3s"), Some(Hit { wait: Some(Duration::seconds(3723)) }));
-        // A wait that no clock time can say is held to a day.
         assert_eq!(recognize("glab: HTTP 429\nglab: rate limited, retry after 9999h"), Some(Hit { wait: Some(LONGEST_WAIT) }));
     }
 
@@ -237,7 +215,6 @@ mod tests {
             "gh: Must have admin rights to Repository. (HTTP 403)",
             "GitHub rejected gh's token. Run `gh auth login` in a terminal, then refresh.",
             "glab: 404 Not Found (HTTP 404)",
-            // A request number that happens to read 429.
             "glab: could not find merge request !429 in group/project",
             "gh: Could not resolve to a PullRequest with the number of 4290. (HTTP 200)",
             "gh didn't answer within a minute, so Mrow stopped it.",
@@ -250,7 +227,6 @@ mod tests {
     fn the_message_is_plain_and_reads_back_as_a_time() {
         let zone = FixedOffset::west_opt(5 * 3600).unwrap();
         let now = at(19, 30, 0).with_timezone(&zone);
-        // 14:30 where the clock is -05:00. Rounded up to the minute: a reset at 14:31:20 says 14:32.
         let said = message("GitHub", Some(at(19, 31, 20).with_timezone(&zone)));
         assert_eq!(said, "GitHub asked Mrow to slow down. Try again after 14:32.");
         assert!(is_slow_down(&said));
@@ -264,7 +240,6 @@ mod tests {
     #[test]
     fn a_time_that_has_passed_on_the_clock_is_tomorrows() {
         let said = message("GitHub", Some(at(0, 10, 0)));
-        // Late the night before: 00:10 is ahead; a minute after it, 00:10 is a day away.
         assert_eq!(resume_at(&said, at(23, 50, 0) - Duration::days(1)), Some(at(0, 10, 0)));
         assert_eq!(resume_at(&said, at(0, 11, 0)), Some(at(0, 10, 0) + Duration::days(1)));
     }
@@ -278,7 +253,6 @@ mod tests {
             held.hit(Forge::Github, None, now);
             let until = held.until(Forge::Github, now).expect("it waits");
             waits.push((until - now).num_minutes());
-            // The next refresh that tries is the one after it's over.
             now = until;
             assert!(!held.is_waiting(Forge::Github, now));
         }
@@ -305,7 +279,6 @@ mod tests {
         let now = at(12, 0, 0);
         held.hit(Forge::Gitlab, Some(at(12, 17, 0)), now);
         assert_eq!(held.until(Forge::Gitlab, now), Some(at(12, 17, 0)));
-        // A time already gone says nothing: the backoff is what's left.
         held.hit(Forge::Gitlab, Some(at(11, 0, 0)), now);
         assert_eq!(held.until(Forge::Gitlab, now), Some(now + Duration::minutes(1)));
     }

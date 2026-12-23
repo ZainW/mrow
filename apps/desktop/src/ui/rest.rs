@@ -1,17 +1,3 @@
-//! Memory given back when what it holds isn't on screen.
-//!
-//! Rune rests a window that has drawn nothing for ten seconds, or that's hidden or covered, and
-//! by then has given back what its renderer and its own caches kept for frames to come. What Mrow
-//! keeps beside them is every file it has coloured since launch (up to four hundred, with their
-//! Inline and Split layouts) and the whole files a diff's gaps were read from. At rest, only the
-//! requests on screen (the selected one, and any in a window of its own) keep their own: the others are coloured again when they're next drawn, in the
-//! frame that draws them, so coming back to the window changes nothing in it.
-//!
-//! A request with a very large diff gives its share back as soon as it's left for another, and
-//! Rune is asked to do the same with the rows and text it laid out for it, without waiting.
-//!
-//! Pictures stay: letting one go means fetching it from the forge again, which shows.
-
 use std::collections::HashSet;
 
 use rune::Tx;
@@ -19,35 +5,28 @@ use rune::Tx;
 use crate::app::App;
 use crate::ui::diff;
 
-/// A diff of this many lines or more is given back as it's left.
 const LARGE: usize = 5_000;
 
-/// The request last on screen.
 #[derive(Default)]
 pub struct Watch {
     showing: Option<String>,
 }
 
-/// `App::on_rest`: the window is idle, hidden or covered. Nothing drawn changes.
 pub fn rest(s: &mut App, _: &mut Tx) -> bool {
     trim(s);
     crate::ui::detail::kit_diff::rest(s);
     false
 }
 
-/// Lets go of what's kept for requests that aren't on screen. How many entries went.
 pub fn trim(s: &App) -> usize {
     let heads: Vec<&str> = on_screen(s).into_iter().filter_map(|id| s.store.diff_refs.get(id)).map(|refs| refs.head_sha.as_str()).collect();
     diff::forget_all_but(&showing(s), &heads)
 }
 
-/// The requests on screen: the selected one, and each in a review window of its own.
 fn on_screen(s: &App) -> Vec<&str> {
     crate::ui::windows::on_screen(s)
 }
 
-/// The keys of every file the requests on screen can draw: their changes, those of a comparison
-/// between two checkpoints, and each of their commits' own.
 fn showing(s: &App) -> HashSet<String> {
     let mut keys = HashSet::new();
     for id in on_screen(s) {
@@ -62,21 +41,16 @@ fn showing(s: &App) -> HashSet<String> {
     keys
 }
 
-/// How many lines the changes of `id` have, as far as they've loaded.
 fn lines(s: &App, id: &str) -> usize {
     s.store.diffs.get(id).and_then(|l| l.value()).map_or(0, |files| files.iter().map(|f| f.lines.len()).sum())
 }
 
-/// Each poll, after everything that can move the selection: when a request with a very large
-/// diff has just been left, gives back what was kept for it now.
 pub fn follow(s: &mut App, tx: &mut Tx) {
     if s.rest.showing == s.store.selected_id {
         return;
     }
     let left = std::mem::replace(&mut s.rest.showing, s.store.selected_id.clone());
     let Some(left) = left else { return };
-    // Still in a tab, it's a click away, and what's kept for it is why that click lands at once.
-    // In a window of its own, it's still on screen.
     if s.store.tabs.contains(&left) || s.store.windowed.contains(&left) || lines(s, &left) < LARGE {
         return;
     }
@@ -94,7 +68,6 @@ mod tests {
     use crate::data::store::Loadable;
     use crate::ui::detail::{Jump, Tab};
 
-    /// The window as `main` builds it on `scene`, on settings that are never saved.
     fn window(scene: fn(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::data::prefs::set_ephemeral(Some(Default::default()));
@@ -110,8 +83,6 @@ mod tests {
         }
     }
 
-    /// Selects the request after the selected one in the list, on its Changes tab, with a few
-    /// files of its own to draw.
     fn next_request(rt: &mut Runtime<App>) -> String {
         let s = &rt.state;
         let at = s.store.visible_items().iter().position(|m| Some(&m.id) == s.store.selected_id.as_ref()).expect("one is selected");
@@ -144,7 +115,6 @@ mod tests {
         assert_eq!(both - diff::kept().0, first, "the request left behind gave its files back");
         assert_eq!(diff::kept().0, both - first, "and the one on screen kept its own");
 
-        // Back at the window, it draws as it did, colouring nothing again.
         frames(&mut rt);
         assert_eq!(diff::kept().0, both - first);
         assert_eq!(rt.find("rows").or(rt.find("changes")).is_some(), on_screen);
@@ -161,7 +131,6 @@ mod tests {
         let coloured = diff::kept().0;
         assert!(coloured > 0);
 
-        // In a tab, it's kept for the click back.
         rt.update({
             let big = big.clone();
             move |s, _| s.store.open_tab(&big, false)
@@ -169,7 +138,6 @@ mod tests {
         let next = next_request(&mut rt);
         assert!(diff::kept().0 > coloured, "both are kept while the first is a tab away");
 
-        // Back on it, out of its tab, and on to the next: its files go as it's left.
         rt.update({
             let big = big.clone();
             move |s, _| {
@@ -210,7 +178,6 @@ mod tests {
         for file in set.files.iter() {
             assert!(keys.contains(&diff::file_key(file)), "{}", file.new_path);
         }
-        // So resting on the commits gives back none of what they've drawn.
         frames(&mut rt);
         let coloured = diff::kept().0;
         assert!(coloured > 0);

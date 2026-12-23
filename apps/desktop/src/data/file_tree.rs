@@ -1,24 +1,10 @@
-//! The changed files of a request grouped by folder, for the list at the top of the Changes tab.
-//!
-//! A folder holding a single folder and nothing else shares its row with it (`src/ledger/`, not
-//! `src/` then `ledger/`), and one holding a single file gives that file its row
-//! (`docs/exports.md`): a row only for a folder that has a choice in it. Folders and files keep
-//! the order the request lists its files in (the diff's order under the list), each where its
-//! first file is.
-
 use std::collections::HashMap;
 
 use super::models::FileDiff;
 
-/// A list this short stays flat, each file under its whole path: its paths fit on their rows,
-/// and a row for each folder would make it longer without making it easier to scan.
 pub const FLAT_UP_TO: usize = 8;
-/// Folders start open as deep as keeps the list within this many rows, so the first diff starts
-/// on the first screen. Fourteen rows of 26 points leave the top of the first diff in sight on a
-/// window 700 points tall.
 pub const ROW_BUDGET: usize = 14;
 
-/// A folder's row, or a file's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Node {
     Folder(usize),
@@ -27,14 +13,10 @@ pub enum Node {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Folder {
-    /// Its whole path, ending in a slash: what remembers whether it's open.
     pub path: String,
-    /// Where its row's label starts in `path`: after the folder it's in.
     pub label_at: usize,
-    /// How many folders it's in.
     pub depth: usize,
     pub children: Vec<Node>,
-    /// Every file in it, however deep, in the request's order.
     pub files: Vec<usize>,
     pub added: usize,
     pub removed: usize,
@@ -43,16 +25,12 @@ pub struct Folder {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FileTree {
     pub folders: Vec<Folder>,
-    /// The rows at the top level.
     pub roots: Vec<Node>,
-    /// For each file, where its row's label starts in its path, and how many folders it's in.
     pub label_at: Vec<usize>,
     pub depth: Vec<usize>,
-    /// Folders shallower than this start open.
     pub open_depth: usize,
 }
 
-/// A folder of the tree being built, before chains are merged: its children by name, in order.
 #[derive(Default)]
 struct Raw {
     order: Vec<RawChild>,
@@ -65,17 +43,12 @@ enum RawChild {
 }
 
 impl FileTree {
-    /// The tree of `files`, each under the path it has now (a renamed file under its new one).
-    /// A short list (`FLAT_UP_TO`) is flat.
     pub fn new(files: &[FileDiff]) -> FileTree {
         let paths: Vec<&str> = files.iter().map(FileDiff::path).collect();
         let counts: Vec<(usize, usize)> = files.iter().map(|f| (f.added, f.removed)).collect();
         Self::of(&paths, &counts)
     }
 
-    /// The tree of just the files `keep` names, by their index in `files`: the rows and folders
-    /// speak of them by those indices, so the rest of the page keeps meaning what it did. The
-    /// list is flat or not by how many files are kept.
     pub fn of_kept(files: &[FileDiff], keep: &[usize]) -> FileTree {
         let paths: Vec<&str> = keep.iter().map(|&f| files[f].path()).collect();
         let counts: Vec<(usize, usize)> = keep.iter().map(|&f| (files[f].added, files[f].removed)).collect();
@@ -100,14 +73,12 @@ impl FileTree {
         tree
     }
 
-    /// The tree of files at `paths`, each with its lines (added, removed).
     pub fn of(paths: &[&str], counts: &[(usize, usize)]) -> FileTree {
         let mut tree = FileTree { label_at: vec![0; paths.len()], depth: vec![0; paths.len()], ..FileTree::default() };
         if paths.len() <= FLAT_UP_TO {
             tree.roots = (0..paths.len()).map(Node::File).collect();
             return tree;
         }
-        // The folders by name, then merged into rows.
         let mut raw = vec![Raw::default()];
         let mut ends = vec![0];
         for (f, path) in paths.iter().enumerate() {
@@ -139,19 +110,14 @@ impl FileTree {
         tree
     }
 
-    /// Whether folder `d` starts open.
     pub fn opens(&self, d: usize) -> bool {
         self.folders[d].depth < self.open_depth
     }
 
-    /// The rows in sight, folder by folder: a folder's children follow it while `open` says it's
-    /// open.
     pub fn rows(&self, open: impl Fn(usize) -> bool) -> Vec<Node> {
         self.rows_of(open, |_| true)
     }
 
-    /// Those rows narrowed to the files `keep` keeps: each with the folders that lead to it, and
-    /// no folder that leads to none.
     pub fn rows_of(&self, open: impl Fn(usize) -> bool, keep: impl Fn(usize) -> bool) -> Vec<Node> {
         let mut rows = Vec::new();
         self.push_rows(&self.roots, &open, &keep, &mut rows);
@@ -176,7 +142,6 @@ impl FileTree {
         }
     }
 
-    /// How many folders a row is in.
     pub fn depth_of(&self, node: Node) -> usize {
         match node {
             Node::Folder(d) => self.folders[d].depth,
@@ -184,8 +149,6 @@ impl FileTree {
         }
     }
 
-    /// The deepest level folders can be open to with the list within `ROW_BUDGET` rows; none
-    /// open if even the top level is longer.
     fn fitting_depth(&self) -> usize {
         let deepest = self.folders.iter().map(|f| f.depth + 1).max().unwrap_or(0);
         (1..=deepest).take_while(|&depth| self.rows(|d| self.folders[d].depth < depth).len() <= ROW_BUDGET).last().unwrap_or(0)
@@ -201,8 +164,6 @@ struct Build<'a> {
 }
 
 impl Build<'_> {
-    /// The rows of raw folder `at`'s children, labelled from `label_at`, `depth` folders deep,
-    /// each file in `parent` too.
     fn children(&mut self, at: usize, label_at: usize, depth: usize, parent: Option<usize>) -> Vec<Node> {
         let mut nodes = Vec::new();
         for child in &self.raw[at].order {
@@ -236,7 +197,6 @@ impl Build<'_> {
         Node::File(f)
     }
 
-    /// Raw folder `dir` as a row, or, when it holds one thing alone, as that thing's row.
     fn dir(&mut self, mut dir: usize, label_at: usize, depth: usize) -> Node {
         loop {
             match self.raw[dir].order.as_slice() {
@@ -261,7 +221,6 @@ impl Build<'_> {
         Node::Folder(d)
     }
 
-    /// A file somewhere in raw folder `dir`, whose path spells the folder's.
     fn first_file(&self, mut dir: usize) -> usize {
         loop {
             match self.raw[dir].order.first() {
@@ -283,13 +242,11 @@ mod tests {
     }
 
     impl Folder {
-        /// What its row shows: its path from the folder it's in.
         fn label(&self) -> &str {
             &self.path[self.label_at..]
         }
     }
 
-    /// Each row in sight with every folder open, as its label indented two spaces a level.
     fn outline(t: &FileTree, paths: &[&str]) -> Vec<String> {
         t.rows(|_| true)
             .into_iter()
@@ -300,7 +257,6 @@ mod tests {
             .collect()
     }
 
-    /// Nine files, one over the flat list's length, under `folder`.
     fn nine(folder: &str) -> Vec<String> {
         (0..9).map(|i| format!("{folder}f{i}.rs")).collect()
     }
@@ -435,14 +391,12 @@ mod tests {
 
     #[test]
     fn folders_open_as_deep_as_fits() {
-        // Four folders of three: open, sixteen rows; folded, four.
         let owned: Vec<String> = ["a", "b", "c", "d"].iter().flat_map(|d| (0..3).map(move |i| format!("{d}/{i}.rs"))).collect();
         let paths: Vec<&str> = owned.iter().map(String::as_str).collect();
         let t = tree(&paths);
         assert_eq!(t.open_depth, 0);
         assert!(!t.opens(0));
         assert_eq!(t.rows(|d| t.opens(d)).len(), 4);
-        // Three folders of three fit open.
         let t = tree(&paths[..9]);
         assert!((0..3).all(|d| t.opens(d)));
         assert_eq!(t.rows(|d| t.opens(d)).len(), 12);
@@ -450,7 +404,6 @@ mod tests {
 
     #[test]
     fn the_top_opens_when_only_deeper_folders_overflow() {
-        // `src/` holds three folders of five: its children show, folded.
         let owned: Vec<String> = ["x", "y", "z"].iter().flat_map(|d| (0..5).map(move |i| format!("src/{d}/{i}.rs"))).chain(["top.rs".to_string()]).collect();
         let paths: Vec<&str> = owned.iter().map(String::as_str).collect();
         let t = tree(&paths);
@@ -506,7 +459,6 @@ mod tests {
 
     #[test]
     fn a_tree_of_the_kept_files_speaks_of_them_by_their_place_in_all() {
-        // Eleven files; the tests among them are left out and what remains is nine files over the flat length.
         let mut owned: Vec<String> = (0..9).map(|i| format!("src/ledger/f{i}.rs")).collect();
         owned.insert(2, "src/ledger/f1.test.rs".into());
         owned.insert(5, "src/ledger/f4.test.rs".into());

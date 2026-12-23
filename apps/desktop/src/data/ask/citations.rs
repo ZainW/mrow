@@ -10,7 +10,6 @@ thread_local! {
     static FILES: RefCell<HashMap<String, Option<Rc<Vec<String>>>>> = RefCell::new(HashMap::new());
 }
 
-/// A citation fence's header: "```12:30:path" → (12, 30, path).
 fn header(line: &str) -> Option<(usize, usize, &str)> {
     let rest = line.strip_prefix("```")?;
     let mut parts = rest.splitn(3, ':');
@@ -28,13 +27,11 @@ pub fn expand(text: &str, checkout: Option<&Path>) -> String {
         return text.to_string();
     }
     let lines: Vec<&str> = text.split('\n').collect();
-    // The closing fence: a line that is ``` and trailing blanks.
     let closes = |line: &str| line.trim_end_matches([' ', '\t']) == "```";
     let last = lines.iter().rposition(|line| closes(line)).unwrap_or(0);
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        // Past the last closing fence there's no citation, only headers whose fence never closes.
         let Some((start, end, path)) = header(lines[i]).filter(|_| i < last) else {
             out.push(lines[i].to_string());
             i += 1;
@@ -56,7 +53,6 @@ pub fn expand(text: &str, checkout: Option<&Path>) -> String {
         let where_ = if start == end { format!("line {start}") } else { format!("lines {start}–{end}") };
         if code.is_empty() {
             let name = Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or(&path).to_string();
-            // The reference ends its own line, as the fence it replaces did.
             out.push(format!("`{name}` · {where_}"));
             out.push(String::new());
         } else {
@@ -67,7 +63,6 @@ pub fn expand(text: &str, checkout: Option<&Path>) -> String {
     out.join("\n")
 }
 
-/// Lines cut from the middle of a file keep its indentation; the block needn't.
 pub fn dedent(code: &str) -> String {
     let lines: Vec<&str> = code.split('\n').collect();
     let blank = |l: &str| l.chars().all(char::is_whitespace);

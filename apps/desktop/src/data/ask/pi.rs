@@ -22,7 +22,6 @@ use super::agents::{AgentKind, Reach};
 
 #[derive(Default)]
 pub struct Pi {
-    /// Each chat's process, by session id.
     procs: Mutex<HashMap<String, Arc<Proc>>>,
 }
 
@@ -38,9 +37,7 @@ struct Proc {
     child: Mutex<Option<Child>>,
     next_id: AtomicU64,
     waiting: Mutex<HashMap<String, Sender<Result<Value, String>>>>,
-    /// Set while a prompt runs; told when pi settles.
     run: Mutex<Option<Sender<RunEnd>>>,
-    /// The last answer's stop reason and error, for the prompt's reply.
     stop: Mutex<Option<String>>,
     error: Mutex<Option<String>>,
     errors: Mutex<String>,
@@ -103,7 +100,6 @@ impl Agent for Pi {
         }
     }
 
-    /// `session/cancel` stops the answer; `session/close` ends the chat's process.
     fn notify(&self, method: &str, params: Value) {
         let session = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
         match method {
@@ -214,9 +210,6 @@ impl Proc {
         }
     }
 
-    /// Sends a command and waits for its response's data. The waiter is added under the stdin
-    /// lock, which `exited` takes before it fails the waiters, so a reply can't be waited on from
-    /// a process that already exited.
     fn command(&self, mut command: Value) -> Result<Value, String> {
         let id = format!("m{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         command["id"] = json!(id);
@@ -272,7 +265,6 @@ impl Proc {
         }
     }
 
-    /// The model and thinking level as ACP config options, so the picker works as for the others.
     fn options(&self) -> Result<Vec<Value>, String> {
         let state = self.command(json!({"type": "get_state"}))?;
         let models = self.command(json!({"type": "get_available_models"}))?;
@@ -385,7 +377,6 @@ impl Proc {
     }
 }
 
-/// A tool call's line in the chat, and its ACP kind: ("Read src/x.rs", "read").
 pub fn tool_line(name: &str, args: &Value) -> (String, &'static str) {
     let a = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     match name {
@@ -403,7 +394,6 @@ pub fn tool_line(name: &str, args: &Value) -> (String, &'static str) {
     }
 }
 
-/// An earlier chat's messages as the updates that would have built it.
 fn replay(session: &str, messages: &[Value]) {
     let send = |update: Value| deliver(Update { session: session.to_string(), update });
     let chunk = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});

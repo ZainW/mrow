@@ -1,35 +1,20 @@
-//! What descriptions and comments are written in: GitLab- and GitHub-flavoured markdown with
-//! bits of HTML. This turns the HTML the markdown parser doesn't read into markdown (`<br>`,
-//! `<b>`, `<li>`, `<img>`, `<a>`), drops comments and wrappers, and splits out `<details>`
-//! sections, which get their own folding view. Code fences keep their text untouched.
-
-/// A run of markdown, or a `<details>` section with its summary and body.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Section {
     Markdown(String),
     Details { summary: String, open: bool, body: String },
 }
 
-// Anyone who can comment picks what these read, up to a megabyte of it. So nothing here looks for
-// the same thing twice, however many tags there are that never close.
-
-/// How many `<details>` fold inside one another. Each is drawn 22 points further in, so past this
-/// there's no room for a word, and a few hundred overflow the stack they're drawn on.
 pub const NESTED: usize = 32;
 
 pub fn parse(source: &str) -> Vec<Section> {
     parse_inside(source, 0)
 }
 
-/// `parse`, for a body that's inside `depth` sections already. In the deepest, the words of
-/// further ones stay and their tags go.
 pub fn parse_inside(source: &str, depth: usize) -> Vec<Section> {
     let text = clean(source);
     sections(&if depth < NESTED { text } else { without_sections(&text) })
 }
 
-/// Where the next `needle` in `text` is, for a reader going front to back: what it finds, or that
-/// there's nothing more, holds until the reader is past it.
 struct Ahead<'a> {
     text: &'a str,
     needle: &'static str,
@@ -49,7 +34,6 @@ impl<'a> Ahead<'a> {
     }
 }
 
-/// `text` with a blank line in place of each tag of a `<details>` or its summary.
 fn without_sections(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut ends = Ahead::new(text, ">");
@@ -70,7 +54,6 @@ fn without_sections(text: &str) -> String {
     out + &text[from..]
 }
 
-/// Splits out top-level `<details>` elements, matching nested ones, and leaves the rest.
 fn sections(text: &str) -> Vec<Section> {
     let mut out = Vec::new();
     let push = |s: &str, out: &mut Vec<Section>| {
@@ -129,7 +112,6 @@ fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
     (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n))
 }
 
-/// Line endings, comments and HTML outside code fences.
 pub fn clean(source: &str) -> String {
     let mut text = if source.contains("\r\n") { source.replace("\r\n", "\n") } else { source.to_string() };
     if !text.contains('<') {
@@ -170,12 +152,10 @@ pub fn clean(source: &str) -> String {
 
 pub const COMMENT: &str = "<!--";
 
-/// `text` with its comments taken out, up to one that never closes, and what that one says.
 pub fn without_comments(text: &str) -> (String, Option<&str>) {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     loop {
-        // A comment taken out can bring the two halves of another's start together.
         if let Some(n) = (1..COMMENT.len()).find(|&n| out.ends_with(&COMMENT[..n]) && rest.starts_with(&COMMENT[n..])) {
             out.truncate(out.len() - n);
             rest = &rest[COMMENT.len() - n..];
@@ -203,7 +183,6 @@ pub fn without_comments(text: &str) -> (String, Option<&str>) {
 
 const TAGS: [&str; 17] = ["br", "strong", "b", "em", "i", "code", "li", "ul", "ol", "p", "div", "span", "blockquote", "sub", "sup", "picture", "source"];
 
-/// One pass over the tags: inline ones become markdown, wrappers are dropped.
 pub fn html(text: &str) -> String {
     if !text.contains('<') {
         return text.to_string();
@@ -226,7 +205,6 @@ pub fn html(text: &str) -> String {
             name_end += 1;
         }
         let name = text[name_start..name_end].to_ascii_lowercase();
-        // A word boundary after the name, then anything up to '>'.
         let boundary = matches!(bytes.get(name_end), Some(b'>' | b' ' | b'/' | b'\t' | b'\n'));
         let Some(close) = (boundary && TAGS.contains(&name.as_str())).then(|| ends.from(name_end)).flatten() else {
             i += 1;
@@ -254,16 +232,13 @@ pub fn html(text: &str) -> String {
     links(&output)
 }
 
-/// The line being read, from one `<br>` to the next: a long one can have many.
 #[derive(Default)]
 struct Line {
     read: usize,
-    /// What it starts with, past its indent.
     first: Option<char>,
 }
 
 impl Line {
-    /// A `<br>` in a table row breaks the line inside its cell rather than ending the row.
     fn is_table_row(&mut self, text: &str, at: usize) -> bool {
         let mut more = &text[self.read..at];
         self.read = at;
@@ -276,7 +251,6 @@ impl Line {
     }
 }
 
-/// The value of `name="…"` in a tag.
 fn attribute(tag: &str, name: &str) -> Option<String> {
     let lower = tag.to_ascii_lowercase();
     let mut from = 0;
@@ -296,7 +270,6 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-/// `<img src alt width height>` as `![alt](src){width=… height=…}`.
 pub fn markdown_for_images(text: &str) -> String {
     if find_ci(text, "<img").is_none() {
         return text.to_string();
@@ -327,7 +300,6 @@ pub fn markdown_for_images(text: &str) -> String {
     out
 }
 
-/// `<a href="url">text</a>` as `[text](url)`, when the text has no tags of its own.
 fn links(text: &str) -> String {
     if find_ci(text, "</a>").is_none() {
         return text.to_string();
@@ -335,8 +307,6 @@ fn links(text: &str) -> String {
     let mut out = String::new();
     let (mut tags, mut ends, mut closes) = (Ahead::new(text, "<a"), Ahead::new(text, ">"), Ahead::new(text, "</a>"));
     let mut from = 0;
-    // Where the last tag that made no link ends. Any other `<a` before there ends there too, with
-    // the same text after it, and makes none either.
     let mut tried = None;
     while let Some(start) = tags.from(from) {
         let ok = matches!(text.as_bytes().get(start + 2), Some(b' ' | b'\n'));
@@ -363,8 +333,6 @@ fn links(text: &str) -> String {
     out
 }
 
-/// Image sizes written as `{width=… height=…}` after an image, removed so the markdown parser
-/// doesn't print them, and kept per source for the image's frame.
 pub fn strip_sizes(text: &str) -> (String, Vec<(String, Option<f32>, Option<f32>)>) {
     if !text.contains("){") {
         return (text.to_string(), Vec::new());
@@ -377,7 +345,6 @@ pub fn strip_sizes(text: &str) -> (String, Vec<(String, Option<f32>, Option<f32>
         let Some(end) = ends.from(at) else { break };
         let attrs = &text[at + 2..end];
         if let Some(other) = not_a_size(attrs) {
-            // The word that isn't a size is one for every `){` before it, too.
             let last = at + text[at..at + 2 + other].rfind("){").unwrap_or(0) + 2;
             out.push_str(&text[from..last]);
             from = last;
@@ -393,7 +360,6 @@ pub fn strip_sizes(text: &str) -> (String, Vec<(String, Option<f32>, Option<f32>
     (out, sizes)
 }
 
-/// Where the first word of `attrs` that isn't a size starts.
 fn not_a_size(attrs: &str) -> Option<usize> {
     let mut rest = attrs.trim_start();
     while rest.starts_with("width=") || rest.starts_with("height=") {

@@ -1,6 +1,3 @@
-//! What reaches outside the window: the Dock badge, the app's appearance (so native menus and
-//! the title bar match the chosen theme), and notifications.
-
 use std::sync::OnceLock;
 
 use rune::{AppHandle, ColorScheme};
@@ -8,8 +5,8 @@ use rune::{AppHandle, ColorScheme};
 use crate::app::App;
 use crate::data::inbox::Notice;
 
-/// The running app, for the appearance. Unset in headless runs. (A handler's `Tx` can only set
-/// its own window's appearance; the app's is what the menu bar's menus follow on macOS.)
+/// A handler's `Tx` can only set its own window's appearance; the app's is what the menu bar's
+/// menus follow on macOS.
 static HANDLE: OnceLock<AppHandle<App>> = OnceLock::new();
 
 pub fn set_handle(handle: AppHandle<App>) {
@@ -17,36 +14,20 @@ pub fn set_handle(handle: AppHandle<App>) {
 }
 
 thread_local! {
-    /// Whether what this thread draws writes keys as a Mac does ([`keys_as_mac`]). A scene is
-    /// drawn on the thread that asked for it, so a test that draws one this way leaves the tests
-    /// running beside it as they were.
     static SCENE_KEYS_AS_MAC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether keys are written as a Mac writes them (⇧⌘R, ⌃0, ↩): always on macOS, and elsewhere
-/// only in a headless scene or recording that asked for it ([`scene_keys`]). Everything that
-/// writes a key for a person to read asks this, and nothing else does: which keys do what is
-/// the platform's own whatever the answer, so a picture drawn off macOS with ⇧⌘R in it still
-/// answers to Ctrl+Shift+R.
 pub fn keys_as_mac() -> bool {
     cfg!(target_os = "macos") || SCENE_KEYS_AS_MAC.get()
 }
 
-/// What `MROW_SCENE_KEYS` asked of this run, `asked` being its value: `mac` draws key names as
-/// a Mac writes them, for release media recorded off macOS, which is always for the public.
-/// Only a `headless` run hears it, one Rune draws no window for, so no window a person works in
-/// can be made to show keys it doesn't answer to.
 pub fn scene_keys(headless: bool, asked: Option<&str>) {
     SCENE_KEYS_AS_MAC.set(headless && asked == Some("mac"));
 }
 
 /// Builds the menu bar again from the commands as they are now, after a key or an experiment
 /// changed. The window's handle only queues it (Rune's `update_if` pushes the closure and wakes
-/// the loop), so the menu is read on a later turn, from settings already saved. Ask once the
-/// change has been made all the same, not from inside `prefs::update`: nothing here should
-/// lean on a queue to stay clear of the lock `menu_items` reads through. Where there's no menu
-/// bar to rebuild (or no window yet) there's nothing to do: off macOS `on_key` reads the keys
-/// afresh on every press.
+/// the loop), so the menu is read on a later turn, from settings already saved.
 pub fn rebuild_menu() {
     let Some(handle) = HANDLE.get() else { return };
     let menus = handle.clone();
@@ -56,13 +37,10 @@ pub fn rebuild_menu() {
     });
 }
 
-/// Shows the main window, closed or behind another, and brings it forward. False in a headless
-/// run, which has no handle.
 pub fn open_window() -> bool {
     HANDLE.get().inspect(|handle| handle.open()).is_some()
 }
 
-/// The waiting count on the Dock icon, or none.
 pub fn set_badge(count: usize) {
     // Off macOS Rune has no app-wide badge and says so; nothing to do about it.
     let _ = rune::taskbar::set_app_badge(Some(u32::try_from(count).unwrap_or(u32::MAX)));
@@ -106,8 +84,6 @@ pub fn listen(clicked: impl Fn(String, String) + Send + Sync + 'static) {
 pub fn notify(notices: &[Notice]) {
     for notice in notices {
         let n = rune_notify::Notification::new(notice.request.clone(), notice.title.clone()).body(notice.body.clone()).info("id", notice.request.clone());
-        // Every daemon on Linux shows a default action's button; the other platforms' banners
-        // stay as they are.
         #[cfg(target_os = "linux")]
         let n = n.action("open", "Open");
         // Elsewhere a post that doesn't go through can't be made to: the app can't notify at all.
@@ -142,8 +118,6 @@ pub fn log_rune_diagnostics() {
     });
 }
 
-/// Keeps `line` in `rune.log` in the cache, starting the file over past `LOG_LIMIT` so it can't
-/// grow forever.
 fn write_log(line: &str) {
     append(&crate::data::paths::cache_dir(), line);
 }

@@ -8,8 +8,6 @@ use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, mono, ui};
 use crate::ui::tips::Tip;
 
-/// A request's place in its stack as a row's chip says it: "2 of 4", or "2/4" on a row with no
-/// room for the words.
 fn place_words(at: usize, of: usize, short: bool) -> String {
     if short { format!("{at}/{of}") } else { format!("{at} of {of}") }
 }
@@ -18,7 +16,6 @@ fn place_font() -> rune::TextStyle {
     ui(11.0, MEDIUM).features("'tnum' 1")
 }
 
-/// How wide [`place_chip`] draws, for a row working out what else fits beside it.
 pub fn place_chip_width(at: usize, of: usize, short: bool) -> f32 {
     rune::text::measure(&place_words(at, of, short), &[], place_font(), None).0.ceil() + 10.0
 }

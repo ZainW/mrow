@@ -1,32 +1,22 @@
-//! The merge requests I opened: whose move each one is, the one line that says why, and how
-//! they stack. Everything here is worked out from the shared models, so it holds for both forges.
-
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use super::forge::Forge;
 use super::models::{Date, MergeRequest, PipelineStatus, ReviewState, Reviewer, ReviewerKind};
 
-/// Asked this long ago with no review yet: the wait has gone quiet.
 const QUIET_DAYS: i64 = 3;
 
-/// Where one of my merge requests stands, from my side.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Standing {
-    /// Nothing blocks the merge.
     Ready,
-    /// Changes requested, a failed pipeline, conflicts or open threads.
     NeedsYou,
     Waiting,
-    /// Waiting, and the reviewers have said nothing for days.
     Quiet,
-    /// Would be ready, but it sits on a request that hasn't merged.
     Held,
     Draft,
 }
 
 impl Standing {
-    /// The filters above the list. Quiet and held requests count as waiting.
     pub const FILTERS: [Standing; 4] = [Standing::Ready, Standing::NeedsYou, Standing::Waiting, Standing::Draft];
 
     pub fn label(self) -> &'static str {
@@ -40,7 +30,6 @@ impl Standing {
         }
     }
 
-    /// As it's counted in a folded stack: "1 held, 2 waiting".
     pub fn word(self) -> &'static str {
         match self {
             Standing::Ready => "ready",
@@ -52,12 +41,10 @@ impl Standing {
         }
     }
 
-    /// Whether the next move is mine.
     pub fn on_me(self) -> bool {
         matches!(self, Standing::Ready | Standing::NeedsYou)
     }
 
-    /// The filter it falls under.
     pub fn group(self) -> Standing {
         match self {
             Standing::Quiet | Standing::Held => Standing::Waiting,
@@ -65,7 +52,6 @@ impl Standing {
         }
     }
 
-    /// Sorting: what can certainly be acted on comes first.
     pub fn rank(self) -> u8 {
         match self {
             Standing::Ready => 0,
@@ -80,7 +66,6 @@ impl Standing {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
     pub standing: Standing,
-    /// The next step, in a line: "Maya asked for changes · 2 threads open".
     pub step: String,
 }
 
@@ -88,7 +73,6 @@ fn first_name(name: &str) -> &str {
     name.split(' ').next().unwrap_or(name)
 }
 
-/// "40 minutes", "5 hours", "3 days".
 fn span(since: Date) -> String {
     let minutes = (Utc::now() - since).num_minutes().max(0);
     let unit = |n: i64, name: &str| format!("{n} {name}{}", if n == 1 { "" } else { "s" });
@@ -108,7 +92,6 @@ fn threads(n: i64) -> String {
     format!("{n} thread{} open", if n == 1 { "" } else { "s" })
 }
 
-/// "Maya", "Maya and Tomás", "Maya and 2 others".
 fn names(people: &[&str]) -> String {
     match people {
         [] => String::new(),
@@ -118,7 +101,6 @@ fn names(people: &[&str]) -> String {
     }
 }
 
-/// Where one of my merge requests stands. `below` is the open request it's stacked on, if any.
 pub fn status(item: &MergeRequest, below: Option<&MergeRequest>) -> Status {
     let is = |standing, step: String| Status { standing, step };
     let open_threads = item.unresolved_threads.unwrap_or(0);
@@ -149,15 +131,12 @@ pub fn status(item: &MergeRequest, below: Option<&MergeRequest>) -> Status {
         return is(Standing::NeedsYou, step);
     }
     let approvals = item.approved_by.len();
-    // Open threads never hold the merge: reviews leave threads of thumbs-ups nobody resolves. An
-    // approval is enough while the forge is still working its status out, or only names threads.
     let mergeable = match item.merge_status.as_deref() {
         Some("mergeable") => true,
         None | Some("discussions_not_resolved" | "checking" | "unchecked" | "approvals_syncing") => approvals > 0 && !running,
         _ => false,
     };
     if mergeable && pending.is_empty() {
-        // With threads open they take the approval count's place, so the line still fits the list.
         let approved = match (open_threads, approvals) {
             (0, 0) => String::new(),
             (0, n) => format!("Approved by {n} · "),
@@ -191,23 +170,15 @@ pub fn status(item: &MergeRequest, below: Option<&MergeRequest>) -> Status {
     is(if quiet { Standing::Quiet } else { Standing::Waiting }, step)
 }
 
-/// What merging a stack does next, one part at a time from the bottom.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WalkStep {
-    /// Every part has merged.
     Done,
-    /// The next part isn't ready, but nothing is asked of anyone: its pipeline is running, or
-    /// the part below it is still merging.
     Wait,
-    /// The part below merged; the next one still targets its branch and has to move down.
     Retarget(String),
     Merge,
-    /// The next part needs a person, so the walk ends here, with why.
     Stop(String),
 }
 
-/// The next step for a stack being merged onto `target`. `next` is its lowest part still open,
-/// and `all` is everything open, for seeing whether the part below `next` is still there.
 pub fn walk_step(next: Option<&MergeRequest>, target: &str, all: &[&MergeRequest]) -> WalkStep {
     let Some(next) = next else { return WalkStep::Done };
     if next.target_branch != target {
@@ -223,7 +194,6 @@ pub fn walk_step(next: Option<&MergeRequest>, target: &str, all: &[&MergeRequest
     }
 }
 
-/// The line under a review's title: who asked, or what I said. None for finished ones.
 pub fn review_reason(item: &MergeRequest) -> Option<String> {
     if !item.is_open() {
         return None;
@@ -246,9 +216,6 @@ pub fn review_reason(item: &MergeRequest) -> Option<String> {
     )
 }
 
-/// The part of `review_reason` that is news, which a row gives a line of its own: asked again,
-/// or asked by someone other than its author. An ordinary request, or what I said on one, is
-/// already the row's marks and its author.
 pub fn news_reason(item: &MergeRequest) -> Option<String> {
     if !item.is_open() || !item.my_state.needs_review() || item.requested_at_is_guess {
         return None;
@@ -257,28 +224,21 @@ pub fn news_reason(item: &MergeRequest) -> Option<String> {
     (item.was_re_requested() || by_another).then(|| review_reason(item)).flatten()
 }
 
-/// The reason line of a request that came back to To review after I asked changes.
 pub fn came_back_reason(item: &MergeRequest, moved: bool) -> String {
     if moved { "You moved this back".into() } else { format!("{} pushed new commits", first_name(&item.author.name)) }
 }
 
-/// The line under a request waiting on its author, in the fold.
 pub fn waiting_line(_item: &MergeRequest) -> String {
     "No new commits".into()
 }
 
-// MARK: Stacks
-
-/// A chain of merge requests, each targeting the branch of the one before it. Bottom first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stack {
-    /// The bottom request's ID, which names the stack while it lasts.
     pub key: String,
     pub name: String,
     pub ids: Vec<String>,
 }
 
-/// The open request `item` is stacked on: the one whose source branch it targets.
 pub fn below<'a>(item: &MergeRequest, all: &[&'a MergeRequest]) -> Option<&'a MergeRequest> {
     all.iter().copied().find(|other| {
         other.id != item.id
@@ -289,7 +249,6 @@ pub fn below<'a>(item: &MergeRequest, all: &[&'a MergeRequest]) -> Option<&'a Me
     })
 }
 
-/// Every stack of two or more among `all`, found by matching branches within a project.
 pub fn stacks(all: &[&MergeRequest]) -> Vec<Stack> {
     let open: Vec<&MergeRequest> = all.iter().copied().filter(|m| m.is_open()).collect();
     let mut found = Vec::new();
@@ -304,8 +263,6 @@ pub fn stacks(all: &[&MergeRequest]) -> Vec<Stack> {
     found
 }
 
-/// Adds what's stacked on `under`, each followed by what's stacked on it. A request with two
-/// on top of it lists both, lowest number first.
 fn climb(under: &MergeRequest, open: &[&MergeRequest], ids: &mut Vec<String>) {
     let mut above: Vec<&MergeRequest> = open.iter().copied().filter(|m| below(m, open).is_some_and(|b| b.id == under.id)).collect();
     above.sort_by_key(|m| m.iid.parse::<i64>().unwrap_or(0));
@@ -317,7 +274,6 @@ fn climb(under: &MergeRequest, open: &[&MergeRequest], ids: &mut Vec<String>) {
     }
 }
 
-/// What the titles share at the start: "Ledger 1: add…" and "Ledger 2: paginate…" give "Ledger".
 fn stack_name(titles: &[&str]) -> Option<String> {
     let first: Vec<&str> = titles.first()?.split_whitespace().collect();
     let mut shared = first.len();
@@ -330,8 +286,6 @@ fn stack_name(titles: &[&str]) -> Option<String> {
     (name.chars().count() >= 3).then(|| name.to_string())
 }
 
-/// The sentence under the next step: what happened, or what will. `above` is what's stacked on it,
-/// and `offers_reviewer` is whether the card has a button to ask someone.
 pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest>, above: Option<&MergeRequest>, offers_reviewer: bool) -> String {
     let pending: Vec<&str> = item.reviewers.iter().filter(|r| r.state.needs_review() && !r.approved).map(|r| r.person.name.as_str()).collect();
     let (has, was) = if pending.len() == 1 { ("hasn’t", "was") } else { ("haven’t", "were") };
@@ -371,10 +325,6 @@ pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest
     }
 }
 
-// MARK: Managing
-
-/// Who "Ask Again" asks: the reviewers a quiet request is still waiting on. Nobody when it
-/// hasn't gone quiet; until then, asking again is nagging.
 pub fn ask_again(item: &MergeRequest, status: &Status) -> Vec<Reviewer> {
     if status.standing != Standing::Quiet || item.auto_merge {
         return vec![];
@@ -382,18 +332,14 @@ pub fn ask_again(item: &MergeRequest, status: &Status) -> Vec<Reviewer> {
     item.reviewers.iter().filter(|r| r.kind != ReviewerKind::Unknown && r.state.needs_review() && !r.approved).cloned().collect()
 }
 
-/// Whether its branch has to catch up with the target before it can merge: the forge offers a
-/// rebase (GitLab) or an update (GitHub). A conflict needs a person, so it isn't offered then.
 pub fn needs_update(item: &MergeRequest) -> bool {
     item.is_open() && item.merge_status.as_deref() == Some("need_rebase")
 }
 
-/// Whether a reviewer can be taken off the request.
 pub fn can_remove(item: &MergeRequest, reviewer: &Reviewer) -> bool {
     reviewer.kind != ReviewerKind::Unknown && (item.kind().removes_reviewed() || reviewer.state == ReviewState::Unreviewed)
 }
 
-/// The ways GitLab reads a title as a draft's, longest first; matched without case.
 const DRAFT_PREFIXES: [&str; 6] = ["draft -", "draft:", "[draft]", "(draft)", "[wip]", "wip:"];
 
 /// A title split into its draft prefix (with the space after it) and the rest. GitLab keeps a
@@ -410,7 +356,6 @@ pub fn title_parts(item: &MergeRequest) -> (&str, &str) {
     (&title[..title.len() - rest.len()], rest)
 }
 
-/// The title to save from what was typed: the draft prefix put back, the rest trimmed.
 pub fn edited_title(item: &MergeRequest, typed: &str) -> String {
     format!("{}{}", title_parts(item).0, typed.trim())
 }

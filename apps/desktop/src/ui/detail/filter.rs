@@ -1,16 +1,3 @@
-//! The Changes tab's quick filter. Chips beside the Files and Commits switch, or in a row under
-//! it where the toolbar has no room, hide tests,
-//! stories and generated files, in the file list and in the diffs under it, until a chip is
-//! pressed again or Show All is.
-//!
-//! It only leaves files out. Every row still speaks of a file by its place among all the
-//! request's files, so viewed marks, threads and the keys agree with the tab as it is with no
-//! chip pressed. The viewed count and its bar stay the whole request's: hiding a file never
-//! makes the diff look read.
-//!
-//! In Commits mode the filter has no say: a commit's files are shown whole, and the chips
-//! aren't drawn there.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -28,19 +15,13 @@ use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, ui};
 
 thread_local! {
-    /// What was read from the last diff asked about, kept while the store hands out the same
-    /// diff: working it out reads every path, and the keys and the overview ask on every press
-    /// and every frame.
     static READ: RefCell<Option<Read>> = const { RefCell::new(None) };
-    /// The files of a request's diff that a jump revealed, as indices, kept while the diff and the
-    /// reveals stay as they were.
     static REVEALED: RefCell<Option<Resolved>> = const { RefCell::new(None) };
 }
 
 struct Read {
     files: Rc<Vec<FileDiff>>,
     categories: Rc<Vec<Option<Category>>>,
-    /// Each path to the first file it names, old or new; made when threads are counted.
     paths: Option<Rc<HashMap<String, usize>>>,
 }
 
@@ -51,8 +32,6 @@ struct Resolved {
     indices: Vec<usize>,
 }
 
-/// What the quick filter hides on the tab as it's drawn now: none in Commits mode, where a
-/// commit's files are shown whole.
 pub(super) fn hide() -> Option<Hide> {
     if commits::on() {
         return None;
@@ -60,7 +39,6 @@ pub(super) fn hide() -> Option<Hide> {
     Some(prefs::read(|p| p.quick_hide()))
 }
 
-/// What's cached of `files`, which is read afresh when the store hands out another diff.
 fn read<T>(files: &Rc<Vec<FileDiff>>, from: impl FnOnce(&mut Read) -> T) -> T {
     READ.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -71,7 +49,6 @@ fn read<T>(files: &Rc<Vec<FileDiff>>, from: impl FnOnce(&mut Read) -> T) -> T {
     })
 }
 
-/// Each file's category, worked out once for a diff.
 pub(super) fn categories(files: &Rc<Vec<FileDiff>>) -> Rc<Vec<Option<Category>>> {
     read(files, |r| r.categories.clone())
 }
@@ -80,9 +57,6 @@ pub(super) fn filtered(files: &Rc<Vec<FileDiff>>, hide: Hide, revealed: &[usize]
     Filtered::new(&categories(files), &exports::by_file(files), hide, revealed)
 }
 
-/// How many open threads were left on the files `filter` hides, on a line the diff shows or not,
-/// outdated or not. Looked up through a path map made once per diff, and not at all when no file
-/// is hidden, so nothing is counted while every file shows.
 pub(super) fn threads_on_hidden(files: &Rc<Vec<FileDiff>>, threads: &[Discussion], filter: &Filtered) -> usize {
     if filter.hidden_count() == 0 || threads.is_empty() {
         return 0;
@@ -113,8 +87,6 @@ pub(super) fn threads_on_hidden(files: &Rc<Vec<FileDiff>>, threads: &[Discussion
         .count()
 }
 
-/// The files a jump asked for though the filter hides them, by their index in `files`: they
-/// show until a chip changes.
 pub(super) fn revealed(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Vec<usize> {
     let Some(ids) = s.revealed.of(&item.id) else { return Vec::new() };
     let version = s.revealed.version();
@@ -130,8 +102,6 @@ pub(super) fn revealed(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) 
     indices
 }
 
-/// What the filter leaves of `files` as the tab draws them now, for the keys to walk. It carries
-/// no chips' counts: that is for `page_rows`.
 pub(super) fn current(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Filtered {
     match hide() {
         Some(hide) if hide != Hide::default() => filtered(files, hide, &revealed(s, item, files)),
@@ -139,16 +109,12 @@ pub(super) fn current(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -
     }
 }
 
-/// The files the filter leaves, by index, when it hides any; None with nothing hidden, which is
-/// the tab with every file showing and costs it no pass over the files.
 pub(super) fn shown(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> Option<Vec<usize>> {
     let hide = hide().filter(|&hide| hide != Hide::default())?;
     let filter = filtered(files, hide, &revealed(s, item, files));
     (filter.hidden_count() > 0).then(|| filter.shown())
 }
 
-/// A jump to file `f` brings it back if the filter hides it, so the row it lands on is there.
-/// Commits mode has no filter, so there is nothing to bring back.
 pub(super) fn reveal(s: &mut App, item_id: &str, files: &Rc<Vec<FileDiff>>, f: usize) {
     let Some(hide) = hide() else { return };
     let Some(file) = files.get(f) else { return };
@@ -158,13 +124,11 @@ pub(super) fn reveal(s: &mut App, item_id: &str, files: &Rc<Vec<FileDiff>>, f: u
     }
 }
 
-/// A chip or Show All changed what's hidden: at once, and said aloud.
 fn change(s: &mut App, tx: &mut Tx, f: impl FnOnce(Hide) -> Hide) {
     tx.instant();
     prefs::update(|p| p.quick_filter_hidden = f(Hide::from_keys(&p.quick_filter_hidden)).keys());
     s.revealed.clear();
     let Some(item) = s.store.selected().cloned() else { return };
-    // A file an earlier jump went to may be hidden now: the keys start from what's on screen.
     if let Some(spy) = s.spies.get_mut(&item.id) {
         spy.file = None;
         spy.aimed = None;
@@ -179,7 +143,6 @@ pub(super) fn show_all(s: &mut App, tx: &mut Tx) {
     change(s, tx, |_| Hide::default());
 }
 
-/// "1 open thread", "3 open threads".
 fn open_threads(n: usize) -> String {
     if n == 1 { "1 open thread".into() } else { format!("{n} open threads") }
 }
@@ -188,7 +151,6 @@ fn files_word(n: usize) -> String {
     if n == 1 { "1 file".into() } else { format!("{n} files") }
 }
 
-/// What a chip's tip says it takes in.
 fn describes(c: Category) -> &'static str {
     match c {
         Category::Tests => "Test files, snapshots and fixtures",
@@ -197,13 +159,10 @@ fn describes(c: Category) -> &'static str {
     }
 }
 
-/// Whether the file list's head has the row of chips.
 pub(super) fn shows_bar(page: &Page) -> bool {
     page.filter.offers() && hide().is_some()
 }
 
-/// How wide `chips` is on one line, measured from its words: what the list's toolbar needs free
-/// to take it.
 pub(super) fn chips_width(page: &Page) -> f32 {
     let filter = &page.filter;
     let measure = |words: &str, font: rune::TextStyle| rune::text::measure(words, &[], font, None).0;
@@ -219,21 +178,15 @@ pub(super) fn chips_width(page: &Page) -> f32 {
     parts.iter().sum::<f32>() + CHIP_GAP * parts.len().saturating_sub(1) as f32
 }
 
-/// Between two chips, and a chip's own box around its two texts: its padding, its mark and the
-/// gaps either side of its title.
 const CHIP_GAP: f32 = 6.0;
 const CHIP_INSIDE: f32 = 7.0 + 16.0 + 6.0 + 6.0 + 9.0;
 const EXPORTS_TITLE: &str = "Exported changes";
 
-/// The row under the file list's toolbar: the chips, where the toolbar has no room for them.
-/// None when the diff has nothing the filter could hide.
 pub(super) fn bar(p: &Pal, page: &Page) -> Option<El> {
     let chips_row = row().w_full().flex_wrap().min_h(38.0).px(12.0).py(6.0).gaps(6.0, 12.0).center_y().child(chips(p, page)?);
     Some(col().w_full().child(el().w_full().px(12.0).pt(4.0).child(rule(p))).child(chips_row))
 }
 
-/// The chips: one for each kind of file the diff has that the filter can hide, and Only for
-/// exported changes. None when the diff has nothing the filter could hide.
 pub(super) fn chips(p: &Pal, page: &Page) -> Option<El> {
     let filter = &page.filter;
     if !shows_bar(page) {
@@ -270,9 +223,6 @@ pub(super) fn chips(p: &Pal, page: &Page) -> Option<El> {
     Some(chips)
 }
 
-/// The line under the review's tabs while the filter hides files: what's hidden, the open
-/// threads on those files, and Show All at its end. It stays above the page while the Changes
-/// tab scrolls under it, and None when every file shows.
 pub(super) fn status(p: &Pal, page: &Page) -> Option<El> {
     if page.filter.hidden_count() == 0 {
         return None;
@@ -280,16 +230,12 @@ pub(super) fn status(p: &Pal, page: &Page) -> Option<El> {
     Some(super::moved::strip(p, "quick-filter-status", super::moved::strip_words(p, summary(page)), show_all_button(p, "quick-filter-show-all")))
 }
 
-/// "14 hidden · 1 changed again · 3 open threads": what the filter is hiding, which of those
-/// files want another look since my review, and the open threads on them. Each goes unsaid when
-/// there are none.
 fn summary(page: &Page) -> String {
     let hidden = Some(format!("{} hidden", page.filter.hidden_count()));
     let threads = Some(page.placed.on_hidden()).filter(|n| *n > 0).map(open_threads);
     [hidden, super::since::hidden(page), threads].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
-/// "3 open threads in them": the open comments on the hidden files.
 fn threads_in(p: &Pal, page: &Page) -> Option<El> {
     let said = match page.placed.on_hidden() {
         0 => return None,
@@ -325,8 +271,6 @@ fn chip(p: &Pal, k: &rune_kit::Kit, choice: Choice, n: usize, on: bool) -> El {
             "Show only files with changed Rust, JavaScript or TypeScript export declarations",
         ),
     };
-    // The box Settings' checkboxes are: 16 points, the accent filled under its check when on, an
-    // empty box edged in the secondary ink when off.
     let mark = el().size(16.0, 16.0).radius(k.radius.sm).center().a11y_hidden();
     let mark = if on {
         mark.fill(p.accent).border(1.0, p.accent).child(icon(k.glyph.check, 10.0).color(crate::ui::settings::on_accent(p)))
@@ -364,7 +308,6 @@ fn chip(p: &Pal, k: &rune_kit::Kit, choice: Choice, n: usize, on: bool) -> El {
     if on { chip.fill(p.paper).border(1.0, p.strong_line) } else { chip }
 }
 
-/// In place of the file list when the filter leaves no file.
 pub(super) fn all_hidden(p: &Pal, page: &Page) -> El {
     let filter = &page.filter;
     let kinds: Vec<String> = Category::ALL.into_iter().filter(|&c| filter.count(c) > 0).map(|c| c.counted(filter.count(c))).collect();

@@ -1,5 +1,3 @@
-//! The Swift app's self-test checks for parsing and mapping, ported.
-
 use chrono::Utc;
 
 use super::diff::{DiffLine, LineKind};
@@ -287,7 +285,6 @@ fn filter_matches_every_word() {
     assert!(!super::store::matches(&pull, "web zed"));
 }
 
-/// A toy lexer: `let` is a keyword and `/*` opens a comment that runs to the end.
 fn toy_lex(code: &str) -> Vec<(std::ops::Range<usize>, &'static str)> {
     let comment = code.find("/*");
     let mut out: Vec<_> = code.match_indices("let").filter(|(i, _)| comment.is_none_or(|c| *i < c)).map(|(i, _)| (i..i + 3, "keyword")).collect();
@@ -312,8 +309,6 @@ fn one_changed_word_on_each_side() {
     assert_eq!(&"let total = price * count;"[marks.0[0].clone()], "count");
     assert_eq!(&"let total = price * quantity;"[marks.1[0].clone()], "quantity");
     assert!(super::styler::changed_ranges("abc", "xyz completely different").is_none());
-    // An indent, a word and a mark in common aren't a line edited: a statement and the comment
-    // that took its place are two lines, and none of the comment is marked.
     assert!(super::styler::changed_ranges("    return file.url;", "    // The export runs in the background now; poll until the file is there.").is_none());
     assert!(super::styler::changed_ranges("    cursor: Option<RowId>,", "    cursor: Cursor,").is_some(), "half its words kept is still an edit");
 }
@@ -506,7 +501,6 @@ mod mine {
             item.title = title.into();
             assert_eq!(title_parts(&item).0, prefix, "{title}");
         }
-        // Not a draft: the title is all there is, and typing a prefix is a choice made in plain sight.
         item.draft = false;
         item.title = "Draft: notes on drafts".into();
         assert_eq!(title_parts(&item), ("", "Draft: notes on drafts"));
@@ -526,7 +520,6 @@ mod mine {
         let st = status(&ready, None);
         assert_eq!((st.standing, st.step.as_str()), (Standing::Ready, "Approved by 1 · ready to merge"));
 
-        // Mergeable, but someone asked hasn't looked: their turn, not mine.
         let mut asked = ready.clone();
         asked.reviewers.push(reviewer("Tomás Varga", ReviewState::Unreviewed));
         let st = status(&asked, None);
@@ -537,13 +530,11 @@ mod mine {
         quiet.updated_at = Utc::now() - Duration::days(4);
         assert_eq!(status(&quiet, None).standing, Standing::Quiet);
 
-        // Open threads show, but don't stand between me and a merge the forge allows.
         let mut chatty = ready.clone();
         chatty.unresolved_threads = Some(1);
         let st = status(&chatty, None);
         assert_eq!((st.standing, st.step.as_str()), (Standing::Ready, "1 thread open · ready to merge"));
         assert_eq!(crate::data::mine::walk_step(Some(&chatty), "main", &[&chatty]), crate::data::mine::WalkStep::Merge);
-        // Not even when the forge names them, or hasn't worked its status out yet: an approval is enough.
         for forge_says in [Some("discussions_not_resolved"), Some("checking"), None] {
             chatty.merge_status = forge_says.map(String::from);
             let st = status(&chatty, None);
@@ -590,17 +581,13 @@ mod mine {
         let bottom = approved(request("1", "Paging 1", "paging-1", "main"));
         let mut next = approved(request("2", "Paging 2", "paging-2", "paging-1"));
         assert_eq!(walk_step(None, "main", &[]), WalkStep::Done);
-        // The part below is still open (its merge is on the way): nothing to do yet.
         assert_eq!(walk_step(Some(&next), "main", &[&bottom, &next]), WalkStep::Wait);
-        // It merged, and this part still points at its branch.
         assert_eq!(walk_step(Some(&next), "main", &[&next]), WalkStep::Retarget("main".into()));
         next.target_branch = "main".into();
         assert_eq!(walk_step(Some(&next), "main", &[&next]), WalkStep::Merge);
-        // The pipeline runs again after the move; nobody is asked anything.
         next.merge_status = Some("ci_still_running".into());
         next.pipeline = Some(PipelineStatus::Running);
         assert_eq!(walk_step(Some(&next), "main", &[&next]), WalkStep::Wait);
-        // Anything that needs a person ends it.
         next.pipeline = Some(PipelineStatus::Failed);
         assert_eq!(walk_step(Some(&next), "main", &[&next]), WalkStep::Stop("Pipeline failed".into()));
         next.pipeline = Some(PipelineStatus::Success);
@@ -707,7 +694,6 @@ mod mine_list {
         store
     }
 
-    /// Each line as a short word, to read the list's shape at a glance.
     fn shape(store: &Store) -> Vec<String> {
         store
             .mine_lines()
@@ -751,12 +737,10 @@ mod mine_list {
         );
         assert_eq!(store.count(QueueMode::Mine), 4);
 
-        // The part that's open shows too, wherever it is in the stack.
         let third = store.mine().iter().find(|m| m.iid == "242").unwrap().id.clone();
         store.selected_id = Some(third);
         assert_eq!(shape(&store)[2..7], ["> Ledger paging (4)", "┌240", "│ 1 more · 1 held", "│242", "└ 1 more · 1 draft"]);
 
-        // Right shows every part of the selected stack; Left folds it again.
         store.unfold_stacks(true);
         assert_eq!(shape(&store)[2..7], ["v Ledger paging (4)", "┌240", "│241", "│242", "│243┘"]);
         assert!(shape(&store).iter().any(|l| l.starts_with("> Exports rework")), "only the selected stack opens");
@@ -774,7 +758,6 @@ mod mine_list {
         let mut store = store();
         let id = |store: &Store, iid: &str| store.mine().iter().find(|m| m.iid == iid).unwrap().clone();
 
-        // Not from the middle, and not a request that isn't ready.
         store.merge_stack(&id(&store, "241"));
         store.merge_stack(&id(&store, "61"));
         assert!(!store.walking());
@@ -784,7 +767,6 @@ mod mine_list {
         assert_eq!((walk.ids.len(), walk.target.as_str()), (4, "main"));
         assert!(shape(&store).contains(&"> Ledger paging (4) merging".to_string()));
 
-        // The bottom merged (the walk asked for it); the second now sits on main, ready.
         fn gitlab(store: &mut Store) -> &mut crate::data::store::Account {
             store.accounts.get_mut(&Forge::Gitlab).unwrap()
         }
@@ -792,7 +774,6 @@ mod mine_list {
         gitlab(&mut store).mine.iter_mut().find(|m| m.iid == "241").unwrap().target_branch = "main".into();
         store.advance_walks();
         assert!(store.walking());
-        // That merged too; the third sits on main and waits on a reviewer, so it ends there.
         gitlab(&mut store).mine.retain(|m| m.iid != "241");
         gitlab(&mut store).mine.iter_mut().find(|m| m.iid == "242").unwrap().target_branch = "main".into();
         store.advance_walks();
@@ -806,7 +787,6 @@ mod mine_list {
         let mut store = store();
         let bottom = store.mine().iter().find(|m| m.iid == "240").unwrap().clone();
         store.merge_stack(&bottom);
-        // The second part was closed: the third still carries its commits, so nothing more merges.
         store.accounts.get_mut(&Forge::Gitlab).unwrap().mine.retain(|m| m.iid != "240" && m.iid != "241");
         store.advance_walks();
         assert!(!store.walking());
@@ -897,7 +877,6 @@ mod inbox {
         }
     }
 
-    /// One of mine, waiting on two reviewers.
     fn own(iid: &str) -> MergeRequest {
         let mut m = request(iid, "me");
         m.my_state = ReviewState::Unknown;
@@ -954,7 +933,6 @@ mod inbox {
         let none = HashSet::new();
         let mut q = Queue::new(vec![], vec![own("2"), own("3")]);
         let (snapshot, _) = run(&Snapshot::default(), &q, &none);
-        // The forge ran out of pages: "3" may only have slipped past the end.
         q.mine.pop();
         q.capped = true;
         let (_, events) = run(&snapshot, &q, &none);
@@ -975,7 +953,6 @@ mod inbox {
         q.mine[2].pipeline = Some(PipelineStatus::Failed);
         q.mine[2].failed_job = Some("test:integration".into());
         q.mine[3].unresolved_threads = Some(2);
-        // Both approve and nothing blocks it: ready, which says the approval too.
         approve(&mut q.mine[4], "maya");
         approve(&mut q.mine[4], "sam");
         q.mine[4].merge_status = Some("mergeable".into());
@@ -995,11 +972,9 @@ mod inbox {
         assert_eq!(events[3].target, crate::data::inbox::Target::Pipeline(Some("test:integration".into())));
         assert_eq!(events[4].target, crate::data::inbox::Target::OpenThread);
 
-        // The same queue again is no news.
         let (snapshot, events) = run(&snapshot, &q, &none);
         assert!(events.is_empty(), "{events:?}");
 
-        // One of mine leaves the list, and the Done list says how.
         let mut merged = q.mine.remove(4);
         merged.state = "merged".into();
         q.ended.push(merged);
@@ -1015,12 +990,10 @@ mod inbox {
         let mut q = Queue::new(vec![request("1", "maya")], vec![]);
         let (snapshot, _) = run(&Snapshot::default(), &q, &none);
 
-        // Thirty seconds later is the same ask.
         q.open[0].requested_at += Duration::seconds(30);
         let (snapshot, events) = run(&snapshot, &q, &none);
         assert!(events.is_empty());
 
-        // A failed note lookup puts the creation time in its place: no new ask.
         let mut guessed = q.open[0].clone();
         guessed.requested_at = Utc::now();
         guessed.requested_at_is_guess = true;
@@ -1032,7 +1005,6 @@ mod inbox {
         assert_eq!(kinds(&events), [("id-1".to_string(), Kind::AskedAgain, "Maya Lind asked again".to_string())]);
         assert!(run(&snapshot, &q, &none).1.is_empty());
 
-        // Reviewed, then asked again: back in the list as a re-request.
         let (snapshot, _) = run(&snapshot, &Queue::new(vec![], vec![]), &none);
         q.open[0].first_requested_at = q.open[0].requested_at - Duration::hours(5);
         q.open[0].requested_at += Duration::hours(1);
@@ -1048,7 +1020,6 @@ mod inbox {
         let mut q = Queue::new(vec![asked], vec![]);
         let (snapshot, _) = run(&Snapshot::default(), &q, &none);
 
-        // Nothing pushed yet: it waits on the author, quietly.
         let (snapshot, events) = run(&snapshot, &q, &none);
         assert!(events.is_empty(), "{events:?}");
 
@@ -1059,7 +1030,6 @@ mod inbox {
         assert_eq!(events[0].target, crate::data::inbox::Target::NewCommits);
         assert!(run(&snapshot, &q, &none).1.is_empty());
 
-        // Another push is news again.
         q.open[0].pushed_since_review = Some(pushed + Duration::minutes(30));
         assert_eq!(run(&snapshot, &q, &none).1[0].kind, Kind::Pushed);
     }
@@ -1070,7 +1040,6 @@ mod inbox {
         q.mine[0].reviewers.push(Reviewer { person: Person::new("me", "Me"), state: ReviewState::Unreviewed, approved: false, kind: ReviewerKind::Person });
         let (snapshot, _) = run(&Snapshot::default(), &q, &HashSet::new());
 
-        // I approve the review and my own request, and merge the other from Mrow.
         q.open[0].my_state = ReviewState::Approved;
         approve(&mut q.mine[0], "me");
         q.mine.remove(1);
@@ -1087,7 +1056,6 @@ mod inbox {
         let snapshot = Snapshot::from_known(&known, &waiting, &[Forge::Gitlab]);
         q.open.push(request("4", "sam"));
         let (_, events) = run(&snapshot, &q, &HashSet::new());
-        // Mine are seen for the first time; the reviews pick up where the notifications left off.
         assert_eq!(events.iter().map(|e| e.request.as_str()).collect::<Vec<_>>(), ["id-2", "id-4"]);
     }
 
@@ -1194,12 +1162,10 @@ mod inbox_store {
         assert_eq!((store.mode, store.selected_id.as_deref()), (QueueMode::Mine, Some("gitlab:fieldnotes/hooks!92")));
         assert_eq!(store.news_count(), new - 1);
 
-        // A review in the other account brings it along.
         let review = store.inbox.iter().find(|e| e.reference == "cli#42").unwrap().id.clone();
         store.open_event(&review);
         assert_eq!((store.forge, store.mode), (Forge::Github, QueueMode::ToReview));
 
-        // One that has left every list opens on the forge.
         let merged = store.inbox.iter().find(|e| e.reference == "ledger!229").unwrap().id.clone();
         assert!(store.open_event(&merged).is_some_and(|url| url.contains("229")));
 
@@ -1317,16 +1283,13 @@ fn verdicts_name_githubs_events() {
 mod context {
     use crate::data::diff::{self, DiffLine, Gap, Reveal, Shown};
 
-    /// A diff whose first hunk starts at line 1, then one further down.
     const FROM_THE_TOP: &str = "@@ -1,3 +1,4 @@ fn main() {\n a\n+b\n c\n d\n@@ -10,2 +11,2 @@ fn other() {\n x\n-y\n+z\n";
 
     #[test]
     fn a_hunk_at_the_first_line_leaves_no_gap_above_it() {
         let lines = DiffLine::parse(FROM_THE_TOP);
         let gaps = diff::gaps(&lines, Some(20));
-        // Lines 5–10 of the new side between the hunks, then 13–20 under the last one.
         assert_eq!(gaps, [Gap { at: 5, new_start: 5, old_start: 4, len: Some(6) }, Gap { at: lines.len(), new_start: 13, old_start: 12, len: Some(8) }]);
-        // The offset holds across the gap: the hunk under it starts at old 10, new 11.
         assert_eq!(gaps[0].old_number(11), 10);
         assert_eq!(gaps[1].old_number(20), 19);
         assert!(!gaps[0].is_first() && gaps[1].is_last(lines.len()));
@@ -1337,13 +1300,11 @@ mod context {
         let lines = DiffLine::parse(FROM_THE_TOP);
         let gaps = diff::gaps(&lines, None);
         assert_eq!(gaps.last(), Some(&Gap { at: lines.len(), new_start: 13, old_start: 12, len: None }));
-        // A file that ends with its last hunk has nothing below it.
         assert_eq!(diff::gaps(&lines, Some(12)).len(), 1);
     }
 
     #[test]
     fn a_gap_above_the_first_hunk_and_one_after_a_deletion() {
-        // Two lines removed after line 6, then one changed further down.
         let lines = DiffLine::parse("@@ -5,4 +5,2 @@\n e\n-f\n-g\n h\n@@ -30 +28 @@\n-old\n+new\n");
         let gaps = diff::gaps(&lines, Some(28));
         assert_eq!(gaps[0], Gap { at: 0, new_start: 1, old_start: 1, len: Some(4) });
@@ -1351,7 +1312,6 @@ mod context {
         assert_eq!(gaps[1], Gap { at: 5, new_start: 7, old_start: 9, len: Some(21) });
         assert_eq!(gaps[1].old_number(27), 29, "the line above the second hunk sits two lower on the old side");
         assert_eq!(gaps.len(), 2, "the file ends at the second hunk");
-        // A hunk with no new lines sits after the one its header names.
         let removed = DiffLine::parse("@@ -3,2 +2,0 @@\n-a\n-b\n");
         assert_eq!(
             diff::gaps(&removed, Some(10)),
@@ -1413,11 +1373,9 @@ mod ahead {
         let mut store = store();
         let list: Vec<String> = store.visible_items().into_iter().map(|m| m.id).collect();
         assert!(list.len() >= 3);
-        // The first is loaded (the fixture has its changes); nothing comes before it.
         store.select(Some(list[0].clone()));
         assert_eq!(ids(&store), [list[1].clone()]);
 
-        // From the second: the third, and not the first, which is in already.
         store.select(Some(list[1].clone()));
         assert!(ids(&store).is_empty(), "nothing loads ahead until the selection's own details are in");
         store.diffs.insert(list[1].clone(), Loadable::Loaded(Default::default()));
@@ -1428,7 +1386,6 @@ mod ahead {
         store.discussions.remove(&list[0]);
         assert_eq!(ids(&store), [list[2].clone(), list[0].clone()], "the next first, then the one before");
 
-        // One that's loading isn't asked for again, and two on their way are the most.
         store.diffs.insert(list[2].clone(), Loadable::Loading);
         assert_eq!(ids(&store), [list[0].clone()]);
         for id in ["elsewhere-1", "elsewhere-2"] {
@@ -1508,7 +1465,6 @@ mod my_comments {
         threads(store, id).into_iter().find(|t| t.id == thread)?.notes.into_iter().find(|n| n.id == note).map(|n| n.body)
     }
 
-    /// Lands the forge's answer for `ticket`, which comes back from another thread.
     fn land(store: &mut Store, ticket: u64) -> bool {
         for _ in 0..400 {
             store.poll(0.0);
@@ -1551,7 +1507,6 @@ mod my_comments {
         let (mut store, item) = store();
         let mut all = threads(&store, &item.id);
         let mine = all[0].notes.iter().find(|n| n.id == 7).unwrap().clone();
-        // A comment of mine on its own.
         all.insert(1, Discussion { id: "t9".into(), individual_note: true, notes: vec![crate::data::models::Note { id: 8, ..mine }], node_id: None });
         store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(all)));
         let before = ids(&store, &item.id);
@@ -1561,7 +1516,6 @@ mod my_comments {
         assert!(!land(&mut store, ticket));
         assert_eq!(ids(&store, &item.id), before, "back in its place");
 
-        // In a thread with others, only the comment goes.
         let count = threads(&store, &item.id)[0].notes.len();
         let ticket = store.change_note_answered(&item, "t1", 7, None, Ok(()));
         assert!(land(&mut store, ticket));
@@ -1591,7 +1545,6 @@ const GITLAB_JOBS: &str = r#"[
 fn gitlab_jobs_map_by_stage_in_running_order() {
     let jobs = super::gitlab::jobs_from_json(GITLAB_JOBS).expect("jobs decode");
     let names: Vec<&str> = jobs.iter().map(|j| j.name.as_str()).collect();
-    // Stages as they first come up (oldest job first), a retried build job staying in its stage.
     assert_eq!(names, ["lint", "compile", "test:docs", "test:unit", "test:e2e", "deploy:staging"]);
     let job = |name: &str| jobs.iter().find(|j| j.name == name).unwrap();
     assert_eq!(job("compile").status, PipelineStatus::Failed);
@@ -1660,7 +1613,6 @@ fn a_log_keeps_its_last_lines_as_a_terminal_shows_them() {
     assert_eq!(JobLog::tail(github.as_bytes(), 10).lines.plain_text(), "##[group]Run cargo test\ntest a ... ok\nno stamp here");
 }
 
-/// A log of any length keeps its last lines and no more, numbered as the whole log has them.
 #[test]
 fn a_long_log_is_cut_to_its_end() {
     let long: String = (1..=500).map(|n| format!("line {n}\n")).collect();
@@ -1676,8 +1628,6 @@ fn a_long_log_is_cut_to_its_end() {
     assert_eq!(whole.lines.line_count(), 500);
 }
 
-/// The colours a job wrote in reach the viewer as runs over the text, and the codes that set
-/// them reach neither it nor a copy.
 #[test]
 fn a_log_keeps_its_colours_without_their_codes() {
     use rune_kit::AnsiColor::Indexed;
@@ -1695,7 +1645,6 @@ fn a_log_keeps_its_colours_without_their_codes() {
     assert!(painted("12:01:44.203", "12:01:44.203").dim, "a timestamp dimmed");
     let heading = painted("Preparing environment", "Preparing environment");
     assert!(heading.bold && heading.fg == Some(Indexed(6)), "GitLab's section headings in bold cyan");
-    // A colour set before the lines that are kept still holds in them.
     let carried = format!("\u{1b}[33m{}", (1..=300).map(|n| format!("line {n}\n")).collect::<String>());
     let tail = JobLog::tail(carried.as_bytes(), 50);
     assert_eq!(tail.lines.line(0).and_then(|l| l.runs().first()).map(|r| r.style.fg), Some(Some(Indexed(3))));
@@ -1708,8 +1657,6 @@ fn durations_read_short() {
     assert_eq!(duration_label(3900), "1h 5m");
 }
 
-/// What an action changes shows as soon as the forge says it went through, and stays over a
-/// queue fetched before that, until one fetched after it has the forge's word.
 mod shown_on_success {
     use std::collections::BTreeMap;
 
@@ -1728,13 +1675,11 @@ mod shown_on_success {
         crate::test_support::read_at_their_heads(&mut store);
         let item = store.visible_items()[0].clone();
         assert_eq!(item.my_state, ReviewState::Unreviewed);
-        // Its changes are on screen, at a commit: there's no approving what hasn't loaded.
         let refs = crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) };
         store.diff_refs.insert(item.id.clone(), refs);
         (store, item)
     }
 
-    /// What a fetch brings back when the forge's lists are `accounts`.
     fn queue(accounts: &BTreeMap<Forge, Account>) -> Vec<(Forge, Result<QueueResult, String>)> {
         let result = |a: &Account| QueueResult {
             setting: a.setting.clone(),
@@ -1747,7 +1692,6 @@ mod shown_on_success {
         accounts.iter().map(|(f, a)| (*f, Ok(result(a)))).collect()
     }
 
-    /// Approves with the forge's answer given.
     fn approve(store: &mut Store, item: &MergeRequest, answer: Result<(), String>) {
         store.answer = Some(answer);
         store.approve(item);
@@ -1758,7 +1702,6 @@ mod shown_on_success {
         store.item(id).unwrap().my_state
     }
 
-    /// Waits for the action that's running to land.
     fn settle(store: &mut Store) {
         for _ in 0..400 {
             store.poll(0.0);
@@ -1820,11 +1763,9 @@ mod shown_on_success {
         store.land_queue(stale, queue(&before));
         assert_eq!(state(&store, &item.id), ReviewState::Approved, "the fetch began before the approval");
 
-        // One begun after it is the forge's word: here, that it didn't take.
         let fresh = store.start_refresh();
         store.land_queue(fresh, queue(&before));
         assert_eq!(state(&store, &item.id), ReviewState::Unreviewed);
-        // And nothing's left over to come back on the next one.
         let next = store.start_refresh();
         let now = store.accounts.clone();
         store.land_queue(next, queue(&now));
@@ -1842,7 +1783,6 @@ mod shown_on_success {
         let failed = store.start_refresh();
         store.land_queue(failed, vec![(item.forge, Err("offline".into()))]);
         assert_eq!(state(&store, &item.id), ReviewState::Approved);
-        // The account that failed confirmed nothing, so the older fetch still can't undo it.
         store.land_queue(stale, queue(&before));
         assert_eq!(state(&store, &item.id), ReviewState::Approved);
         let fresh = store.start_refresh();
@@ -1884,7 +1824,6 @@ mod shown_on_success {
         store.land_queue(stale, queue(&before));
         assert_eq!(store.item(&ready.id).unwrap().state, "merged");
 
-        // The forge's own lists leave it out once it has merged.
         let mut after = before.clone();
         after.values_mut().for_each(|a| a.mine.retain(|m| m.id != ready.id));
         let fresh = store.start_refresh();
@@ -1940,7 +1879,6 @@ mod shown_on_success {
         store.answer = Some(Ok(()));
         store.host_says = Some(Ok(NOBODY));
         store.mark_ready(&draft, Some(maya));
-        // Taken by the ask that follows.
         store.answer = Some(Ok(()));
         settle(&mut store);
         let now = store.item(&draft.id).unwrap();
@@ -1948,7 +1886,6 @@ mod shown_on_success {
         assert_eq!(now.reviewers.iter().map(|r| r.person.username.as_str()).collect::<Vec<_>>(), ["maya"]);
     }
 
-    /// A draft of mine with nobody asked.
     fn unasked_draft(store: &mut Store) -> MergeRequest {
         let draft = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0];
         draft.draft = true;
@@ -1977,7 +1914,6 @@ mod shown_on_success {
         assert!(store.is_readying(&draft));
 
         let now = store.item(&draft.id).unwrap().clone();
-        // Each would land if it ran: the answer is there to be taken.
         store.answer = Some(Err("no".into()));
         store.add_reviewer(&now, &Person::new("maya", "Maya"));
         store.remove_reviewer(&now, &asked("sam"));
@@ -2001,7 +1937,6 @@ mod shown_on_success {
         let draft = unasked_draft(&mut store);
         store.answer = Some(Err("no".into()));
         store.set_open(&draft, false);
-        // Mark Ready goes through before the refusal is read: nothing lands until `settle`.
         store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].draft = false;
         settle(&mut store);
         let now = store.item(&draft.id).unwrap();
@@ -2018,7 +1953,6 @@ mod shown_on_success {
         store.answer = Some(Ok(()));
         store.host_says = Some(Ok(NOBODY));
         store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
-        // A fetch lands meanwhile: it was closed on the web.
         store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].state = "closed".into();
         settle(&mut store);
         assert!(!usernames(&store, &draft.id).contains(&"maya".to_string()));
@@ -2029,20 +1963,18 @@ mod shown_on_success {
     #[test]
     fn someone_else_asked_meanwhile_still_leaves_the_default_to_ask() {
         let _serial = crate::test_support::serial();
-        // Code owners asked on ready, or a reviewer added on the web: I said to ask Maya too.
         let (mut store, _) = store();
         let draft = unasked_draft(&mut store);
         store.hold_refreshes();
         store.answer = Some(Ok(()));
         store.host_says = Some(Ok(ReviewRequests { open: true, people: vec!["sam".into()] }));
         store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
-        store.answer = Some(Ok(())); // for the ask that follows
+        store.answer = Some(Ok(()));
         store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].reviewers.push(asked("sam"));
         settle(&mut store);
         assert!(usernames(&store, &draft.id).contains(&"maya".to_string()), "{:?}", store.toast);
     }
 
-    /// Lands every one of `count` actions already running.
     fn settle_all(store: &mut Store, count: usize) {
         for _ in 0..400 {
             store.poll(0.0);
@@ -2062,7 +1994,6 @@ mod shown_on_success {
         store.answer = Some(Ok(()));
         store.host_says = Some(Ok(NOBODY));
         store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
-        // The host changes, and its queue lands with a draft of the same ID.
         store.accounts.get_mut(&Forge::Gitlab).unwrap().mine[0].host = Some("gitlab.other.example".into());
         let other = store.item(&draft.id).unwrap().clone();
         assert!(!store.is_readying(&other), "not the one being marked ready");
@@ -2083,7 +2014,6 @@ mod shown_on_success {
             store.hold_refreshes();
             store.answer = Some(Ok(()));
             store.host_says = Some(said);
-            // Nothing listed says anyone is asked: only the host does.
             store.mark_ready(&draft, Some(Person::new("maya", "Maya")));
             settle(&mut store);
             assert!(usernames(&store, &draft.id).is_empty(), "{why}");
@@ -2116,7 +2046,6 @@ mod shown_on_success {
         item.reviewers[0].state = ReviewState::Reviewed;
         let maya = Person::new("maya", "maya");
 
-        // An add is refused while a removal goes through.
         let now = store.item(&draft.id).unwrap().clone();
         store.answer = Some(Err("no".into()));
         store.add_reviewer(&now, &maya);
@@ -2126,7 +2055,6 @@ mod shown_on_success {
         settle_all(&mut store, 2);
         assert_eq!(usernames(&store, &draft.id), ["sam"]);
 
-        // A removal is refused while an add goes through: they're back where they were.
         let now = store.item(&draft.id).unwrap().clone();
         store.answer = Some(Err("no".into()));
         store.remove_reviewer(&now, &now.reviewers[0]);
@@ -2136,7 +2064,6 @@ mod shown_on_success {
         settle_all(&mut store, 4);
         assert_eq!(usernames(&store, &draft.id), ["sam", "maya"]);
 
-        // Asking again is refused while someone else is added.
         let now = store.item(&draft.id).unwrap().clone();
         store.answer = Some(Err("no".into()));
         store.ask_again(&now, vec![now.reviewers[0].clone()]);
@@ -2165,7 +2092,6 @@ mod shown_on_success {
         let now = store.item(&draft.id).unwrap().clone();
         assert!(!crate::data::mine::can_remove(&now, &core));
         assert!(crate::data::mine::ask_again(&now, &store.status_of(&now)).is_empty());
-        // Each would land if it ran: the answer is there to be taken.
         store.answer = Some(Ok(()));
         store.remove_reviewer(&now, &core);
         store.ask_again(&now, vec![core.clone()]);
@@ -2175,7 +2101,6 @@ mod shown_on_success {
     }
 }
 
-/// What the window last showed, kept on disk so a launch opens filled.
 mod saved {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -2191,8 +2116,6 @@ mod saved {
     use crate::data::prefs;
     use crate::data::store::{Account, Loadable, Msg, Store, Written};
 
-    /// A folder of its own under the system's temporary one, gone afterwards, holding the
-    /// settings for the test it belongs to: the inbox keeps its snapshot in them.
     struct Dir(PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
 
     impl Dir {
@@ -2214,7 +2137,6 @@ mod saved {
         }
     }
 
-    /// A store that keeps its lists on disk like the window's, but never reaches a forge.
     fn live(dir: &Dir) -> Store {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let mut store = Store::default();
@@ -2223,7 +2145,6 @@ mod saved {
         store
     }
 
-    /// A refresh that brings back `accounts`.
     fn fetch(store: &mut Store, accounts: &BTreeMap<Forge, Account>) {
         let result = |a: &Account| QueueResult {
             setting: a.setting.clone(),
@@ -2237,9 +2158,7 @@ mod saved {
         store.land_queue(fetch, accounts.iter().map(|(f, a)| (*f, Ok(result(a)))).collect());
     }
 
-    /// Lands a request's changes and threads as its first loads would.
     fn load(store: &mut Store, id: &str, files: Vec<FileDiff>, threads: Vec<Discussion>) {
-        // The first load of each for this request is numbered 1.
         store.bg.send(Msg::Diffs { id: id.into(), request: 1, result: Ok((files, None)) });
         store.bg.send(Msg::Threads { id: id.into(), request: 1, result: Ok((threads, false)) });
         store.poll(0.0);
@@ -2256,7 +2175,6 @@ mod saved {
         let before = store.item(&id).unwrap().updated_at;
         assert!(dir.disk().read_detail(&id, before).is_some());
 
-        // A push: the next refresh says it changed, and its details load again (the second time).
         let mut later = accounts.clone();
         let now = before + chrono::Duration::minutes(5);
         later.values_mut().flat_map(|a| a.open.iter_mut().chain(&mut a.mine)).filter(|m| m.id == id).for_each(|m| m.updated_at = now);
@@ -2275,7 +2193,6 @@ mod saved {
         let (accounts, ..) = crate::fixtures::load();
         let mut store = live(&dir);
         fetch(&mut store, &accounts);
-        // Settings change before the next save, with these lists still showing.
         prefs::update(|p| p.hostname = "gitlab.other.example".into());
         store.save_now();
         let saved = dir.disk().read_queue().unwrap();
@@ -2315,7 +2232,6 @@ mod saved {
         let shown = next.discussions.get(&id).and_then(Loadable::value).map(|t| t.len());
         assert_eq!(shown, Some(threads[&id].iter().filter(|t| !t.notes.iter().all(|n| n.system)).count()));
 
-        // The refresh replaces it all.
         let mut later = accounts.clone();
         later.get_mut(&Forge::Gitlab).unwrap().open.retain(|m| m.id == id);
         fetch(&mut next, &later);
@@ -2336,7 +2252,6 @@ mod saved {
         assert!(dir.disk().read_detail(&id, at).is_some());
         assert!(dir.disk().read_detail(&id, at + chrono::Duration::seconds(1)).is_none(), "changed since: a push, a comment");
 
-        // The queue kept says it changed since its details were.
         let mut saved = dir.disk().read_queue().unwrap();
         for m in saved.accounts.values_mut().flat_map(|a| a.open.iter_mut().chain(&mut a.mine)) {
             if m.id == id {
@@ -2363,7 +2278,6 @@ mod saved {
             assert!(store.accounts.is_empty() && !store.from_cache());
         }
 
-        // Another version, whole and well-formed, is ignored too.
         let mut first = live(&dir);
         fetch(&mut first, &accounts);
         let mut queue = dir.disk().read_queue().unwrap();
@@ -2375,7 +2289,6 @@ mod saved {
         fetch(&mut store, &accounts);
         assert_eq!(dir.disk().read_queue().map(|q| q.version), Some(VERSION), "the refresh writes it over");
 
-        // A broken request file goes.
         let item = &accounts[&Forge::Gitlab].open[0];
         dir.disk().write_detail(&item.id, item.updated_at, &[], None, &[]);
         assert!(dir.disk().read_detail(&item.id, item.updated_at).is_some());
@@ -2396,13 +2309,11 @@ mod saved {
         let item = &accounts[&Forge::Gitlab].open[0];
         let (files, resolved) = (&diffs[&item.id], &threads[&item.id]);
         let kept = || disk.read_detail(&item.id, item.updated_at).map(|d| d.threads);
-        // Resolved and opened again before the first save of it was done.
         cache::last_first(|| {
             disk.write_detail(&item.id, item.updated_at, files, None, resolved);
             disk.write_detail(&item.id, item.updated_at, files, None, &[]);
         });
         assert_eq!(kept(), Some(Vec::new()));
-        // Another request's saves have nothing to do with it.
         cache::last_first(|| {
             disk.write_detail(&item.id, item.updated_at, files, None, resolved);
             disk.write_detail("gitlab:acme/web!1", item.updated_at, files, None, &[]);
@@ -2424,26 +2335,22 @@ mod saved {
             disk.write_detail(id, item.updated_at, files, None, discussions);
             cache::set_used(&disk, id, base + Duration::from_secs(i as u64));
         }
-        // Pruning runs on each write, before the next is stamped: the first five went in turn.
         let kept: Vec<bool> = ids.iter().map(|id| cache::has_detail(&disk, id)).collect();
         assert_eq!(kept.iter().filter(|k| **k).count(), MAX_DETAILS);
         assert!(kept[..5].iter().all(|k| !k) && kept[5..].iter().all(|k| *k), "{kept:?}");
 
-        // Reading one uses it, so the next to go is the one after it.
         let back = disk.read_detail(&ids[5], item.updated_at).expect("kept whole");
         assert_eq!(&back.files, files);
         disk.write_detail("gitlab:acme/web!new", item.updated_at, files, None, discussions);
         assert!(cache::has_detail(&disk, &ids[5]));
         assert!(!cache::has_detail(&disk, &ids[6]));
 
-        // And within the bytes allowed, newest first.
         let size = std::fs::read_dir(dir.0.join("details")).unwrap().flatten().map(|e| e.metadata().unwrap().len()).max().unwrap();
         cache::prune(&dir.0.join("details"), 100, size * 3 + size / 2);
         assert_eq!(std::fs::read_dir(dir.0.join("details")).unwrap().count(), 3);
         assert!(cache::has_detail(&disk, "gitlab:acme/web!new") && cache::has_detail(&disk, &ids[5]));
     }
 
-    /// Lands what's on its way, no forge being asked.
     fn wait(store: &mut Store) {
         for _ in 0..40 {
             store.poll(0.0);
@@ -2471,7 +2378,6 @@ mod saved {
         fetch(&mut store, &accounts);
         wait(&mut store);
         assert!(!loaded(&store), "read before the refresh, and shown after it");
-        // Opened again, it shows what's kept while it loads.
         store.select(Some(other.clone()));
         wait(&mut store);
         assert!(loaded(&store));
@@ -2494,7 +2400,6 @@ mod saved {
             store.answer = Some(Ok(()));
             store.edit_request(&item, &from, title, &item.description);
         };
-        // Both still on their way: nothing answers.
         retitle(&mut store, "Mine");
         retitle(&mut store, "Mine, again");
         fetch(&mut store, &accounts);
@@ -2504,7 +2409,6 @@ mod saved {
         store.save_now();
         assert_eq!(kept(), item, "and on quitting");
 
-        // One the forge took is kept, though no refresh has said so yet.
         let mut store = live(&dir);
         *TAPE.lock().unwrap() = Some(Vec::new());
         store.hold_refreshes();
@@ -2532,7 +2436,6 @@ mod saved {
             assert!(!kept());
 
             store.set_resolved(&item, &thread, true);
-            // Its changes load again meanwhile, and are kept with the threads.
             fetch(&mut store, &accounts);
             store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok((vec![thread.clone()], false)) });
             store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((diffs[&id][..1].to_vec(), None)) });
@@ -2545,8 +2448,6 @@ mod saved {
         }
     }
 
-    /// Three launches: the first refresh, a launch that finds the same, and one after a review
-    /// was asked while Mrow was closed. Returns what the last found.
     fn three_launches(dir: &Dir) -> Vec<(String, Kind)> {
         let (accounts, _, _) = crate::fixtures::load();
         let mut first = live(dir);
@@ -2650,7 +2551,6 @@ mod snooze {
         Snooze::new(item, hold, mine, Utc::now())
     }
 
-    /// A moment in a fixed zone an hour east of UTC, on a known week: Nov 16, 2026 is a Monday.
     fn at(day: u32, hour: u32) -> chrono::DateTime<FixedOffset> {
         FixedOffset::east_opt(3600).unwrap().with_ymd_and_hms(2026, 11, day, hour, 30, 0).unwrap()
     }
@@ -2694,18 +2594,14 @@ mod snooze {
         assert_eq!(until_day(day(19), &now), Some(Hold::Time(morning_after(&now))));
         assert_eq!(wakes(21, now).as_deref(), Some("Sat 21 09:00"), "a picked Saturday is taken at its word");
         assert_eq!(wakes(30, now).as_deref(), Some("Mon 30 09:00"));
-        // Days whose morning has passed can't be picked.
         assert_eq!(wakes(18, now), None, "this morning is gone by the afternoon");
         assert_eq!(wakes(17, now), None, "and so is yesterday's");
         assert_eq!(first_day(&now), day(19));
-        // Before 9:00, today's morning is still to come.
         assert_eq!(wakes(18, at(18, 2)).as_deref(), Some("Wed 18 09:00"));
         assert_eq!(first_day(&at(18, 2)), day(18));
         assert_eq!(first_day(&at(18, 9)), day(19), "at 9:30 it has just passed");
     }
 
-    /// A zone that puts its clocks forward as Central Europe does: an hour east of UTC until
-    /// 2:00 on March 28, 2027, a Sunday, and two hours east from 3:00.
     #[derive(Clone, Copy, Debug)]
     struct Springs;
 
@@ -2747,7 +2643,6 @@ mod snooze {
 
     #[test]
     fn a_picked_day_is_nine_on_the_wall_clock_across_a_clock_change() {
-        // Friday afternoon, two days before the clocks go forward.
         let now = Springs.from_local_datetime(&Springs::local(26, 15)).unwrap();
         let day = |d: u32| NaiveDate::from_ymd_opt(2027, 3, d).unwrap();
         let utc = |d: u32| match until_day(day(d), &now) {
@@ -2757,7 +2652,6 @@ mod snooze {
         assert_eq!(utc(27), "27 08:00", "9:00 an hour east of UTC");
         assert_eq!(utc(28), "28 07:00", "9:00 two hours east, on the day the clocks change");
         assert_eq!(utc(29), "29 07:00", "and after it: not 72 hours on from Friday's 9:00");
-        // The fold and the confirmation still say 9:00.
         let monday = until_day(day(29), &now).unwrap();
         assert_eq!(back_label(monday, &now), "Back Monday at 9:00");
         assert_eq!(back_label(until_day(day(27), &now).unwrap(), &now), "Back tomorrow at 9:00");
@@ -2778,7 +2672,6 @@ mod snooze {
         assert_eq!(said(2026, 12, 3), ("Back on Dec 3 at 9:00".into(), "Dec 3 at 9:00".into()));
         assert_eq!(said(2027, 1, 5), ("Back on Jan 5, 2027 at 9:00".into(), "Jan 5, 2027 at 9:00".into()), "next year says so");
         assert_eq!(said(2028, 2, 29), ("Back on Feb 29, 2028 at 9:00".into(), "Feb 29, 2028 at 9:00".into()));
-        // New Year's Eve: tomorrow is next year, and still just tomorrow.
         let eve = zone.with_ymd_and_hms(2026, 12, 31, 15, 0, 0).unwrap();
         let first = until_day(NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(), &eve).unwrap();
         assert_eq!(back_label(first, &eve), "Back tomorrow at 9:00");
@@ -2892,7 +2785,6 @@ mod snooze {
         assert_eq!(holds[&c.id].missing_since, Some(now), "a missing one is given a while");
         assert!(holds.contains_key(&other.id) && holds[&other.id].missing_since.is_none(), "the other account is left alone");
 
-        // Back in a list, it keeps its hold; gone for two days, it's let go.
         prune(&mut holds, Forge::Gitlab, &HashSet::from([a.id.as_str(), c.id.as_str()]), &HashSet::new(), now + Duration::hours(1));
         assert_eq!(holds[&c.id].missing_since, None);
         prune(&mut holds, Forge::Gitlab, &open, &HashSet::new(), now + Duration::hours(2));
@@ -2936,7 +2828,6 @@ mod snooze {
         let mut holds = BTreeMap::from([(item.id.clone(), held(&item, Hold::Change, false))]);
         let mut again = item.clone();
         again.requested_at = Utc::now();
-        // The store wakes before the inbox looks, so the ask it found is news as usual.
         assert_eq!(wake(&mut holds, |_| Some(&again), Utc::now()).len(), 1);
         let mut found = vec![event(&again, Kind::AskedAgain)];
         quiet(&mut found, &holds);
@@ -2960,7 +2851,6 @@ mod snooze_store {
         store
     }
 
-    /// What the last message offers to take back.
     fn offer(store: &mut Store) -> Reversal {
         store.take_said().pop().and_then(|said| said.undo).expect("the message offers an undo")
     }
@@ -2984,7 +2874,6 @@ mod snooze_store {
         assert_eq!(store.selected_id.as_deref(), Some(list[0].as_str()), "back on the row it left");
         assert!(!store.undo(&undo), "a second press has nothing to take back");
 
-        // A selection that has gone somewhere else since stays there.
         store.snooze(&list[0], Hold::Mute);
         let undo = offer(&mut store);
         store.select(Some(list[2].clone()));
@@ -3002,7 +2891,6 @@ mod snooze_store {
         store.snooze(&list[0], Hold::Change);
         let undo = offer(&mut store);
         assert_eq!(store.selected_id.as_deref(), Some(list[1].as_str()));
-        // Merged while its toast still offered Undo: the refresh drops it from every list.
         store.accounts.values_mut().for_each(|a| a.open.retain(|m| m.id != list[0]));
         assert!(store.undo(&undo), "the hold is still taken back");
         assert!(store.hold_of(&list[0]).is_none());
@@ -3030,7 +2918,6 @@ mod snooze_store {
         let id = ids(&store)[0].clone();
         store.snooze(&id, Hold::Change);
         let snoozed = offer(&mut store);
-        // A snooze can be made a mute.
         store.snooze(&id, Hold::Mute);
         let muted = offer(&mut store);
         assert!(!store.undo(&snoozed), "it isn't the snooze that message was about any more");
@@ -3038,7 +2925,6 @@ mod snooze_store {
         assert!(store.undo(&muted));
         assert_eq!(store.hold_of(&id).map(|h| h.hold), Some(Hold::Change), "the mute goes back to the snooze it replaced");
 
-        // Unsnoozing can be taken back too: the hold returns as it was.
         let was = store.hold_of(&id).cloned();
         store.unsnooze(&id);
         let unsnoozed = offer(&mut store);
@@ -3061,14 +2947,12 @@ mod snooze_store {
         assert_eq!((store.count(QueueMode::ToReview), store.waiting_count(Forge::Gitlab)), (count - 1, waiting - 1));
         assert_eq!(store.held_items().len(), 1, "it waits in the fold");
 
-        // At the end of the list, the selection moves back instead.
         let last = store.visible_items().last().unwrap().id.clone();
         let before = store.visible_items().iter().rev().nth(1).unwrap().id.clone();
         store.select(Some(last.clone()));
         store.snooze(&last, Hold::Mute);
         assert_eq!(store.selected_id.as_deref(), Some(before.as_str()));
 
-        // Open, the fold's rows are in reach of the keys.
         store.snoozed_open = true;
         assert_eq!(store.visible_items().iter().rev().take(2).count(), 2);
         assert!(store.visible_items().iter().any(|m| m.id == list[0]));
@@ -3088,7 +2972,6 @@ mod snooze_store {
         store.snooze(&first.id, Hold::Change);
         assert_eq!(store.visible_items().len(), shown - 1);
         assert_eq!(store.held_items().iter().map(|(m, h)| (m.id.clone(), h.mine)).collect::<Vec<_>>(), [(first.id.clone(), true)]);
-        // A review I've already given isn't waiting on me, so there's nothing to snooze.
         let reviewed = store.open().iter().find(|m| !m.my_state.needs_review()).unwrap().clone();
         assert!(!store.can_snooze(&reviewed));
     }
@@ -3177,16 +3060,13 @@ mod comes_back {
         let sections = store.sections();
         assert_eq!(sections[0].title, CAME_BACK);
         assert_eq!(sections[0].items[0].id, rises.id);
-        // Counts and the badge take the rise, not the wait.
         let waiting = store.waiting_items();
         assert!(waiting.iter().any(|m| m.id == waits.id) && !waiting.iter().any(|m| m.id == rises.id));
         assert_eq!(store.count(QueueMode::ToReview), store.waiting_count(Forge::Gitlab));
         assert!(store.items(QueueMode::ToReview).len() >= 2);
-        // The keys step through the fold only when it's open.
         assert!(!store.visible_items().iter().any(|m| m.id == waits.id));
         store.waiting_open = true;
         assert_eq!(store.visible_items().last().map(|m| m.id.clone()), Some(waiting.last().unwrap().id.clone()));
-        // Opening one from the inbox goes to To review with the fold open.
         store.waiting_open = false;
         store.open_request(&waits.id);
         assert!(store.mode == QueueMode::ToReview && store.waiting_open);
@@ -3203,7 +3083,6 @@ mod comes_back {
         assert_eq!(store.count(QueueMode::ToReview), before + 1);
         assert_eq!(crate::data::mine::came_back_reason(&waits, true), "You moved this back");
 
-        // A review of mine since ends the choice, and a refresh prunes it.
         let mut again = waits.clone();
         again.my_review_at = Some(Utc::now());
         assert_eq!(Turn::of(&again, store.moved_back.get(&waits.id)), Turn::Waiting);
@@ -3212,7 +3091,6 @@ mod comes_back {
         crate::data::turn::prune(&mut moved, &open, &[Forge::Gitlab]);
         assert!(moved.is_empty());
 
-        // So does the request leaving the open list; another account's choice is left alone.
         let mut moved = store.moved_back.clone();
         crate::data::turn::prune(&mut moved, &[], &[Forge::Github]);
         assert_eq!(moved.len(), 1);
@@ -3323,8 +3201,6 @@ fn a_pure_insertion_puts_nothing_back_and_whitespace_is_not_struck() {
     assert!(merged.whitespace && merged.text == "  return x;" && merged.removed.is_empty());
 }
 
-// MARK: Commits
-
 const GITLAB_COMMITS: &str = r#"[
   {"id": "b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1", "message": "fix: flush after each batch\n\nSlow readers no longer hold the writer.\n", "author_name": "Maya Lindqvist", "authored_date": "2024-11-14T10:30:00.000+00:00"},
   {"id": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0", "message": "feat: batch the export", "author_name": "Maya Lindqvist", "authored_date": "2024-11-13T09:00:00.000+00:00"}
@@ -3412,9 +3288,6 @@ fn commit_marks_persist_by_request_and_sha() {
     assert!(!super::prefs::Prefs::default().commits_mode);
 }
 
-// MARK: Inline merge of changed words
-
-/// Merges `old` into `new` and checks the row reads as `new` without its struck words.
 fn merged_reads_as_new(old: &str, new: &str) -> super::styler::Merge {
     let (a, b) = super::styler::changed_ranges(old, new).unwrap();
     let merged = super::styler::merge_words(old, new, &a, &b);
@@ -3435,7 +3308,6 @@ fn merged_reads_as_new(old: &str, new: &str) -> super::styler::Merge {
 
 #[test]
 fn a_space_both_sides_keep_between_changed_words_does_not_shift_the_merge() {
-    // Each once joined two changed words across a space only one side marked, and cut "é" in half.
     merged_reads_as_new("a =é=", " é");
     merged_reads_as_new(" =é", "ab é é");
     let merged = merged_reads_as_new("let count = old_total + 1;", "let count = new_total - 1;");
@@ -3444,12 +3316,9 @@ fn a_space_both_sides_keep_between_changed_words_does_not_shift_the_merge() {
 
 #[test]
 fn removed_words_that_cannot_be_placed_leave_the_lines_apart() {
-    // Ranges that don't come from the same diff: the merge gives up instead of cutting "é".
     let merged = super::styler::merge_words("ab", "é", &[1..2], &[]);
     assert!(merged.apart && merged.text == "é" && merged.removed.is_empty());
 }
-
-// MARK: Reading commits
 
 fn commit_file(path: &str) -> FileDiff {
     FileDiff {
@@ -3484,7 +3353,6 @@ fn a_commit_whose_files_fail_keeps_its_place() {
     assert_eq!(commits[0].files.len(), 1);
     assert_eq!(commits[1].files_read, FilesRead::Failed("HTTP 502".into()));
     assert!(commits[1].files.is_empty());
-    // Only what came is kept: the failed commit is read again next time.
     assert!(cache.lock().unwrap().get(&commits[0].sha).is_some());
     assert!(cache.lock().unwrap().get(&commits[1].sha).is_none());
 }
@@ -3508,7 +3376,6 @@ fn a_push_reads_only_the_new_commits_files() {
     assert_eq!(reads.load(Ordering::Relaxed), 2, "the first commit's files came from the cache");
     assert_eq!(again[0], once[0], "and are what was read before, cap and all");
     assert_eq!(again[1].files[0].new_path, format!("{}.rs", first[1].sha));
-    // A stopped read asks for nothing more.
     let fresh = Mutex::new(CommitCache::default());
     let stopped = with_files(first, &fresh, &AtomicBool::new(true), read);
     assert_eq!(reads.load(Ordering::Relaxed), 2);
@@ -3690,7 +3557,6 @@ mod favourite_reviewers {
     #[test]
     fn a_host_is_passed_to_the_cli_only_when_settings_named_one() {
         let _serial = crate::test_support::serial();
-        // `echo` stands in for both CLIs, answering with what it was asked.
         let echo = || Prefs { glab_path: "/bin/echo".into(), gh_path: "/bin/echo".into(), ..Prefs::default() };
         let asked = |cli: crate::data::cli::Cli| String::from_utf8(cli.api(&["user".into()], None).unwrap()).unwrap();
         for forge in [Forge::Gitlab, Forge::Github] {
@@ -3732,7 +3598,6 @@ mod favourite_reviewers {
         assert_eq!(gitlab(r#"{"state":"merged","reviewers":[{"username":"sam"}]}"#), Ok((false, vec!["sam".to_string()])));
         let github = |json: &str| crate::data::github::review_requests_from_json(json.as_bytes()).map(|r| (r.open, r.people));
         assert_eq!(github(r#"{"state":"open","requested_reviewers":[],"requested_teams":[]}"#), Ok((true, vec![])));
-        // A team (code owners, say) isn't a person asked.
         assert_eq!(github(r#"{"state":"open","requested_reviewers":[],"requested_teams":[{"slug":"core"}]}"#), Ok((true, vec![])));
         assert_eq!(github(r#"{"state":"closed","requested_reviewers":[{"login":"sam"}],"requested_teams":[]}"#), Ok((false, vec!["sam".to_string()])));
         assert!(github("{}").is_err());
@@ -3778,7 +3643,6 @@ mod favourite_reviewers {
             let mut old = item.clone();
             old.host = None;
 
-            // Settings now name another host.
             crate::data::prefs::update(|p| {
                 p.hostname = "b.example.com".into();
                 p.github_host = "b.example.com".into();
@@ -3812,14 +3676,10 @@ mod favourite_reviewers {
         let read: Prefs = serde_json::from_slice(&saved).unwrap();
         assert_eq!(read.favourite_reviewers.get(&scope(&item)), Some(&favourites));
         assert_eq!(read.favourite_reviewers.get(&scope(&other)), None);
-        // Settings saved before favourites existed still load.
         assert!(serde_json::from_str::<Prefs>("{}").unwrap().favourite_reviewers.is_empty());
     }
 }
 
-/// Comments on several lines (experimental). Nothing here reaches a forge: what would be sent
-/// is checked against the shapes the forges' API references give, and what they send back
-/// against the examples there.
 mod line_ranges {
     use serde_json::json;
 
@@ -3828,11 +3688,8 @@ mod line_ranges {
     use crate::data::models::*;
     use crate::data::{github, gitlab};
 
-    /// `sha1sum` of "src/a.rs", which starts its lines' codes.
     const PATH_SHA: &str = "c46b6f3386ba91fc8fcb5f960fd24012ff3c1460";
 
-    /// `src/a.rs` with one hunk: old 10 unchanged, old 11 removed, new 11 and 12 added, old 12
-    /// unchanged as new 13.
     fn file(diff: &str) -> FileDiff {
         let mut file = crate::fixtures::big_diff(1, 8).remove(0);
         file.old_path = "src/a.rs".into();
@@ -3855,7 +3712,6 @@ mod line_ranges {
     #[test]
     fn gitlab_takes_the_lines_as_a_line_range_beside_the_last_lines_place() {
         let file = file(HUNK);
-        // One line: exactly what went before the experiment.
         let one = gitlab::line_position(&file, line(&file, "twelve"), None, &refs());
         let place = json!({
             "position_type": "text", "base_sha": "base", "start_sha": "start", "head_sha": "head",
@@ -3875,7 +3731,6 @@ mod line_ranges {
         });
         assert_eq!(several, want);
 
-        // From a removed line, on the old side.
         let from = CommentRange { first: line(&file, "eleven").clone(), old_side: true };
         let several = gitlab::line_position(&file, line(&file, "twelve"), Some(&from), &refs());
         assert_eq!(several["line_range"]["start"], json!({ "line_code": format!("{PATH_SHA}_11_11"), "type": "old", "old_line": 11 }));
@@ -3899,7 +3754,6 @@ mod line_ranges {
         let two = file("@@ -10,0 +11,2 @@\n+a\n+b\n@@ -40,2 +42,2 @@\n forty\n-forty-one\n+FORTY-ONE\n");
         assert_eq!(code(&two, "b", "a").as_deref(), Some(format!("{PATH_SHA}_10_12").as_str()));
         assert_eq!(code(&two, "FORTY-ONE", "forty").as_deref(), Some(format!("{PATH_SHA}_42_43").as_str()));
-        // A line shown from a gap has both its numbers, and needs no diff to say them.
         let shown = DiffLine { kind: LineKind::Context, text: "elsewhere".into(), old_number: Some(70), new_number: Some(72) };
         let range = CommentRange { first: shown.clone(), old_side: false };
         let position = gitlab::line_position(&two, &shown, Some(&range), &refs());
@@ -3913,7 +3767,6 @@ mod line_ranges {
     #[test]
     fn github_takes_the_first_line_and_its_side_beside_the_last() {
         let file = file(HUNK);
-        // One line: exactly what went before the experiment.
         let one = github::review_comment(&file, line(&file, "twelve"), None, &refs(), "Why?").unwrap();
         let place = json!({ "body": "Why?", "commit_id": "head", "path": "src/a.rs", "line": 13, "side": "RIGHT" });
         assert_eq!(one, place);
@@ -3940,7 +3793,6 @@ mod line_ranges {
     #[test]
     fn a_comment_held_in_a_github_review_says_its_first_line_too() {
         let squeeze = |query: String| query.split_whitespace().collect::<Vec<_>>().join(" ");
-        // One line: the mutations as they were.
         assert_eq!(
             squeeze(github::draft_thread(true, false)),
             "mutation($review: ID!, $path: String!, $line: Int!, $side: DiffSide!, $body: String!) { addPullRequestReviewThread(input: { pullRequestReviewId: $review, path: $path, line: $line, side: $side, body: $body }) { clientMutationId } }"
@@ -4020,7 +3872,6 @@ mod line_ranges {
         let disk = Disk::at(&dir);
         let at = chrono::Utc::now();
         disk.write_detail("gitlab:a!1", at, &[], None, &threads);
-        // Written off the UI thread: wait for the file.
         let mut read = None;
         for _ in 0..200 {
             read = disk.read_detail("gitlab:a!1", at);
@@ -4033,7 +3884,6 @@ mod line_ranges {
         assert_eq!(read.threads, threads, "ranges and all");
         assert_eq!(read.threads[0].position().and_then(Position::lines), Some((false, 10, 12)));
 
-        // The same file as a version before ranges wrote it: no `line_range` at all.
         let file = std::fs::read_dir(dir.join("details")).unwrap().flatten().next().unwrap().path();
         let mut saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         for thread in saved["threads"].as_array_mut().unwrap() {
@@ -4051,7 +3901,6 @@ mod line_ranges {
     }
 }
 
-/// An approval is for the head the reviewer read, and one over a newer head isn't sent.
 mod approving_what_was_read {
     use crate::data::forge::Forge;
     use crate::data::models::{DiffRefs, MergeRequest, ReviewState, Verdict};
@@ -4122,13 +3971,11 @@ mod approving_what_was_read {
         let ticket = store.submit_review(&item, Verdict::Approve, String::new());
         assert!(store.busy.is_none());
         assert_eq!(store.finished.get(&ticket), Some(&false));
-        // A comment says nothing of the code's state, so it goes.
         store.answer = Some(Ok(()));
         store.submit_review(&item, Verdict::Comment, "A thought".into());
         assert!(store.busy.is_some());
     }
 
-    /// A request of mine that's ready to merge, its changes on screen at one commit.
     fn ready() -> (Store, MergeRequest) {
         let (mut store, _) = store();
         let item = store.mine().iter().find(|m| m.iid == "240").unwrap().clone();
@@ -4150,7 +3997,6 @@ mod approving_what_was_read {
             act(&mut store, &item);
             assert!(store.busy.is_none() && !store.walking(), "nothing was sent");
             assert_eq!(store.toast.as_deref(), Some(said));
-            // At the head on screen, it goes.
             store.set_head(&item.id, "a".repeat(40));
             act(&mut store, &item);
             assert!(store.busy.is_some());
@@ -4177,8 +4023,6 @@ mod approving_what_was_read {
             (|s, m| s.merge_stack(m), MERGE_MOVED),
             (|s, m| s.set_auto_merge(m, true), AUTO_MERGE_MOVED),
         ] {
-            // A push landed while the files were read, so they came without their commit. The
-            // queue has the newest one, which nobody has seen the files of.
             let (mut store, item) = ready();
             store.diffs.insert(item.id.clone(), Loadable::Loaded(Default::default()));
             store.diff_refs.remove(&item.id);
@@ -4187,7 +4031,6 @@ mod approving_what_was_read {
             act(&mut store, &item);
             assert!(store.busy.is_none() && !store.walking(), "nothing was sent");
             assert_eq!(store.toast.as_deref(), Some(said));
-            // With no files on screen it's the queue's commit, as before.
             store.diffs.remove(&item.id);
             act(&mut store, &item);
             assert!(store.busy.is_some());
@@ -4211,7 +4054,6 @@ mod approving_what_was_read {
         store.set_head(&second.id, "c".repeat(40));
         store.merge_stack(&bottom);
         assert!(store.walking());
-        // The bottom merged, and the second is on main and ready, at another commit.
         let mine = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine;
         mine.retain(|m| m.iid != "240");
         mine.iter_mut().find(|m| m.iid == "241").unwrap().target_branch = "main".into();
@@ -4233,7 +4075,6 @@ mod approving_what_was_read {
         let mine = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine;
         mine.retain(|m| m.iid != "240");
         mine.iter_mut().find(|m| m.iid == "241").unwrap().target_branch = "main".into();
-        // A refresh since found one, which may hold anything pushed in the meantime.
         store.set_head(&second.id, "d".repeat(40));
         store.answer = Some(Ok(()));
         store.advance_walks();
@@ -4253,7 +4094,6 @@ mod approving_what_was_read {
             }
             store.merge_stack(&bottom);
             store.busy = None;
-            // The bottom merged, and the second still points at its branch.
             store.accounts.get_mut(&Forge::Gitlab).unwrap().mine.retain(|m| m.iid != "240");
             store.set_head(&second.id, "d".repeat(40));
             store.toast = None;
@@ -4276,8 +4116,6 @@ mod approving_what_was_read {
     }
 }
 
-/// Both accounts in one list: how it sorts, counts and filters, and that what's done to a
-/// request goes to the forge the request came from.
 mod all_accounts {
     use crate::data::cli::TAPE;
     use crate::data::forge::Forge;
@@ -4286,8 +4124,6 @@ mod all_accounts {
     use crate::data::prefs;
     use crate::data::store::{Loadable, MineLine, QueueMode, Store};
 
-    /// The fictional queue with GitHub's side filled out, both accounts in one list, and the
-    /// account on show the one the test's requests are *not* from.
     fn store() -> Store {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let (mut accounts, diffs, threads) = crate::fixtures::load();
@@ -4359,7 +4195,6 @@ mod all_accounts {
             assert_eq!(found, union, "{mode:?} is each account's list, together");
             assert!(!gitlab.is_empty() && !github.is_empty() || mode == QueueMode::Reviewed, "{mode:?} has both to mix");
             assert_eq!(count, gitlab_count + github_count, "{mode:?}'s count is the sum");
-            // Newest ask first (Done: newest finish first), whichever account it's from.
             let key = |m: &MergeRequest| if mode == QueueMode::Done { m.finished_at() } else { m.requested_at };
             if mode != QueueMode::ToReview && mode != QueueMode::Mine {
                 assert!(both.windows(2).all(|w| key(&w[0]) >= key(&w[1])), "{mode:?} runs newest to oldest");
@@ -4400,7 +4235,6 @@ mod all_accounts {
     fn a_stack_never_spans_the_accounts() {
         let _serial = crate::test_support::serial();
         let mut store = store();
-        // GitHub's second part now targets a branch of GitLab's stack, in a project of the same name.
         let gitlab_bottom = store.item_by_iid(Forge::Gitlab, "240").expect("GitLab's stack");
         let github = store.accounts.get_mut(&Forge::Github).unwrap();
         let part = github.mine.iter_mut().find(|m| m.iid == "45").unwrap();
@@ -4433,7 +4267,6 @@ mod all_accounts {
         store.filter = "retry".into();
         let kinds: Vec<Forge> = store.visible_items().iter().map(|m| m.kind()).collect();
         assert!(kinds.contains(&Forge::Gitlab) && kinds.contains(&Forge::Github), "a word finds requests of both: {kinds:?}");
-        // The people menu counts them across.
         store.filter.clear();
         let people = store.authors();
         let jo = people.iter().find(|(p, _)| p.username == "jo-w").map(|(_, n)| *n);
@@ -4453,10 +4286,6 @@ mod all_accounts {
         assert!(store.error().is_some(), "with neither, there's nothing to show but why");
     }
 
-    // MARK: Where an action goes
-
-    /// What CLIs `act` reached, by name, with a refresh held back and the forge's own answer
-    /// replaced by the tape.
     fn reached(store: &mut Store, act: impl FnOnce(&mut Store)) -> Vec<(&'static str, String)> {
         *TAPE.lock().unwrap() = Some(Vec::new());
         store.hold_refreshes();
@@ -4469,7 +4298,6 @@ mod all_accounts {
         tape
     }
 
-    /// Whether a call names a request other than `item`.
     fn about_another(args: &str, item: &MergeRequest) -> bool {
         ["merge_requests/", "pulls/"].iter().any(|marker| {
             let Some(at) = args.find(marker) else { return false };
@@ -4482,26 +4310,19 @@ mod all_accounts {
         forge.cli().name
     }
 
-    /// Runs `act` on the request each account has under `iid`, with the other account on show,
-    /// and says each reached its own CLI and no other.
     fn goes_home(label: &str, gitlab_iid: &str, github_iid: &str, act: impl Fn(&mut Store, &MergeRequest)) {
         for (forge, iid) in [(Forge::Gitlab, gitlab_iid), (Forge::Github, github_iid)] {
             let mut store = store();
             let item = store.item_by_iid(forge, iid).unwrap_or_else(|| panic!("{label}: {forge:?} {iid}"));
             store.forge = if forge == Forge::Gitlab { Forge::Github } else { Forge::Gitlab };
-            // Not `select`, which also reads ahead the requests around it, on their own forges.
             store.selected_id = Some(item.id.clone());
-            // Nothing is left to read ahead, which would go to the neighbours' forges and
-            // cloud what this says about the one request.
             for id in store.every_id() {
                 store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
                 store.discussions.entry(id).or_insert_with(|| Loadable::Loaded(std::rc::Rc::new(vec![])));
             }
-            // Its changes are on screen, at a commit, as an approval needs.
             let refs = crate::data::models::DiffRefs { base_sha: "0".repeat(40), start_sha: "0".repeat(40), head_sha: "a".repeat(40) };
             store.diff_refs.insert(item.id.clone(), refs);
             let mut tape = reached(&mut store, |s| act(s, &item));
-            // What it reads ahead, of the requests around it, is theirs to send to theirs.
             tape.retain(|(_, args)| !about_another(args, &item));
             assert!(!tape.is_empty(), "{label} on {forge:?} reached nothing");
             assert!(tape.iter().all(|(c, _)| *c == cli_of(forge)), "{label} on {forge:?} reached {tape:#?}");
@@ -4570,7 +4391,6 @@ mod all_accounts {
         assert!(asked.contains("-f search=ze"), "{asked}");
     }
 
-    /// The calls a merge made, on the request each account has ready.
     fn merging(act: impl Fn(&mut Store, &MergeRequest)) -> Vec<String> {
         [(Forge::Gitlab, "231"), (Forge::Github, "44")]
             .map(|(forge, iid)| {
@@ -4595,7 +4415,6 @@ mod all_accounts {
         let auto = merging(|s, m| s.set_auto_merge(m, true));
         assert!(auto[0].contains(&format!("\"sha\":\"{head}\"")) && auto[0].contains("\"auto_merge\":true"), "{}", auto[0]);
         assert!(auto[1].contains("expectedHeadOid: $head") && auto[1].contains(&format!("-f head={head}")), "{}", auto[1]);
-        // Turning it off merges nothing, so it goes whatever the head.
         let off = merging(|s, m| {
             s.set_head(&m.id, String::new());
             s.set_auto_merge(m, false);
@@ -4606,7 +4425,6 @@ mod all_accounts {
     #[test]
     fn what_a_request_shows_is_read_from_its_own_forge() {
         let _serial = crate::test_support::serial();
-        // Opening one loads its changes and threads; the jobs come with the Overview.
         goes_home("diffs and threads", "214", "42", |s, m| {
             s.diffs.remove(&m.id);
             s.discussions.remove(&m.id);
@@ -4626,7 +4444,6 @@ mod all_accounts {
     }
 }
 
-/// A thread shows what I pressed at once, and what the forge has once it answers.
 mod resolving_threads {
     use std::rc::Rc;
 
@@ -4635,7 +4452,6 @@ mod resolving_threads {
     use crate::data::prefs;
     use crate::data::store::{Loadable, Msg, Store};
 
-    /// A request with one open thread on screen.
     fn store() -> (Store, MergeRequest, Discussion) {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let (accounts, diffs, threads) = crate::fixtures::load();
@@ -4645,7 +4461,6 @@ mod resolving_threads {
         let mut thread = crate::fixtures::inbox_reply();
         thread.notes.iter_mut().for_each(|n| (n.resolvable, n.resolved) = (Some(true), Some(false)));
         store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(vec![thread.clone()])));
-        // Nothing is left to read ahead: the thread's own calls are all that go out.
         for id in store.every_id() {
             store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(Rc::new(vec![])));
             store.discussions.entry(id).or_insert_with(|| Loadable::Loaded(Rc::new(vec![])));
@@ -4659,7 +4474,6 @@ mod resolving_threads {
         store.discussions[&item.id].value().unwrap()[0].notes[0].resolved == Some(true)
     }
 
-    /// Lands every answer on its way, the forge saying `then` to any the first one sets off.
     fn land(store: &mut Store, then: Option<Result<(), String>>) {
         store.answer = then;
         for _ in 0..40 {
@@ -4699,7 +4513,6 @@ mod resolving_threads {
         }
     }
 
-    /// Starts a load of the request's threads, the `n`th here, that `read` lands.
     fn ask(store: &mut Store, item: &MergeRequest) {
         let shown = store.discussions.remove(&item.id).unwrap();
         store.load_details_if_needed(item);
@@ -4725,7 +4538,6 @@ mod resolving_threads {
         store.bg.inert = true;
         store.set_resolved(&item, &thread, true);
         ask(&mut store, &item);
-        // Someone else resolved it first.
         read(&mut store, &item, 1, true);
         assert!(resolved(&store, &item));
         answered(&mut store, &item, &thread, true, Err("no".into()));
@@ -4742,7 +4554,6 @@ mod resolving_threads {
         answered(&mut store, &item, &thread, true, Ok(()));
         read(&mut store, &item, 1, false);
         assert!(resolved(&store, &item), "asked for before it was resolved");
-        // Threads asked for after it are the forge's word.
         ask(&mut store, &item);
         read(&mut store, &item, 2, false);
         assert!(!resolved(&store, &item));
@@ -4776,7 +4587,6 @@ mod resolving_threads {
     }
 }
 
-/// A forge that asks Mrow to slow down is left alone by the timers until it's done, and only it.
 mod slowing_down {
     use chrono::{Duration, Utc};
 
@@ -4809,7 +4619,6 @@ mod slowing_down {
         let (forge, until) = store.slowed_down(now).expect("it says so");
         assert_eq!(forge, Forge::Github);
         assert!(until > now && until <= now + Duration::minutes(2), "a minute to begin with");
-        // Over, it's asked again.
         assert_eq!(store.auto_forges(until + Duration::seconds(1)), [Forge::Gitlab, Forge::Github]);
         assert!(store.slowed_down(until + Duration::seconds(1)).is_none());
     }
@@ -4821,7 +4630,6 @@ mod slowing_down {
         let now = Utc::now();
         limited(&mut store, Forge::Gitlab);
         assert!(store.slowed_down(now).is_some());
-        // `refresh` asks every enabled forge: what's held back is only the timers' (`auto_forges`).
         assert_eq!(store.forges(), [Forge::Gitlab, Forge::Github]);
         let fetch = store.start_refresh();
         let ok = store.accounts.clone();
@@ -4866,7 +4674,6 @@ mod slowing_down {
     }
 }
 
-/// A verdict as the forges are sent it, step by step: the tape answers each call as scripted.
 mod finishing_a_review {
     use std::rc::Rc;
 
@@ -4882,7 +4689,6 @@ mod finishing_a_review {
         letter.repeat(40)
     }
 
-    /// A store with the request `iid` of `forge`, nothing of it loaded.
     fn store(forge: Forge, iid: &str) -> (Store, MergeRequest) {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let (accounts, _, _) = crate::fixtures::load();
@@ -4892,7 +4698,6 @@ mod finishing_a_review {
         (store, item)
     }
 
-    /// Shows `item`'s changes as loaded at the commit `head`, with the files at `paths`.
     fn load(store: &mut Store, item: &MergeRequest, head: &str, paths: &[&str]) -> Rc<Vec<FileDiff>> {
         let files = Rc::new(crate::fixtures::filter_files(paths));
         store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: sha("0"), start_sha: sha("0"), head_sha: head.into() });
@@ -4901,13 +4706,10 @@ mod finishing_a_review {
         files
     }
 
-    /// Runs `act` with each call answered by the first of `replies` whose marker its words
-    /// contain (refused otherwise), waits for what it started, and says what was called.
     fn scripted(store: &mut Store, replies: &[(&'static str, Result<&str, &str>)], act: impl FnOnce(&mut Store)) -> Vec<String> {
         scripted_on(store, |store| store, replies, act)
     }
 
-    /// `scripted` on whatever holds the store: the app, for what the panel does.
     pub(super) fn scripted_on<T>(
         on: &mut T,
         store: fn(&mut T) -> &mut Store,
@@ -4926,7 +4728,6 @@ mod finishing_a_review {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        // What the landing started (the threads read again) has its turn too.
         for _ in 0..20 {
             store.poll(0.0);
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -4939,13 +4740,10 @@ mod finishing_a_review {
     /// posted, which names the commit GitHub put it on.
     const NO_PENDING: (&str, Result<&str, &str>) = ("reviews(states: PENDING", Ok(r#"{"data":{"node":{"reviews":{"nodes":[]}}}}"#));
 
-    /// Whether a call is one that approves: GitLab's own, or a review GitHub is sent.
     fn approves(call: &str) -> bool {
         call.contains("submitPullRequestReview") || call.contains("-X POST") && ["/approve", "/reviews", "bulk_publish"].iter().any(|at| call.contains(at))
     }
 
-    /// Approve is there to press before a request's changes have loaded. Pressed then, it has no
-    /// commit to name, and an approval that names none is for whatever the forge has by now.
     #[test]
     fn nothing_is_approved_before_the_changes_have_loaded() {
         let _serial = crate::test_support::serial();
@@ -4966,7 +4764,6 @@ mod finishing_a_review {
         }
     }
 
-    /// Changes that loaded without their commits (a push landed mid-load) have no head to name.
     #[test]
     fn nothing_is_approved_while_the_loaded_changes_name_no_commit() {
         let _serial = crate::test_support::serial();
@@ -4979,7 +4776,6 @@ mod finishing_a_review {
         assert!(calls.iter().any(|c| c.contains("/diffs")), "they're read again: {calls:#?}");
     }
 
-    /// The other verdicts are about the conversation, so they go whatever has loaded.
     #[test]
     fn a_comment_or_a_request_for_changes_goes_before_the_changes_load() {
         let _serial = crate::test_support::serial();
@@ -4992,7 +4788,6 @@ mod finishing_a_review {
         }
     }
 
-    /// Whatever asks a forge to approve, it is given the commit or it isn't asked.
     #[test]
     fn a_forge_is_never_asked_to_approve_no_commit() {
         let _serial = crate::test_support::serial();
@@ -5005,8 +4800,6 @@ mod finishing_a_review {
         }
     }
 
-    /// The fixture's first request (GitLab's 214, comments pending in my review) in an app, its
-    /// changes on screen at a commit, the review panel open with `summary` written.
     fn reviewing(summary: &str) -> (App, MergeRequest) {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let mut app = App::default();
@@ -5019,7 +4812,6 @@ mod finishing_a_review {
         (app, item)
     }
 
-    /// Sends the review as the panel does, with the forge answering as scripted, and lands it.
     fn send(app: &mut App, item: &MergeRequest, verdict: Verdict, replies: &[(&'static str, Result<&str, &str>)]) -> Vec<String> {
         let calls = scripted_on(app, |app| &mut app.store, replies, |app| app.submit_review(&item.id, verdict));
         app.settle_posts();
@@ -5051,7 +4843,6 @@ mod finishing_a_review {
         assert!(app.review_panel.is_some(), "the panel stays, to send it again");
     }
 
-    /// Approved, and then the comments wouldn't post: it says what did happen, and shows it.
     #[test]
     fn an_approval_whose_comments_then_fail_says_so_and_keeps_them_pending() {
         let _serial = crate::test_support::serial();
@@ -5074,8 +4865,6 @@ mod finishing_a_review {
         assert_eq!(read, Some(sha("a")), "what was approved is what was read");
     }
 
-    /// The comments and the summary went out and the verdict didn't: the summary leaves its box,
-    /// so sending the verdict again posts no second copy of it.
     #[test]
     fn a_verdict_sent_again_never_posts_the_summary_twice() {
         let _serial = crate::test_support::serial();
@@ -5100,9 +4889,6 @@ mod finishing_a_review {
         assert!(app.review_panel.is_none() && !app.store.verdict_owed(&item));
     }
 
-    /// On a request of my own the review's button and panel are there for pending comments.
-    /// They go out, the summary is refused, and nothing is pending: the panel has to stay, or
-    /// the summary the message says is "still in the box" is in a box there's no way to.
     #[test]
     fn my_own_requests_panel_stays_for_a_summary_that_failed_after_the_comments() {
         let _serial = crate::test_support::serial();
@@ -5124,14 +4910,11 @@ mod finishing_a_review {
         assert_eq!(app.draft_text(&key), "Both notes are for me.");
         assert!(crate::ui::detail::offers_review(&app, &item), "the bar still has the review's button");
         assert!(!crate::ui::overlay::follow(&mut app) && app.review_panel.is_some(), "and its panel is still open on the summary");
-        // Sent again, it's the summary alone, and then there's nothing left to finish.
         let calls = send(&mut app, &item, Verdict::Comment, &[NO_DRAFTS, ("merge_requests/90/notes", Ok("{}"))]);
         assert!(posts(&calls, "merge_requests/90/notes") && !posts(&calls, "bulk_publish"), "{calls:#?}");
         assert!(app.review_panel.is_none() && !crate::ui::detail::offers_review(&app, &item));
     }
 
-    /// A box can be typed in while what it held is on its way. Sends `key`'s box as `send`
-    /// does, types `more` into it before the forge (here, the test) answers, and lands it.
     fn typed_while_sending(app: &mut App, key: &DraftKey, more: &str, send: impl FnOnce(&mut App)) {
         app.store.answer = Some(Ok(()));
         send(app);
@@ -5140,7 +4923,6 @@ mod finishing_a_review {
         land(app);
     }
 
-    /// Waits for the send that's on its way, and settles the box it came from.
     fn land(app: &mut App) {
         for _ in 0..400 {
             app.store.poll(0.0);
@@ -5152,15 +4934,11 @@ mod finishing_a_review {
         app.settle_posts();
     }
 
-    /// I go on typing in the summary while it's being posted, and then the verdict fails. The
-    /// summary that went out leaves the box, and what I typed after sending is still in it:
-    /// the forge never had those words.
     #[test]
     fn words_typed_in_the_summary_while_it_was_sent_stay_when_the_verdict_then_fails() {
         let _serial = crate::test_support::serial();
         let old = ("mergeRequestRequestChanges", Err("Field 'mergeRequestRequestChanges' doesn't exist on type 'Mutation'"));
         let replies = [A_DRAFT, ("bulk_publish", Ok("{}")), (SUMMARY, Ok("{}")), old];
-        // More, typed after what was sent: the sent part goes, the rest stays.
         let (mut app, item) = reviewing("Not yet.");
         let key = DraftKey::Summary(item.id.clone());
         scripted_on(
@@ -5176,7 +4954,6 @@ mod finishing_a_review {
         assert_eq!(app.draft_text(&key), "And the retry path?", "what was typed after sending is still there, and only that");
         assert_eq!(app.store.toast.as_deref(), Some(TYPED_SINCE));
         assert!(app.review_panel.is_some());
-        // The sent words themselves changed: there's no telling new from old, so all of it stays.
         let (mut app, item) = reviewing("Not yet.");
         let key = DraftKey::Summary(item.id.clone());
         scripted_on(
@@ -5191,7 +4968,6 @@ mod finishing_a_review {
         app.settle_posts();
         assert_eq!(app.draft_text(&key), "Not quite yet: see the retry path.");
         assert_eq!(app.store.toast.as_deref(), Some(TYPED_SINCE), "and it's said, so sending it again is no accident");
-        // A word that only begins the same is not the sent words with more after them.
         let (mut app, item) = reviewing("Not yet");
         let key = DraftKey::Summary(item.id.clone());
         scripted_on(
@@ -5217,7 +4993,6 @@ mod finishing_a_review {
         app.drafts.insert(key.clone(), rune::TextEdit::new("First thought."));
         app.store.answer = Some(Ok(()));
         app.post(key.clone());
-        // More is typed while it's sent, and then a word is being composed as it lands.
         let edit = app.draft_mut(&key);
         edit.set_caret(edit.text.len());
         for word in [" ", "And", " "] {
@@ -5230,14 +5005,10 @@ mod finishing_a_review {
         assert_eq!(edit.preedit().map(|(composing, _)| composing), Some("にほ"));
         assert_eq!(edit.text, "First thought. And ", "and nothing under it moved");
         assert_eq!(app.store.toast.as_deref(), Some(TYPED_SINCE), "the box says it still has what was sent");
-        // The word is finished: all of it is in the box, the composed word where it was typed.
         app.draft_mut(&key).ime(&rune::Ime::Commit("日本".into()));
         assert_eq!(app.drafts[&key].text, "First thought. And 日本");
     }
 
-    /// What a send posted is public. Once it lands, undo stops at the box as the landing left
-    /// it: going further back would put the posted words in the box again, and sending that
-    /// posts them a second time. The price is the undo of the few words typed while it was sent.
     #[test]
     fn no_undo_brings_back_words_that_were_posted() {
         let _serial = crate::test_support::serial();
@@ -5265,7 +5036,6 @@ mod finishing_a_review {
             edit.redo();
             assert_eq!(edit.text, "And a second.", "redo {step}");
         }
-        // What's typed from here on is undone as ever, down to what the landing left.
         typed(edit, &[" ", "Maybe."]);
         assert_eq!(edit.text, "And a second. Maybe.");
         for _ in 0..rune::TextEdit::MAX_HISTORY_STEPS {
@@ -5275,23 +5045,18 @@ mod finishing_a_review {
         assert_eq!(edit.text, "And a second.");
     }
 
-    /// The same for every box that's cleared once its send lands: the comment box, a reply, a
-    /// comment on a line and an edit of a pending comment all stay editable while they're sent.
     #[test]
     fn words_typed_in_any_box_while_it_was_sent_are_still_there_when_it_lands() {
         let _serial = crate::test_support::serial();
         let (mut app, item) = reviewing("");
         let id = item.id.clone();
-        // The comment on the request.
         let key = DraftKey::Comment(id.clone());
         app.drafts.insert(key.clone(), rune::TextEdit::new("First thought."));
         typed_while_sending(&mut app, &key, " And a second.", |app| app.post(key.clone()));
         assert_eq!(app.draft_text(&key), "And a second.");
         assert_eq!(app.store.toast.as_deref(), Some(TYPED_SINCE));
-        // Sent with nothing typed since, it empties, as it always has.
         typed_while_sending(&mut app, &key, "", |app| app.post(key.clone()));
         assert_eq!(app.draft_text(&key), "");
-        // A reply: its box stays open on what's left.
         let thread = app.store.discussions[&id].value().unwrap()[0].id.clone();
         let key = DraftKey::Reply(id.clone(), thread.clone());
         app.replying.insert(format!("{id}|{thread}"));
@@ -5299,7 +5064,6 @@ mod finishing_a_review {
         typed_while_sending(&mut app, &key, "\nThough not for exports.", |app| app.post(key.clone()));
         assert_eq!(app.draft_text(&key), "Though not for exports.");
         assert!(app.replying.contains(&format!("{id}|{thread}")), "the box is still open");
-        // A comment on a line.
         let file = app.store.diffs[&id].value().unwrap()[0].id();
         let key = DraftKey::Line(id.clone(), file, 8);
         app.line_comment = Some(key.clone());
@@ -5307,7 +5071,6 @@ mod finishing_a_review {
         typed_while_sending(&mut app, &key, " It reads well, mind.", |app| app.post(key.clone()));
         assert_eq!(app.draft_text(&key), "It reads well, mind.");
         assert_eq!(app.line_comment.as_ref(), Some(&key));
-        // An edit of a pending comment: its box is the comment's whole text, so all of it stays.
         let note = app.store.discussions[&id].value().unwrap().iter().flat_map(|t| &t.notes).find(|n| n.pending).cloned().expect("a pending comment");
         app.edit_pending(&id, &note);
         let key = DraftKey::Edit(id.clone(), note.id);
@@ -5317,7 +5080,6 @@ mod finishing_a_review {
         assert_eq!(app.editing.as_ref(), Some(&key), "still open, to save again");
     }
 
-    /// With the comments out and the summary refused, the summary is still in its box to send.
     #[test]
     fn a_summary_that_fails_after_the_comments_stays_in_its_box() {
         let _serial = crate::test_support::serial();
@@ -5333,8 +5095,6 @@ mod finishing_a_review {
         assert!(app.review_panel.is_some());
     }
 
-    /// GitHub's 42 in an app, a comment pending in my review of it, its changes on screen at the
-    /// commit `head` (which the queue has too), and the review panel open with a summary.
     fn reviewing_on_github(head: &str) -> (App, MergeRequest) {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let mut app = App::default();
@@ -5364,7 +5124,6 @@ mod finishing_a_review {
     #[test]
     fn a_pending_review_started_on_another_commit_is_never_submitted_as_an_approval() {
         let _serial = crate::test_support::serial();
-        // The comment was held on A; the author pushed B, and B is what's loaded and read now.
         let (mut app, item) = reviewing_on_github(&sha("b"));
         let pending = app.store.pending_count(&item);
         let on_a = pending_at(&sha("a"));
@@ -5378,12 +5137,10 @@ mod finishing_a_review {
         assert!(app.review_panel.is_some(), "the panel stays open on it");
         assert_eq!(app.store.review_note(&item), Some(pending_elsewhere(Forge::Github).as_str()), "and goes on saying it");
         assert_ne!(app.store.item(&item.id).unwrap().my_state, ReviewState::Approved);
-        // As it says: the comments go with Comment, which is no verdict on a commit.
         let calls = send(&mut app, &item, Verdict::Comment, &[("reviews(states: PENDING", Ok(&on_a)), SUBMITTED]);
         assert!(calls.iter().any(|c| c.contains("submitPullRequestReview") && c.contains("event=COMMENT")), "{calls:#?}");
         assert!(app.review_panel.is_none() && app.store.pending_count(&item) == 0);
         assert_eq!(app.store.review_note(&item), None);
-        // And with nothing pending, the approval is a review of its own, on the commit read.
         app.review_panel = Some(item.id.clone());
         let calls = send(&mut app, &item, Verdict::Approve, &[NO_PENDING, ("/reviews", Ok("{}"))]);
         assert!(posts(&calls, "pulls/42/reviews"), "{calls:#?}");
@@ -5402,15 +5159,12 @@ mod finishing_a_review {
         assert!(app.review_panel.is_none());
     }
 
-    /// A verdict given while reading A, after the author pushed B, records A as what was read:
-    /// once B is loaded, Since your review has what changed between the two.
     #[test]
     fn the_baseline_is_the_commit_on_screen_not_the_one_the_forge_put_the_verdict_on() {
         let _serial = crate::test_support::serial();
         let (mut store, mut item) = store(Forge::Github, "42");
         item.file_count = 2;
         load(&mut store, &item, &sha("a"), &["src/a.rs", "src/b.rs"]);
-        // The author pushes B; the queue hears of it, the diff on screen is still A's.
         store.set_head(&item.id, sha("b"));
         let posted = format!(r#"{{"id":1,"commit_id":"{}"}}"#, sha("b"));
         let calls = scripted(&mut store, &[NO_PENDING, ("/reviews", Ok(&posted))], |s| {
@@ -5420,7 +5174,6 @@ mod finishing_a_review {
         let recorded = prefs::read(|p| p.reviewed_revisions.get(&item.web_url).cloned()).expect("a verdict was recorded");
         assert_eq!(recorded.head, Some(sha("a")), "what was read is what was on screen");
         assert_eq!(recorded.paths.as_ref().map(|p| p.len()), Some(2), "with its files");
-        // Now B is loaded: a file was added.
         let files = load(&mut store, &item, &sha("b"), &["src/a.rs", "src/b.rs", "src/c.rs"]);
         let changes = since::Changes { head: Some(&sha("b")), files: Some(&files), complete: true };
         let Since::Updated(update) = since::compare(Some(&recorded), changes, None, None, None, |_| false) else {
@@ -5446,7 +5199,6 @@ mod an_older_forge {
         format!("{cli}: Field '{field}' doesn't exist on type '{on}'")
     }
 
-    /// One page of GitLab's queue holding one merge request, with whatever `more` adds to it.
     fn page(more: &str) -> String {
         format!(
             r#"{{"data":{{"currentUser":{{"username":"zain","name":"Zain","list":{{"pageInfo":{{"hasNextPage":false}},"nodes":[{{
@@ -5462,8 +5214,6 @@ mod an_older_forge {
     const NO_HEAD: &str = r#","project":{"fullPath":"fieldnotes/ledger","name":"ledger","repository":{"rootRef":"main"}}"#;
     const NEITHER: &str = r#","project":{"fullPath":"fieldnotes/ledger","name":"ledger"}"#;
 
-    /// Asks `host` for GitLab's queue with each call answered by the first of `replies` whose
-    /// marker its words contain, and says what came back and what was asked.
     fn queue(host: &str, replies: Vec<(&'static str, Result<String, String>)>) -> (Result<Vec<MergeRequest>, String>, Vec<String>) {
         prefs::set_ephemeral(Some(prefs::Prefs { hostname: host.into(), ..Default::default() }));
         *REPLIES.lock().unwrap() = replies;
@@ -5486,13 +5236,11 @@ mod an_older_forge {
         assert!(calls.iter().any(|c| c.contains("diffHeadSha")), "it was asked for first: {calls:#?}");
         assert!(calls.iter().any(|c| c.contains("currentUser") && !c.contains("diffHeadSha") && c.contains("rootRef")), "then left out alone: {calls:#?}");
 
-        // For as long as the app runs, that host isn't asked for it again.
         let (found, calls) = queue("gitlab.old.example", old());
         assert_eq!(found.map(|open| open.len()), Ok(1));
         assert!(!calls.iter().any(|c| c.contains("diffHeadSha")), "{calls:#?}");
         assert_eq!(calls.len(), 4, "one call for each list: {calls:#?}");
 
-        // Another host is asked for everything, and says which commit each stands at.
         let (found, calls) = queue("gitlab.new.example", vec![("currentUser", Ok(page(HAS_BOTH)))]);
         assert_eq!(found.expect("a current GitLab")[0].head_sha.as_deref(), Some("abc123"));
         assert!(calls.iter().all(|c| c.contains("diffHeadSha")) && calls.len() == 4, "{calls:#?}");
@@ -5517,13 +5265,7 @@ mod an_older_forge {
     #[test]
     fn any_other_failure_of_the_queue_is_said_as_it_came_and_not_asked_again() {
         let _serial = crate::test_support::serial();
-        for said in [
-            // A field the queue can't do without.
-            unknown("glab", "detailedMergeStatus", "MergeRequest"),
-            "glab: HTTP 500".to_string(),
-            // Words about the field that aren't the schema lacking it.
-            "glab: diffHeadSha timed out".to_string(),
-        ] {
+        for said in [unknown("glab", "detailedMergeStatus", "MergeRequest"), "glab: HTTP 500".to_string(), "glab: diffHeadSha timed out".to_string()] {
             let (found, calls) = queue("gitlab.broken.example", vec![("currentUser", Err(said.clone()))]);
             assert_eq!(found.err(), Some(said.clone()));
             assert_eq!(calls.len(), 4, "{said}: one call for each list, none again: {calls:#?}");
@@ -5531,7 +5273,6 @@ mod an_older_forge {
         }
     }
 
-    /// The fixture's pull request 42, as fetched from `host`.
     fn pull(host: &str) -> MergeRequest {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let (accounts, _, _) = crate::fixtures::load();
@@ -5592,7 +5333,6 @@ mod an_older_forge {
         assert_eq!(held, Ok((9, "C_9".to_string())));
         assert_eq!(calls.iter().filter(|c| c.contains("addPullRequestReviewThreadReply")).count(), 2, "{calls:#?}");
 
-        // Any other refusal is said as it came, and the reply isn't sent a second time.
         let item = pull("ghe.down.example");
         let replies = [("addPullRequestReviewThreadReply", Err("gh: HTTP 502".to_string())), replies[2].clone()];
         let (held, calls) = scripted(&replies, || github::draft_reply(&item, &thread, "Once is enough."));
@@ -5601,8 +5341,6 @@ mod an_older_forge {
     }
 }
 
-/// Answers land in their own time: lists read before a change of mine arrive after it, someone
-/// else edits what I have open, a request is left while its threads are on their way.
 mod landing_out_of_order {
     use std::collections::BTreeMap;
 
@@ -5615,7 +5353,6 @@ mod landing_out_of_order {
 
     type Reply<'a> = (&'static str, Result<&'a str, &'a str>);
 
-    /// One of mine on each forge, by its number.
     const MINE: [(Forge, &str); 2] = [(Forge::Gitlab, "231"), (Forge::Github, "44")];
     const SAVES: [Reply; 2] = [("-X PUT", Ok("{}")), ("-X PATCH", Ok("{}"))];
 
@@ -5634,7 +5371,6 @@ mod landing_out_of_order {
         (app.store, item)
     }
 
-    /// Changes the request in `accounts`, as the forge would list it.
     fn there(accounts: &mut BTreeMap<Forge, Account>, id: &str, change: impl Fn(&mut MergeRequest)) {
         for account in accounts.values_mut() {
             account.open.iter_mut().chain(&mut account.done).chain(&mut account.mine).filter(|m| m.id == id).for_each(&change);
@@ -5677,12 +5413,10 @@ mod landing_out_of_order {
         store.item(id).unwrap().reviewers.iter().map(|r| r.person.username.clone()).collect()
     }
 
-    /// What was sent to change the request, out of everything that was called.
     fn saves(calls: &[String]) -> Vec<&String> {
         calls.iter().filter(|c| c.contains("-X PUT") || c.contains("-X PATCH")).collect()
     }
 
-    /// Presses Save, the forge answering as scripted, and lands what comes back.
     fn save(app: &mut App, replies: &[Reply]) -> Vec<String> {
         let calls = scripted_on(app, |app| &mut app.store, replies, |app| app.save_request_edit());
         app.settle_posts();
@@ -5695,7 +5429,6 @@ mod landing_out_of_order {
         for (forge, iid) in MINE {
             let (mut app, id) = app(forge, iid);
             app.edit_request(&id);
-            // A refresh lands while I type.
             there(&mut app.store.accounts, &id, |m| m.description = "Theirs, written since.".into());
             app.request_edit.as_mut().unwrap().title = rune::TextEdit::new("A better title");
             let calls = save(&mut app, &SAVES);
@@ -5715,14 +5448,12 @@ mod landing_out_of_order {
             let (mut app, id) = app(forge, iid);
             app.edit_request(&id);
             app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
-            // Changed since the last refresh: only the forge knows.
             let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"Theirs.","body":"Theirs."}"#))]);
             assert!(saves(&calls).is_empty(), "{forge:?}: {calls:#?}");
             assert_eq!(app.store.toast, Some(description_moved(forge)));
             let edit = app.editing_request(&id).expect("the editor is open again");
             assert_eq!(edit.description.text, "Mine.", "with what I wrote");
 
-            // I've been told: saving again replaces that one, and only that one.
             let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"Theirs again.","body":"Theirs again."}"#))]);
             assert!(saves(&calls).is_empty(), "{forge:?}: {calls:#?}");
             let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"Theirs again.","body":"Theirs again."}"#))]);
@@ -5739,10 +5470,8 @@ mod landing_out_of_order {
             let (mut app, id) = app(forge, iid);
             there(&mut app.store.accounts, &id, |m| m.description = "One.\nTwo.".into());
             app.edit_request(&id);
-            // A title someone else gives it meanwhile isn't sent back.
             there(&mut app.store.accounts, &id, |m| m.title = "Theirs".into());
             app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
-            // The same words, with a browser's line endings.
             let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"One.\r\nTwo.","body":"One.\r\nTwo."}"#))]);
             assert_eq!(saves(&calls).len(), 1, "{forge:?}: {calls:#?}");
             assert!(!saves(&calls)[0].contains(r#""title":"#), "{}", saves(&calls)[0]);
@@ -5752,7 +5481,6 @@ mod landing_out_of_order {
 
     /// A request's description as GitLab 19.7 says it, with the version a save can name.
     const READ: &str = "merge_requests/231";
-    /// Anything else read of the request.
     const REST: Reply = ("merge_requests/231/", Err("not now"));
     const STALE: Reply = ("-X PUT", Err("glab: 409 Conflict: Resource lock (HTTP 409)"));
 
@@ -5771,7 +5499,6 @@ mod landing_out_of_order {
         assert_eq!(app.store.toast, Some(description_moved(Forge::Gitlab)));
         assert_eq!(app.editing_request(&id).expect("the editor is open again").description.text, "Mine.");
 
-        // I've been told: saving again replaces that one.
         let calls = save(&mut app, &[REST, SAVES[0], again]);
         assert_eq!(saves(&calls).len(), 1, "{calls:#?}");
         assert!(saves(&calls)[0].contains(r#""lock_version":8"#), "{}", saves(&calls)[0]);
@@ -5833,7 +5560,6 @@ mod landing_out_of_order {
         settle(&mut store);
         store.land_queue(stale, queue(&before));
         assert_eq!(title(&store, &item.id), "Mine");
-        // Lists read after it are the forge's word.
         let fresh = store.start_refresh();
         store.land_queue(fresh, queue(&before));
         assert_eq!(title(&store, &item.id), item.title);
@@ -5873,7 +5599,6 @@ mod landing_out_of_order {
         store.answer = Some(Ok(()));
         store.add_reviewer(&item, &Person::new("zed", "Zed Zhao"));
         settle(&mut store);
-        // The refresh that follows has read the first of them when the second goes out.
         let before = store.accounts.clone();
         let stale = store.start_refresh();
         let now = store.item(&item.id).unwrap().clone();
@@ -5903,7 +5628,6 @@ mod landing_out_of_order {
             |app| {
                 app.store.select(Some(first.id.clone()));
                 app.store.select(Some(other.id.clone()));
-                // What was read of it before the refresh lands after it.
                 let lists = queue(&app.store.accounts);
                 let fetch = app.store.start_refresh();
                 app.store.land_queue(fetch, lists);
@@ -5923,7 +5647,6 @@ mod landing_out_of_order {
         let fetch = store.start_refresh();
         store.answer = Some(Err("no".into()));
         retitle(&mut store, &item, "Mine");
-        // The refresh brings a title someone else gave it, then the forge refuses mine.
         store.land_queue(fetch, queue(&lists));
         settle(&mut store);
         assert_eq!(title(&store, &item.id), "Theirs");

@@ -11,27 +11,18 @@ use rune_markdown::{LinkDef, ReferenceDefinitions};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-/// How many bytes a block's definitions may come to, when that's more than the block itself.
 pub const SHARED: usize = 100_000;
 
-/// The definitions of one label, any of which may be the one that's used.
 #[derive(Default)]
 struct Shared {
-    /// Where the `:` of each is.
     colons: Vec<usize>,
-    /// The longest address, with its title.
     longest: usize,
-    /// How many times the label is in brackets.
     places: usize,
 }
 
-/// Where the `:` is of each definition in `source` that there's no `room` left for, counting from
-/// the first. No label is in what's `literal`, and `grown` is how much longer the definition with
-/// its `:` there is made, if there is one.
 pub fn past_room(source: &str, literal: &[Range<usize>], mut room: usize, grown: impl Fn(usize) -> Option<usize>) -> Vec<usize> {
     let mut past = Vec::new();
     for one in tally(source, literal, grown) {
-        // One of the places is the definition.
         let size = one.longest.saturating_mul(one.places - 1);
         if size <= room {
             room -= size;
@@ -48,7 +39,6 @@ fn tally(source: &str, literal: &[Range<usize>], grown: impl Fn(usize) -> Option
         return found;
     }
     let mut marks = Marks::new(source);
-    // It's where the `[` is that says: the words of a label can be code from end to end.
     marks.labels.retain(|label| literal.get(literal.partition_point(|range| range.end < label.start)).is_none_or(|range| label.start <= range.start));
     // Which of `found` a label is, kept as a definition's place: labels match as Rune's parser has it.
     let mut known = ReferenceDefinitions::new();
@@ -106,13 +96,8 @@ fn name(label: &str) -> String {
     if name.is_empty() { ">".into() } else { name }
 }
 
-/// Where the marks a definition is read by are, from one pass, so no stretch is searched again for
-/// each of any number of definitions.
 struct Marks {
-    /// What's between each `[` and the first `]` after it, where neither is escaped and there's no
-    /// other between them.
     labels: Vec<Range<usize>>,
-    /// Each space or line's end, and each `>`, `"`, `'` and `)` that isn't escaped.
     ends: BTreeMap<u8, Vec<usize>>,
 }
 
@@ -138,14 +123,11 @@ impl Marks {
         marks
     }
 
-    /// The first `mark` at `from` or after it.
     fn next(&self, mark: u8, from: usize) -> Option<usize> {
         let places = self.ends.get(&mark)?;
         places.get(places.partition_point(|&at| at < from)).copied()
     }
 
-    /// The most that the address written after `from` can come to, with its title if a picture may
-    /// want that.
     fn address(&self, source: &str, from: usize, titled: bool) -> usize {
         let start = from + space(&source[from..], false);
         let mut end = start;
@@ -175,7 +157,6 @@ impl Marks {
     }
 }
 
-/// How long the space `text` starts with is, or that and the `>`s of a quote.
 fn space(text: &str, quotes: bool) -> usize {
     text.bytes().take_while(|b| b.is_ascii_whitespace() || quotes && *b == b'>').count()
 }
@@ -188,7 +169,6 @@ pub mod tests {
     use rune_kit::markdown::{Block, Dialect, Inline, Style, parse_with_transform};
     use rune_markdown::{Event, Parser, Tag, TagEnd};
 
-    /// The addresses rune-kit keeps of `blocks`, and its pictures' titles.
     pub fn kept(blocks: &[Block]) -> Vec<&str> {
         let mut out = Vec::new();
         for block in blocks {
@@ -207,7 +187,6 @@ pub mod tests {
         out
     }
 
-    /// What `blocks` show as it's written: each block of code, and each run of code or maths in a line.
     pub fn code(blocks: &[Block]) -> Vec<String> {
         let runs = |line: &Inline| {
             line.spans
@@ -230,7 +209,6 @@ pub mod tests {
         out
     }
 
-    /// The code in `source`, read with no thought of maths.
     fn code_written(source: &str) -> Vec<String> {
         let mut out = Vec::new();
         let mut block: Option<String> = None;
@@ -246,7 +224,6 @@ pub mod tests {
         out
     }
 
-    /// Checked against rune-kit's own reading of texts made of everything the two could differ on.
     #[test]
     fn the_count_is_never_less_than_what_rune_kit_keeps() {
         #[rustfmt::skip]
@@ -262,12 +239,10 @@ pub mod tests {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             (seed >> 33) as usize % of
         };
-        // `MROW_ROUNDS=2000000` looks further, in a quarter of an hour.
         let rounds = std::env::var("MROW_ROUNDS").map_or(20_000, |n| n.parse().unwrap());
         let (mut shared, mut dropped) = (0, 0);
         for _ in 0..rounds {
             let source: String = (0..4 + pick(20)).map(|_| pieces[pick(pieces.len())]).collect();
-            // Nothing but a definition, or code like one, writes a `z`.
             let drawn = |source: &str, base: Option<&'static str>, room: usize| {
                 let edits = InputTransform::new(move |written: &str| links_within(written, base, room));
                 parse_with_transform(source, Dialect::new(), &edits)
@@ -279,7 +254,6 @@ pub mod tests {
             assert!(shows.iter().all(|code| written.contains(code)), "{shows:?} shows as code or maths in {plain:?}, from {source:?}");
             let room = pick(12);
             for base in [None, Some("b://c")] {
-                // Any reading of the text as it's written, and the one reading of it with no maths.
                 let reading = read(&source, base);
                 let sure = reading.surely_literal(&source);
                 let (keeps, all) = (bytes(&drawn(&source, base, usize::MAX)), counted(tally(&source, sure, |colon| Some(reading.grown(colon)))));
@@ -292,7 +266,6 @@ pub mod tests {
                 let blocks = drawn(&source, base, room);
                 let keeps = bytes(&blocks);
                 assert!(keeps <= room, "{keeps} bytes are kept with room for {room} in {source:?}");
-                // Where any are dropped, what shows as code is still what was written.
                 if all > room {
                     let shows = code(&blocks);
                     assert!(shows.iter().all(|code| written.contains(code)), "{shows:?} shows as code in {source:?}");

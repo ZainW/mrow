@@ -13,53 +13,33 @@ use crate::data::forge::Forge;
 use crate::data::models::{MergeRequest, fnv1a};
 use crate::data::prefs;
 
-/// The most of a changed picture that's read: past this its side says it's too large instead.
-/// Rune decodes up to 256 MiB of file and 8192 pixels a side; a picture kept in a repository to
-/// be looked at is a fraction of this, and a build artefact named `.png` isn't worth the wait.
 pub const PICTURE_CAP: usize = 20 * 1024 * 1024;
 
-/// Whether `path` names a picture Mrow can compare, by its extension alone: PNG, JPEG, GIF,
-/// WebP, AVIF and SVG. What the file holds is found out when it's fetched.
 pub fn is_picture(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     let Some((stem, extension)) = name.rsplit_once('.') else { return false };
     !stem.is_empty() && ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg"].iter().any(|e| extension.eq_ignore_ascii_case(e))
 }
 
-/// Whether `path` is an SVG: a picture whose changes are lines of text too.
 pub fn is_svg(path: &str) -> bool {
     is_picture(path) && path.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("svg"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ImageSource {
-    Upload {
-        project: String,
-        secret: String,
-        file: String,
-    },
+    Upload { project: String, secret: String, file: String },
     Web(String),
-    /// A file as it stands at a commit: one side of a changed picture.
-    File {
-        forge: Forge,
-        host: Option<String>,
-        project: String,
-        path: String,
-        sha: String,
-    },
+    File { forge: Forge, host: Option<String>, project: String, path: String, sha: String },
 }
 
-/// What reading a picture's bytes came to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Read {
     Bytes(Vec<u8>),
-    /// More than `PICTURE_CAP`, so the rest was left unread.
     TooLarge,
     Failed(String),
 }
 
 impl ImageSource {
-    /// `path` as it stands at `sha` in `item`'s project, on the host `item` came from.
     pub fn file(item: &MergeRequest, path: &str, sha: &str) -> ImageSource {
         ImageSource::File { forge: item.kind(), host: item.host.clone(), project: item.project_path.clone(), path: path.to_string(), sha: sha.to_string() }
     }
@@ -117,8 +97,6 @@ impl ImageSource {
         }
     }
 
-    /// Reads the picture (blocking) and says what became of it. Only a file at a commit can be
-    /// too large or say why it failed; the others are `fetch`.
     pub fn read(&self) -> Read {
         match self {
             ImageSource::File { forge, host, project, path, sha } => match forge.file_bytes(&forge.cli().on(host.clone()), project, path, sha, PICTURE_CAP) {
@@ -131,7 +109,6 @@ impl ImageSource {
         }
     }
 
-    /// Downloads the picture (blocking), from the disk cache when it's there.
     pub fn fetch(&self) -> Option<Vec<u8>> {
         let path = disk_path(self);
         if let Ok(data) = std::fs::read(&path) {
@@ -142,7 +119,6 @@ impl ImageSource {
                 let id = if project.chars().all(|c| c.is_ascii_digit()) { project.clone() } else { encode(project, false) };
                 let name = encode(file, true);
                 let data = Cli::glab().api(&[format!("projects/{id}/uploads/{secret}/{name}")], None).ok()?;
-                // A missing upload comes back as a JSON error rather than a failure.
                 if data.is_empty() || data[0] == b'{' {
                     return None;
                 }
@@ -160,7 +136,6 @@ impl ImageSource {
                 _ => return None,
             },
         };
-        // Uploads are kept; anything on the web can change, so it's fetched each launch.
         if let (ImageSource::Upload { .. }, Some(dir)) = (self, path.parent()) {
             let _ = std::fs::create_dir_all(dir);
             let _ = std::fs::write(&path, &data);
@@ -169,7 +144,6 @@ impl ImageSource {
     }
 }
 
-/// "https://host/group/project" as ("https://host", "group/project").
 fn split_url(url: &str) -> (String, String) {
     let Some(scheme) = url.find("://") else { return (String::new(), String::new()) };
     let rest = &url[scheme + 3..];
@@ -178,7 +152,6 @@ fn split_url(url: &str) -> (String, String) {
     (format!("{}{}", &url[..scheme + 3], host), path.trim_matches('/').to_string())
 }
 
-/// uploads/<secret>/<file>
 fn upload(project: &str, path: &str) -> Option<ImageSource> {
     let mut parts = path.splitn(3, '/');
     let (Some("uploads"), Some(secret), Some(file)) = (parts.next(), parts.next(), parts.next()) else { return None };
@@ -206,7 +179,6 @@ fn decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
-/// Percent-encodes everything but unreserved characters (and `/` in a path when allowed).
 fn encode(s: &str, keep_dots: bool) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -234,7 +206,6 @@ mod tests {
         {
             assert!(is_picture(path), "{path}");
         }
-        // Not by a folder's name, a name that only ends like one, or no name at all.
         for path in
             ["src/png/reader.rs", "README.md", "Makefile", "png", ".png", "images/.gif", "notes.png.txt", "shot.pngx", "icon.ico", "scan.pdf", "raw.bmp", ""]
         {
@@ -252,12 +223,10 @@ mod tests {
             args("fieldnotes/ledger", "assets/logo.png", SHA),
             ["projects/fieldnotes%2Fledger/repository/files/assets%2Flogo.png/raw?ref=6ffcdaf4da01c0de5a57e1c9b1e7b3a2d4c5e6f7&lfs=true"]
         );
-        // A space, a slash, a plus, a hash and letters outside ASCII: every byte but the unreserved ones.
         assert_eq!(
             args("group/sub-group/my.project", "docs/screen shots/état #1+2.png", SHA),
             [format!("projects/group%2Fsub%2Dgroup%2Fmy%2Eproject/repository/files/docs%2Fscreen%20shots%2F%C3%A9tat%20%231%2B2.png/raw?ref={SHA}&lfs=true")]
         );
-        // A ref that isn't a sha can't end the query or start another.
         assert_eq!(args("a/b", "x.svg", "feature/logo&x=#1"), ["projects/a%2Fb/repository/files/x.svg/raw?ref=feature%2Flogo%26x%3D%231&lfs=true"]);
         // A diff's unchanged lines are read from the same place, as Git keeps them: no `lfs`.
         assert_eq!(crate::data::gitlab::file_args("a%2Fb", "src/lib.rs", SHA, false), [format!("projects/a%2Fb/repository/files/src%2Flib.rs/raw?ref={SHA}")]);
@@ -285,7 +254,6 @@ mod tests {
         let new = ImageSource::file(&item, "assets/logo.png", "bbb222");
         assert_eq!(old.key(), "file|gitlab|gitlab.example.com|fieldnotes/ledger|aaa111|assets/logo.png");
         assert_ne!(old.key(), new.key(), "each side is fetched and remembered apart");
-        // The same picture asked for from another window, or another request on the same commit, is one fetch.
         assert_eq!(new, ImageSource::file(&item, "assets/logo.png", "bbb222"));
         item.host = None;
         assert_eq!(ImageSource::file(&item, "a.png", "c").key(), "file|gitlab||fieldnotes/ledger|c|a.png");

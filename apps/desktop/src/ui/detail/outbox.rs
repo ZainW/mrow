@@ -1,7 +1,3 @@
-//! What the review panel lets me reread before it goes out: every comment held in my review,
-//! in the order Changes shows its files, how far through the files I've been, and the keys that
-//! end the review. Nothing here blocks a verdict; it only tells.
-
 use std::rc::Rc;
 
 use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
@@ -15,29 +11,19 @@ use crate::ui::components::{ChromeButton, chip, reach_within, rule};
 use crate::ui::icons as I;
 use crate::ui::theme::{Pal, mono, ui};
 
-/// The panel's width, and the tallest it grows before its list scrolls.
 pub const WIDTH: f32 = 492.0;
 pub const MAX_HEIGHT: f32 = 600.0;
-/// The least of the list a short window leaves showing: a comment of one line.
 const LIST_MIN: f32 = 56.0;
-/// What the panel is made of besides its list and the lines of its summary, and a line of the
-/// summary: what a short window has to leave room for.
 const PANEL_REST: f32 = 280.0;
 const SUMMARY_LINE: f32 = 17.0;
-/// What the panel's note (why an approval wasn't sent) takes of that room when it's there:
-/// three lines of it, and the gap over them.
 pub const NOTE_ROOM: f32 = 62.0;
 
-/// The most lines the summary grows to before it scrolls: eight where there's `room` under the
-/// review button, fewer in a short window, so the panel's parts never run into one another, and
-/// three at least. `listed` is whether comments are listed over it.
 pub fn summary_lines(room: Option<f32>, listed: bool) -> usize {
     let Some(room) = room else { return 8 };
     let spare = room - PANEL_REST - if listed { LIST_MIN } else { 0.0 };
     ((spare / SUMMARY_LINE).floor().max(0.0) as usize).clamp(3, 8)
 }
 
-/// The keys that give `verdict`, for its button's tip.
 pub fn keys_of(verdict: Verdict) -> Option<rune::Shortcut> {
     crate::ui::tips::keys(match verdict {
         Verdict::Comment => "mod+enter",
@@ -46,38 +32,26 @@ pub fn keys_of(verdict: Verdict) -> Option<rune::Shortcut> {
     })
 }
 
-/// The key of `verdict`'s button in the panel.
 pub fn verdict_key(verdict: Verdict) -> String {
     format!("verdict-{}", verdict.event())
 }
 
-/// One comment pending in my review, as the panel lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub thread: String,
     pub note: i64,
-    /// The file it was left on; none for a comment on the whole request.
     pub path: Option<String>,
-    /// Where in the file, as a path reads it: ":28" or ":12–18".
     pub line: Option<String>,
-    /// The first line or two of its text.
     pub excerpt: String,
-    /// It names a line the current diff no longer has.
     pub stale: bool,
-    /// Its file's place among the diff's files, when the diff has the file.
     pub file: Option<usize>,
-    /// It sits under a line of the diff, so Changes can go straight to it.
     pub placed: bool,
 }
 
-/// Where Return on an entry goes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
-    /// Its line in Changes.
     Line(String),
-    /// Its file's header in Changes: the line is gone, the file is still there.
     File(usize),
-    /// Its thread in the conversation, which has every comment.
     Thread(String),
 }
 
@@ -90,7 +64,6 @@ impl Entry {
         }
     }
 
-    /// What a screen reader says of the row.
     fn said(&self) -> String {
         let place = match (&self.path, &self.line) {
             (Some(path), Some(line)) => format!("{path}{line}"),
@@ -102,8 +75,6 @@ impl Entry {
     }
 }
 
-/// My held comments in the order Changes shows their files, then their lines; a comment on a
-/// file the diff doesn't have after those, and the ones on the whole request last.
 pub fn entries(threads: &[Discussion], head: Option<&str>, files: &[FileDiff]) -> Vec<Entry> {
     let mut found: Vec<((u8, usize, u8, i64, i64), Entry)> = Vec::new();
     for thread in threads {
@@ -132,7 +103,6 @@ fn p_old(p: &crate::data::models::Position) -> Option<String> {
     p.old_path.clone().filter(|s| !s.is_empty())
 }
 
-/// My held comments with their whole text, in the panel's order, for Ask to read.
 pub fn held(threads: &[Discussion], head: Option<&str>, files: &[FileDiff]) -> Vec<Held> {
     entries(threads, head, files)
         .into_iter()
@@ -145,9 +115,6 @@ pub fn held(threads: &[Discussion], head: Option<&str>, files: &[FileDiff]) -> V
         .collect()
 }
 
-/// "Check my review": puts my held comments in Ask's composer as an attachment, with the question
-/// in the box. Nothing is sent: they stay private until I press Return, and the attachment is
-/// there to read and remove first.
 fn check(s: &mut App, tx: &mut Tx, id: &str) {
     if attach_review(s, id) {
         s.review_panel = None;
@@ -156,8 +123,6 @@ fn check(s: &mut App, tx: &mut Tx, id: &str) {
     }
 }
 
-/// Attaches my held comments to `id`'s Ask chat and puts the question in its box (kept as it is
-/// when something is already typed there). False when nothing is held. Sends nothing.
 pub(crate) fn attach_review(s: &mut App, id: &str) -> bool {
     let threads = s.store.discussions.get(id).and_then(Loadable::value).map(|t| t.as_slice()).unwrap_or_default();
     let files = s.store.diffs.get(id).and_then(Loadable::value).map(|f| f.as_slice()).unwrap_or_default();
@@ -177,7 +142,6 @@ fn check_button(p: &Pal, id: &str, count: usize) -> El {
         1 => "Attach your pending comment to Ask. Nothing is sent.".to_string(),
         n => format!("Attach your {n} pending comments to Ask. Nothing is sent."),
     };
-    // Its icon stands on the panel's text edge: the button's own padding hangs in the margin.
     ChromeButton::new("check-review", "Check My Review")
         .style(crate::ui::components::Chrome::Text)
         .icon(&I::SPARK, 13.0)
@@ -187,16 +151,12 @@ fn check_button(p: &Pal, id: &str, count: usize) -> El {
         .on_press(move |s: &mut App, tx: &mut Tx| check(s, tx, &id))
 }
 
-/// The first two lines of a comment's text that say something, run together: the row shows them
-/// as far as it has room for.
 pub fn excerpt(body: &str) -> String {
     let words: Vec<String> = body.lines().map(plain).filter(|l| !l.is_empty()).take(2).collect();
     let joined = words.join(" ");
     if joined.chars().count() > 240 { format!("{}…", joined.chars().take(239).collect::<String>().trim_end()) } else { joined }
 }
 
-/// A line of Markdown as its words alone: no backticks, emphasis marks, link targets, or the
-/// mark a heading, quote or list item starts with. What's inside backticks is kept as written.
 fn plain(line: &str) -> String {
     let mut rest = line.trim();
     loop {
@@ -217,7 +177,6 @@ fn plain(line: &str) -> String {
         match c {
             '`' => code = !code,
             _ if code => out.push(c),
-            // A star or two against a word is emphasis; one with space either side is a star.
             '*' if !(spaced(i.checked_sub(1)) && spaced(Some(i + 1))) => {}
             '~' if chars.get(i + 1) == Some(&'~') => i += 1,
             '_' if chars.get(i + 1) == Some(&'_') => i += 1,
@@ -236,7 +195,6 @@ fn plain(line: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The words of a link that starts `from` ("[words](target)"), and how many characters it takes.
 fn link(from: &[char]) -> Option<(String, usize)> {
     let close = from.iter().position(|c| *c == ']')?;
     if from.get(close + 1) != Some(&'(') || from[1..close].contains(&'[') {
@@ -246,8 +204,6 @@ fn link(from: &[char]) -> Option<(String, usize)> {
     Some((from[1..close].iter().collect(), end + 1))
 }
 
-/// How much of the change the review has been over, in plain words: "12 of 16 files viewed ·
-/// 3 hidden · 1 diff too large to show". None when the request has no files.
 pub fn coverage(total: usize, viewed: usize, hidden: usize, unshown: usize) -> Option<String> {
     if total == 0 {
         return None;
@@ -262,31 +218,24 @@ pub fn coverage(total: usize, viewed: usize, hidden: usize, unshown: usize) -> O
     Some(parts.join(" · "))
 }
 
-/// A file whose diff the forge or the app wouldn't give lines for.
 fn unshown(file: &FileDiff) -> bool {
     file.too_large || (file.diff.is_empty() && file.collapsed)
 }
 
-/// The coverage line of `item`'s review, from the files of its whole diff.
 fn coverage_of(s: &App, item: &MergeRequest) -> Option<String> {
     let files: Rc<Vec<FileDiff>> = s.store.diffs.get(&item.id).and_then(Loadable::value).cloned()?;
     let hidden = filter::current(s, item, &files).hidden_count();
     coverage(files.len(), s.store.viewed_count(&files, item), hidden, files.iter().filter(|f| unshown(f)).count())
 }
 
-/// The height of a row's first line, where the comment is: the "Line changed" mark fits in it.
 const PLACE_HEIGHT: f32 = 18.0;
 
-/// The key of a row's own control, which Return on it opens.
 fn row_key(note: i64) -> String {
     format!("outbox-{note}")
 }
 
-/// The key of the summary box, where the keyboard goes when no row is left to stand on.
 const SUMMARY: &str = "review-summary";
 
-/// The verdict the keys in `ev` give, if they give one: ⌘↩ comments, ⌘⇧↩ approves and ⌘⌥↩
-/// requests changes. All three need ⌘ and Return, so no word typed in the summary sends one.
 pub fn verdict_of(ev: &KeyEvent) -> Option<Verdict> {
     if ev.key != Key::Enter || !ev.mods.cmd {
         return None;
@@ -299,8 +248,6 @@ pub fn verdict_of(ev: &KeyEvent) -> Option<Verdict> {
     }
 }
 
-/// Whether `verdict` can be given now: a review needs something in it, and a request of mine
-/// can only be commented on.
 pub fn allowed(verdict: Verdict, idle: bool, said: bool, mine: bool) -> bool {
     idle && match verdict {
         Verdict::Comment => said,
@@ -309,13 +256,11 @@ pub fn allowed(verdict: Verdict, idle: bool, said: bool, mine: bool) -> bool {
     }
 }
 
-/// Whether the review of `id` has anything in it to send as a comment or a request for changes.
 fn said(s: &App, id: &str) -> bool {
     let Some(item) = s.store.item(id) else { return false };
     s.store.pending_count(item) > 0 || s.store.verdict_owed(item) || !s.draft_text(&crate::app::DraftKey::Summary(id.to_string())).trim().is_empty()
 }
 
-/// The verdict keys, from the summary box or from anywhere in the panel.
 pub fn on_key(s: &mut App, id: &str, ev: &KeyEvent) -> bool {
     let Some(verdict) = verdict_of(ev) else { return false };
     let Some(item) = s.store.item(id) else { return false };
@@ -326,7 +271,6 @@ pub fn on_key(s: &mut App, id: &str, ev: &KeyEvent) -> bool {
     true
 }
 
-/// Opens the place `entry` is at and puts the panel away, its summary kept for when it comes back.
 fn open(s: &mut App, tx: &mut Tx, entry: &Entry) {
     s.review_panel = None;
     match entry.target() {
@@ -336,7 +280,6 @@ fn open(s: &mut App, tx: &mut Tx, entry: &Entry) {
     }
 }
 
-/// The list of held comments with the coverage line under it; none while nothing is held.
 pub fn list(s: &App, p: &Pal, item: &MergeRequest, entries: &[Entry]) -> Option<El> {
     if entries.is_empty() {
         return None;
@@ -347,15 +290,11 @@ pub fn list(s: &App, p: &Pal, item: &MergeRequest, entries: &[Entry]) -> Option<
         if i > 0 {
             rows = rows.child(rule(p));
         }
-        // After a delete the keyboard goes to the row that takes its place, or the summary.
         let after = entries.get(i + 1).or_else(|| i.checked_sub(1).and_then(|j| entries.get(j))).map_or_else(|| SUMMARY.to_string(), |e| row_key(e.note));
         rows = rows.child(entry_row(s, p, item, entry, idle, after));
     }
-    // Only the comments scroll: past what the panel has room for, the list gives way, down to a
-    // row and a little of the next, and the rest of the panel stays put around it.
     let scroller = col().key("review-outbox-scroll").w_full().shrink().min_h(0.0).scroll(ScrollSpec { stick_bottom: false }).scroll_margin(8.0).child(rows);
     let boxed = col().w_full().shrink().min_h(LIST_MIN).radius(8.0).border(1.0, p.line).clip_rounded(8.0).child(scroller);
-    // It gives way long before the summary under it does.
     let mut c = col().w_full().gap(6.0).shrink_by(1000.0).min_h(0.0).child(boxed);
     if let Some(words) = coverage_of(s, item) {
         c = c.child(text(words).key("review-coverage").font(ui(12.0, 400.0)).color(p.secondary).wrap());
@@ -377,11 +316,9 @@ fn entry_row(s: &App, p: &Pal, item: &MergeRequest, entry: &Entry, idle: bool, a
         None => place = place.child(text("On the request").font(ui(12.0, 500.0)).color(p.secondary).single_line()),
     }
     if entry.stale {
-        // As tall as the line it's on, so its row is no taller than the others.
         let mark = chip(p, None, "Line changed", p.secondary, None, false).h(PLACE_HEIGHT).px(6.0).radius(5.0);
         place = place.child(el().grow(1.0)).child(mark.help("The line this was left on is no longer in the diff"));
     }
-    // What I wrote is what I'm rereading, so it has the ink; where it goes is the quieter line.
     let words = text(entry.excerpt.clone()).font(ui(13.0, 400.0)).color(p.text).wrap().max_lines(2).w_full();
     let face = col().w_full().gap(3.0).child(place.h(PLACE_HEIGHT)).child(words);
     let go = {
@@ -405,7 +342,6 @@ fn entry_row(s: &App, p: &Pal, item: &MergeRequest, entry: &Entry, idle: bool, a
                 super::focus_draft(s, tx, &crate::app::DraftKey::Edit(id.clone(), note.id));
             })
     };
-    // As the Delete beside the comment: it asks nothing, since the comment was never sent.
     let delete = {
         let (it, note) = (item.clone(), entry.note);
         ChromeButton::new(format!("outbox-delete-{note}"), "Delete from Review").icon(&I::TRASH, 13.0).enabled(idle).build(p).on_press(
@@ -571,7 +507,6 @@ mod tests {
         assert_eq!(verdict_of(&KeyEvent::from(Key::Text("a".into()))), None);
     }
 
-    /// The panel in a window, as `main` builds it, on a made-up scene.
     mod in_a_window {
         use std::sync::atomic::Ordering;
 
@@ -595,14 +530,11 @@ mod tests {
             rt
         }
 
-        /// Where the element keyed `key` is: its top and its bottom.
         fn span(rt: &Runtime<App>, key: &str) -> (f32, f32) {
             let found = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no element {key}"));
             (found.rect[1], found.rect[1] + found.rect[3])
         }
 
-        /// However many comments are pending and however short the window, only the list gives
-        /// way: the summary, the keys under it and the verdicts are whole and in the window.
         #[test]
         fn only_the_list_gives_way_in_a_short_window() {
             let _serial = crate::test_support::serial();
@@ -623,8 +555,6 @@ mod tests {
             }
         }
 
-        /// The panel goes on saying why an approval wasn't sent, between its keys and its
-        /// verdicts, and a short window still has the summary and the verdicts whole.
         #[test]
         fn the_panel_keeps_saying_why_an_approval_wasnt_sent() {
             let _serial = crate::test_support::serial();
@@ -637,8 +567,6 @@ mod tests {
             }
         }
 
-        /// Approve on the bar with comments pending opens the panel; pressed again with the panel
-        /// open it isn't swallowed: the keyboard goes to the panel's own Approve.
         #[test]
         fn approve_with_the_panel_open_goes_to_the_panels_approve() {
             let _serial = crate::test_support::serial();
@@ -652,8 +580,6 @@ mod tests {
             assert!(rt.state.review_panel.is_some(), "the panel stays");
             let on = |rt: &Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
             assert_eq!(on(&rt).as_deref(), Some("verdict-APPROVE"));
-            // The pointer on the bar's button would be a press outside the panel: with the
-            // keyboard back in the summary, it does the same.
             rt.update(|_, tx| tx.focus_when_shown("review-summary", false));
             frames(&mut rt);
             assert_ne!(on(&rt).as_deref(), Some("verdict-APPROVE"));
@@ -665,8 +591,6 @@ mod tests {
             assert_eq!(on(&rt).as_deref(), Some("verdict-APPROVE"));
         }
 
-        /// Before a request's changes have loaded there's nothing read to approve: the bar's
-        /// Approve and the panel's are switched off, still Tab stops, and a press sends nothing.
         #[test]
         fn approve_waits_for_the_changes_in_the_bar_and_in_the_panel() {
             let _serial = crate::test_support::serial();
@@ -684,7 +608,6 @@ mod tests {
             let (approve, comment) = (found(&rt, "verdict-APPROVE"), found(&rt, "verdict-REQUEST_CHANGES"));
             assert!(approve.disabled && approve.focusable, "the panel's Approve waits too");
             assert!(comment.disabled && !comment.focusable, "Request Changes is off for its own reason: nothing is said yet");
-            // Once they're here, both approve.
             rt.update(|s, _| {
                 let id = s.store.selected_id.clone().unwrap();
                 s.store.diffs.insert(id, crate::data::store::Loadable::Loaded(Default::default()));
@@ -693,9 +616,6 @@ mod tests {
             assert!(!found(&rt, "approve").disabled && !found(&rt, "verdict-APPROVE").disabled);
         }
 
-        /// On my own request the panel is there for pending comments. Once they've gone out and
-        /// the summary hasn't, it's still there for the summary: the button to open it, the
-        /// summary in its box, no list, and Comment to send it.
         #[test]
         fn my_own_request_keeps_its_panel_while_a_summary_waits() {
             let _serial = crate::test_support::serial();
@@ -708,8 +628,6 @@ mod tests {
             assert!(!comment.disabled, "the summary is there to send");
             assert!(found(&rt, "verdict-APPROVE").is_none() && found(&rt, "verdict-REQUEST_CHANGES").is_none());
             assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("I’ll fix them before this merges"))));
-            // Closed and opened again from the bar, it's the same. Emptied and closed, there's
-            // nothing left to finish, and the button goes as it always has.
             rt.update(|s, tx| crate::ui::actions::review(s, tx));
             frames(&mut rt);
             assert!(rt.state.review_panel.is_none());
@@ -725,9 +643,6 @@ mod tests {
             assert!(found(&rt, "review-button").is_none() && rt.state.review_panel.is_none());
         }
 
-        /// On my own request with nothing pending, the summary is what keeps the review's
-        /// button on the bar. Deleting its text to write another must not take the panel from
-        /// under the caret: an open panel stays until it's closed.
         #[test]
         fn clearing_the_summary_to_rewrite_it_leaves_the_panel_and_the_caret() {
             let _serial = crate::test_support::serial();
@@ -737,14 +652,12 @@ mod tests {
             let shown = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting);
             rt.update(|_, tx| tx.focus_when_shown("review-summary", false));
             frames(&mut rt);
-            // Select all of it and delete, as someone about to write it again does.
             rt.key(rune::KeyEvent { key: rune::Key::Text("a".into()), mods: rune::Mods { ctrl: true, ..Default::default() } });
             rt.key(rune::KeyEvent::from(rune::Key::Backspace));
             frames(&mut rt);
             assert_eq!(rt.state.draft_text(&summary), "", "the summary is empty");
             assert!(rt.state.review_panel.is_some() && shown(&rt, "review-panel"), "and the panel is still open");
             assert!(shown(&rt, "review-button"), "with the button it hangs from");
-            // The caret never left the box: what's typed next is the new summary.
             for word in ["Fixed", " ", "both."] {
                 rt.key(rune::KeyEvent::from(rune::Key::Text(word.into())));
             }
@@ -754,8 +667,6 @@ mod tests {
             rt.key(rune::KeyEvent::from(rune::Key::Text("Thanks!".into())));
             frames(&mut rt);
             assert_eq!(rt.state.draft_text(&summary), "Fixed both.\nThanks!", "Return is a new line, and sends nothing");
-            // Emptied again and the panel closed (Escape): now there's nothing to finish, and
-            // the button goes, as it does on a request of mine with nothing pending or written.
             rt.key(rune::KeyEvent { key: rune::Key::Text("a".into()), mods: rune::Mods { ctrl: true, ..Default::default() } });
             rt.key(rune::KeyEvent::from(rune::Key::Backspace));
             frames(&mut rt);
@@ -765,7 +676,6 @@ mod tests {
             assert!(rt.state.review_panel.is_none() && !shown(&rt, "review-panel") && !shown(&rt, "review-button"));
         }
 
-        /// On my own request there's nothing to approve or ask for: Comment is the only verdict.
         #[test]
         fn my_own_request_offers_only_comment() {
             let _serial = crate::test_support::serial();

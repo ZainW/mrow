@@ -1,6 +1,3 @@
-//! A made-up queue for snapshots and tests: two accounts with a handful of reviews, diffs and
-//! threads. Everything here is fictional.
-
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::{Duration, Utc};
@@ -17,7 +14,6 @@ fn ago(hours: i64) -> Date {
 
 fn person(username: &str, name: &str) -> Person {
     let mut p = Person::new(username, name);
-    // A generic identicon, fetched only when a headless run allows it (MROW_ONLINE_IMAGES).
     if username == "maya.lind" {
         p.avatar_url = Some("https://www.gravatar.com/avatar/6f1c2a?d=identicon&s=64".into());
     }
@@ -39,7 +35,6 @@ struct Spec {
     counts: (i64, i64, i64),
 }
 
-/// A request whose author pushed `hours` ago, after my review.
 fn pushed(mut m: MergeRequest, hours: i64) -> MergeRequest {
     m.pushed_since_review = Some(ago(hours));
     m
@@ -99,7 +94,6 @@ fn mr(s: Spec, description: &str) -> MergeRequest {
         failed_job: None,
         auto_merge: false,
         merge_method: None,
-        // Reviewed three quarters of the way from the ask to now; nothing has landed since.
         my_review_at: (s.my_state != ReviewState::Unreviewed).then(|| ago(s.hours * 3 / 4)),
         pushed_since_review: None,
         head_sha: None,
@@ -141,7 +135,6 @@ Ran the export against a copy of the staging ledger (about 1.4M rows) with the d
 > This was the slow half of #12; the import half is still open.
 "#;
 
-/// The selected review is second of four. Only the two middle parts are in the queue.
 pub fn review_stack(store: &mut crate::data::store::Store) {
     use crate::data::stack::Part;
 
@@ -283,14 +276,11 @@ const DIFF_PAGING: &str = "@@ -9,6 +9,8 @@ pub struct Page {
  }
 ";
 
-/// One of Robin's own merge requests.
 struct Own {
     iid: &'static str,
     title: &'static str,
     project: &'static str,
-    /// Source and target branch; a target that is another's source stacks it on that one.
     branches: (&'static str, &'static str),
-    /// Minutes since anything happened on it.
     minutes: i64,
     draft: bool,
     merge: &'static str,
@@ -300,8 +290,6 @@ struct Own {
     failed: Option<&'static str>,
 }
 
-/// Robin's open merge requests: two ready, two that need work, some waiting, a draft, and two
-/// stacks (one with its bottom ready, one with nothing to do).
 fn mine() -> Vec<MergeRequest> {
     use PipelineStatus::{Failed, Running, Success};
     use ReviewState::{Approved, RequestedChanges, Unreviewed};
@@ -458,7 +446,6 @@ fn mine() -> Vec<MergeRequest> {
     own.into_iter().map(|o| own_request(o, Forge::Gitlab)).collect()
 }
 
-/// One of Robin's own requests on `forge`.
 fn own_request(o: Own, forge: Forge) -> MergeRequest {
     let spec = Spec {
         forge,
@@ -492,9 +479,6 @@ fn own_request(o: Own, forge: Forge) -> MergeRequest {
     m
 }
 
-/// GitHub's side of a queue with both accounts in it: three more reviews asked of Robin, a
-/// merged one, and three of Robin's own (a stack of two and a lone one), under a username that
-/// isn't the GitLab one, so the switcher's head can tell the two apart.
 pub fn github_extras(accounts: &mut BTreeMap<Forge, Account>) {
     let Some(github) = accounts.get_mut(&Forge::Github) else { return };
     github.me = Some(person("rokafor", "Robin Okafor"));
@@ -573,7 +557,6 @@ fn note(id: i64, who: (&str, &str), body: &str, hours: i64, position: Option<Pos
     }
 }
 
-/// One of Robin's comments, held in the review they haven't submitted yet.
 fn draft(id: i64, body: &str, position: Option<Position>) -> Note {
     Note { resolvable: None, resolved: None, pending: true, ..note(id, ("robin", "Robin Okafor"), body, 0, position) }
 }
@@ -582,8 +565,6 @@ fn at(path: &str, line: i64) -> Position {
     Position { new_path: Some(path.into()), old_path: Some(path.into()), new_line: Some(line), old_line: None, head_sha: None, line_range: None }
 }
 
-/// An open thread of the old comments (read long ago, nothing of mine pending) on the line of
-/// `web/src/exports.ts` the resolved thread `t4` is on, for the scenes of folding.
 pub fn read_thread() -> Discussion {
     Discussion {
         id: "t5".into(),
@@ -698,7 +679,6 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
             },
             "Recurring entries created in March landed an hour early after the clocks changed.",
         ),
-        // Asked changes and nothing has come since: it waits in the fold.
         mr(
             Spec {
                 forge: Forge::Gitlab,
@@ -784,8 +764,6 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
     );
     let on_line = at("src/export/job.rs", 28);
     let mut threads = HashMap::new();
-    // Open and resolved threads, with Robin's review under way: a reply posted and one held in
-    // the first thread, a new one on a line, and one on the whole change.
     threads.insert(
         first.id.clone(),
         vec![
@@ -801,7 +779,6 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
                         1,
                         Some(on_line.clone()),
                     ),
-                    // Robin's own, posted: theirs to edit or delete.
                     note(7, ("robin", "Robin Okafor"), "Fair, I’d missed that it’s buffered.", 1, Some(on_line.clone())),
                     draft(21, "A one-line comment there would settle it for the next reader too.", Some(on_line)),
                 ],
@@ -819,7 +796,6 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
                 )],
                 node_id: None,
             },
-            // On a file this change doesn't touch, so it has no line to sit under.
             Discussion {
                 id: "t3".into(),
                 individual_note: false,
@@ -874,7 +850,6 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
             },
         ],
     );
-    // Robin's own: one with threads still open (one on a line, one on the whole), the rest quiet.
     for m in mine() {
         let changes = match m.iid.as_str() {
             "90" => {
@@ -921,7 +896,6 @@ pub fn load() -> (BTreeMap<Forge, Account>, HashMap<String, Vec<FileDiff>>, Hash
     (accounts, diffs, threads)
 }
 
-/// The people who can review in a project, for the reviewer picker.
 pub fn people() -> Vec<Person> {
     [
         ("robin", "Robin Okafor"),
@@ -939,8 +913,6 @@ pub fn people() -> Vec<Person> {
     .collect()
 }
 
-/// The inbox: four new events (on Robin's own requests and a review asked of them) and some
-/// already dealt with, one about a request that has since merged.
 pub fn events() -> Vec<Event> {
     let event = |forge: Forge, project: &str, iid: &str, kind: Kind, title: &str, subject: &str, minutes: i64, done: bool| {
         let request = format!("{}:{project}!{iid}", forge.raw());
@@ -993,7 +965,6 @@ pub fn events() -> Vec<Event> {
     ]
 }
 
-/// Both accounts, with reasons that share a row.
 pub fn grouped_events() -> Vec<Event> {
     use crate::data::inbox::Target;
 
@@ -1032,8 +1003,6 @@ pub fn inbox_reply() -> Discussion {
     }
 }
 
-/// Asked changes, then the author pushed again: it comes back to the top of To review. Kept out
-/// of the default queue, where the first request is the one with recorded changes.
 pub fn pushed_review() -> MergeRequest {
     let maya = ("maya.lind", "Maya Lindqvist");
     pushed(
@@ -1058,7 +1027,6 @@ pub fn pushed_review() -> MergeRequest {
     )
 }
 
-/// Three more reviews asked of Robin on GitLab, for the snoozed fold to hold.
 pub fn more_reviews() -> Vec<MergeRequest> {
     let spec = |iid, title, project, author, hours, counts| Spec {
         forge: Forge::Gitlab,
@@ -1081,8 +1049,6 @@ pub fn more_reviews() -> Vec<MergeRequest> {
     ]
 }
 
-/// Holds on some of `items` by number: back tomorrow morning, back when it changes, or muted.
-/// `mine` says they're Robin's own.
 pub fn holds(items: &[MergeRequest], picks: &[(&str, Hold)], mine: bool) -> BTreeMap<String, Snooze> {
     picks
         .iter()
@@ -1093,13 +1059,10 @@ pub fn holds(items: &[MergeRequest], picks: &[(&str, Hold)], mine: bool) -> BTre
         .collect()
 }
 
-/// Tomorrow morning as a snooze until tomorrow sets it.
 pub fn tomorrow() -> Hold {
     Hold::Time(snooze::morning_after(&chrono::Local::now()))
 }
 
-/// The paths of a large review, a ledger export's: some files at the top, a deep `src/` and a
-/// web client beside it, a lone file under `docs/`.
 const BIG_DIFF_PATHS: [&str; 40] = [
     "Cargo.toml",
     "docs/exports.md",
@@ -1143,8 +1106,6 @@ const BIG_DIFF_PATHS: [&str; 40] = [
     "web/tests/settings.test.ts",
 ];
 
-/// A large review for timing: `files` files of up to `lines` lines each, sorted by path as the
-/// forges list them. Past the forty of a ledger export, generated tables in folders of forty.
 pub fn big_diff(files: usize, lines: usize) -> Vec<FileDiff> {
     let mut paths: Vec<String> = BIG_DIFF_PATHS.iter().take(files).map(|p| p.to_string()).collect();
     paths.extend((BIG_DIFF_PATHS.len()..files).map(|f| format!("src/schema/table_{:02}/column_{f:04}.rs", f / 40)));
@@ -1169,8 +1130,6 @@ pub fn big_diff(files: usize, lines: usize) -> Vec<FileDiff> {
         .collect()
 }
 
-/// An author pushed after Robin reviewed the export: two patches to revisit, a new file, and
-/// a file no longer in the diff. The author also replied to Robin on an earlier revision.
 pub fn since_review(files: &[FileDiff], threads: &mut [Discussion]) -> (crate::data::since::ReviewedRevision, Vec<FileDiff>) {
     let previous = "a8b3741d15492c59b33704e76549ea14f3d65593".to_string();
     let mut paths: std::collections::BTreeSet<_> = files.iter().map(|file| file.path().to_owned()).collect();
@@ -1185,14 +1144,10 @@ pub fn since_review(files: &[FileDiff], threads: &mut [Discussion]) -> (crate::d
     (crate::data::since::ReviewedRevision { head: Some(previous), paths: Some(paths) }, updated)
 }
 
-/// A second test the author added in the push after Robin's review, for a scene with five files
-/// to revisit.
 pub fn new_test_file() -> FileDiff {
     file("/dev/null", "tests/export_cursor.rs", "@@ -0,0 +1,3 @@\n+#[test]\n+fn a_cursor_survives_a_restart() {}\n+\n", true)
 }
 
-/// A ledger export's changes with every kind of file the Changes tab's quick filter hides among
-/// the source: long paths, 41 files, sorted as a forge lists them.
 pub const FILTER_PATHS: &[&str] = &[
     "docs/architecture/exports/streaming-ledger-exports.md",
     "packages/ledger-web/src/__generated__/gql.ts",
@@ -1237,10 +1192,8 @@ pub const FILTER_PATHS: &[&str] = &[
     "web/stories/StoryViewer.tsx",
 ];
 
-/// The one file of `FILTER_PATHS` that only the forge's word calls generated.
 pub const FILTER_FORGE_GENERATED: &str = "services/export/openapi/server_types.go";
 
-/// Changes that are all tests, stories and generated files: the filter can hide every one.
 pub const FILTER_ONLY_SKIMMABLE: &[&str] = &[
     "packages/ledger-web/src/__generated__/graphql.ts",
     "packages/ledger-web/src/features/exports/components/RetryBanner/RetryBanner.stories.tsx",
@@ -1250,7 +1203,6 @@ pub const FILTER_ONLY_SKIMMABLE: &[&str] = &[
     "tests/e2e/export-a-very-large-ledger-and-resume-after-the-replica-falls-behind.spec.ts",
 ];
 
-/// The files at `paths`, each changing a few lines.
 pub fn filter_files(paths: &[&str]) -> Vec<FileDiff> {
     paths
         .iter()
@@ -1279,10 +1231,8 @@ pub fn exported_changes() -> Vec<FileDiff> {
     files
 }
 
-/// The commit the first review's changes are shown at, for its files' texts.
 pub const HEAD: &str = "5e1f0a9c2b7d";
 
-/// `src/export/job.rs` as the first review leaves it: the lines its diff shows and those around.
 pub const JOB_RS: &str = "//! The ledger export: rows out to CSV, a batch at a time.
 
 use std::time::Duration;
@@ -1387,8 +1337,6 @@ mod tests {
 }
 ";
 
-/// A change to `src/export/job.rs` in two hunks far enough apart to leave a long gap between
-/// them, a short one above the first and another under the last.
 pub fn job_rs_wide() -> FileDiff {
     let fields = "@@ -12,7 +12,8 @@ use crate::ledger::Ledger;
  /// Writes a ledger out as CSV.
@@ -1414,8 +1362,6 @@ pub fn job_rs_wide() -> FileDiff {
     file("src/export/job.rs", "src/export/job.rs", &format!("{fields}{tests}"), false)
 }
 
-/// A pipeline partway through, on `web_url`'s project: passed, failed (one allowed to), running,
-/// pending and manual jobs over three stages.
 pub fn jobs(web_url: &str) -> Vec<Job> {
     use PipelineStatus::*;
     let project = web_url.split("/-/").next().unwrap_or(web_url);
@@ -1445,8 +1391,6 @@ pub fn jobs(web_url: &str) -> Vec<Job> {
     ]
 }
 
-/// The end of a failed job's log as GitLab sends it: colours (green passes, red failures, dim
-/// timestamps), section markers and all.
 pub const JOB_LOG: &str = "\u{1b}[0Ksection_start:1731571200:prepare_script\r\u{1b}[0K\u{1b}[0K\u{1b}[36;1mPreparing environment\u{1b}[0;m
 Running on runner-x7k2 via ci-shared-4...
 \u{1b}[0Ksection_end:1731571203:prepare_script\r\u{1b}[0K
@@ -1485,8 +1429,6 @@ test result: \u{1b}[31mFAILED\u{1b}[0m. 13 passed; 1 failed; 0 ignored; 0 measur
 \u{1b}[31;1mERROR: Job failed: exit code 101
 \u{1b}[0;m
 ";
-
-// MARK: Commits
 
 const DIFF_CARGO_TOML: &str = "@@ -14,5 +14,7 @@ [dependencies]
  axum = \"0.7\"
@@ -1555,7 +1497,6 @@ const DIFF_RESUME_RS: &str = "@@ -0,0 +1,9 @@
 +}
 ";
 
-/// A lockfile diff of `lines` lines: long enough that it waits for a click.
 fn lock_diff(lines: usize) -> String {
     let mut diff = format!("@@ -1,{lines} +1,{lines} @@\n");
     for i in 0..lines {
@@ -1571,7 +1512,6 @@ fn lock_diff(lines: usize) -> String {
     diff
 }
 
-/// The files of a query-metadata commit: thirty small JSON files, all new.
 fn query_files() -> Vec<FileDiff> {
     (0..30u64)
         .map(|i| {
@@ -1585,9 +1525,6 @@ fn query_files() -> Vec<FileDiff> {
         .collect()
 }
 
-/// The first request's commits, oldest first: a dependency bump with a huge lockfile, the query
-/// metadata sqlx writes (thirty small files), three hand-written commits (two of them in
-/// `job.rs`) and a test under a very long title.
 pub fn commits() -> Vec<Commit> {
     let maya = person("maya.lind", "Maya Lindqvist");
     let tomas = person("tomas.v", "Tomás Varga");
@@ -1637,8 +1574,6 @@ pub fn commits() -> Vec<Commit> {
     ]
 }
 
-/// A thread with two screenshots and a diagram, for the lightbox's scenes. The pictures are
-/// `SCREENSHOTS`, put in as if fetched: scenes stay offline.
 pub fn screenshots_thread() -> Discussion {
     Discussion {
         id: "t-shots".into(),
@@ -1663,8 +1598,6 @@ pub fn screenshots_thread() -> Discussion {
     }
 }
 
-/// A comment that names two requests Mrow has (one of Robin's own, one merged) and an issue it
-/// doesn't, for the hover card's scenes.
 pub fn references_thread() -> Discussion {
     Discussion {
         id: "t-refs".into(),
@@ -1680,7 +1613,6 @@ pub fn references_thread() -> Discussion {
     }
 }
 
-/// Made-up screenshots as SVG, by the address their comment gives them.
 pub const SCREENSHOTS: &[(&str, &str)] = &[
     (
         "/uploads/5f2c9a/dashboard.png",
@@ -1719,8 +1651,6 @@ pub const SCREENSHOTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// More of Robin's GitLab queue, for the Insights sheet: seven more reviews asked over the last
-/// fortnight, and thirteen Robin reviewed that have merged since. Returns (open, done).
 pub fn insights_queue() -> (Vec<MergeRequest>, Vec<MergeRequest>) {
     const MAYA: (&str, &str) = ("maya.lind", "Maya Lindqvist");
     const DEV: (&str, &str) = ("dev.k", "Devika Rao");
@@ -1743,7 +1673,6 @@ pub fn insights_queue() -> (Vec<MergeRequest>, Vec<MergeRequest>) {
         counts: (24, 7, 3),
     };
     let asked = |iid, title, project, author, hours| mr(spec(iid, title, project, author, hours, "opened", ReviewState::Unreviewed), "");
-    // Merged `merged` hours ago, after Robin's review `reviewed` hours ago.
     let finished = |iid, title, project, author, merged, reviewed| {
         let mut m = mr(spec(iid, title, project, author, merged, "merged", ReviewState::Approved), "");
         m.my_review_at = Some(ago(reviewed));
@@ -1777,9 +1706,6 @@ pub fn insights_queue() -> (Vec<MergeRequest>, Vec<MergeRequest>) {
     (open, done)
 }
 
-/// A long chat about the ledger export, the same every time: `turns` questions, each with the
-/// agent's steps and an answer, some with a list, code, a table, a link or a drafted comment.
-/// Each entry is its kind, its text and how many seconds ago it began.
 pub fn long_chat(turns: usize) -> Vec<(crate::data::ask::EntryKind, String, f64)> {
     use crate::data::ask::EntryKind as K;
     const QUESTIONS: [&str; 6] = [
@@ -1852,9 +1778,6 @@ fn long_answer(turn: usize, file: &str) -> String {
     parts.join("\n\n")
 }
 
-// MARK: Changed pictures
-
-/// The commit the changed pictures' old sides are read at.
 pub const PICTURES_BASE: &str = "a07c3e41d2b9";
 
 const DIFF_EXPORT_SVG: &str = "@@ -1,5 +1,6 @@
@@ -1868,7 +1791,6 @@ const DIFF_EXPORT_SVG: &str = "@@ -1,5 +1,6 @@
  </svg>
 ";
 
-/// The SVG icon before and after `DIFF_EXPORT_SVG`.
 const EXPORT_SVG: [&str; 2] = [
     r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">
   <rect x="10" y="10" width="100" height="100" rx="18" fill="#2f6fde"/>
@@ -1885,9 +1807,6 @@ const EXPORT_SVG: [&str; 2] = [
 "##,
 ];
 
-/// A request that changes pictures, for the image diff's scenes: a logo redrawn a size larger, a
-/// banner added, a small icon deleted, an SVG whose lines changed, and a file that only says it's
-/// a picture. Their pixels are `pictures`.
 pub fn picture_files() -> Vec<FileDiff> {
     let binary = |old: &str, new: &str| file(old, new, "", false);
     let mut added = binary("docs/img/export-banner.png", "docs/img/export-banner.png");
@@ -1903,8 +1822,6 @@ pub fn picture_files() -> Vec<FileDiff> {
     ]
 }
 
-/// Each side of `picture_files`, as (path, whether it's the new side, the file's bytes): made-up
-/// shapes drawn here and encoded as they're asked for, so no picture is kept in the binary.
 pub fn pictures() -> Vec<(&'static str, bool, Vec<u8>)> {
     vec![
         ("assets/brand/logo.png", false, logo(320, 200, [0.18, 0.44, 0.87], false)),
@@ -1920,7 +1837,6 @@ pub fn pictures() -> Vec<(&'static str, bool, Vec<u8>)> {
 
 type Ink = [f32; 4];
 
-/// `colour` laid over `under` as far as `cover` (0 to 1) says.
 fn over(under: Ink, colour: [f32; 3], cover: f32) -> Ink {
     let cover = cover.clamp(0.0, 1.0);
     let alpha = cover + under[3] * (1.0 - cover);
@@ -1931,18 +1847,15 @@ fn over(under: Ink, colour: [f32; 3], cover: f32) -> Ink {
     [mix(0), mix(1), mix(2), alpha]
 }
 
-/// How much of the pixel at (x, y) a disc covers, its edge a pixel soft.
 fn disc(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> f32 {
     r - ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() + 0.5
 }
 
-/// The same for a rectangle `[x, y, w, h]` with corners rounded by `r`.
 fn tile(x: f32, y: f32, [left, top, w, h]: [f32; 4], r: f32) -> f32 {
     let (dx, dy) = ((x - (left + w / 2.0)).abs() - (w / 2.0 - r), (y - (top + h / 2.0)).abs() - (h / 2.0 - r));
     r - (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() - dx.max(dy).min(0.0) + 0.5
 }
 
-/// A picture `w` by `h` whose every pixel is what `ink` says, as a PNG file.
 fn png(w: u32, h: u32, ink: impl Fn(f32, f32) -> Ink) -> Vec<u8> {
     let mut rgba = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
@@ -1953,8 +1866,6 @@ fn png(w: u32, h: u32, ink: impl Fn(f32, f32) -> Ink) -> Vec<u8> {
     rune::encode_png_rgba8(w, h, &rgba).unwrap_or_default()
 }
 
-/// A made-up mark on nothing: a tile, a ring in it and two bars of a name; `redrawn` adds a dot
-/// and a third bar.
 fn logo(w: u32, h: u32, tint: [f32; 3], redrawn: bool) -> Vec<u8> {
     let side = h as f32 * 0.7;
     let (left, top) = (h as f32 * 0.15, h as f32 * 0.15);
@@ -1973,7 +1884,6 @@ fn logo(w: u32, h: u32, tint: [f32; 3], redrawn: bool) -> Vec<u8> {
     })
 }
 
-/// A made-up banner with no see-through parts: a field of colour, three cards and a rising line.
 fn banner(w: u32, h: u32) -> Vec<u8> {
     png(w, h, move |x, y| {
         let t = x / w as f32;
@@ -1992,7 +1902,6 @@ fn banner(w: u32, h: u32) -> Vec<u8> {
     })
 }
 
-/// A made-up icon a few pixels across: a dot on nothing.
 fn icon(side: u32) -> Vec<u8> {
     let half = side as f32 / 2.0;
     png(side, side, move |x, y| {
@@ -2000,8 +1909,6 @@ fn icon(side: u32) -> Vec<u8> {
     })
 }
 
-/// A made-up What's New entry that asks the most of the sheet: a long headline, a demo, five
-/// features and a long list of the rest. Never shipped: `releases.json` has the real ones.
 pub fn long_release() -> &'static crate::data::releases::Release {
     static LONG: std::sync::LazyLock<crate::data::releases::Release> = std::sync::LazyLock::new(|| {
         serde_json::from_value(serde_json::json!({

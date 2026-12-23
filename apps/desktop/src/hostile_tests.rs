@@ -1,6 +1,3 @@
-//! Anyone who can comment on a request chooses what Mrow reads: a forge takes up to a megabyte of
-//! it. Nothing they write may take longer than in proportion to its length.
-
 use std::time::Duration;
 
 use crate::app::App;
@@ -9,10 +6,8 @@ use crate::data::{markup, prefs, store::Loadable};
 use crate::test_support::{serial, worked};
 use crate::ui::{lightbox, markdown, spelling};
 
-/// Text made to be slow to read, each `n` bytes long or a little less.
 fn worst(n: usize) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    // One thing over and over.
     #[rustfmt::skip]
     let pieces = [
         "[", "![", "]", "](", "[a](", "[a][", "[a]: b\n", "[a]:", "[a]: <", "[a]: b (", "[a]:\n> ", "[a](b)", "![a](b)", "![a](b){width=1}", "){", "*a_", "*", "_a ", "**a", "~~a", "> ", "- ", "- a\n", "1. ", "    ", "\t", "`", "`a``b", "```\n", "~~~\n",
@@ -23,7 +18,6 @@ fn worst(n: usize) -> Vec<(String, String)> {
     for p in pieces {
         out.push((format!("{p:?}"), p.repeat(n / p.len())));
     }
-    // Opened many times, then closed as many times, or once at the very end.
     #[rustfmt::skip]
     let pairs = [
         ("[", "]"), ("[", "](a)"), ("(", ")"), ("*", "*"), ("`a", "`"), ("<b>", "</b>"), ("<b ", ">"), ("<!--", "-->"), ("<details>", "</details>"), ("<details ", ">"), ("<summary>", "</summary>"), ("<a ", "</a>"), ("<a >", "</a>"),
@@ -44,7 +38,6 @@ fn worst(n: usize) -> Vec<(String, String)> {
     }
     out.push(("a long line of spaces, then many <br>".into(), format!("{}{}", " ".repeat(n / 2), "<br>".repeat(n / 8))));
     out.push(("many links and a long run of spaces before their end".into(), format!("{}{}</a>", "<a href=\"b\">".repeat(n / 24), " ".repeat(n / 2))));
-    // Runs of every length, which no other run closes.
     let mut runs = String::new();
     for k in 1.. {
         if runs.len() + k >= n {
@@ -59,7 +52,6 @@ fn worst(n: usize) -> Vec<(String, String)> {
     out
 }
 
-/// What reads the text of a description, a comment, a draft or an answer, with a number made of it.
 const READERS: [(&str, fn(&str) -> usize); 7] = [
     ("markup::parse", |s| markup::parse(s).len()),
     ("markup::strip_sizes", |s| markup::strip_sizes(s).0.len()),
@@ -70,10 +62,6 @@ const READERS: [(&str, fn(&str) -> usize); 7] = [
     ("context::strip_comments", |s| context::strip_comments(s).len()),
 ];
 
-/// How long `run` takes over the first of two texts, and over the second, a quarter as long, when
-/// that's out of proportion. Four times the text takes four times as long, or sixteen when each
-/// part of it is read again for every other. What's quick can't be told from noise, and what's
-/// slow is run again until it isn't: something else can slow it down, and nothing speeds it up.
 fn too_slow(run: impl Fn(&str), long: &str, short: &str) -> Option<(Duration, Duration)> {
     let cost = |text: &str| {
         let began = worked();
@@ -142,7 +130,6 @@ fn a_paragraph_is_read_once_for_the_cards_of_all_the_requests_it_names() {
             };
             std::hint::black_box(markdown::markdown(s, &p, &p.kit(), doc));
         };
-        // Plain words between them: rune-kit's own time goes up faster than the references do.
         let paragraph = |requests: usize| format!("!240 {}", "word ".repeat(10)).repeat(requests);
         let slow = too_slow(draw, &paragraph(2_000), &paragraph(500));
         assert!(slow.is_none(), "a paragraph, and a quarter of it: {slow:?}");
@@ -160,8 +147,6 @@ fn sections_stop_nesting_before_they_overflow_the_stack() {
     assert_eq!((words("more"), words("word"), words("deepest")), (1_000, 1_000, 1), "the words of the ones past that stay");
     assert!(!parts.iter().any(|part| part.source.contains("<details") || part.source.contains("summary>")), "and their tags don't");
 
-    // Each place that draws one, on a test's stack, a quarter of the app's: a description with an
-    // answer of Ask's beside it, then a comment with one Ask drafted.
     crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
     prefs::set_ephemeral(Some(Default::default()));
     let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
@@ -184,7 +169,6 @@ fn sections_stop_nesting_before_they_overflow_the_stack() {
         }
     };
     show(&mut rt, source.clone(), source.clone(), "A comment.".into());
-    // A section's own element is keyed by the document's key and one `#0` or `#1` for each it's in.
     let sections = |rt: &rune::Runtime<App>, of: &str| {
         let depth = |key: &str| key.strip_prefix(of).map_or(0, |inside| inside.matches('#').count());
         rt.elements().iter().filter_map(|e| e.key.as_deref().map(depth)).max()

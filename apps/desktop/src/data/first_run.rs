@@ -1,30 +1,15 @@
-//! Where each forge stands before Mrow has a queue to show: whether its command-line tool is
-//! there, and whether it's signed in. Read from what the store already knows (what the last
-//! fetch said), so nothing here runs a tool.
-
 use super::forge::Forge;
 use super::store::{Account, Store};
 
-/// One forge's setup, as far as a person can act on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Setup {
-    /// Switched off in Settings.
     Off,
-    /// The tool isn't installed.
     NotInstalled,
-    /// Settings gives the tool a path with nothing at it.
     WrongPath,
-    /// The tool runs but has no sign-in it can use.
     SignedOut,
-    SignedIn {
-        username: String,
-        /// The host it's signed in on.
-        host: String,
-    },
+    SignedIn { username: String, host: String },
 }
 
-/// What a forge's last answer says about it. None while it hasn't answered, and for a failure
-/// that isn't about setup (the network, a limit): those are the queue's own business.
 pub fn setup_of(forge: Forge, enabled: bool, account: Option<&Account>) -> Option<Setup> {
     if !enabled {
         return Some(Setup::Off);
@@ -47,9 +32,6 @@ pub fn setup_of(forge: Forge, enabled: bool, account: Option<&Account>) -> Optio
     }
 }
 
-/// Every forge's setup, when it's the first-run view's to show: nothing is working yet, and
-/// each forge that's on is missing its tool or its sign-in. None once an account works, and
-/// while one hasn't answered or failed some other way.
 pub fn rows(store: &Store) -> Option<Vec<(Forge, Setup)>> {
     let enabled = store.forges();
     let rows: Vec<(Forge, Setup)> =
@@ -69,7 +51,6 @@ mod tests {
 
     #[test]
     fn a_missing_tool_and_a_signed_out_one_are_told_apart_by_what_the_fetch_said() {
-        // What `Cli::executable` says when it finds nothing, and when Settings points nowhere.
         let missing = "Couldn’t find gh. Install it (brew install gh) or set its path in Settings.";
         assert_eq!(setup_of(Forge::Github, true, Some(&failed(missing))), Some(Setup::NotInstalled));
         let wrong_path = "glab isn’t at /opt/nowhere/glab. Fix the path in Settings.";
@@ -78,7 +59,6 @@ mod tests {
         let signed_out =
             Cli::gh().tidy("To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable.", 4);
         assert_eq!(setup_of(Forge::Github, true, Some(&failed(&signed_out))), Some(Setup::SignedOut));
-        // One tool's words aren't the other's.
         assert_eq!(setup_of(Forge::Gitlab, true, Some(&failed(&signed_out))), None);
     }
 

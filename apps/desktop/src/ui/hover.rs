@@ -1,12 +1,3 @@
-//! Previews on hover (experimental, Settings → Experimental): resting the pointer on a request's
-//! reference in prose, or on someone's picture in a review, shows a card of what Mrow already
-//! has on them. Nothing is asked of the forge: a reference Mrow doesn't have stays a plain link.
-//!
-//! One card at a time. It opens once the pointer has rested on what it hangs from (so a pointer
-//! passing over opens nothing), stays while the pointer is on that or on the card, with a moment
-//! to cross the gap between them, and goes at a press, a scroll, a key, or when the review under
-//! it changes. Reaching a reference with the keyboard opens its card at once.
-
 use rune::{El, Key, KeyEvent, PointerButton, PointerEvent, Tx, WheelEvent, col, el, icon, row, text};
 use rune_kit::headless::{TooltipEvent, TooltipPhase, TooltipState};
 use rune_kit::{HoverCard, Kit, Placement};
@@ -23,46 +14,30 @@ use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, ui};
 
-/// The card's key; rune-kit keys its surface [`SURFACE`].
 const CARD: &str = "hover";
-/// The card itself, as the element tree names it.
 pub const SURFACE: &str = "hover-card";
-/// The space between the card and what it hangs from: enough to tell them apart, little enough
-/// to cross inside the moment the card waits before it closes.
 const GAP: f32 = 6.0;
 
-/// Whether the experiment is on.
 pub fn on() -> bool {
     prefs::read(|p| p.experimental_hover_cards)
 }
 
-/// What a card is about.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Subject {
-    /// A request Mrow has, by its id.
     Request(String),
-    /// Someone, as they stand on the review `on`.
     Person { person: Person, on: String },
 }
 
-/// A card to show: what it's about, and the element it hangs from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
-    /// The key of the element the card hangs from.
     pub anchor: String,
     pub subject: Subject,
 }
 
-/// The one card the window may be showing, and the timer that opens and closes it.
 pub struct Hover {
     target: Option<Target>,
-    /// rune-kit's hover-card timing: a rest before it opens, a moment's grace before it closes.
     timing: TooltipState,
-    /// The review and tab it opened over: it goes when either changes. None for a card a scene
-    /// pinned open.
     over: Option<(String, Tab)>,
-    /// What the card hung from when `poll` last looked: how it tells that a handler which passed
-    /// its event on (the wheel's, a key's) took the card down, and the window is owed a redraw.
     polled: Option<String>,
 }
 
@@ -75,12 +50,10 @@ impl Default for Hover {
 }
 
 impl Hover {
-    /// The card on screen.
     pub fn shown(&self) -> Option<&Target> {
         self.target.as_ref().filter(|_| self.timing.is_open())
     }
 
-    /// Nothing shown and nothing waiting to be.
     pub fn idle(&self) -> bool {
         self.timing.phase() == TooltipPhase::Closed
     }
@@ -89,7 +62,6 @@ impl Hover {
         self.target.as_ref().is_some_and(|t| t.anchor == anchor)
     }
 
-    /// Turns to `target`. Another's card goes at once: there is only ever one.
     fn aim(&mut self, target: Target) {
         if self.target.as_ref() != Some(&target) {
             self.timing.reset();
@@ -97,21 +69,16 @@ impl Hover {
         }
     }
 
-    /// Steps the timer, answering when it next needs the clock.
     fn step(&mut self, event: TooltipEvent) -> Option<f64> {
         let _ = self.timing.step(event);
         self.timing.next_due()
     }
 
-    /// The pointer came onto what `target`'s card hangs from. The card opens if it's still there
-    /// after the rest.
     pub fn enter(&mut self, target: Target, now: f64) -> Option<f64> {
         self.aim(target);
         self.step(TooltipEvent::TriggerEnter { now })
     }
 
-    /// The pointer left it: a card still waiting never opens, and an open one closes unless the
-    /// pointer reaches the card (or comes back) within the grace.
     pub fn leave(&mut self, anchor: &str, now: f64) -> Option<f64> {
         if !self.is(anchor) {
             return None;
@@ -119,18 +86,15 @@ impl Hover {
         self.step(TooltipEvent::TriggerLeave { now })
     }
 
-    /// The pointer came onto the card, or left it.
     pub fn over_card(&mut self, over: bool, now: f64) -> Option<f64> {
         self.step(if over { TooltipEvent::ContentEnter { now } } else { TooltipEvent::ContentLeave { now } })
     }
 
-    /// The keyboard reached what `target`'s card hangs from: no wait.
     pub fn focus(&mut self, target: Target, now: f64) {
         self.aim(target);
         self.step(TooltipEvent::Focus { now });
     }
 
-    /// Focus left it.
     pub fn blur(&mut self, anchor: &str, now: f64) -> Option<f64> {
         if !self.is(anchor) {
             return None;
@@ -138,8 +102,6 @@ impl Hover {
         self.step(TooltipEvent::Blur { now })
     }
 
-    /// Takes the card down now, and forgets one still waiting: Escape, a press, a scroll, a key.
-    /// The pointer has to leave and come back for it to open again. True when there was one.
     pub fn dismiss(&mut self) -> bool {
         let was = !self.idle();
         // The machine's Escape: closed at once, with no grace and no warm reopening.
@@ -147,50 +109,36 @@ impl Hover {
         was
     }
 
-    /// Forgets the card and what it hung from.
     pub fn clear(&mut self) {
         self.timing.reset();
         self.target = None;
         self.over = None;
     }
 
-    /// Lets the clock open a card that has waited its rest, or close one past its grace.
-    /// Answers when it next needs the clock.
     pub fn tick(&mut self, now: f64) -> Option<f64> {
         self.step(TooltipEvent::Tick { now })
     }
 
-    /// Shows `target`'s card and keeps it, whatever the pointer does: for scenes.
     pub fn pin(&mut self, target: Target) {
         self.focus(target, 0.0);
         self.over = None;
     }
 }
 
-// MARK: What the window hears
-
-/// The review and tab on screen, which a card belongs to.
 fn place(s: &App) -> Option<(String, Tab)> {
     let id = s.store.selected_id.clone()?;
     let tab = s.tab(&id);
     Some((id, tab))
 }
 
-/// Whether something else already floats over the review: a sheet, a panel, a menu, the calendar,
-/// the palette, the lightbox. A card never opens beside one, and goes when one opens, however it
-/// was opened (the menu bar's commands reach the window as neither a press nor a key). Find in a
-/// review asks the same before it opens its bar (`find::offered`).
 pub fn covered(s: &App) -> bool {
     s.palette.open || covered_behind_palette(s)
 }
 
-/// The same, looking past the palette: it closes before a command picked in it runs, so what
-/// that command finds is whatever else is open.
 pub fn covered_behind_palette(s: &App) -> bool {
     crate::ui::overlay::front(s).is_some() || s.popup.is_some() || s.lightbox.shown.is_some() || s.snooze_date.is_open()
 }
 
-/// Asks for the clock when the card's timer next needs it: `poll` steps it then.
 fn wake(tx: &mut Tx, due: Option<f64>) {
     if let Some(due) = due {
         tx.wake_at(due);
@@ -202,7 +150,6 @@ fn hovered(s: &mut App, target: &Target, over: bool, tx: &mut Tx) {
     let due = if !over {
         s.hover.leave(&target.anchor, now)
     } else if tx.pressing() || covered(s) {
-        // A button held as the pointer arrives is a selection being dragged across the page.
         None
     } else {
         s.hover.over = place(s);
@@ -217,16 +164,12 @@ fn focused(s: &mut App, target: &Target, focused: bool, tx: &mut Tx) {
         let due = s.hover.blur(&target.anchor, now);
         wake(tx, due);
     } else if tx.focus_visible() && !covered(s) {
-        // Only the keyboard's focus opens a card: a click focuses too, and its press closed it.
-        // No wait and no motion: the hands are ahead of any animation.
         tx.instant();
         s.hover.over = place(s);
         s.hover.focus(target.clone(), now);
     }
 }
 
-/// Makes `e` what `target`'s card hangs from. The card says what `e`'s tooltip would, so the
-/// tooltip goes.
 fn trigger(e: El, target: Target) -> El {
     let (resting, reached) = (target.clone(), target.clone());
     e.key(target.anchor)
@@ -235,26 +178,20 @@ fn trigger(e: El, target: Target) -> El {
         .on_focus_change(move |s: &mut App, on, tx: &mut Tx| focused(s, &reached, on, tx))
 }
 
-/// Takes the card down, from anywhere with the state in hand. True when there was one.
 pub fn dismiss(s: &mut App) -> bool {
     s.hover.dismiss()
 }
 
-/// A key the window's own keymap is about to hear takes the card down, as it does a tooltip.
-/// True for the Escape that did, which is spent on it: one layer closes at a time.
 pub fn key(s: &mut App, ev: &KeyEvent) -> bool {
     let shown = s.hover.shown().is_some();
     s.hover.dismiss() && shown && ev.key == Key::Escape
 }
 
-/// What the window's root hears for the card: every press, and while a card is up or waiting to
-/// be, the wheel and the keys. With the experiment off the root is as it was.
 pub fn watch(s: &App, root: El) -> El {
     if !on() {
         return root;
     }
     let root = root.on_any_press(|s: &mut App, _: PointerButton, _: PointerEvent, tx: &mut Tx| {
-        // A press on the card itself is the reader's own; anywhere else it's in the way.
         if !tx.is_hovered(SURFACE) {
             s.hover.dismiss();
         }
@@ -263,17 +200,12 @@ pub fn watch(s: &App, root: El) -> El {
         return root;
     }
     root.on_wheel(|s: &mut App, _: WheelEvent, _: &mut Tx| {
-        // The page is about to move under the card. The scroll itself goes on to its viewport:
-        // the delta is passed on, and `poll` sees the card gone and asks for the redraw.
         s.hover.dismiss();
         false
     })
     .on_key_preview(|s: &mut App, ev: &KeyEvent, _: &mut Tx| key(s, ev))
 }
 
-/// Opens a card that has waited its rest and closes one past its grace, and takes down one whose
-/// review or tab has gone from under it, or that something else has opened over. `snapped` is a poll that already asked to land at once.
-/// True when the card on screen changed.
 pub fn poll(s: &mut App, clock: f64, tx: &mut Tx, snapped: bool) -> bool {
     if s.hover.target.is_none() && s.hover.polled.is_none() {
         return false;
@@ -298,25 +230,16 @@ pub fn poll(s: &mut App, clock: f64, tx: &mut Tx, snapped: bool) -> bool {
     changed
 }
 
-// MARK: What cards hang from
-
-/// The requests of one project a block of prose may name, for the pills that get a card.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct References {
-    /// Names the document, so two documents' pills never share a key.
     doc: String,
-    /// The project's requests Mrow has: (number, id).
     known: Vec<(String, String)>,
 }
 
-/// Whether `item` is a request of the project at `base` (its web address, no slash at the end).
 fn in_project(item: &MergeRequest, base: &str) -> bool {
     item.web_url.strip_prefix(base).is_some_and(|rest| rest.starts_with("/-/merge_requests/") || rest.starts_with("/pull/"))
 }
 
-/// The requests a reference in `source` could mean: the ones of the project at `base` that are
-/// in Mrow's lists. None with the experiment off, or when there is nothing to hang a card from.
-/// The request on screen isn't one: its card would say what the page already does.
 pub fn references(s: &App, forge: Forge, base: Option<&str>, doc: &str, source: &str) -> Option<References> {
     if !on() || !source.contains(['#', '!']) {
         return None;
@@ -333,8 +256,6 @@ pub fn references(s: &App, forge: Forge, base: Option<&str>, doc: &str, source: 
     (!known.is_empty()).then(|| References { doc: doc.to_string(), known })
 }
 
-/// The key of the pill for the reference at byte `at` of `content`, a block of the document
-/// `doc`: one no other pill in the window has, so the card finds the pill it hangs from.
 pub fn reference_key(doc: &str, content: &str, at: usize) -> String {
     format!("{}-{at}", block_key(doc, content))
 }
@@ -354,27 +275,20 @@ impl References {
         self.known.iter().find(|(iid, _)| iid == number).map(|(_, id)| id.as_str())
     }
 
-    /// What the keys of the pills in `content`, a block of prose, start with. It reads all of the
-    /// block, so it's for all of them.
     pub fn block_key(&self, content: &str) -> String {
         block_key(&self.doc, content)
     }
 
-    /// `pill`, with a card hanging from it when it names a request Mrow has; otherwise as it was.
-    /// `block` is the [`Self::block_key`] of what the reference is in, and `at` where in it.
     pub fn pill(&self, pill: El, forge: Forge, mark: char, number: &str, block: &str, at: usize) -> El {
         let Some(id) = self.request(forge, mark, number) else { return pill };
         trigger(pill, Target { anchor: format!("{block}-{at}"), subject: Subject::Request(id.to_string()) })
     }
 }
 
-/// The key of what `person`'s card hangs from in `slot` (a place in the review: "asker", a note).
 pub fn person_key(slot: &str) -> String {
     format!("hover-person-{slot}")
 }
 
-/// `e` (a person's picture, or their line in the reviewers row), with their card hanging from it
-/// when the experiment is on. `slot` names the place, apart from every other on the page.
 pub fn person(e: El, slot: &str, person: &Person, item: &MergeRequest) -> El {
     if !on() {
         return e;
@@ -382,22 +296,14 @@ pub fn person(e: El, slot: &str, person: &Person, item: &MergeRequest) -> El {
     trigger(e, Target { anchor: person_key(slot), subject: Subject::Person { person: person.clone(), on: item.id.clone() } })
 }
 
-/// [`person`] where the keyboard reaches it too: `e` is a Tab stop while the experiment is on,
-/// named `said`, and the card opens as focus lands on it. For the few people at the head of a
-/// review (who asked, the reviewers); the faces down its threads are the same people many times
-/// over, and stay the pointer's.
 pub fn person_stop(e: El, p: &Pal, slot: &str, said: String, about: &Person, item: &MergeRequest) -> El {
     if !on() {
         return e;
     }
-    // Nothing to press: it's a picture that says more when the keyboard rests on it.
     let stop = person(e, slot, about, item).role("img").label(said);
     stop.focusable(true).keyboard_focus_only().focus_ring(2.0, 1.0, p.accent)
 }
 
-// MARK: The cards
-
-/// The card on screen, for the window's root: over the review, under the sheets.
 pub fn layers(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     let mut layer = Vec::new();
     let Some(target) = s.hover.shown().filter(|_| on()) else { return layer };
@@ -405,7 +311,6 @@ pub fn layers(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         Subject::Request(id) => s.store.item(id).map(|item| (format!("{} {}", item.full_reference(), item.title), 320.0, request_card(s, p, k, item))),
         Subject::Person { person, on } => s.store.item(on).map(|item| (person.name.clone(), 264.0, person_card(s, p, person, item))),
     };
-    // What it was about has left Mrow's lists: nothing to say.
     let Some((label, width, body)) = card else { return layer };
     HoverCard::new(CARD)
         .anchor_key(target.anchor.clone())
@@ -438,7 +343,6 @@ fn hairline(p: &Pal) -> El {
     el().w_full().h(1.0).fill(p.line)
 }
 
-/// A line of a card: a small mark, then words.
 fn fact(mark: El, words: String, ink: rune::Color) -> El {
     row()
         .w_full()
@@ -448,20 +352,16 @@ fn fact(mark: El, words: String, ink: rune::Color) -> El {
         .child(text(words).font(ui(12.5, MEDIUM).lines(1.35)).color(ink).wrap().max_lines(2).grow(1.0).shrink().min_w(0.0))
 }
 
-/// How a request stands, in a line: mine by its next step, another's by my review of it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stands {
-    /// One of my own, open: where it stands and the next step, as the Mine list says it.
     Mine(Standing, String),
     Merged,
     Closed,
     Draft,
-    /// One I'm reviewing, by how far I've got.
     Review(ReviewState),
     Open,
 }
 
-/// Where `item` stands, from what Mrow has.
 pub fn standing(s: &App, item: &MergeRequest) -> Stands {
     match item.state.as_str() {
         "merged" => Stands::Merged,
@@ -483,7 +383,6 @@ fn request_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
         .center_y()
         .child(text(item.full_reference()).font(mono(12.0, 400.0)).color(p.secondary).single_line().truncate().grow(1.0).shrink().min_w(0.0));
     if let Some(pipe) = item.pipeline {
-        // The word as well as the dot, so it isn't told by colour alone.
         top = top.child(
             row()
                 .gap(5.0)
@@ -523,19 +422,15 @@ fn request_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
         .child(stands)
 }
 
-/// One thing Mrow knows about someone on a review.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Known {
     Author,
-    /// They asked me to review it (and didn't open it).
     Asked,
     Reviewer(ReviewState),
-    /// A team asked to review.
     Team,
     Favourite,
 }
 
-/// What Mrow knows about `person` on `item`, in the order the card says it.
 pub fn known(person: &Person, item: &MergeRequest) -> Vec<Known> {
     let same = |a: &str| a.eq_ignore_ascii_case(&person.username);
     let mut out = Vec::new();
@@ -600,7 +495,6 @@ mod tests {
         assert!(h.shown().is_none(), "not before the rest is up");
         h.tick(1.3);
         assert_eq!(h.shown(), Some(&target("a")));
-        // The pointer only passing over: gone before the rest is up, and the clock opens nothing.
         let mut h = Hover::default();
         h.enter(target("a"), 1.0);
         assert_eq!(h.leave("a", 1.1), None);
@@ -615,16 +509,13 @@ mod tests {
         h.tick(0.3);
         assert_eq!(h.leave("a", 1.0), Some(1.2), "a moment's grace, not gone at once");
         assert!(h.shown().is_some());
-        // On the card inside the grace: it stays, however long.
         h.over_card(true, 1.1);
         h.tick(5.0);
         assert!(h.shown().is_some());
-        // Off the card and back on what it hangs from: still the same card.
         assert_eq!(h.over_card(false, 6.0), Some(6.2));
         h.enter(target("a"), 6.1);
         h.tick(9.0);
         assert!(h.shown().is_some());
-        // Off both: gone once the grace is up, not before.
         h.leave("a", 10.0);
         h.tick(10.1);
         assert!(h.shown().is_some());
@@ -645,7 +536,6 @@ mod tests {
         h.enter(target("a"), 7.0);
         h.tick(7.3);
         assert!(h.shown().is_some(), "leaving and coming back does");
-        // One still waiting is forgotten too.
         let mut h = Hover::default();
         h.enter(target("a"), 0.0);
         assert!(h.dismiss());
@@ -659,10 +549,8 @@ mod tests {
         let mut h = Hover::default();
         h.enter(target("a"), 0.0);
         h.tick(0.3);
-        // Onto another's pill: the first card goes at once, the second waits its own rest.
         h.enter(target("b"), 1.0);
         assert!(h.shown().is_none());
-        // The first pill's late leave is none of the second's business.
         assert_eq!(h.leave("a", 1.05), None);
         h.tick(1.3);
         assert_eq!(h.shown(), Some(&target("b")));
@@ -690,12 +578,9 @@ mod tests {
         assert_ne!(reference_key("note-1", "See !240", 4), reference_key("note-1", "Or see !240", 7));
     }
 
-    // MARK: In the window
-
     const FRAME: f64 = 1.0 / 60.0;
     const BASE: &str = "https://gitlab.example.com/fieldnotes/ledger";
 
-    /// The window on `scene`, as it runs: its poll, its keymap, its clock.
     fn window(scene: fn(&mut App)) -> rune::Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
@@ -705,7 +590,6 @@ mod tests {
         rt
     }
 
-    /// The comment that names !240, !169 and #12, with no card pinned: the pointer's to open.
     fn comment() -> rune::Runtime<App> {
         let mut rt = window(crate::scene_hover_reference);
         rt.update(|s, _| s.hover.clear());
@@ -727,15 +611,12 @@ mod tests {
         element(rt, SURFACE)
     }
 
-    /// Where the card has come to rest on screen. (Its `target` is where layout put it before
-    /// Rune hung it from its anchor.)
     fn settled(rt: &mut rune::Runtime<App>) -> [f32; 4] {
         rt.settle_all();
         rt.frame(FRAME);
         card(rt).expect("the card").rect
     }
 
-    /// The key of the pill for `reference` in the scene's comment.
     fn pill_key(reference: &str) -> String {
         let body = crate::fixtures::references_thread().notes[0].body.clone();
         reference_key("note-41", &body, body.find(reference).expect("the comment names it"))
@@ -745,7 +626,6 @@ mod tests {
         (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
     }
 
-    /// Puts the pointer on the element keyed `key`, answering where.
     fn point_at(rt: &mut rune::Runtime<App>, key: &str) -> (f32, f32) {
         let (x, y) = middle(element(rt, key).unwrap_or_else(|| panic!("no element keyed {key}")).rect);
         rt.pointer_move(x, y);
@@ -753,7 +633,6 @@ mod tests {
         (x, y)
     }
 
-    /// Rests the pointer on `!240` until its card is up.
     fn rest_on_240(rt: &mut rune::Runtime<App>) -> (f32, f32) {
         let at = point_at(rt, &pill_key("!240"));
         wait(rt, 0.5);
@@ -770,7 +649,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = comment();
         let key = pill_key("!240");
-        // Passing over: on it for less than the rest, then off.
         point_at(&mut rt, &key);
         wait(&mut rt, 0.15);
         assert!(card(&rt).is_none());
@@ -778,7 +656,6 @@ mod tests {
         wait(&mut rt, 0.6);
         assert!(card(&rt).is_none(), "a pointer passing over opens nothing");
         assert!(rt.state.hover.idle());
-        // Resting on it.
         point_at(&mut rt, &key);
         wait(&mut rt, 0.25);
         assert!(card(&rt).is_none(), "not before the rest is up");
@@ -789,12 +666,10 @@ mod tests {
         let (at, pill) = (settled(&mut rt), element(&rt, &key).unwrap().rect);
         assert!(!overlap(at, pill), "the card never covers the pill it describes: {at:?} {pill:?}");
         assert!(at[0] >= 0.0 && at[1] >= 0.0 && at[0] + at[2] <= 1240.0 && at[1] + at[3] <= 820.0, "inside the window: {at:?}");
-        // It says what Mrow has: the title, and one of my own's next step.
         let says = |words: &str| rt.elements().iter().any(|e| e.path.contains(SURFACE) && e.text.as_deref() == Some(words));
         let item = rt.state.store.mine().iter().find(|m| m.iid == "240").cloned().unwrap();
         assert!(says(&item.title));
         assert!(says(&rt.state.store.status_of(&item).step), "my own request's next step");
-        // The pill gives up its tooltip to the card; one Mrow doesn't have keeps it.
         assert_eq!(element(&rt, &key).unwrap().help, None);
     }
 
@@ -803,12 +678,10 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = comment();
         rest_on_240(&mut rt);
-        // Across the gap and onto the card, inside the grace.
         let (x, y) = middle(settled(&mut rt));
         rt.pointer_move(x, y);
         wait(&mut rt, 1.0);
         assert!(card(&rt).is_some(), "it stays while the pointer is on it");
-        // Off both.
         rt.pointer_move(40.0, 700.0);
         wait(&mut rt, 0.1);
         assert!(card(&rt).is_some(), "not gone at once");
@@ -853,7 +726,6 @@ mod tests {
     #[test]
     fn the_card_sits_above_its_pill_and_below_when_there_is_no_room_and_the_scroll_goes_on() {
         let _serial = crate::test_support::serial();
-        // An overview whose description opens with a reference and runs long enough to scroll.
         let mut rt = window(|s| {
             crate::scene_hover_person(s);
             s.hover.clear();
@@ -874,8 +746,6 @@ mod tests {
         let (above, at, (x, y)) = rest(&mut rt);
         assert!(above[1] + above[3] <= at[1], "above the pill, clear of it: {above:?} {at:?}");
         assert!((above[0] - at[0]).abs() < 1.0, "its edge on the pill's: {above:?} {at:?}");
-        // The wheel takes the card down and still scrolls the page: far enough to leave the pill
-        // just under the review's bar, with no room above it.
         rt.wheel_event(rune::WheelEvent::new(0.0, -(at[1] - 92.0)).at(x, y).precise(true));
         rt.frame(FRAME);
         assert!(rt.state.hover.shown().is_none(), "the scroll takes the card down");
@@ -895,7 +765,6 @@ mod tests {
         let mut rt = comment();
         let id = rt.state.store.selected_id.clone().unwrap();
         let draft = crate::app::DraftKey::Comment(id);
-        // A click into the comment box, as a reader about to answer.
         let composer = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("input") && e.path.contains("/composer/"));
         let (x, y) = middle(composer(&rt).expect("the comment box").rect);
         rt.pointer_move(x, y);
@@ -910,7 +779,6 @@ mod tests {
         rt.frame(FRAME);
         assert!(card(&rt).is_none(), "typing takes the card down");
         assert_eq!(rt.state.draft_text(&draft), "x", "and the letter still lands in the box");
-        // Away and back for the card again, then Escape: the card goes, the box keeps the keyboard.
         rt.pointer_move(40.0, 700.0);
         wait(&mut rt, 0.4);
         rest_on_240(&mut rt);
@@ -939,7 +807,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = comment();
         let (x, y) = middle(element(&rt, &pill_key("!240")).unwrap().rect);
-        // Pressed in the comment's words, then dragged onto the pill and held there.
         rt.pointer_move(x + 160.0, y);
         rt.pointer_down(x + 160.0, y);
         rt.frame(FRAME);
@@ -960,7 +827,6 @@ mod tests {
         let shown = card(&rt).expect("no wait for the keyboard");
         assert!(shown.label.as_deref().is_some_and(|l| l.starts_with("fieldnotes/ledger!169 ")));
         assert!(!element(&rt, SURFACE).unwrap().focused && !rt.elements().iter().any(|e| e.path.contains(SURFACE) && e.focused), "focus stays on the pill");
-        // The merged request says so.
         assert!(rt.elements().iter().any(|e| e.path.contains(SURFACE) && e.text.as_deref() == Some("Merged")));
     }
 
@@ -968,7 +834,6 @@ mod tests {
     fn a_reference_mrow_doesnt_have_stays_a_plain_link() {
         let _serial = crate::test_support::serial();
         let mut rt = comment();
-        // `#12` is an issue: its pill is keyed as it always was, with its tooltip.
         let plain = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("ref-") && k.ends_with("-12"))).expect("the #12 pill");
         assert_eq!(plain.help.as_deref(), Some("Open in GitLab"));
         let (x, y) = middle(plain.rect);
@@ -1000,13 +865,11 @@ mod tests {
             ("the review panel", |s| s.review_panel = s.store.selected_id.clone()),
         ];
         for (what, open) in covers {
-            // Opened by a command, as the menu bar does: no press, no key.
             let mut rt = comment();
             rest_on_240(&mut rt);
             rt.update(move |s, _| open(s));
             wait(&mut rt, 0.1);
             assert!(card(&rt).is_none() && rt.state.hover.shown().is_none(), "{what} opening takes the card down");
-            // And nothing opens beside it while it's up.
             let mut rt = comment();
             rt.update(move |s, _| open(s));
             wait(&mut rt, 0.1);
@@ -1020,7 +883,6 @@ mod tests {
     #[test]
     fn reduce_motion_shows_the_card_without_its_motion() {
         let _serial = crate::test_support::serial();
-        // The card's scale on the frame it arrives: growing from a little small, or already whole.
         // Reduce Motion keeps Rune's fade, as it should; it's the movement that goes.
         let arrives = |reduced: bool| {
             let mut rt = comment();
@@ -1051,7 +913,6 @@ mod tests {
         });
         wait(&mut rt, 0.1);
         assert!(!rt.elements().iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("hover-"))), "nothing of the cards is in the tree");
-        // The pill of a request Mrow has is the plain link it always was.
         let pill = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("ref-") && k.ends_with("-240"))).expect("the !240 pill");
         assert_eq!(pill.help.as_deref(), Some("Open in GitLab"));
         let (x, y) = middle(pill.rect);
@@ -1059,7 +920,6 @@ mod tests {
         wait(&mut rt, 1.0);
         assert!(card(&rt).is_none());
         assert!(rt.state.hover.idle() && rt.state.hover.target.is_none(), "the pointer resting there set nothing going");
-        // And a card left pinned is taken down, not drawn.
         let mut rt = window(crate::scene_hover_reference);
         assert!(card(&rt).is_some());
         rt.update(|_, _| prefs::update(|p| p.experimental_hover_cards = false));

@@ -1,5 +1,3 @@
-//! The Swift app's Ask self-test checks, ported.
-
 use super::citations::{dedent, expand};
 use super::model::{AgentModel, EffortOptions, featured, pretty};
 
@@ -21,7 +19,6 @@ fn held_comments_attach_with_their_places_and_say_what_they_are() {
     assert!(a.excerpt.contains("3. On the whole request\n    Looks good overall."));
     assert!(!a.excerpt.contains("Not attached") && !a.excerpt.contains("cut at"));
     assert_eq!(attachment(&[held(None, None, "x")]).unwrap().label, "Your review · 1 comment");
-    // The fixed question asks for what the feature promises, and no more.
     for part in [
         "comments pending in my review, not yet sent",
         "contradicted by another changed file",
@@ -226,7 +223,6 @@ fn stopping_while_the_checkout_is_made_drops_the_question() {
     assert!(chat.pending.is_none() && !chat.stoppable() && chat.preparing.is_none());
     assert_eq!(chat.entries.iter().map(|e| e.kind.clone()).collect::<Vec<_>>(), [EntryKind::Question, EntryKind::Note]);
 
-    // The checkout arriving late changes nothing.
     let (generation, before) = (chat.generation, chat.entries.len());
     let late = |folder: &str| Workspace { folder: folder.into(), detached_from: None, at_tip: false };
     store.land(Msg::Workspace { chat: "x".into(), generation, prepare: 1, result: Ok(late("/tmp/mrow-late")) });
@@ -234,7 +230,6 @@ fn stopping_while_the_checkout_is_made_drops_the_question() {
     let chat = store.chat("x").unwrap();
     assert_eq!((chat.workspace.is_none(), chat.reach, chat.entries.len(), chat.phase), (true, Reach::Edit, before, Phase::Idle));
 
-    // Nor once the next question is making its own: only that one's result lands.
     store.ask("x", "Fix the threads, please");
     let chat = store.chat_mut("x");
     chat.prepares = 2;
@@ -275,7 +270,6 @@ fn a_saved_checkout_on_another_branch_reopens_there_to_read() {
     store.land(Msg::Checkout { chat: "x".into(), path: Some("/tmp/mrow-clone".into()), saved, reopened: None });
     let chat = store.chat("x").unwrap();
     assert_eq!((chat.reach, chat.workspace.is_none(), chat.session.as_deref(), chat.reopening), (Reach::Read, true, Some("s1"), true));
-    // Offline, picking it up fails; the note saying why it only reads stays.
     for msg in store.rx.try_iter().collect::<Vec<_>>() {
         store.land(msg);
     }
@@ -306,7 +300,6 @@ fn opencode_only_reads() {
 
 #[test]
 fn comments_are_taken_out_of_what_a_chat_is_told_and_one_that_never_closes_stays() {
-    // One at a time, from the start.
     let slowly = |text: &str| {
         let mut text = text.to_string();
         while let Some(start) = text.find("<!--")
@@ -340,7 +333,6 @@ fn my_pending_comments_stay_out_of_what_a_chat_is_told() {
     let sent = told(&[thread(&[])]);
     assert!(sent.text.contains(asked) && sent.text.contains(answered) && !sent.text.contains("pending"));
 
-    // A reply I hold in a thread others can read, and a thread that's only mine so far.
     let reply = told(&[thread(&[1])]);
     assert!(reply.text.contains(asked) && !reply.text.contains(answered), "{}", reply.text);
     assert!(reply.text.contains("I also have 1 comment pending in my review. It isn’t sent yet"));

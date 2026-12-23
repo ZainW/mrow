@@ -21,7 +21,6 @@ pub enum Category {
 impl Category {
     pub const ALL: [Category; 3] = [Category::Tests, Category::Stories, Category::Generated];
 
-    /// What settings remember it by.
     pub fn key(self) -> &'static str {
         match self {
             Category::Tests => "tests",
@@ -34,7 +33,6 @@ impl Category {
         Category::ALL.into_iter().find(|c| c.key() == key)
     }
 
-    /// The chip's word.
     pub fn name(self) -> &'static str {
         match self {
             Category::Tests => "Tests",
@@ -43,7 +41,6 @@ impl Category {
         }
     }
 
-    /// "1 test", "4 stories", "3 generated": how many files of it, in words.
     pub fn counted(self, n: usize) -> String {
         match (self, n) {
             (Category::Tests, 1) => "1 test".into(),
@@ -55,7 +52,6 @@ impl Category {
     }
 }
 
-/// The categories the quick filter hides and whether it shows only exported changes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Hide {
     categories: [bool; 3],
@@ -65,7 +61,6 @@ pub struct Hide {
 pub const EXPORTED_CHANGES: &str = "exported-changes";
 
 impl Hide {
-    /// From the keys settings keep; one this version doesn't know is skipped.
     pub fn from_keys<S: AsRef<str>>(keys: &[S]) -> Hide {
         let mut hide = Hide::default();
         for key in keys.iter().map(AsRef::as_ref) {
@@ -102,8 +97,6 @@ impl Hide {
     }
 }
 
-/// What the quick filter leaves of a request's files: which are hidden, and how many of each
-/// category the diff has, hidden or not (those are the chips).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filtered {
     hidden: Vec<bool>,
@@ -113,13 +106,10 @@ pub struct Filtered {
 }
 
 impl Filtered {
-    /// Nothing hidden and nothing to offer: the filter is off, or this isn't a list of files.
     pub fn off(files: usize) -> Filtered {
         Filtered { hidden: vec![false; files], ..Filtered::default() }
     }
 
-    /// The files whose categories are `categories` (see `categories`) under `hide`, except those
-    /// in `shown_anyway`, which a jump asked for.
     pub fn new(categories: &[Option<Category>], exports: &ByFile, hide: Hide, shown_anyway: &[usize]) -> Filtered {
         let mut tally = [0; 3];
         let mut exported = 0;
@@ -147,22 +137,18 @@ impl Filtered {
         self.hidden.iter().filter(|&&h| h).count()
     }
 
-    /// The files left, by their index in the request's files.
     pub fn shown(&self) -> Vec<usize> {
         (0..self.hidden.len()).filter(|&f| !self.hidden[f]).collect()
     }
 
-    /// How many files there are in all, hidden or not.
     pub fn files(&self) -> usize {
         self.hidden.len()
     }
 
-    /// How many files of `c` the diff has, whether or not they're hidden.
     pub fn count(&self, c: Category) -> usize {
         self.tally[c as usize]
     }
 
-    /// The diff has a file the filter could hide, which is what puts its chips on screen.
     pub fn offers(&self) -> bool {
         self.tally.iter().any(|&n| n > 0) || self.offers_exports()
     }
@@ -172,14 +158,10 @@ impl Filtered {
     }
 }
 
-/// The category of each of a diff's files, for the filter to be worked out from without reading
-/// every path again.
 pub fn categories(files: &[FileDiff]) -> Vec<Option<Category>> {
     files.iter().map(category).collect()
 }
 
-/// The files a jump went to though the quick filter hides them, per request: they show until a
-/// chip changes. `version` counts the changes, so what's worked out from them can tell.
 #[derive(Debug, Default)]
 pub struct Revealed {
     files: HashMap<String, HashSet<String>>,
@@ -187,7 +169,6 @@ pub struct Revealed {
 }
 
 impl Revealed {
-    /// `file` (a `FileDiff::id`) of `request` shows.
     pub fn insert(&mut self, request: &str, file: String) {
         if self.files.entry(request.to_string()).or_default().insert(file) {
             self.version += 1;
@@ -210,14 +191,10 @@ impl Revealed {
     }
 }
 
-/// The category of a changed file, under the path it has now.
 pub fn category(file: &FileDiff) -> Option<Category> {
     if file.generated_file { Some(Category::Generated) } else { category_of_path(file.path()) }
 }
 
-/// Lockfiles, TanStack Router's route tree (which sits in `routes/`, where a `.gen.` mark is
-/// otherwise a URL), and the schema dump codegen writes. A `schema.graphql` is not here: schema-first
-/// repos write theirs by hand.
 const GENERATED_NAMES: &[&str] = &[
     "package-lock.json",
     "npm-shrinkwrap.json",
@@ -246,11 +223,8 @@ const GENERATED_NAMES: &[&str] = &[
     "routeTree.gen.ts",
 ];
 
-/// Folders that are generated output wherever they sit. A plain `generated/` is not here: a
-/// product has `reports/generated/` of its own (see `category_of_path`).
 const GENERATED_FOLDERS: &[&str] = &["__generated__", "node_modules"];
 
-/// Endings only a generator writes.
 const GENERATED_ENDINGS: &[&str] = &[
     ".pb.go",
     ".pb.gw.go",
@@ -271,28 +245,17 @@ const GENERATED_ENDINGS: &[&str] = &[
     ".Designer.cs",
 ];
 
-/// Source a story or generated output can be written in. A `spec/` folder or a `.spec.` name also
-/// holds API descriptions and prose, which are not tests.
 const CODE: &[&str] = &[
     "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "py", "rb", "go", "rs", "java", "kt", "kts", "swift", "cs", "scala", "php", "dart",
     "ex", "exs", "c", "cc", "cpp", "m", "mm", "clj", "hs",
 ];
 
-/// Where `.test.`, `.spec.`, `.e2e.` and `.cy.` names are a convention.
 const JS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte"];
 
-/// Languages that name a test class by an ending (`LedgerTest.java`), which only means a test
-/// inside a test source folder: `ABTest` and `LoadTest` are also what a product calls things.
 const CLASS_TESTS: &[&str] = &["java", "kt", "kts", "swift", "cs", "scala", "php", "m", "mm"];
 
-/// Folders a workspace keeps its projects in: `apps/web/e2e/` is the `e2e/` of `apps/web/`.
 const WORKSPACES: &[&str] = &["apps", "packages", "libs", "services", "crates", "plugins", "modules"];
 
-/// The folder is a test source folder: `test/` and `tests/` where a project keeps them (see
-/// `test_folder`), SwiftPM's `Tests/`, an Xcode or .NET project of tests, a Gradle source set
-/// (`src/androidTest/`). A folder named `...Tests` is one only at the repo's root
-/// (`LedgerTests/`), under a test folder (`Tests/LedgerTests/`) or, dotted as .NET names a test
-/// project, under `src/` (`src/Acme.Tests/`): `Features/ABTests/` and `src/ABTests/` are features.
 fn test_source(folders: &[&str]) -> bool {
     test_folder(folders, "")
         || folders.iter().enumerate().any(|(i, f)| {
@@ -307,25 +270,16 @@ fn test_source(folders: &[&str]) -> bool {
         })
 }
 
-/// A `test/` or `tests/` that holds a project's tests: at the repo's root or a project's, or
-/// straight under `src/` (Maven and Gradle's `src/test/`). Any other is a page, a feature or a
-/// framework's own module (`src/pages/tests/[id].tsx`, `django/test/client.py`). Python is the
-/// one language where a nested `tests/` package is the convention, so there it counts anywhere.
-/// Dart keeps its private code in `lib/src/`, so there `src/test/` is a feature, not a source set.
 fn test_folder(folders: &[&str], extension: &str) -> bool {
     const NAMES: &[&str] = &["test", "tests", "Tests"];
     let dart_lib = extension == "dart" && folders.contains(&"lib");
     project_folder(folders, NAMES) || (under_src(folders, NAMES) && !dart_lib) || (extension == "py" && folders.contains(&"tests"))
 }
 
-/// `wanted` is a folder straight under `src/`: `src/generated/`, not `src/reports/generated/`.
 fn under_src(folders: &[&str], wanted: &[&str]) -> bool {
     folders.windows(2).any(|w| w[0] == "src" && wanted.contains(&w[1]))
 }
 
-/// `wanted` is a folder at the repo's root or a project's (`spec/models/user_spec.rb`,
-/// `apps/web/e2e/login.spec.ts`), not any folder of that name down the path: `src/spec/parser.rs`
-/// and `packages/spec/src/index.ts` are a parser and a package.
 fn project_folder(folders: &[&str], wanted: &[&str]) -> bool {
     folders
         .iter()
@@ -333,9 +287,6 @@ fn project_folder(folders: &[&str], wanted: &[&str]) -> bool {
         .any(|(i, f)| wanted.contains(f) && (i == 0 || (i == 2 && WORKSPACES.contains(&folders[0]))) && !folders[i + 1..].contains(&"src"))
 }
 
-/// A path that isn't plainly one of the three kinds is None, which keeps it on screen: a test
-/// file missed is a skim, a source file hidden is a review that skipped it. So each rule
-/// is the convention of its own language, not a word that turns up in any.
 pub fn category_of_path(path: &str) -> Option<Category> {
     let (folders, name) = match path.rsplit_once('/') {
         Some((folders, name)) => (folders, name),
@@ -344,12 +295,7 @@ pub fn category_of_path(path: &str) -> Option<Category> {
     let folders: Vec<&str> = if folders.is_empty() { Vec::new() } else { folders.split('/').collect() };
     let inside = |wanted: &[&str]| folders.iter().any(|f| wanted.contains(f));
     let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
-    // The part right before the extension: `Button.stories.tsx` is marked `stories`, and
-    // `api.story.$storyId.ts` is not marked at all.
     let marked_by = |mark: &str| stem.rsplit_once('.').is_some_and(|(_, part)| part == mark);
-    // Flat-route frameworks (TanStack, Remix) spell a URL with dots, so `routes/account.test.tsx`
-    // is the page `/account/test`, and no mark of a test or story means one there. Next's
-    // `pages/` names URLs by file too (`pages/api/health.test.ts`).
     let routes = inside(&["routes", "pages"]);
     let marked = |mark: &str| !routes && marked_by(mark);
     let code = CODE.contains(&extension);
@@ -380,8 +326,6 @@ pub fn category_of_path(path: &str) -> Option<Category> {
         _ => false,
     };
     let in_test_source = CLASS_TESTS.contains(&extension) && ["Test", "Tests"].iter().any(|end| stem.ends_with(end)) && test_source(&folders);
-    // A root `spec/` holds API descriptions too (`spec/openapi.ts`), and is a test folder only
-    // for Ruby's RSpec and JS's specs: `spec/v1/config.go` and `spec/types.rs` are source.
     let api_description = ["openapi", "swagger", "asyncapi"].iter().any(|api| stem.to_ascii_lowercase().starts_with(api));
     let in_tests = inside(&["__tests__", "__snapshots__", "__mocks__", "__fixtures__", "testdata"])
         || test_folder(&folders, extension)
@@ -515,46 +459,35 @@ mod tests {
                 "src/spec.ts",
                 "src/stories/StoryViewer.tsx",
                 "src/story.ts",
-                // A generic `_gen` is as likely a generator's name as its output.
                 "internal/crypto/key_gen.go",
                 "internal/crypto/id_gen.go",
                 "internal/crypto/token_gen.go",
-                // `Spec` and `Test` endings mean a test only inside a test source folder.
                 "app/src/main/kotlin/TweenSpec.kt",
                 "app/src/main/kotlin/AnimationSpec.kt",
                 "Sources/Layout/LayoutSpec.swift",
                 "src/main/java/com/acme/analytics/ABTest.java",
                 "src/main/kotlin/LoadTest.kt",
-                // `_test` and `_spec` are a test's name in Go, Python, C and Elixir, and Ruby's `_spec`.
                 "src/ab_test.ts",
                 "src/speed_test.rs",
                 "app/services/ab_test.rb",
                 "app/services/ab_spec.ts",
-                // `spec/` and `e2e/` are a project's test folders, not any folder of that name.
                 "src/spec/parser.rs",
                 "packages/spec/src/index.ts",
                 "src/e2e/runner.ts",
                 "lib/e2e/browser.rb",
-                // `.cy.` is Cypress's only under `cypress/`; elsewhere it can be the Welsh locale.
                 "apps/web/src/messages.cy.ts",
-                // A story marker is the part before the extension, not any part of the name.
                 "src/routes/api.story.$storyId.ts",
                 "spec/openapi.yaml",
                 "docs/protocol.spec.md",
-                // Ruby's `_spec` is a test inside a `spec` folder only.
                 "app/models/product_spec.rb",
                 "app/models/tech_spec.rb",
                 "lib/acme/api_spec.rb",
-                // Dart's `_test` is a test only under `test/` or `integration_test/`.
                 "lib/services/ab_test.dart",
                 "lib/features/speed_test/speed_test.dart",
-                // `_test` in Python and C is a test's name only inside a test folder.
                 "services/ab_test.py",
                 "app/experiments/ab_test.py",
                 "src/net/speed_test.cc",
                 "src/ab_test.cpp",
-                // A `test/` or `tests/` is a test folder at a project's root or under `src/`, not
-                // a page or a feature, and not a framework's own `test` module.
                 "src/pages/tests/[id].tsx",
                 "app/routes/tests/index.tsx",
                 "app/views/tests/show.html.erb",
@@ -562,7 +495,6 @@ mod tests {
                 "django/test/client.py",
                 "django/test/runner.py",
                 "src/main/java/com/acme/test/ABTest.java",
-                // Flat routes spell URLs with dots: a mark in the name is a page's name.
                 "src/routes/api.story.ts",
                 "src/routes/api.stories.ts",
                 "src/routes/account.test.tsx",
@@ -571,27 +503,20 @@ mod tests {
                 "src/routes/api.gen.ts",
                 "app/routes/images.gen.tsx",
                 "src/routes/reports.generated.tsx",
-                // Next's `pages/` names URLs by file too.
                 "src/pages/api/health.test.ts",
                 "pages/reports.generated.tsx",
                 "pages/api/users.spec.ts",
-                // A folder named `...Tests` is a test project only at the root, under a test
-                // folder or, dotted, under `src/`.
                 "src/Acme.Web/Features/ABTests/ABTest.cs",
                 "Acme/Features/SplitTests/SplitTest.cs",
                 "Sources/App/SpeedTests/SpeedTest.swift",
                 "Sources/Experiments/ABTests/ABTests.swift",
                 "src/ABTests/ABTest.php",
                 "app/Http/Controllers/LoadTests/LoadTest.php",
-                // A root `spec/` is a test folder for Ruby and JS only.
                 "spec/v1/config.go",
                 "spec/types.rs",
-                // Dart keeps its code in `lib/src/`.
                 "lib/src/test/test_mode.dart",
-                // `generated/` is output at a project's root or under `src/`, not any folder so named.
                 "src/reports/generated/ReportList.tsx",
                 "app/features/generated/Card.tsx",
-                // A root `spec/` holds API descriptions beside its tests.
                 "spec/openapi.ts",
                 "spec/swagger.js",
                 "api/ledger.graphql",
@@ -611,7 +536,6 @@ mod tests {
     #[test]
     fn what_a_folder_or_a_framework_does_hold_still_counts() {
         all(&["src/routes/__tests__/account.tsx", "app/routes/__tests__/api.story.ts"], Some(Category::Tests));
-        // The route tree is named, so it stays generated in `routes/`, where `.gen.` is otherwise a URL.
         all(&["src/routes/routeTree.gen.ts", "app/routeTree.gen.ts", "routeTree.gen.ts"], Some(Category::Generated));
         all(
             &["generated/api.ts", "apps/web/generated/client.ts", "src/generated/client.ts", "a/b/__generated__/c.ts", "node_modules/x/index.js"],
@@ -647,7 +571,6 @@ mod tests {
         assert_eq!(category(&file("src/export.test.ts", "")), Some(Category::Tests), "a deleted one by where it was");
     }
 
-    /// Nine files: three tests, two stories, two generated (one by name, one by the forge's word), two plain.
     fn request() -> Vec<FileDiff> {
         let mut files: Vec<FileDiff> = [
             "src/export.rs",

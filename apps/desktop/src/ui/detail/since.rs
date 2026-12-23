@@ -1,8 +1,3 @@
-//! "Since your review": what a return visit after the author pushed says over the Changes tab.
-//! The card is one line, how much there is to revisit and the way to every change; why each file
-//! wants another look is on that file's own row of the list under it (`marks`), the most pressing
-//! first, so the files are named once and the code stays near the top.
-
 use rune::{El, Tx, col, el, row, text};
 
 use super::moved::strip_button;
@@ -14,20 +9,15 @@ use crate::ui::components::reach;
 use crate::ui::theme::{Pal, SEMIBOLD, ui};
 use crate::ui::tips::Tip;
 
-/// The row over the file list on a return visit: the card, or one quiet line when all there is
-/// to say is that nothing can be compared.
 pub(super) fn rows(since: Option<&Since>, item: &MergeRequest) -> Vec<Row> {
     match since {
         Some(Since::Updated(_)) => vec![Row::SinceHead],
-        // Worth a line only when the forge says commits came after my review.
         Some(Since::NoVerdict) if item.pushed_since_review.is_some() => vec![Row::SinceNote],
         Some(Since::UnknownHead) => vec![Row::SinceNote],
         _ => Vec::new(),
     }
 }
 
-/// Whether the list's rows say why their files want another look, which the line over the list
-/// then needn't count again.
 pub(super) fn marks_files(since: Option<&Since>) -> bool {
     matches!(since, Some(Since::Updated(update)) if !update.files.is_empty())
 }
@@ -38,7 +28,6 @@ pub(crate) fn sentence(since: &Since) -> String {
         Since::UnknownHead => "Mrow couldn’t work out what changed since your review.".into(),
         Since::SameHead => unreachable!("the section is hidden at the reviewed head"),
         Since::Updated(update) => {
-            // A file that left the diff has no row to revisit, so it's counted in its own words.
             let revisit = update.files.values().filter(|file| file.current.is_some()).count();
             let gone = update.files.values().filter(|file| file.current.is_none()).count();
             let unchanged = match update.unchanged {
@@ -99,23 +88,18 @@ pub(super) fn show_files(s: &mut App, tx: &mut Tx, id: &str, top: bool) {
     }
 }
 
-/// The one quiet line there is when nothing can be compared: no card, and nothing to press.
 pub(super) fn note(p: &Pal, since: &Since) -> El {
     el().w_full().pb(GAP).child(text(sentence(since)).font(ui(12.0, 400.0)).color(p.tertiary).wrap())
 }
 
-/// The space under the card, as under the file list's.
 const GAP: f32 = 14.0;
 const HEAD_HEIGHT: f32 = 36.0;
 
-/// How tall the list should take the card to be before it's built: its words on one line (Wide)
-/// or one line each (below it), which is what they come to unless they wrap.
 pub(super) fn estimate(page: &Page, row: &Row) -> Option<f32> {
     let height = match row {
         Row::SinceHead if page.room == Room::Wide => HEAD_HEIGHT,
         Row::SinceHead => {
             let noted = matches!(page.since.as_deref(), Some(Since::Updated(update)) if !detail(update).is_empty());
-            // Its padding, the title's line, and a line each of 13 and 12 point words.
             16.0 + 24.0 + 2.0 + 16.25 + if noted { 2.0 + 15.0 } else { 0.0 }
         }
         Row::SinceNote => 15.0,
@@ -124,8 +108,6 @@ pub(super) fn estimate(page: &Page, row: &Row) -> Option<f32> {
     Some(height + GAP)
 }
 
-/// The card: "Since your review", how much there is to revisit, and the way to every change. One
-/// line where there's room for it.
 pub(super) fn head(p: &Pal, page: &Page, since: &Since) -> El {
     let id = page.item.id.clone();
     let all = strip_button(p, "since-all", None, "All Changes", "All Changes").on_press(move |s: &mut App, tx: &mut Tx| {
@@ -146,14 +128,12 @@ pub(super) fn head(p: &Pal, page: &Page, since: &Since) -> El {
     let line = if wide {
         line.center_y().child(row().grow(1.0).min_w(0.0).flex_wrap().gaps(2.0, 10.0).center_y().child(title).child(said).children(noted)).child(all)
     } else {
-        // The title's line is as tall as the button beside it, so the words under it start level.
         let top = row().w_full().h(24.0).gap(12.0).center_y().child(title).child(el().grow(1.0)).child(all);
         line.child(col().grow(1.0).min_w(0.0).gap(2.0).child(top).child(said).children(noted))
     };
     row().w_full().pb(GAP).child(line.fill(p.well).radius(10.0).border(1.0, p.line))
 }
 
-/// What a reason reads as on its file's row.
 pub(crate) fn says(reason: Reason) -> &'static str {
     match reason {
         Reason::Reply => "Unseen reply",
@@ -166,7 +146,6 @@ pub(crate) fn says(reason: Reason) -> &'static str {
     }
 }
 
-/// What the page's comparison says of the file at `path`, if it wants another look.
 pub(super) fn of<'a>(since: Option<&'a Since>, path: &str) -> Option<&'a File> {
     match since {
         Some(Since::Updated(update)) => update.files.get(path),
@@ -174,15 +153,10 @@ pub(super) fn of<'a>(since: Option<&'a Since>, path: &str) -> Option<&'a File> {
     }
 }
 
-/// The reasons a file's row writes out. That it was never marked viewed goes unwritten: the
-/// empty mark at the row's end says it, on what may be every row of the list.
 fn written(file: &File) -> Vec<Reason> {
     file.reasons().into_iter().filter(|reason| *reason != Reason::Unviewed).collect()
 }
 
-/// The reasons written in full on a row, in order: two where there's room, one below the Wide
-/// room, and there a thread's before any other, so the way to the thread is never the one left
-/// out (that the patch changed is still in the mark at the row's end).
 fn shown(file: &File, wide: bool) -> Vec<Reason> {
     let written = written(file);
     if wide {
@@ -192,25 +166,18 @@ fn shown(file: &File, wide: bool) -> Vec<Reason> {
     first.into_iter().collect()
 }
 
-/// Whether a file's row has a reason to press: one about a thread, which Tab stops at.
 pub(super) fn stops(file: &File) -> bool {
     file.reply.is_some() || file.older_thread.is_some()
 }
 
-/// Whether the row says its patch changed, so nothing else on the row needs to.
 pub(super) fn says_changed(file: &File) -> bool {
     file.patch == Some(Patch::Changed)
 }
 
-/// A file's reasons as a screen reader hears them after its path, every one of them.
 pub(super) fn spoken(file: &File) -> String {
     file.reasons().into_iter().map(|reason| says(reason).to_lowercase()).collect::<Vec<_>>().join(", ")
 }
 
-/// Why the file at `path` wants another look, as the notes of its row in the list: its reasons
-/// the most pressing first, then "1 more" for what there's no room to write, with every reason in
-/// its tip. A reason about a thread is a button that goes to the thread. None for a file whose
-/// row has nothing to write.
 pub(super) fn marks(p: &Pal, page: &Page, path: &str, file: &File) -> Option<El> {
     let written = written(file);
     if written.is_empty() {
@@ -237,15 +204,12 @@ pub(super) fn marks(p: &Pal, page: &Page, path: &str, file: &File) -> Option<El>
         for reason in &written {
             tip = tip.row(says(*reason));
         }
-        // In words: "+1" beside a row's "+16 −10" read as a third count of lines.
         let more = row().key("since-rest").center_y().h(18.0).a11y_hidden().child(quiet(&format!("{} more", written.len() - shown.len())));
         marks = marks.child(quiet("·").color(p.tertiary).a11y_hidden()).child(tip.for_pointer(more));
     }
     Some(marks)
 }
 
-/// A reason about a thread, on a file's row: a press on it goes to the thread, where a press on
-/// the rest of the row goes to the file.
 fn thread_mark(p: &Pal, page: &Page, path: &str, file: &File, reason: Reason, thread: &str) -> El {
     let (id, thread) = (page.item.id.clone(), thread.to_string());
     let current = file.current;
@@ -283,8 +247,6 @@ fn thread_mark(p: &Pal, page: &Page, path: &str, file: &File, reason: Reason, th
     reach(p, mark).focus_ring_radius(4.0)
 }
 
-/// What the quick filter's line says of the files it hides that want another look: "1 changed
-/// again", "2 new", "1 unseen reply". None when none of them does.
 pub(super) fn hidden(page: &Page) -> Option<String> {
     let Some(Since::Updated(update)) = page.since.as_deref() else { return None };
     let files = || page.files.iter().enumerate().filter(|(f, _)| page.filter.is_hidden(*f)).filter_map(|(_, file)| update.files.get(file.path()));
@@ -325,12 +287,10 @@ mod tests {
         let all = file(Some(Patch::Changed), true, true);
         assert_eq!(shown(&all, true), [Reason::Reply, Reason::Changed]);
         assert_eq!(shown(&all, false), [Reason::Reply]);
-        // Below the Wide room one reason fits: the thread's, since the mark says the patch changed.
         let older = file(Some(Patch::Changed), false, true);
         assert_eq!(shown(&older, true), [Reason::Changed, Reason::OlderThread]);
         assert_eq!(shown(&older, false), [Reason::OlderThread]);
         assert!(stops(&older) && !stops(&file(Some(Patch::Changed), false, false)));
-        // Never marked viewed is the empty mark's to say; a screen reader still hears it.
         let unviewed = file(Some(Patch::Unviewed), false, false);
         assert!(written(&unviewed).is_empty());
         assert_eq!(spoken(&unviewed), "not marked viewed");

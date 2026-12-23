@@ -1,7 +1,3 @@
-//! The command palette (⇧⌘P): every command in `actions::COMMANDS` that would do something now,
-//! found by typing part of its title, and below them the requests of every account, in any of its
-//! lists, found by title or number. It opens and closes at once: it's opened many times a day.
-
 use std::rc::Rc;
 
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
@@ -18,22 +14,13 @@ use crate::ui::listnav;
 use crate::ui::theme::{MEDIUM, Pal, mono, ui};
 use crate::ui::tips;
 
-/// The query's field, focused when the palette opens.
 const FIELD: &str = "palette-query/input";
-/// The list the rows sit in.
 const LIST: &str = "palette-list";
-/// What the list scrolls in, for revealing the row the keyboard is on.
 const SCROLL: &str = "palette-scroll";
-/// A row's height.
 const ROW: f32 = 32.0;
-/// The list's height in a panel at its tallest, which Page Up and Page Down cross a screenful
-/// of: the panel's 460 less the field above the list and the keys under it.
 const LIST_HEIGHT: f32 = 374.0;
-/// The most requests it lists: enough to find one by a word, few enough to read.
 const MOST_REQUESTS: usize = 20;
 
-/// The keys the palette itself answers to, under its list, as this platform names them. What
-/// Return does is said of the row the keyboard is on: it runs a command and opens a request.
 fn footer(on_request: bool) -> [(&'static [&'static str], &'static str); 3] {
     let does = if on_request { "to open" } else { "to run" };
     if crate::platform::keys_as_mac() {
@@ -43,44 +30,26 @@ fn footer(on_request: bool) -> [(&'static [&'static str], &'static str); 3] {
     }
 }
 
-/// From the window's top to the palette's: under the header and clear of a review's own bar of
-/// tabs and buttons, which the panel's edge would otherwise cut through.
 const TOP: f32 = 96.0;
-/// What a digit of a request's reference is wide, in the 12-point mono it's set in, and the
-/// most characters the column for references grows to.
 const REFERENCE_CHAR: f32 = 7.2;
 const REFERENCE_MOST: usize = 12;
 
-/// How wide the column of references is: as wide as the longest among the requests showing, so
-/// every title starts at one edge.
 fn reference_width(list: &[Entry]) -> f32 {
     let longest = list.iter().filter_map(|e| if let Entry::Request { reference, .. } = e { Some(reference.chars().count()) } else { None }).max().unwrap_or(0);
     (longest.min(REFERENCE_MOST) as f32 * REFERENCE_CHAR).ceil()
 }
 
-/// What's typed, and the row the keyboard is on.
 pub struct Palette {
     pub query: TextEdit,
     pub pick: usize,
     pub open: bool,
 }
 
-/// One row: a command, or a request in any list to go to.
 pub enum Entry {
     Command(Listed),
-    Request {
-        id: String,
-        reference: String,
-        title: String,
-        forge: Forge,
-        /// The list it's in.
-        mode: QueueMode,
-        /// Whether to draw its forge's mark: there's more than one account to tell apart.
-        mark: bool,
-    },
+    Request { id: String, reference: String, title: String, forge: Forge, mode: QueueMode, mark: bool },
 }
 
-/// A row of the list as it's drawn: a caption over a kind of entry, or the entry at an index.
 enum Line {
     Caption(&'static str),
     Entry(usize),
@@ -116,9 +85,6 @@ pub(crate) fn field_query(s: &mut App) -> &mut TextEdit {
     &mut s.palette.query
 }
 
-/// How well `query` fits `hay`, higher is better; None when it doesn't. In order: `hay` starts
-/// with it, a word in `hay` does, its letters start the words ("cl" for Copy Link), it's
-/// somewhere inside, or its letters are, in order, with word starts counting for more.
 pub fn fit(query: &str, hay: &str) -> Option<i32> {
     let q: Vec<char> = query.trim().to_lowercase().chars().collect();
     if q.is_empty() {
@@ -142,7 +108,6 @@ pub fn fit(query: &str, hay: &str) -> Option<i32> {
     if let Some(&i) = found.first() {
         return Some(2000 - i as i32);
     }
-    // Letters in order, each taken at the next word start it can be, else the next place.
     let (mut from, mut score, mut last) = (0, 1000, None::<usize>);
     for c in letters {
         let word = (from..h.len()).find(|&i| h[i] == c && starts_word(i));
@@ -160,7 +125,6 @@ pub fn fit(query: &str, hay: &str) -> Option<i32> {
     Some(score)
 }
 
-/// How well `query` names a request: by its number ("231", "!231"), or by its title.
 fn request_fit(query: &str, reference_mark: &str, iid: &str, title: &str) -> Option<i32> {
     let number = query.trim().trim_start_matches(reference_mark);
     if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) && iid.starts_with(number) {
@@ -169,20 +133,17 @@ fn request_fit(query: &str, reference_mark: &str, iid: &str, title: &str) -> Opt
     fit(query, title)
 }
 
-/// Best first, keeping the given order between equals, and dropping what doesn't fit.
 fn ranked<T>(items: Vec<T>, score: impl Fn(&T) -> Option<i32>) -> Vec<T> {
     let mut scored: Vec<(i32, T)> = items.into_iter().filter_map(|t| score(&t).map(|n| (n, t))).collect();
     scored.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
     scored.into_iter().map(|(_, t)| t).collect()
 }
 
-/// How well `query` finds a request: by its number, its title, or its reference ("web#42").
 fn found_fit(query: &str, m: &MergeRequest) -> Option<i32> {
     let by_name = request_fit(query, m.kind().reference_mark(), &m.iid, &m.title);
     by_name.max(fit(query, &m.short_reference()).map(|n| n - 500))
 }
 
-/// Where a list comes in a tie: the lists that need me before the ones that don't.
 fn list_rank(mode: QueueMode) -> u8 {
     match mode {
         QueueMode::ToReview => 0,
@@ -192,8 +153,6 @@ fn list_rank(mode: QueueMode) -> u8 {
     }
 }
 
-/// The requests of every list that `query` finds, best fit first and at most `MOST_REQUESTS`,
-/// each with its score. Equal fits go by list (to review first), then the latest activity.
 pub fn search<'a>(pool: Vec<(&'a MergeRequest, QueueMode)>, query: &str) -> Vec<(i32, &'a MergeRequest, QueueMode)> {
     let mut found: Vec<(i32, &MergeRequest, QueueMode)> = pool.into_iter().filter_map(|(m, mode)| Some((found_fit(query, m)?, m, mode))).collect();
     found.sort_by(|a, b| b.0.cmp(&a.0).then(list_rank(a.2).cmp(&list_rank(b.2))).then(b.1.updated_at.cmp(&a.1.updated_at)));
@@ -201,12 +160,9 @@ pub fn search<'a>(pool: Vec<(&'a MergeRequest, QueueMode)>, query: &str) -> Vec<
     found
 }
 
-/// The rows for what's typed: the commands that fit (all of them, in the table's order, before
-/// anything is typed), then the requests of every account that do.
 pub fn entries(s: &App) -> Vec<Entry> {
     let query = if s.palette.open { s.palette.query.text.trim() } else { "" };
     let requests = if query.is_empty() { vec![] } else { search(s.store.listed_everywhere(), query) };
-    // A request whose title starts with what's typed beats a command its letters only scatter through.
     let strong = query.chars().count() >= 3 && requests.first().is_some_and(|(n, ..)| *n >= 4000);
     let commands = ranked(actions::listed(s), |c| fit(query, &c.title).filter(|&n| !strong || n >= 2000));
     let mark = s.store.forges().len() > 1;
@@ -226,18 +182,15 @@ fn picked(s: &App, count: usize) -> usize {
     if s.palette.open { s.palette.pick } else { 0 }.min(count.saturating_sub(1))
 }
 
-/// Closes the palette, then runs the row at `index`.
 fn run(s: &mut App, tx: &mut Tx, index: usize) {
     let Some(entry) = entries(s).into_iter().nth(index) else { return };
     close(s, tx);
     match entry {
         Entry::Command(c) => crate::ui::actions::dispatch(s, tx, c.id, c.run),
         Entry::Request { id, mode, .. } => {
-            // Picked over a sheet, it shows rather than opening behind it.
             crate::ui::settings::close(s, tx);
             s.inbox_open = false;
             s.store.go_to(&id, mode);
-            // A filter that hid it was put away by the store; the field says so too.
             if s.store.filter.is_empty() {
                 s.filter.clear();
             }
@@ -246,8 +199,6 @@ fn run(s: &mut App, tx: &mut Tx, index: usize) {
     }
 }
 
-/// The keys that move through the rows from the field, which keeps the caret: `listnav` says
-/// which they are and where each lands.
 fn palette_keys(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let Some(step) = listnav::step(ev, &s.palette.query, listnav::page(LIST_HEIGHT, ROW)) else { return false };
     tx.instant();
@@ -257,7 +208,6 @@ fn palette_keys(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         s.palette.pick = next;
     }
     if next == 0 {
-        // The first row brings the caption over it along.
         tx.scroll_to_instant(SCROLL, 0.0, 0.0);
     } else {
         tx.scroll_into_view_in(SCROLL, list[next].key());
@@ -265,8 +215,6 @@ fn palette_keys(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// What the list says when nothing fits: why, when the query names a command that can't run now
-/// (the palette lists only those that can).
 fn empty_line(s: &App, query: &str) -> String {
     let hidden = ranked(actions::unavailable(s), |(title, _)| fit(query, title).filter(|&n| n >= 3000));
     match hidden.first() {
@@ -279,9 +227,6 @@ fn caption(p: &Pal, title: &str) -> El {
     el().w_full().px(10.0).pt(8.0).pb(4.0).child(text(title.to_string()).font(ui(12.0, MEDIUM)).color(p.tertiary).single_line())
 }
 
-/// The kit as the keys on the selected row read it. A keycap's own fill is the fill of the row
-/// the keyboard is on, so there its caps would be lost in the row: they take the panel's own
-/// surface instead, and the ink of the row's title.
 pub fn picked_kit(k: &Kit) -> Kit {
     let mut picked = k.clone();
     picked.metrics.keybind =
@@ -289,8 +234,6 @@ pub fn picked_kit(k: &Kit) -> Kit {
     picked
 }
 
-/// A row, filled while the keyboard is on it; the pointer's hover is the lighter fill. A
-/// command's keys are drawn as keycaps; the row's label says them.
 fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool, reference_width: f32) -> El {
     let look = crate::ui::look(p.dark);
     let (label, body) = match entry {
@@ -320,34 +263,22 @@ fn entry_row(p: &Pal, k: &Kit, entry: &Entry, on: bool, reference_width: f32) ->
                 .child(text(reference.clone()).font(mono(12.0, MEDIUM).features("'tnum' 1")).color(p.secondary).single_line().truncate().w(reference_width))
                 .child(text(title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
                 .child(text(mode.title()).font(ui(12.0, 400.0)).color(p.tertiary).single_line());
-            // A long title truncates: its tip has the rest.
             let on = if *mark { format!(", {}", forge.name()) } else { String::new() };
             (format!("Go to {reference}, {title}{on}, in {}", mode.title()), r.help(title.clone()))
         }
     };
-    // Found again by its key when pressed: a row can outlive the place it had in the list.
     let key = entry.key();
-    let mut r = row()
-        .role("option")
-        .label(label)
-        .focus_selected(on)
-        .w_full()
-        .h(ROW)
-        .px(10.0)
-        .center_y()
-        // The panel's 12 less the list's 6 inset, so the corners run parallel.
-        .radius(6.0)
-        .child(body)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
+    let mut r = row().role("option").label(label).focus_selected(on).w_full().h(ROW).px(10.0).center_y().radius(6.0).child(body).on_press(
+        move |s: &mut App, tx: &mut Tx| {
             if let Some(index) = entries(s).iter().position(|e| e.key() == key) {
                 run(s, tx, index);
             }
-        });
+        },
+    );
     r = if on { r.fill(p.selected) } else { r.hover(p.hover).press(p.hover) };
     r
 }
 
-/// The palette, near the top of the window, over everything else.
 pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
     if !s.palette.open {
         return None;
@@ -370,7 +301,6 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
             if s.palette.open {
                 s.palette.pick = 0;
             }
-            // The best match is first: the list shows from its top again.
             tx.scroll_to_instant(SCROLL, 0.0, 0.0);
         })
         .on_key(palette_keys)
@@ -398,7 +328,6 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         let line = text(empty_line(s, query)).font(ui(13.0, 400.0)).color(p.secondary).wrap();
         listbox.role("listbox").child(el().w_full().px(10.0).py(8.0).child(line))
     } else {
-        // Captions only once requests join the commands, to tell the two apart.
         let first_request = list.iter().position(|e| matches!(e, Entry::Request { .. }));
         let mut lines = Vec::with_capacity(list.len() + 2);
         if first_request.is_some_and(|i| i > 0) {
@@ -443,7 +372,6 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .radius(12.0)
         .fill(p.elevated)
         .border(1.0, p.line);
-    // The theme's shadow for what floats.
     let panel = k
         .elevate(panel, &k.elevation.md)
         .instant_changes()
@@ -453,9 +381,6 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Option<El> {
         .child(rule(p))
         .child(el().w_full().px(16.0).py(9.0).child(hint))
         .modal_tx(true, close);
-    // Under the header, centred on the window; the layer gives clicks outside the panel to the
-    // modal, which closes it.
-    // No fade in or out on any path, Escape and a click outside included: it's opened all day.
     Some(
         col()
             .key("palette-layer")
@@ -504,7 +429,6 @@ mod tests {
         assert!(mixed > short, "{mixed} against {short}");
         assert_eq!(mixed, reference_width(&[request("!214")]), "the longest sets it");
         assert_eq!(mixed, (4.0 * REFERENCE_CHAR).ceil());
-        // One long reference doesn't take the titles' room.
         assert_eq!(reference_width(&[request("platform/fieldnotes-ledger!21400")]), (REFERENCE_MOST as f32 * REFERENCE_CHAR).ceil());
     }
 
@@ -514,7 +438,6 @@ mod tests {
         for p in THEMES.iter().map(Pal::from_rex).chain([Pal::new(false), Pal::new(true)]) {
             let k = p.kit();
             let caps = picked_kit(&k).metrics.keybind.expect("its own keycaps");
-            // The row is the panel's surface under the selection's wash; the caps are that surface.
             assert_eq!(caps.fill, Some(p.elevated));
             assert!(p.selected.a > 0.0 && p.selected != p.elevated, "a wash the surface shows through");
             assert_eq!(caps.text_color, Some(p.text), "in the ink of the row's title");
@@ -538,13 +461,9 @@ mod tests {
 
     #[test]
     fn prefixes_and_word_starts_rank_above_scattered_letters() {
-        // A prefix first, then words that start with it, the earlier word first.
         assert_eq!(order("re", &["Mark All as Read", "Finish Review…", "Refresh"]), ["Refresh", "Finish Review…", "Mark All as Read"]);
-        // A word's start beats the same letters inside a word.
         assert_eq!(order("view", &["Overview", "Finish Review…", "View Changes"]), ["View Changes", "Overview", "Finish Review…"]);
-        // Initials beat letters scattered through a word.
         assert_eq!(order("cl", &["Uncle", "Copy Link"]), ["Copy Link", "Uncle"]);
-        // Scattered letters still fit, with word starts counting for more.
         assert!(fit("tsb", "Toggle Sidebar").is_some());
         assert!(fit("nxt", "Show Next Tab") > fit("nxt", "Unexpected Text"));
     }
@@ -558,7 +477,6 @@ mod tests {
         assert_eq!(request_fit("42", "!", "231", "Remove the v1 export"), None);
     }
 
-    /// The fictional queue, with what's typed in an open palette.
     fn app(query: &str) -> App {
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
         let mut s = App::default();
@@ -606,7 +524,6 @@ mod tests {
         let own = actions::keys_for("refresh").expect("Refresh has keys").to_string();
         assert_eq!(keys(&s, "refresh"), Some(Some(own)));
         assert_eq!(keys(&s, "mark-read"), Some(None), "a command without keys shows none");
-        // Keys of my own show in place of the command's, and a command I took them from shows none.
         let mine = [("refresh", "ctrl+alt+g"), ("inbox", "")].map(|(id, keys)| (id.to_string(), keys.to_string()));
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs { experimental_shortcuts: true, shortcuts: mine.into(), ..Default::default() }));
         assert_eq!(keys(&s, "refresh"), Some(Some("ctrl+alt+g".to_string())));
@@ -630,7 +547,6 @@ mod tests {
         }
     }
 
-    /// The window on the fictional queue with the palette open, as ⇧⌘P opens it.
     fn opened() -> Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
@@ -648,7 +564,6 @@ mod tests {
         rt.state.palette.pick
     }
 
-    /// ↓ or ↑ as a held key sends it again.
     fn hold(rt: &mut Runtime<App>, code: PhysicalKeyCode, key: Key) -> usize {
         let mods = Mods::default();
         let input = PhysicalInput::Key { key: code, mods, pressed: true, repeat: true, text: None, consumed_mods: mods };
@@ -661,7 +576,6 @@ mod tests {
         rt.find_by_role("textbox", "Search commands and merge requests").is_ok_and(|field| field.focused)
     }
 
-    /// Whether the row keyed `key` is built and wholly inside what the list scrolls in.
     fn in_view(rt: &Runtime<App>, key: &str) -> bool {
         let all = rt.elements();
         let view = all.iter().find(|e| e.key.as_deref() == Some(SCROLL)).expect("the list's viewport").rect;
@@ -737,13 +651,11 @@ mod tests {
         let scrolled = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(first.as_str())).map(|e| e.scrolled[1]);
         assert_eq!(scrolled, Some(0.0));
 
-        // Typing narrows the list from wherever it was scrolled to: it shows from its top.
         press(&mut rt, Key::End);
         rt.key(KeyEvent::from(Key::Text("e".into())));
         frames(&mut rt);
         let list = entries(&rt.state);
         assert!(in_view(&rt, &list[0].key()));
-        // The requests that fit follow the commands: ↑ from the top reaches the last of them.
         assert!(matches!(list.last(), Some(Entry::Request { .. })));
         let last = list[list.len() - 1].key();
         assert!(!in_view(&rt, &last));
@@ -751,7 +663,6 @@ mod tests {
         assert!(in_view(&rt, &last));
         let said = rt.a11y_json();
         assert!(said.contains(&format!("\"se\":true,\"n\":[{0},{0}]", list.len())), "the last of the options, captions not counted, and the one selected");
-        // A request found by its title is a row to go to, under its caption.
         rt.update(|s, _| s.palette.query = TextEdit::new("ex"));
         frames(&mut rt);
         let rows = rt.elements();
@@ -759,8 +670,6 @@ mod tests {
         assert!(rows.iter().any(|e| e.key.as_deref() == Some("caption-commands")));
     }
 
-    /// The header's Search field is the way in for the pointer: a press opens the palette with
-    /// the caret in its field, at every width, and the queue's own filter keeps ⌘K.
     #[test]
     fn the_headers_search_field_opens_the_palette() {
         let _serial = crate::test_support::serial();
@@ -777,14 +686,12 @@ mod tests {
             rt.pointer_up(at.0, at.1);
             frames(&mut rt);
             assert!(rt.state.palette.open && field_has_the_caret(&rt), "{width}: a press opens the palette, ready to type in");
-            // What's typed there finds a request and a command alike.
             rt.key(KeyEvent::from(Key::Text("214".into())));
             frames(&mut rt);
             assert!(entries(&rt.state).iter().any(|e| matches!(e, Entry::Request { reference, .. } if reference.contains("214"))), "{width}");
             rt.key(KeyEvent::from(Key::Escape));
             frames(&mut rt);
             assert!(!rt.state.palette.open, "{width}");
-            // The queue's filter is still its own keys' business, not this button's.
             rt.update(|s, tx| actions::dispatch(s, tx, "filter", actions::focus_filter));
             frames(&mut rt);
             assert!(!rt.state.palette.open, "{width}: ⌘K doesn't open the palette");
@@ -819,7 +726,6 @@ mod tests {
         assert_eq!(rt.state.store.selected_id.as_deref(), Some(item.id.as_str()));
     }
 
-    /// The fictional queue with GitHub's side filled out, the palette open on `query`.
     fn both(query: &str) -> App {
         let mut s = app(query);
         crate::fixtures::github_extras(&mut s.store.accounts);
@@ -856,7 +762,6 @@ mod tests {
         let s = both("42");
         let found = requests_found(&s);
         assert_eq!(found.first().map(|f| f.0.as_str()), Some("#42"), "an exact number is first: {found:?}");
-        // A title that begins with the word beats one that only holds it.
         let by_title = |q: &str| {
             let s = both(q);
             let order = found_titles(&s);
@@ -922,7 +827,6 @@ mod tests {
         assert_eq!(store.selected_id.as_deref(), Some(mine.id.as_str()));
         assert_eq!((store.mode, store.forge), (QueueMode::Mine, Forge::Gitlab));
 
-        // With every account in the list, the account stays where it was.
         rt.update(|s, _| s.store.set_all_accounts(true));
         frames(&mut rt);
         go(&mut rt, "Export the config");

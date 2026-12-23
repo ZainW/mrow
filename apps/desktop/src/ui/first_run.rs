@@ -1,7 +1,3 @@
-//! What the card says before Mrow has a queue to show: for each forge, whether its command-line
-//! tool is installed and signed in, and the next step. It stands where "Pick a review" would,
-//! and goes the moment one account works (`data::first_run::rows`).
-
 use rune::{El, ScrollSpec, Tx, col, icon, row, text};
 
 use crate::app::App;
@@ -15,8 +11,6 @@ use crate::ui::settings;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{Pal, READING_WIDTH, SEMIBOLD, mono, serif, ui};
 
-/// The column's padding each side, and its width: the measure a review's Overview reads at, on
-/// the same left edge, so the first screen and the one after it line up.
 const PAD: f32 = 32.0;
 const WIDTH: f32 = READING_WIDTH + 2.0 * PAD;
 
@@ -41,7 +35,6 @@ pub fn card(s: &App, p: &Pal, rows: &[(Forge, Setup)]) -> El {
         body = body.child(rule(p)).child(account(s, p, *forge, setup));
     }
     let loading = s.store.is_loading;
-    // The one button on the screen, with what it never touches on a line of its own under it.
     body = body.child(rule(p)).child(
         col()
             .gap(12.0)
@@ -57,7 +50,6 @@ pub fn card(s: &App, p: &Pal, rows: &[(Forge, Setup)]) -> El {
     col().key("first-run").w_full().h_full().items_center().scroll(ScrollSpec { stick_bottom: false }).child(body)
 }
 
-/// One forge: its name, where it stands in plain words, and the next step.
 fn account(s: &App, p: &Pal, forge: Forge, setup: &Setup) -> El {
     let cli = forge.cli();
     let name = forge.name();
@@ -88,8 +80,6 @@ fn account(s: &App, p: &Pal, forge: Forge, setup: &Setup) -> El {
             }
         }
         Setup::SignedOut => {
-            // The button's name is kept whole with the word before it, so a narrow card never
-            // leaves "Again." alone on a last line.
             c = c
                 .child(said(format!("{} is installed, but not signed in. Run this in a terminal, then\u{a0}Check\u{a0}Again.", cli.name)))
                 .child(command_line(s, p, format!("sign-in-{key}"), cli.sign_in_command(), format!("Copy the {name} sign-in command")));
@@ -107,7 +97,6 @@ fn account(s: &App, p: &Pal, forge: Forge, setup: &Setup) -> El {
     c.pt(4.0).pb(4.0)
 }
 
-/// A command to copy, set in a well with its copy button.
 fn command_line(s: &App, p: &Pal, key: String, command: String, label: String) -> El {
     let copy = copy_button(s, p, &key, command.clone(), "Copy").label(label);
     row()
@@ -170,7 +159,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let rt = window(crate::scene_first_run);
         assert!(rt.find_by_role("heading", "Connect a forge to start reviewing").is_ok(), "the view has a heading");
-        // Signed out: the command, with the host Settings names for GitLab and none for GitHub.
         assert!(said(&rt, "glab is installed, but not signed in"));
         assert!(said(&rt, "glab auth login --hostname git.fieldnotes.example"));
         assert!(said(&rt, "gh is installed, but not signed in"));
@@ -178,7 +166,6 @@ mod tests {
         assert!(said(&rt, "Mrow never sees a token"));
         assert!(!said(&rt, "Pick a"), "in place of the empty card");
 
-        // One tool missing: the install step, not a sign-in.
         let rt = window(crate::scene_first_run_one);
         assert!(said(&rt, "gh isn’t installed."));
         assert!(!rt.elements().iter().any(|e| e.text.as_deref() == Some("gh auth login")));
@@ -238,8 +225,6 @@ mod tests {
         assert_eq!(clipboard.text().map(|t| t.to_string()).as_deref(), Some("gh auth login"));
     }
 
-    /// There's no list to filter yet, but the palette still runs commands, Settings among them:
-    /// the header's Search stays within reach.
     #[test]
     fn the_headers_search_still_opens_the_palette_with_no_account() {
         let _serial = crate::test_support::serial();
@@ -258,7 +243,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_first_run);
         assert!(rt.find("first-run").is_some());
-        // GitLab answers; GitHub still fails the way it did. That's the sidebar's business.
         rt.update(|s, _| {
             let gitlab = s.store.accounts.entry(crate::data::forge::Forge::Gitlab).or_default();
             gitlab.error = None;
@@ -266,7 +250,6 @@ mod tests {
         });
         frames(&mut rt);
         assert!(rt.find("first-run").is_none());
-        // A refresh that's still on its way (the first look) shows no view either.
         let mut rt = window(crate::scene_first_run);
         rt.update(|s, _| {
             s.store.accounts.clear();

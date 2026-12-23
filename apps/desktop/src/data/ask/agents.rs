@@ -1,11 +1,3 @@
-//! The agents a chat can run: Cursor and opencode over the Agent Client Protocol, Claude Code in
-//! its stream-json mode, and pi over its own RPC mode. Each is found the same way: the command set in settings, else the
-//! usual install places, else the login shell's `PATH`.
-//!
-//! What they may do is a chat's `Reach`, a list of tool kinds applied two ways: each agent starts
-//! with only its tools of those kinds where it has a setting for that, and Mrow allows the
-//! permission requests of those kinds and declines the rest.
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
@@ -14,15 +6,10 @@ use serde_json::{Value, json};
 
 use crate::data::prefs;
 
-/// What a chat's agent may do, by ACP tool kind. Neither has "delegate": subagents would run
-/// with tools of their own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Reach {
-    /// Read and search. Every review, and my own requests unless settings allow editing.
     #[default]
     Read,
-    /// Also edit files, run commands and fetch pages, in a checkout of my own request's branch.
-    /// With "execute" the agent could post through `gh` or `glab` itself; it's told not to.
     Edit,
 }
 
@@ -34,13 +21,10 @@ impl Reach {
         }
     }
 
-    /// Whether a tool call of this ACP kind may run.
     pub fn allows(self, kind: &str) -> bool {
         self.kinds().contains(&kind)
     }
 
-    /// The reach a session's `session/new` or `session/load` params carry in `_meta.mrow.reach`;
-    /// none is Read.
     pub fn from_params(params: &Value) -> Reach {
         match params.pointer("/_meta/mrow/reach").and_then(Value::as_str) {
             Some("edit") => Reach::Edit,
@@ -49,14 +33,12 @@ impl Reach {
     }
 }
 
-/// Each agent's own tools by kind: (kind, pi, opencode permission, Claude Code).
 const NATIVE: [(&str, &[&str], &[&str], &[&str]); 6] = [
     ("read", &["read"], &["read"], &["Read", "NotebookRead"]),
     ("search", &["grep", "find", "ls"], &["grep", "glob", "list", "codesearch"], &["Grep", "Glob", "LS"]),
     ("fetch", &[], &["webfetch", "websearch"], &["WebFetch", "WebSearch"]),
     ("edit", &["edit", "write"], &["edit"], &["Edit", "Write", "MultiEdit", "NotebookEdit"]),
     ("execute", &["bash"], &["bash"], &["Bash", "BashOutput", "KillShell"]),
-    // Subagents, which would run with tools of their own.
     ("delegate", &[], &["task"], &["Task"]),
 ];
 
@@ -65,8 +47,6 @@ pub fn pi_tools(reach: Reach) -> String {
     NATIVE.iter().filter(|(k, ..)| reach.allows(k)).flat_map(|(_, pi, ..)| pi.iter().copied()).collect::<Vec<_>>().join(",")
 }
 
-/// opencode's `permission` setting: everything denied but the tools that read, and `.env` files
-/// stay unread.
 pub fn opencode_permissions() -> Value {
     let mut permission = serde_json::Map::new();
     permission.insert("*".into(), json!("deny"));
@@ -79,7 +59,6 @@ pub fn opencode_permissions() -> Value {
     Value::Object(permission)
 }
 
-/// Claude Code's tools of the allowed kinds, the only ones a session starts with.
 pub fn claude_allowed(reach: Reach) -> Vec<&'static str> {
     NATIVE.iter().filter(|(k, ..)| reach.allows(k)).flat_map(|(.., claude)| claude.iter().copied()).collect()
 }
@@ -109,7 +88,6 @@ impl AgentKind {
         AgentKind::ALL.into_iter().find(|k| k.raw() == raw)
     }
 
-    /// "Cursor", "Claude": for the header and the menus.
     pub fn name(self) -> &'static str {
         match self {
             AgentKind::Cursor => "Cursor",
@@ -119,7 +97,6 @@ impl AgentKind {
         }
     }
 
-    /// The process, for errors: "Cursor's agent stopped."
     pub fn process(self) -> &'static str {
         match self {
             AgentKind::Cursor => "Cursor’s agent",
@@ -129,7 +106,6 @@ impl AgentKind {
         }
     }
 
-    /// The model a new chat starts on before one is picked; blank for the agent's own default.
     pub fn default_model(self) -> &'static str {
         match self {
             AgentKind::Cursor => "claude-sonnet-5-5",
@@ -137,7 +113,6 @@ impl AgentKind {
         }
     }
 
-    /// The line under its name in the agent menu.
     pub fn blurb(self) -> &'static str {
         match self {
             AgentKind::Cursor => "Cursor’s agent",
@@ -154,7 +129,6 @@ impl AgentKind {
         self != AgentKind::Opencode
     }
 
-    /// What the agent can do in the folder, for the composer's tooltip.
     pub fn reach(self, reach: Reach) -> &'static str {
         match reach {
             Reach::Read => "It can read and search files. It can’t edit them or run commands.",
@@ -171,14 +145,12 @@ impl AgentKind {
         }
     }
 
-    /// The program and its arguments.
     pub fn command(self) -> Result<Vec<String>, String> {
         let custom = prefs::read(|p| match self {
             AgentKind::Cursor => p.agent_path.trim().to_string(),
             _ => p.agent_commands.get(self.raw()).map(|c| c.trim().to_string()).unwrap_or_default(),
         });
         if !custom.is_empty() {
-            // Cursor's setting is a path, which may hold spaces; the others are commands.
             let mut words: Vec<String> = if self == AgentKind::Cursor || is_executable(Path::new(&custom)) {
                 vec![custom.clone()]
             } else {
@@ -187,7 +159,6 @@ impl AgentKind {
             if self == AgentKind::Cursor {
                 words.push("acp".into());
             }
-            // Run what was found, not the bare name: the child's PATH may not have it.
             match find(&words[0]) {
                 Some(path) => words[0] = path,
                 None => return Err(format!("{} isn’t at {}. Fix its command in settings.json.", self.process(), words[0])),
@@ -217,12 +188,10 @@ impl AgentKind {
     }
 }
 
-/// Whether `path`, absolute, from home (`~/`) or relative to `directory`, is inside `directory`.
 pub fn within(path: &str, directory: &str) -> bool {
     let home = std::env::var("HOME").unwrap_or_default();
     let path = match path.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
-        // "~user/…": someone else's home, never inside.
         Some(_) => return false,
         None => path.to_string(),
     };
@@ -230,9 +199,6 @@ pub fn within(path: &str, directory: &str) -> bool {
     full.starts_with(root)
 }
 
-/// A path with links followed the way the system follows them: the part that exists
-/// canonicalized (`..` after a link leaves the link's target), then the rest, so a file not made
-/// yet resolves too. None when that rest climbs with `..`, which can't be checked.
 fn resolve(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     let mut existing = path;
@@ -253,11 +219,8 @@ fn resolve(path: &Path) -> Option<PathBuf> {
     Some(real)
 }
 
-/// Every agent runs without the user's forge login, so a command it runs can't post as them
-/// (one Cursor or opencode process serves the chats that read and those that edit alike):
 /// `gh` and `glab` get an empty config folder of Mrow's, and their token variables a
-/// placeholder, since `gh` with no token set falls back to the system keyring. Comments go out
-/// through Mrow, once the user approves them.
+/// placeholder, since `gh` with no token set falls back to the system keyring.
 pub fn signed_out(command: &mut Command) -> &mut Command {
     let empty = crate::data::paths::cache_dir().join("signed-out");
     let _ = std::fs::create_dir_all(&empty);
@@ -268,7 +231,6 @@ pub fn signed_out(command: &mut Command) -> &mut Command {
     command
 }
 
-/// What the token variables hold in an agent's process.
 pub const SIGNED_OUT: &str = "signed-out-by-mrow";
 
 /// `PATH` for an agent: the program's own folder (where npm puts `node` beside it under nvm),

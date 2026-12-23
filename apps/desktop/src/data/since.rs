@@ -1,5 +1,3 @@
-//! What the loaded request can tell us about a return visit, without a clone or a forge call.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -9,8 +7,6 @@ use super::models::{Discussion, FileDiff, Note, fnv1a};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewedRevision {
     pub head: Option<String>,
-    /// The paths in the request's diff when the verdict was submitted. None if it wasn't loaded
-    /// in full. Viewed marks can't stand in for this: they omit files the reviewer didn't mark.
     pub paths: Option<BTreeSet<String>>,
 }
 
@@ -37,8 +33,6 @@ pub struct File {
     pub older_thread: Option<String>,
 }
 
-/// Why a file wants another look, the most pressing first: a reply I haven't seen, a patch that
-/// changed, a thread left behind on older lines, then what came and went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Reason {
     Reply,
@@ -51,7 +45,6 @@ pub enum Reason {
 }
 
 impl File {
-    /// Every reason this file has, the most pressing first.
     pub fn reasons(&self) -> Vec<Reason> {
         let patch = self.patch.map(|patch| match patch {
             Patch::Changed => Reason::Changed,
@@ -66,7 +59,6 @@ impl File {
         reasons
     }
 
-    /// The thread a `reason` is about, if it's about one.
     pub fn thread(&self, reason: Reason) -> Option<&str> {
         match reason {
             Reason::Reply => self.reply.as_deref(),
@@ -120,7 +112,6 @@ pub fn compare(
     let current: BTreeMap<_, _> = files.iter().enumerate().map(|(i, f)| (f.path(), i)).collect();
     for (i, file) in files.iter().enumerate() {
         let was = viewed.and_then(|marks| marks.get(&file.id()));
-        // Equal digests of omitted (e.g. binary) patches tell us nothing about the file.
         let available = !file.diff.is_empty() && !file.too_large && !file.collapsed && was != Some(&fnv1a(""));
         let patch = if available && was == Some(&file.digest) {
             update.unchanged += 1;
@@ -273,7 +264,6 @@ mod tests {
         assert_eq!(file.reasons(), [Reason::Reply, Reason::Changed, Reason::OlderThread]);
         assert_eq!(file.thread(Reason::Reply), Some("t1"));
         assert_eq!(file.thread(Reason::Changed), None);
-        // A thread on older lines outranks a file that's merely new, or one I never marked.
         let file = File { patch: Some(Patch::New), current: Some(0), reply: None, older_thread: thread() };
         assert_eq!(file.reasons(), [Reason::OlderThread, Reason::New]);
         let file = File { patch: Some(Patch::Unviewed), current: Some(0), reply: thread(), older_thread: None };

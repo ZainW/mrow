@@ -1,25 +1,16 @@
-//! A reading order for the outstanding files. The list and the diff share the same order.
 use super::*;
 use crate::data::ask::review;
 use rune_kit::{Collapsible, ControlSize};
 use std::collections::BTreeMap;
 
-/// Guided reading, for every open request I review and with nothing switched on: Start and
-/// Continue Reading on Overview, the reading order (`applies`), V going on through it, and the
-/// author's notes above their files. None of it needs more than the request itself.
 pub(super) fn guided(s: &App, item: &MergeRequest) -> bool {
     item.is_open() && !s.store.is_mine(item)
 }
 
-/// What stays experimental (Settings → Experimental → Guided review): a checkpoint saved on this
-/// device, comparing two revisions of a clone, and analysing functions. It reads a local clone
-/// and guesses (callers are matched by name), so it isn't shown to everyone.
 pub(super) fn local_tools(s: &App, item: &MergeRequest) -> bool {
     prefs::read(|p| p.experimental_guided_review) && guided(s, item)
 }
 
-/// Where a file stands in the reading order: changed since I viewed it, a step of the author's
-/// walkthrough, or one of the rest, which stay in the forge's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Chapter {
     Revisit,
@@ -27,9 +18,6 @@ enum Chapter {
     Rest,
 }
 
-/// Whether the request gives the files a reading order at all: a file changed again, or a
-/// walkthrough that names one. Without either, Changes lists them as the forge does, and no mark
-/// moves a file.
 pub(super) fn offers(s: &App, item: &MergeRequest, files: &[FileDiff]) -> bool {
     if !guided(s, item) {
         return false;
@@ -38,12 +26,10 @@ pub(super) fn offers(s: &App, item: &MergeRequest, files: &[FileDiff]) -> bool {
     files.iter().any(|file| steps.contains_key(file.path()) || viewed(s, file, item) == Viewed::Changed)
 }
 
-/// Whether the files are listed in reading order now: it's on offer, and I haven't switched it off.
 pub(super) fn applies(s: &App, item: &MergeRequest, files: &[FileDiff]) -> bool {
     prefs::read(|p| p.reading_order) && offers(s, item, files)
 }
 
-/// The files in the order Changes draws them, while that's the reading order.
 pub(super) fn listed(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Option<Vec<usize>> {
     applies(s, item, files).then(|| order(s, item, files, filter))
 }
@@ -51,7 +37,6 @@ pub(super) fn listed(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, fi
 #[derive(Default)]
 pub(super) struct Plan(BTreeMap<Chapter, Vec<usize>>);
 
-/// What the files still to read are, for the line over the list and the card on Overview.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Mix {
     pub again: usize,
@@ -60,7 +45,6 @@ pub(super) struct Mix {
 }
 
 impl Mix {
-    /// "2 files changed again · 4 walkthrough steps · 3 other files", leaving out what's none.
     pub(super) fn words(&self) -> String {
         let noun = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         let mut parts = Vec::new();
@@ -105,7 +89,6 @@ impl Plan {
     }
 }
 
-/// A plain Markdown list stays useful in the forge. Only paths already in the diff can be visited.
 fn walkthrough(description: &str) -> Vec<(&str, &str)> {
     let mut inside = false;
     let mut fence = None;
@@ -140,14 +123,12 @@ fn walkthrough(description: &str) -> Vec<(&str, &str)> {
     steps
 }
 
-/// The 1-based step number and optional note for each path in the author's guide.
 pub(super) type Steps = HashMap<String, (usize, String)>;
 
 thread_local! {
     static STEPS: RefCell<Option<(String, Rc<Steps>)>> = const { RefCell::new(None) };
 }
 
-/// The plan, file list and headers share one parse, even as viewed marks change.
 pub(super) fn steps(item: &MergeRequest) -> Rc<Steps> {
     STEPS.with(|slot| {
         let mut cache = slot.borrow_mut();
@@ -207,19 +188,14 @@ pub(super) fn plan(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filt
     plan
 }
 
-/// The one card that ends the overview of a request I review: how the review stands, and the way
-/// back into it. After a push it leads with what Since your review says; on a first visit it says
-/// what's in the request. With the experiment on, the checkpoint's controls sit in it too.
 pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
     let item = &page.item;
     let files = &page.files;
-    // Without a revision to compare, a checkpoint on this device says more than "nothing saved".
     let since = page.since.clone();
     let changed = files.iter().filter(|f| s.store.viewed(f, item) == Viewed::Changed).count();
     let local = local_tools(s, item);
     let saved = local.then(|| checkpoint(item)).flatten();
     let newer = saved.as_ref().zip(s.store.diff_refs.get(&item.id)).is_some_and(|(sha, r)| *sha != r.head_sha);
-    // Only a comparison leads the card: when there's none to make, it says how the files stand.
     let since = since.filter(|since| matches!(**since, crate::data::since::Since::Updated(_)));
     let plan = plan(s, item, files, &page.filter);
     let (first, mix) = (plan.first(), plan.mix());
@@ -342,20 +318,15 @@ pub(super) fn overview(s: &App, p: &Pal, page: &Page) -> El {
                     .child(text(status).font(ui(14.0, MEDIUM)).color(p.text).wrap())
                     .child(text(progress).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.secondary).wrap()),
             )
-            // With nothing in it the row of actions is left out: its gap alone was what sent
-            // the sentence's last word to a second line.
             .children(offers_actions.then_some(actions))
             .child(button),
     )
 }
 
-/// Whether the file list offers a choice of order: a request with a reading order, in file mode.
 fn orders(s: &App, page: &Page) -> bool {
     page.commits.is_none() && offers(s, &page.item, &page.files)
 }
 
-/// How wide `order_menu` is, for a toolbar working out what else fits on it: its words, with
-/// its chevron and padding.
 pub(super) fn order_menu_width(s: &App, page: &Page, short: bool) -> Option<f32> {
     let now = if short {
         "Order"
@@ -367,9 +338,6 @@ pub(super) fn order_menu_width(s: &App, page: &Page, short: bool) -> Option<f32>
     orders(s, page).then(|| rune::text::measure(now, &[], ui(13.0, MEDIUM).features("'tnum' 1"), None).0 + 37.0)
 }
 
-/// The menu that chooses the files' order, the reading order or the forge's. None when there's
-/// no order to choose.
-/// With `short` its face is the one word "Order", for a toolbar with no room to name the choice.
 pub(super) fn order_menu(s: &App, p: &Pal, page: &Page, short: bool) -> Option<El> {
     if !orders(s, page) {
         return None;
@@ -377,7 +345,6 @@ pub(super) fn order_menu(s: &App, p: &Pal, page: &Page, short: bool) -> Option<E
     let on = prefs::read(|p| p.reading_order);
     let now = if on { "Reading Order" } else { "As the Forge Lists Them" };
     let choose = ChromeButton::new("reading-order-menu", if short { "Order" } else { now }).icon(&I::CHEVRON_DOWN, 10.0).style(Chrome::Text).build(p);
-    // The one word doesn't say which order shows, so its name and its tip do.
     let choose = if short {
         choose.label(format!("Order: {now}")).help(format!("The order the files are listed in: {}", now.to_lowercase()))
     } else {
@@ -396,18 +363,12 @@ pub(super) fn order_menu(s: &App, p: &Pal, page: &Page, short: bool) -> Option<E
 }
 
 pub(super) const ORDER_LINE_HEIGHT: f32 = 30.0;
-/// The checkpoint's row under the file list's toolbar (`toolbar`), with nothing failed in it.
 pub(super) const TOOLBAR_HEIGHT: f32 = 36.0;
 
-/// Whether the file list's head has the reading order's line (`order_line`).
 pub(super) fn shows_order_line(s: &App, page: &Page) -> bool {
     orders(s, page) && !since::marks_files(page.since.as_deref())
 }
 
-/// The line under the file list's toolbar when the request has a reading order: why the list is
-/// in the order it is, and the way to the forge's own. None when there's no order to choose, and
-/// on a return visit, where the rows say why their files come first: the list's toolbar takes
-/// the menu then (`order_menu`).
 pub(super) fn order_line(s: &App, p: &Pal, page: &Page) -> Option<El> {
     if !shows_order_line(s, page) {
         return None;
@@ -434,7 +395,6 @@ pub(super) fn order_line(s: &App, p: &Pal, page: &Page) -> Option<El> {
     )
 }
 
-/// ⋯: save a checkpoint of this device's, or clear it. Experimental.
 fn checkpoint_menu(p: &Pal, id: &str, saved: bool) -> El {
     let id = id.to_owned();
     ChromeButton::new("checkpoint-menu", "Review Checkpoint")
@@ -568,14 +528,10 @@ pub(crate) fn attachment(file: &FileDiff, l: usize, base: Option<&str>) -> crate
     crate::data::ask::Attachment { label, excerpt }
 }
 
-/// Every hunk of an open request has Ask, mine included.
 pub(super) fn asks(item: &MergeRequest) -> bool {
     item.is_open()
 }
 
-/// Attaches the hunk at line `l` of file `f` to `id`'s Ask chat and shows it. With `send`, it
-/// asks `EXPLAIN_HUNK` too, unless the agent is mid-answer: sending would stop it, so the
-/// question waits in the box.
 fn attach_hunk(s: &mut App, tx: &mut Tx, id: &str, files: &[FileDiff], f: usize, l: usize, send: bool) {
     if s.store.selected_id.as_deref() != Some(id) {
         return;
@@ -591,13 +547,6 @@ fn attach_hunk(s: &mut App, tx: &mut Tx, id: &str, files: &[FileDiff], f: usize,
     crate::ui::ask::focus_composer(tx);
 }
 
-/// A hunk header's two actions, for the pointer: Ask attaches the hunk and leaves the question to
-/// me; Explain attaches it and sends a fixed one. Neither is a Tab stop, since a hunk repeats
-/// down the page; the commands "Ask About This Hunk" and "Explain This Hunk" reach them by keys.
-/// Where the bar is short of room both shrink to icons, so the range text keeps its width.
-/// They repeat down a diff, so they rest as quiet as the range beside them, and take their full
-/// ink under the pointer on the header's row (its hover group) and on the hunk the keys are on.
-/// Ask wears Ask's own spark and Explain a lightbulb: neither a comment's bubble nor Find's glass.
 pub(super) fn ask(s: &App, p: &Pal, page: &Page, f: usize, l: usize) -> El {
     let id = page.item.id.clone();
     let wide = page.room == Room::Wide;
@@ -612,7 +561,6 @@ pub(super) fn ask(s: &App, p: &Pal, page: &Page, f: usize, l: usize) -> El {
         crate::ui::tips::Tip::new(tip).for_pointer(b).on_press(move |s: &mut App, tx: &mut Tx| attach_hunk(s, tx, &id, &files, f, l, send))
     };
     let size = if wide { 11.0 } else { 13.0 };
-    // The spark that means Ask wherever it's offered: the header's toggle, the panel's agent.
     let spark = icon(&I::SPARK, size + 1.0).color(ink).group_color(p.secondary);
     let bulb = icon(&I::LIGHTBULB, size + 1.0).color(ink).group_color(p.secondary);
     row().gap(2.0).center_y().child(button(format!("ask-hunk-{f}-{l}"), "Ask", spark, "Attach this hunk to Ask", false)).child(button(
@@ -624,8 +572,6 @@ pub(super) fn ask(s: &App, p: &Pal, page: &Page, f: usize, l: usize) -> El {
     ))
 }
 
-/// Why "Ask About This Hunk" and "Explain This Hunk" can't act now, or the file and line of the
-/// current hunk.
 fn hunk_in_reach(s: &App) -> Result<(usize, usize), &'static str> {
     let Some(item) = s.store.selected().filter(|m| asks(m)) else { return Err("Open a review that’s still open first.") };
     if s.tab(&item.id) != Tab::Changes {
@@ -641,7 +587,6 @@ pub fn cannot_ask_hunk(s: &App) -> Option<&'static str> {
     hunk_in_reach(s).err()
 }
 
-/// The commands: attach the hunk the reader is at to Ask, and with `send` ask about it.
 pub fn ask_hunk(s: &mut App, tx: &mut Tx, send: bool) {
     let Ok((f, l)) = hunk_in_reach(s) else { return };
     let Some(id) = s.store.selected_id.clone() else { return };

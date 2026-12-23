@@ -61,31 +61,16 @@ mod threads;
 pub(crate) mod unplaced;
 mod walk;
 
-/// Files longer than this wait for a click before their lines are drawn.
 pub const LARGE_FILE: usize = 400;
-/// The Changes tab's column; the others keep the reading measure.
 const PAGE_WIDTH: f32 = 1100.0;
 const CHANGES_INSET: f32 = 18.0;
 const CHANGES_TOP: f32 = 16.0;
-/// Where a tab's page starts: the room above its first row.
 const PAGE_TOP: f32 = 34.0;
-/// How far under the top of the Changes tab a jump to a thread's line puts it, so the lines
-/// before it show too.
 const LINE_ROOM: f32 = 96.0;
-/// The narrowest card whose bar has room for Approve written out beside the tabs, the forge's
-/// icon and a busy line. A narrower one has its tabs closer together, Revoke for Revoke
-/// Approval, and the busy spinner without its line (which becomes its tip).
 const BAR_ROOM: f32 = 760.0;
-/// The narrowest card whose bar still fits that: the tabs, the busy spinner, the forge's icon and
-/// Approve written out. A narrower one (the window at its minimum, or the Ask panel open in a
-/// small window) leaves the way out to the window's toolbar and shows Approve as its icon.
 const TIGHT_ROOM: f32 = 520.0;
-/// The narrowest card whose bar still fits the three tabs beside More, Review and Approve as
-/// icons. A narrower one (Ask open in a 900-point window) is a sliver: its tabs stand closer
-/// still and More's items move to the window's own More menu, before any tab is cut.
 const SLIVER_ROOM: f32 = 400.0;
 
-/// The tabs of a merge request's card, in the bar's order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
     #[default]
@@ -105,7 +90,6 @@ impl Tab {
         }
     }
 
-    /// The key of the tab's list of rows, the scope its rows are found in.
     fn list_key(self) -> &'static str {
         match self {
             Tab::Overview => "overview-rows",
@@ -115,26 +99,18 @@ impl Tab {
     }
 }
 
-/// The key of a merge request's scroll view on `tab`.
 pub fn scroll_key(id: &str, tab: Tab) -> String {
     format!("{}-{id}", tab.list_key())
 }
 
-/// Where a jump lands: a tab where it was left, or a place on one.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Jump {
     Tab(Tab),
-    /// A file's header at the top of the Changes tab; none is the tab's own top.
     File(Option<usize>),
-    /// A commit's header at the top of the Changes tab in commit mode; none is the tab's own top.
     Commit(Option<usize>),
-    /// A hunk header, indexed in the files and lines of the current Changes view.
     Hunk(usize, usize),
-    /// The diff line a thread (by its id) is on, in the Changes tab.
     Line(String),
-    /// A thread, by its id, in the Conversation tab.
     Thread(String),
-    /// The comment box at the end of the conversation, with the caret in it.
     Composer,
 }
 
@@ -148,30 +124,19 @@ impl Jump {
     }
 }
 
-/// Where the reader is in a merge request, from what its Changes and Conversation tabs show, for
-/// the keys that move through it: J and K by file, H and L by hunk, N and P by thread.
 #[derive(Clone, Debug, Default)]
 pub struct Spy {
     hunks: hunks::Cursor,
-    /// The file the first row on screen belongs to; none above the first file.
     top: Option<usize>,
-    /// The tab shows its end.
     bottom: bool,
-    /// The file the last jump went to, kept while the tab's end stops it reaching the top.
     aimed: Option<usize>,
-    /// The file a jump put the reader on, marked on its header until they scroll off it.
     file: Option<Picked<usize>>,
-    /// In commit mode, the commit the first row on screen belongs to, and the one the last jump went to.
     commit: Option<usize>,
     commit_aimed: Option<usize>,
-    /// Where the first row on screen sits, in the order N and P go: on Changes and on Conversation.
     first: [(usize, usize); 2],
-    /// The thread N or P went to on Changes and on Conversation, marked while it's on screen.
     thread: [Option<Picked<String>>; 2],
 }
 
-/// A file or thread the keyboard went to, and the row it's on. It stays picked until that row
-/// has shown and then scrolled away, so a jump still on its way there doesn't lose it.
 #[derive(Clone, Debug)]
 struct Picked<T> {
     what: T,
@@ -184,7 +149,6 @@ impl<T> Picked<T> {
         Picked { what, row, shown: false }
     }
 
-    /// Notes whether its row is among those on screen; false once it has shown and gone.
     fn stays(&mut self, on_screen: &[Row]) -> bool {
         let here = on_screen.contains(&self.row);
         self.shown |= here;
@@ -192,14 +156,10 @@ impl<T> Picked<T> {
     }
 }
 
-/// Which of a spy's pair a tab uses; the overview has none of its own.
 fn slot(tab: Tab) -> usize {
     if tab == Tab::Changes { 0 } else { 1 }
 }
 
-/// Where N or P goes in `order`, each thread's place on a tab and its index, in the tab's order:
-/// the next or previous after the thread `on` (its own place), or with none picked, the first at
-/// or under `top`, the first row on screen, or the last above it. None past either end.
 fn thread_after(order: &[((usize, usize), usize)], on: Option<((usize, usize), usize)>, top: (usize, usize), forward: bool) -> Option<usize> {
     let found = match (on, forward) {
         (Some(at), true) => order.iter().find(|&&o| o > at),
@@ -210,13 +170,10 @@ fn thread_after(order: &[((usize, usize), usize)], on: Option<((usize, usize), u
     found.map(|&(_, t)| t)
 }
 
-/// The file V goes on to after `from`: the next one not viewed, then from the first.
 fn next_unviewed(viewed: &[bool], from: usize) -> Option<usize> {
     (from + 1..viewed.len()).chain(0..from.min(viewed.len())).find(|&f| !viewed[f])
 }
 
-/// Where row `i` of the changes sits in the order of their rows, (file, `Item::place`): a row
-/// between lines counts as the line after it.
 fn diff_place(rows: &[Row], i: usize) -> (usize, usize) {
     for row in rows.iter().skip(i) {
         match row {
@@ -233,7 +190,6 @@ fn diff_place(rows: &[Row], i: usize) -> (usize, usize) {
     (usize::MAX, 0)
 }
 
-/// Where row `i` of the conversation sits in the order of its threads.
 fn talk_place(rows: &[Row], i: usize) -> (usize, usize) {
     match rows.get(i) {
         Some(Row::Thread(t)) => (*t, 0),
@@ -242,8 +198,6 @@ fn talk_place(rows: &[Row], i: usize) -> (usize, usize) {
     }
 }
 
-/// The file `by` files on from `from`, in a list of `files`, stopping at either end. None is the
-/// top of the tab, before the first file.
 fn step_file(from: Option<usize>, by: i64, files: usize) -> Option<usize> {
     let at = from.map_or(0, |f| f.min(files.saturating_sub(1)) as i64 + 1);
     match (at + by).clamp(0, files as i64) {
@@ -252,10 +206,6 @@ fn step_file(from: Option<usize>, by: i64, files: usize) -> Option<usize> {
     }
 }
 
-/// The file `by` files on from `from` among those `shown` (by index in all the request's), as
-/// `step_file` does. A `from` that isn't shown, a file a jump revealed that the filter hides
-/// again, sits between its neighbours: J goes to the first file shown after it and K to the last
-/// shown before it.
 fn step_shown(shown: &[usize], from: Option<usize>, by: i64) -> Option<usize> {
     let Some(f) = from else { return step_file(None, by, shown.len()).map(|i| shown[i]) };
     match shown.binary_search(&f) {
@@ -267,8 +217,6 @@ fn step_shown(shown: &[usize], from: Option<usize>, by: i64) -> Option<usize> {
     }
 }
 
-/// `step_file` over all `files` when the filter hides none (`shown` is None), and `step_shown`
-/// over the files it leaves when it hides some.
 fn step_to(shown: Option<&[usize]>, files: usize, from: Option<usize>, by: i64) -> Option<usize> {
     match shown {
         Some(shown) => step_shown(shown, from, by),
@@ -276,65 +224,45 @@ fn step_to(shown: Option<&[usize]>, files: usize, from: Option<usize>, by: i64) 
     }
 }
 
-/// One row of a tab's page.
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
     Header,
     Description,
-    /// Where the review stands and where to start; on my own, what's left before it merges.
     Standing,
     Loading,
     Failed(String),
     Empty(&'static str),
-    /// "Since your review", on a return visit after a push: how much there is to revisit.
     SinceHead,
-    /// In place of the card when nothing can be compared: one quiet line.
     SinceNote,
-    /// The file list's first row: how many files I've viewed.
     ListHead,
-    /// In commit mode: the switch alone, over a list that isn't there yet.
     ModeBar,
-    /// The commit list's first row, its commit rows, and a commit's header and files in the diff under it.
     CommitHead,
     CommitEntry(usize),
     CommitSection(usize),
     CommitFile(usize),
-    /// A folder of the file list, by its index in the page's `FileTree`.
     Folder(usize),
-    /// A file's row in the file list.
     Entry(usize),
-    /// In place of the file list when the quick filter hides every file.
     AllHidden,
-    /// In place of it when the experimental filter's words are in no file's path.
     NoMatch,
     ListEnd,
     FileHeader(usize),
     Exports(usize),
     Export(usize, usize),
     Notice(usize, String, bool),
-    /// A changed picture's two versions compared (experimental), in place of a notice that
-    /// there's nothing to show, or over an SVG's lines.
     Picture(usize),
     Top(usize),
     Line(usize, usize),
-    /// Inline: a removed line and the added line that replaced it, as one row.
     Merged(usize, usize, usize),
-    /// Split: the old line and the new one side by side, either missing; a line both sides share
-    /// has the same index on both.
     Split(usize, Option<usize>, Option<usize>),
     Footer(usize),
     Thread(usize),
     Composer,
-    /// Unchanged lines a file's diff leaves out, with the ways to show them.
     Gap(usize, Gap),
-    /// One of those lines, shown: its file, and its numbers on the new and old sides.
     Shown(usize, i64, i64),
-    /// The pipeline's jobs (GitHub's checks), on the overview.
     Pipeline,
 }
 
 impl Row {
-    /// The file a row of the changes belongs to.
     fn file(&self) -> Option<usize> {
         match self {
             Row::FileHeader(f)
@@ -382,7 +310,6 @@ impl Row {
             Row::Picture(f) => format!("picture:{}", files[*f].id()),
             Row::Top(f) => format!("top:{}", files[*f].id()),
             Row::Line(f, l) => format!("line:{f}:{l}"),
-            // Keyed by the added line, so a jump to a thread on either lands on the row.
             Row::Merged(f, _, new) => format!("line:{f}:{new}"),
             Row::Split(f, old, new) => format!("line:{f}:{}", new.or(*old).unwrap_or(0)),
             Row::Footer(f) => format!("footer:{}", files[*f].id()),
@@ -395,51 +322,37 @@ impl Row {
     }
 }
 
-/// Everything a row needs that isn't on `App`, worked out once per frame and shared by the tabs.
 #[derive(Clone)]
 struct Page {
     room: Room,
     item: MergeRequest,
     files: Rc<Vec<FileDiff>>,
-    /// The files by folder, for the file list.
     tree: Rc<FileTree>,
-    /// The changes arrived (possibly with no files), and the threads.
     changes: bool,
     talk: bool,
     threads: Rc<Vec<Discussion>>,
     placed: Rc<Placed>,
     steps: Rc<guide::Steps>,
-    /// Changes lists the files in the reading order rather than the forge's tree.
     ordered: bool,
     since: Option<Rc<crate::data::since::Since>>,
-    /// A thread has a note written since I last looked.
     fresh: bool,
     look: Rc<Look>,
-    /// I opened it: its overview ends with what's left before it merges, and nobody approves it.
     mine: bool,
-    /// In commit mode, the commits whose files `files` is; the threads aren't placed on them.
     commits: Option<Rc<CommitSet>>,
     code: CodeRows,
-    /// Which of `files` the quick filter hides, and what it offers to hide.
     filter: Rc<Filtered>,
-    /// Which of `files` the experimental filter's words keep in the list, while it narrows it.
     kept: Option<Rc<Vec<bool>>>,
 }
 
-/// Shared measurements and text for drawing and copying the code rows.
 #[derive(Clone)]
 struct CodeRows {
     hunks: Rc<Vec<(usize, hunks::Place)>>,
-    /// Changes whenever the lines the rows show do, which lets go of a selection over them.
     revision: u64,
-    /// The texts of the files with lines shown from their gaps, by file.
     shown: Rc<HashMap<usize, Rc<Vec<String>>>>,
-    /// How many digits each file's line numbers take.
     digits: Rc<Vec<usize>>,
 }
 
 impl Page {
-    /// The Changes tab's page in commit mode: the commits' files in place of the request's.
     fn with_commits(&self, set: Rc<CommitSet>) -> Page {
         Page {
             room: self.room,
@@ -463,7 +376,6 @@ impl Page {
         }
     }
 
-    /// What remembers a large file's lines were asked for.
     fn expand_key(&self, s: &App, f: usize) -> String {
         match &self.commits {
             Some(set) => commits::expand_key(&self.item, set, f),
@@ -472,19 +384,14 @@ impl Page {
     }
 }
 
-/// How much room a card's bar has for its buttons.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Room {
-    /// Icons alone, and no way out to the forge: the window's toolbar has one.
     Tight,
-    /// The forge's icon, Revoke for Revoke Approval.
     Narrow,
-    /// Everything written out.
     #[default]
     Wide,
 }
 
-/// The room in the bar of a card `[x, y, w, h]`.
 pub fn room([_, _, w, _]: [f32; 4]) -> Room {
     if w < TIGHT_ROOM {
         Room::Tight
@@ -495,18 +402,14 @@ pub fn room([_, _, w, _]: [f32; 4]) -> Room {
     }
 }
 
-/// Whether the card is a sliver: narrower than `SLIVER_ROOM`.
 fn sliver(s: &App) -> bool {
     s.card_width.get() < SLIVER_ROOM
 }
 
-/// Whether the bar of `item`'s card leaves its More to the window's More menu: on a sliver of a
-/// card, for a request that isn't mine (mine has no Approve, so its More has the room).
 pub fn more_in_overflow(s: &App, item: &MergeRequest) -> bool {
     sliver(s) && !s.store.is_mine(item) && crate::ui::menus::snoozes(s, item)
 }
 
-/// The card of `item`: the bar, drawn for the `room` it has, and the open tab's page under it.
 pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El {
     let look = look(p.dark);
     let store = &s.store;
@@ -540,7 +443,6 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         filter: lists.filter.clone(),
         kept: lists.kept.clone(),
     });
-    // In commit mode the Changes tab draws the commits' files, and the other tabs the request's.
     let changes_page = match commits {
         Some(Loadable::Loaded(set)) => Rc::new(page.with_commits(set)),
         _ if scoped => {
@@ -566,7 +468,6 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         .grow(1.0)
         .min_h(0.0)
         .child(tab_page(s, &page, Tab::Overview, (overview_keys, overview, None), open))
-        // Experimental: Rune's diff view draws the files' lines, under Mrow's own file list.
         .child(match kit_diff::page(s, &changes_page, &lists, open) {
             Some(changes) => changes,
             None => tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open),
@@ -581,14 +482,12 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         review = review.child(status);
     }
     let review = review.child(pages);
-    // Over the page, out of its flow: opening it moves nothing.
     match find::bar(s, &page, open, room) {
         Some(bar) => review.child(bar),
         None => review,
     }
 }
 
-/// What row `i` of the changes has to copy.
 fn code_of(page: &Page, rows: &[Row], split: bool, i: usize) -> diff::Code {
     let (f, item) = match rows.get(i) {
         Some(&Row::Line(f, l)) => (f, Item::Line(l)),
@@ -603,18 +502,12 @@ fn code_of(page: &Page, rows: &[Row], split: bool, i: usize) -> diff::Code {
     diff::code(&page.files[f], item)
 }
 
-/// A tab's rows, their keys, and for a long list the version those keys go with.
 type Rows = (Rc<Vec<String>>, Rc<Vec<Row>>, Option<u64>);
 
-/// The room under a page's last row.
 const PAGE_BOTTOM: f32 = 60.0;
-/// A row of the file list, a file's or a folder's.
 const LIST_ROW: f32 = 26.0;
-/// A file's header over its diff, and the space under one that's folded or under a file's foot.
 const FILE_HEAD: f32 = 36.0;
 const CARD_GAP: f32 = 14.0;
-/// The file list's toolbar, and the row of chips under it with its hairline: the chips have
-/// that row only where the toolbar has no room for them (`chips_on_toolbar`).
 const LIST_TOOLBAR: f32 = 34.0;
 const LIST_CHIPS: f32 = 43.0;
 /// The toolbar's two switches as the kit draws them, Files and Commits and the diff's three
@@ -622,13 +515,9 @@ const LIST_CHIPS: f32 = 43.0;
 const MODE_SWITCH: f32 = 157.0;
 const DIFF_SWITCH: f32 = 205.0;
 const TOOLBAR_GAP: f32 = 12.0;
-/// The viewed count's bar in the Wide room, and the gap before it.
 const PROGRESS_BAR: f32 = 54.0;
 const PROGRESS_GAP: f32 = 8.0;
 
-/// How tall row `i` of the changes is taken to be before it's built, so a long page is as long
-/// as it will turn out and the scroller doesn't jump as rows are measured. None where a row's
-/// height isn't known without building it: the list's default stands in.
 fn row_estimate(s: &App, page: &Page, rows: &[Row], i: usize) -> Option<f32> {
     match &rows[i] {
         row @ (Row::SinceHead | Row::SinceNote) => since::estimate(page, row),
@@ -651,11 +540,8 @@ fn row_estimate(s: &App, page: &Page, rows: &[Row], i: usize) -> Option<f32> {
     }
 }
 
-/// A line of a diff with nothing under it. Most of a long page is these: at the list's default
-/// of 22 a ten-thousand-line diff would be taken for twenty thousand points longer than it is.
 const CODE_LINE: f32 = 20.0;
 
-/// The file list's head as `list_head` builds it: its toolbar, then the lines and chips under it.
 fn list_head_height(s: &App, page: &Page) -> f32 {
     let mut height = 6.0 + LIST_TOOLBAR;
     if guide::local_tools(s, &page.item) {
@@ -670,7 +556,6 @@ fn list_head_height(s: &App, page: &Page) -> f32 {
     height
 }
 
-/// "1 of 4 viewed", and the count itself.
 fn viewed_status(s: &App, page: &Page, compact: bool) -> (usize, String) {
     let files = &page.files;
     let viewed = if s.store.scoped(&page.item.id) { s.store.scoped_marks.len() } else { s.store.viewed_count(files, &page.item) };
@@ -681,25 +566,16 @@ fn status_font() -> rune::TextStyle {
     ui(12.0, MEDIUM).features("'tnum' 1")
 }
 
-/// Where the quick filter's chips go when they aren't in a row of their own.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum OnToolbar {
-    /// Beside everything the toolbar holds.
     Whole,
-    /// With the toolbar drawn as a narrow card's is: the viewed count without its bar, and the
-    /// reading order's menu as the one word.
     Tight,
 }
 
-/// Whether the quick filter's chips go on the file list's toolbar, and how: in the Wide room,
-/// while what the toolbar holds leaves them the width they measure, drawn whole or, failing
-/// that, tight. Then the list starts a row higher, and so does the code. `list_head` draws by
-/// it and `list_head_height` counts by it.
 fn chips_on_toolbar(s: &App, page: &Page) -> Option<OnToolbar> {
     if page.room != Room::Wide || !filter::shows_bar(page) {
         return None;
     }
-    // The toolbar inside the list's card: the page's column, its two edges, its padding.
     let room = (s.card_width.get() - 2.0 * CHANGES_INSET).min(PAGE_WIDTH) - 2.0 - 2.0 * 12.0;
     let measure = |words: &str, font: rune::TextStyle| rune::text::measure(words, &[], font, None).0;
     let mut held = MODE_SWITCH + TOOLBAR_GAP + measure(&viewed_status(s, page, false).1, status_font()) + TOOLBAR_GAP + DIFF_SWITCH;
@@ -717,41 +593,29 @@ fn chips_on_toolbar(s: &App, page: &Page) -> Option<OnToolbar> {
     }
 }
 
-/// A file's header as `file_header` builds it: folded it stands apart from the next; open, an
-/// author's note for it goes under it, taken at one line of words.
 fn file_header_height(s: &App, page: &Page, f: usize) -> f32 {
     let file = &page.files[f];
     if s.is_collapsed(&page.item, &file.id()) {
         return FILE_HEAD + CARD_GAP;
     }
     let noted = guide::guided(s, &page.item) && page.steps.get(file.path()).is_some_and(|(_, note)| !note.is_empty());
-    // The hairline under the note, between it and the exports' band.
     let ruled = noted && !crate::data::exports::by_file(&page.files)[f].is_empty();
     FILE_HEAD + if noted { AUTHORS_NOTE } else { 0.0 } + if ruled { BAND_RULE } else { 0.0 }
 }
 
-/// The author's note under a file's header, as `file_header` draws it and `file_header_height`
-/// counts it: the padding over and under it, its label's size, the gap, and its words' size.
 const NOTE_PAD: f32 = 8.0;
 const NOTE_LABEL: f32 = 12.0;
 const NOTE_GAP: f32 = 3.0;
 const NOTE_WORDS: f32 = 13.0;
-/// A line of interface text is this many times its size.
 const TEXT_LINE: f32 = 1.25;
-/// The band that holds the note, at one line of words.
 const AUTHORS_NOTE: f32 = 2.0 * NOTE_PAD + NOTE_GAP + (NOTE_LABEL + NOTE_WORDS) * TEXT_LINE;
-/// The hairline between two bands of the well's colour under a file's header.
 const BAND_RULE: f32 = 1.0;
 
-/// One tab's scroll view. The `open` tab's fills the card; the others stay mounted, hidden, so
-/// they keep their place.
 fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, open: Tab) -> El {
     let id = page.item.id.clone();
     let count = rows.len();
     let built = (page.clone(), rows.clone());
     let finding = find::open_on(s, &id);
-    // The same with Find open: its bar floats over the page's top corner and moves nothing, and
-    // the scroll margin below keeps a match that's stepped to out from under it.
     let top = if tab == Tab::Changes { CHANGES_TOP } else { PAGE_TOP };
     let mut list = col().key(tab.list_key()).w_full().growth(GrowthSpec::default());
     if let Some(version) = version {
@@ -774,7 +638,6 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
             let room = page.room as u8;
             let chips = chips_on_toolbar(s, &page);
             let estimate = move |s: &App, i: usize| {
-                // The page's margins are part of its first and last rows (`frame`).
                 let margins = if i == 0 { top } else { 0.0 } + if i + 1 == count { PAGE_BOTTOM } else { 0.0 };
                 match row_estimate(s, &page, &rows, i) {
                     Some(height) => Some(height + margins),
@@ -801,7 +664,6 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         list = list.on_visible_rows(move |s: &mut App, range: Range<usize>| {
             let spy = s.spies.entry(seen.clone()).or_default();
             let on_screen = rows.get(range.clone()).unwrap_or_default();
-            // A mark that goes rebuilds its row; anything else here is bookkeeping.
             let mut unmarked = false;
             if let Some(picked) = &mut spy.thread[slot(tab)] {
                 if !picked.stays(on_screen) {
@@ -831,8 +693,6 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
                     spy.aimed = None;
                 }
             }
-            // The file stays marked while the reader is in it: its rows at the top, or its
-            // header in view.
             if let Some(picked) = &mut spy.file {
                 let inside = spy.top == Some(picked.what);
                 if !picked.stays(on_screen) && !inside {
@@ -846,7 +706,6 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     let mut view = view.grow(1.0).role("tabpanel").label(tab.title()).child(list).scroll(ScrollSpec { stick_bottom: false });
     view = walk::watch(view, &id, tab);
     if finding {
-        // A match stepped to never lands under the find bar.
         view = view.scroll_margin(find::ROOM);
     }
     if tab == Tab::Changes {
@@ -854,7 +713,6 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
             view = diff::clicks_pick_a_column(view);
         }
         view = ranges::scrolls(s, view);
-        // Only J and K read it, so reaching or leaving the bottom rebuilds nothing.
         view = view.on_at_bottom_if(move |s: &mut App, at| {
             s.spies.entry(id.clone()).or_default().bottom = at;
             false
@@ -864,15 +722,11 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     if s.bench.is_some() { view.chain_scroll_offset(crate::bench::note_scroll) } else { view }
 }
 
-/// The bar over the page: the tabs, then what's under way, the way out to the forge and Approve.
 fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
     let p = &page.look.p;
     let item = &page.item;
     let narrow = room < Room::Wide;
     let sliver = sliver(s);
-    // The tabs give way before the buttons do: their counts go, then they stand closer, then
-    // More's items go to the window's menu, and only then are they cut short (their keys still
-    // switch them) so Approve stays in reach.
     // Rune's headless tabs make them a tab list: each tab says which it is of how many, whether
     // it's the open one and which page it shows, and the arrows, Home and End move among them,
     // opening the one they land on.
@@ -890,7 +744,6 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         };
         let fresh = tab == Tab::Conversation && page.fresh;
         let mut label = tab.title().to_string();
-        // Where the tabs can be cut, the dot is drawn outside what cuts them (`TAB_FRESH`).
         let pad = if sliver {
             4.0
         } else if narrow {
@@ -900,7 +753,6 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         };
         let mut button = ChromeButton::new(format!("tab-{index}"), tab.title()).style(Chrome::Text).on(tab == open).strong(true).dot(fresh && !narrow).pad(pad);
         if count > 0 {
-            // On a sliver of a card the counts go first; a screen reader still hears them.
             if room > Room::Tight {
                 button = button.count(count);
             }
@@ -912,7 +764,6 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         if tab == open {
             tabs = tabs.selected(index);
         }
-        // The arrows move among the tabs, so a tab's tip (its keys) is the pointer's alone.
         let button = button.build(p);
         let button = match actions::keys_for(actions::tab_command(tab)) {
             Some(keys) => Tip::new(tab.title()).keys(Some(keys)).for_pointer(button),
@@ -921,8 +772,6 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
         tabs = tabs.tab(TabItem::new(tab.title(), label).controls(scroll_key(&item.id, tab)).trigger(button));
     }
     let tabs = tabs.on_select_tx(move |s: &mut App, index: usize, _: &str, tx: &mut Tx| go(s, tx, Jump::Tab(Tab::ALL[index]))).build_tablist();
-    // Short of room, the tabs scroll under faded edges, as the header's strip does, instead of
-    // stopping mid-word; the open one is brought into view.
     let tabs = if narrow {
         let shown = format!("tab-{}", Tab::ALL.iter().position(|t| *t == open).unwrap_or(0));
         let reveal = el().key(format!("reveal-{shown}")).a11y_hidden().transition(rune::Transition::none()).on_mount(move |_: &mut App, tx: &mut Tx| {
@@ -940,16 +789,12 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
             .scroll_margin(TAB_FADE)
             .child(tabs)
             .child(reveal);
-        // The unread dot hangs off the last tab's words. Drawn inside the scroller it was cut
-        // with them; here it's at the end of what shows of the tabs, which is the last tab's
-        // own end whenever that tab fits.
         let dot = page.fresh.then(|| el().key(TAB_FRESH).pin(None, Some(16.0), Some(1.0), None).size(5.0, 5.0).radius(2.5).fill(p.accent).inert());
         row().h(48.0).shrink().min_w(0.0).child(scroller).children(dot)
     } else {
         tabs
     };
     let r = row().key("bar").w_full().h(48.0).px(12.0).gap(8.0).center_y();
-    // The scroller takes what the buttons leave, so no spacer's second gap is lost beside it.
     let mut r = if narrow { r.child(row().grow(1.0).shrink().min_w(0.0).child(tabs)) } else { r.child(tabs).child(el().grow(1.0)) };
     if let Some(busy) = &s.store.busy {
         r = r.child(Spinner::new().size(14.0).build(&page.look.k).help(busy.clone()));
@@ -973,49 +818,31 @@ fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {
     col().w_full().child(r).child(rule(p))
 }
 
-/// Whether the bar offers Approve: on an open request that isn't mine (nobody approves their
-/// own), whichever tab is open.
 pub fn approves(item: &MergeRequest, mine: bool) -> bool {
     item.is_open() && !mine
 }
 
-/// Whether the bar offers to finish a review: where it offers Approve, and on my own while
-/// there's something of mine to send there: comments held, or a summary in hand (`summary`).
-/// The summary counts so that its box is never out of reach: the comments can go out and the
-/// summary be refused, and then it's all that's left.
 fn reviews(item: &MergeRequest, mine: bool, pending: usize, summary: bool) -> bool {
     item.is_open() && (!mine || pending > 0 || summary)
 }
 
-/// Whether a summary of `item`'s review is in hand: written in its box, sent or not, or being
-/// written, which is the panel open on it. An open panel stays until it's closed, whatever its
-/// box holds: emptied to be written again, the box is still where the caret is.
 fn summary_waits(s: &App, item: &MergeRequest) -> bool {
     s.review_panel.as_ref() == Some(&item.id) || !s.draft_text(&DraftKey::Summary(item.id.clone())).is_empty()
 }
 
-/// Whether the selected merge request's bar has the review button, which its panel hangs from.
 pub fn offers_review(s: &App, item: &MergeRequest) -> bool {
     reviews(item, s.store.is_mine(item), s.store.pending_count(item), summary_waits(s, item))
 }
 
-/// The scroller the tabs are in on a card too narrow for them, and how far it fades at an edge
-/// it has scrolled past.
 const TAB_SCROLL: &str = "tabs-scroll";
 const TAB_FADE: f32 = 16.0;
-/// The unread dot of a bar whose tabs scroll.
 const TAB_FRESH: &str = "tabs-fresh";
-/// What the tab row keeps past its last tab, so the unread dot hanging off it isn't cut.
 const TAB_DOT_ROOM: f32 = 3.0;
 
-/// The key of the bar's Approve.
 const APPROVE_BUTTON: &str = "approve";
 
-/// The key of the review button, which the review panel hangs from and hands focus back to.
 const REVIEW_BUTTON: &str = "review-button";
 
-/// Review, with the number of comments held in it: it opens the panel that submits them. On a
-/// narrow card its icon alone, the count on its corner.
 fn review_button(s: &App, p: &Pal, item: &MergeRequest, room: Room, pending: usize) -> El {
     let open = s.review_panel.as_deref() == Some(item.id.as_str());
     let label = match pending {
@@ -1024,17 +851,12 @@ fn review_button(s: &App, p: &Pal, item: &MergeRequest, room: Room, pending: usi
         n => format!("Review, {n} pending comments"),
     };
     let count = |size: f32| crate::ui::components::count_pill(p, &pending.to_string(), size);
-    // With comments held, finishing the review is the next step, so Review is the filled one
-    // (and Approve goes neutral). On my own request it's the only button, so it stays quiet.
     let prominent = pending > 0 && !s.store.is_mine(item);
     let mut b = if room == Room::Wide {
         let b = action_button(p, REVIEW_BUTTON, Some(&I::BUBBLE_TEXT), "Review", prominent, true);
-        // The count's pill is the accent's on paper; on the filled button it's paper on the accent.
         if pending > 0 { b.child(if prominent { crate::ui::components::count_pill_on_accent(p, &pending.to_string(), 17.0) } else { count(17.0) }) } else { b }
     } else {
         let b = action_icon_button(p, REVIEW_BUTTON, &I::BUBBLE_TEXT, "Review", prominent, true);
-        // A ring of the bar's colour keeps the count off the button's outline.
-        // The pill hangs 6 points past the button's edge: a margin keeps 10 between it and the next.
         if pending > 0 {
             b.mr(8.0).child(el().pin(None, Some(-6.0), Some(-6.0), None).padding(1.5).radius(9.0).fill(p.paper).inert().child(count(15.0)))
         } else {
@@ -1047,15 +869,11 @@ fn review_button(s: &App, p: &Pal, item: &MergeRequest, room: Room, pending: usi
     b.label(label).expanded(open).tip_if_keys("Review", "review").on_press(actions::review)
 }
 
-/// The request the review panel is open on, while there's a button for it to hang from: the
-/// one on the card, as long as its bar still offers the review.
 pub fn reviewing(s: &App) -> Option<&MergeRequest> {
     let id = s.review_panel.as_ref()?;
     s.store.selected().filter(|m| &m.id == id && offers_review(s, m))
 }
 
-/// The panel under the review button: the summary, and the three ways to end the review.
-/// Approve and Request Changes aren't mine to give on my own request, so they aren't there.
 pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let item = reviewing(s)?;
     let id = &item.id;
@@ -1067,11 +885,8 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let summary = s.draft(&key).unwrap_or(&empty.0);
     let idle = s.store.busy.is_none();
     let note = s.store.review_note(item);
-    // A review needs something in it: a held comment, a summary, or a verdict that says enough.
-    // One whose words went out without their verdict has said it already.
     let said = pending > 0 || !summary.text.trim().is_empty() || s.store.verdict_owed(item);
     let edit_key = key.clone();
-    // The window's height under the review button, which is all the panel has to grow into.
     let room = rune::memo::layout_size("root").zip(rune::memo::window_layout(REVIEW_BUTTON)).map(|(window, [_, y, _, h])| window[1] - (y + h));
     let field = writing_area(summary)
         .placeholder("Sum up your review, if you like. Markdown works.")
@@ -1093,19 +908,15 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
         .padding(10.0);
     let field = crate::ui::spelling::checked(field, &summary.text);
     let held = match pending {
-        // Mine has no verdict to give: what's written here goes as a comment.
         0 if mine => "Nothing pending. Your summary posts as a comment.".to_string(),
         0 => "Nothing pending yet. Your summary and verdict post on their own.".to_string(),
         1 => "1 pending comment posts with it.".to_string(),
         n => format!("{n} pending comments post with it."),
     };
     let mut verdicts = row().w_full().gap(8.0).center_y().justify_end();
-    // Nobody approves their own or asks themselves for changes: on mine, Comment stands alone.
     for verdict in Verdict::ALL.into_iter().filter(|v| !mine || *v == Verdict::Comment) {
         let enabled = outbox::allowed(verdict, idle, said, mine);
         let id = id.clone();
-        // The filled one is the verdict ⌘↩ sends, as everywhere a comment is written.
-        // An approval waits for the changes it approves; the other verdicts don't.
         if let Some(why) = s.store.approval_waits(item).filter(|_| verdict == Verdict::Approve && enabled) {
             verdicts = verdicts.child(action_button_waiting(p, outbox::verdict_key(verdict), None, verdict.title(), why));
             continue;
@@ -1114,8 +925,6 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
         let button = button.on_press(move |s: &mut App| s.submit_review(&id, verdict));
         verdicts = verdicts.child(button.tip(verdict.title(), outbox::keys_of(verdict)));
     }
-    // The panel never outgrows the window: the list of comments gives way and scrolls, and the
-    // heading, the summary and the verdicts stay where they are.
     let mut body = col()
         .w_full()
         .padding(14.0)
@@ -1129,8 +938,6 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
     body = body.children(outbox::list(s, p, item, &outbox::entries(threads, head, files)));
     body = body.child(col().key("review-summary").w_full().child(field));
-    // Each verdict's keys as keycaps before its name. An item never breaks inside itself: where
-    // the three don't fit a line (their names off macOS), the last goes whole to the next.
     let hints = Verdict::ALL.into_iter().filter(|v| !mine || *v == Verdict::Comment).filter_map(|verdict| {
         let caps = crate::ui::tips::keycaps(k, &outbox::keys_of(verdict)?);
         Some(row().gap(5.0).center_y().child(caps).child(text(verdict.title()).font(ui(12.0, 400.0)).color(p.tertiary).single_line()))
@@ -1139,7 +946,6 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     if mine {
         body = body.child(text(format!("This {} is yours, so you can only comment on it.", item.kind().noun())).font(ui(12.0, 400.0)).color(p.tertiary).wrap());
     }
-    // Why an approval here wasn't sent, and how to finish: it stays after its message has gone.
     if let Some(note) = note {
         let mark = icon(&I::EXCLAIM_CIRCLE, 13.0).color(p.amber).a11y_hidden();
         let words = text(note.to_string()).font(ui(12.0, MEDIUM)).color(p.text).wrap().grow(1.0).shrink().min_w(0.0);
@@ -1166,15 +972,11 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     Some(layers)
 }
 
-/// The way out to the forge, as its icon alone, bare like More beside it: the window's toolbar
-/// has the same button, and this one is named in its label and tip, with ⌘O.
 fn forge_button(p: &Pal, item: &MergeRequest) -> El {
     let title = format!("Open in {}", item.kind().name());
     ChromeButton::new("open-forge", title.clone()).icon(&I::ARROW_UP_RIGHT, 14.0).build(p).tip_for(title, "open").on_press(actions::open_in_browser)
 }
 
-/// The rows of the Changes tab and of the Conversation tab with their keys, where the threads
-/// go, and whether one has something new.
 #[derive(Clone)]
 struct PageRows {
     rows: Rc<Vec<Row>>,
@@ -1188,20 +990,16 @@ struct PageRows {
     since: Option<Rc<crate::data::since::Since>>,
     tree: Rc<FileTree>,
     fresh: bool,
-    /// Counts the times the rows were worked out, so the list re-reads its keys only then.
     version: u64,
     code: CodeRows,
     filter: Rc<Filtered>,
     kept: Option<Rc<Vec<bool>>>,
 }
 
-/// What those rows are made of. Changes and threads compare by pointer: the store shares them.
 struct Inputs {
     item: String,
-    /// When I last looked at it before this visit, which decides what's new.
     seen: Option<f64>,
     diffs: Option<Loadable<Rc<Vec<FileDiff>>>>,
-    /// During a checkpoint comparison the Conversation tab still links to the full diff.
     full: Option<Loadable<Rc<Vec<FileDiff>>>>,
     talk: Option<Loadable<Rc<Vec<Discussion>>>>,
     head: Option<String>,
@@ -1210,29 +1008,19 @@ struct Inputs {
     file_count: i64,
     viewed_revision: u64,
     viewer: Option<String>,
-    /// How each file is folded: 0 open, 1 collapsed, 2 a large file expanded.
     folds: Vec<u8>,
     expanded_exports: Vec<usize>,
-    /// The file list's folders opened or closed by hand: their paths, and whether they're open.
     folders: Vec<(String, bool)>,
-    /// The store's `context_version`: how much of the files' gaps shows, and their texts.
     context: u64,
     mode: DiffMode,
-    /// In commit mode, the commits, and which are folded and which large files are expanded.
     commits: Option<Loadable<Rc<CommitSet>>>,
     commit_view: Vec<u8>,
-    /// What the quick filter hides: none in commit mode.
     quick: Option<Hide>,
-    /// The files it hides that a jump asked for.
     revealed: Vec<usize>,
-    /// What the experimental filter narrows the file list to: none while it's off or empty.
     find: Option<files::Narrowing>,
-    // Reorder only when the walkthrough or viewed marks change; the last is whether the reading order is showing.
     guided: Option<(Rc<guide::Steps>, u64, bool)>,
     scoped: bool,
-    /// Whether changed pictures are compared (experimental).
     pictures: bool,
-    /// Experimental: Rune's diff view draws the files' lines, so the page lists none of them.
     kit: bool,
 }
 
@@ -1262,7 +1050,6 @@ impl Inputs {
             && self.folders == other.folders
             && self.context == other.context
             && self.mode == other.mode
-            // In file mode there are no commits; in commit mode they may be loading still.
             && self.commits.is_some() == other.commits.is_some()
             && same(&self.commits, &other.commits)
             && self.commit_view == other.commit_view
@@ -1277,16 +1064,10 @@ impl Inputs {
 }
 
 thread_local! {
-    /// The rows of each request on screen, kept while what they're made of stays the same: a
-    /// big diff has tens of thousands of rows, too many to list again every frame, or on every
-    /// switch of tab. One entry per request, the one drawn last first: with a request in a
-    /// window of its own, each window's keys read its own rows whatever the other drew since.
-    /// It holds no more than the requests on screen (`windows::on_screen`), so one, usually.
     static PAGE_ROWS: RefCell<Vec<(Inputs, PageRows)>> = const { RefCell::new(Vec::new()) };
     static VERSION: Cell<u64> = const { Cell::new(0) };
 }
 
-/// Reads the rows kept for the request `id`, as its page last drew them; none before it has.
 fn kept_page<T>(id: &str, read: impl FnOnce(&Inputs, &PageRows) -> Option<T>) -> Option<T> {
     PAGE_ROWS.with(|cache| {
         let cache = cache.borrow();
@@ -1295,7 +1076,6 @@ fn kept_page<T>(id: &str, read: impl FnOnce(&Inputs, &PageRows) -> Option<T>) ->
     })
 }
 
-/// How many requests' rows are kept, for the self-tests.
 #[cfg(test)]
 fn kept_pages() -> usize {
     PAGE_ROWS.with(|cache| cache.borrow().len())
@@ -1310,8 +1090,6 @@ fn page_rows(
     commits: Option<&Loadable<Rc<CommitSet>>>,
 ) -> PageRows {
     let files: &[FileDiff] = diffs.and_then(Loadable::value).map_or(&[], |f| f.as_slice());
-    // This runs for every file each time the view does: nothing folded costs nothing, and
-    // otherwise one key per file serves both lookups.
     let folds = if s.collapsed.is_empty() && s.expanded_large.is_empty() {
         vec![0; files.len()]
     } else {
@@ -1377,7 +1155,6 @@ fn page_rows(
         pictures: image_diff::enabled(),
         kit: commits.is_none() && kit_diff::shows(s, item),
     };
-    // With one window the request drawn last is the one drawn now, so the first is the hit.
     let cached = PAGE_ROWS.with(|c| c.borrow().iter().find(|(was, _)| was.item == inputs.item).and_then(|(was, rows)| was.same(&inputs).then(|| rows.clone())));
     if let Some(rows) = cached {
         return rows;
@@ -1446,7 +1223,6 @@ fn page_rows(
                     rows.push(Row::Picture(f));
                 }
                 if let Some(why) = unshown(item, file) {
-                    // A picture's row says this itself when the file turns out not to be one.
                     if !picture {
                         rows.push(Row::Notice(f, why, false));
                     }
@@ -1513,8 +1289,6 @@ fn page_rows(
         filter,
         kept,
     };
-    // These take the place of the request's last, and go first. What's kept for a request no
-    // longer on screen goes, so the rows held never outnumber the windows showing one.
     let on_screen = crate::ui::windows::on_screen(s);
     PAGE_ROWS.with(|c| {
         let mut kept = c.borrow_mut();
@@ -1524,8 +1298,6 @@ fn page_rows(
     made
 }
 
-/// What copying reads for these `rows`. Its revision comes from what their lines say rather than
-/// from `version`, so a comment arriving doesn't let go of a selection.
 fn code_rows(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: &[String], files: &[FileDiff]) -> CodeRows {
     let files = match inputs.commits.as_ref().and_then(Loadable::value) {
         Some(set) => set.files.as_slice(),
@@ -1558,8 +1330,6 @@ fn code_rows(s: &App, item: &MergeRequest, inputs: &Inputs, rows: &[Row], keys: 
     CodeRows { hunks: Rc::new(hunks), revision: revision.finish(), shown: Rc::new(shown), digits: Rc::new(digits) }
 }
 
-/// A file's lines with the gaps around its hunks: the lines shown from each gap's ends, the
-/// gap's row while some of it is hidden, and the hunk headers the keyboard can land on.
 fn context_rows(s: &App, item: &MergeRequest, f: usize, file: &FileDiff, mode: DiffMode, rows: &mut Vec<Row>) {
     let gaps = s.store.gaps(item, file);
     let has_text = s.store.file_text(item, file).is_some_and(|t| t.value().is_some());
@@ -1588,7 +1358,6 @@ fn context_rows(s: &App, item: &MergeRequest, f: usize, file: &FileDiff, mode: D
     }
 }
 
-/// The row that shows `item` of a file in `mode`.
 fn row_of(f: usize, item: Item, file: &FileDiff, mode: DiffMode) -> Row {
     match item {
         Item::Line(l) if mode == DiffMode::Split && file.lines[l].kind == LineKind::Context => Row::Split(f, Some(l), Some(l)),
@@ -1598,7 +1367,6 @@ fn row_of(f: usize, item: Item, file: &FileDiff, mode: DiffMode) -> Row {
     }
 }
 
-/// The row that shows line `l` of file `f` in the mode now, and the line it is keyed by.
 fn row_for(files: &[FileDiff], f: usize, l: usize) -> (Row, usize) {
     let mode = prefs::read(|p| p.diff_mode);
     let Some(file) = files.get(f).filter(|file| l < file.lines.len()) else { return (Row::Line(f, l), l) };
@@ -1606,7 +1374,6 @@ fn row_for(files: &[FileDiff], f: usize, l: usize) -> (Row, usize) {
     (row_of(f, item, file, mode), item.anchor())
 }
 
-/// What a file says in place of lines it has none of to show; none for a file that shows them.
 fn unshown(item: &MergeRequest, file: &FileDiff) -> Option<String> {
     if file.too_large || (file.diff.is_empty() && file.collapsed) {
         Some(format!("This diff is too large to show here. Open it in {}.", item.kind().name()))
@@ -1617,12 +1384,10 @@ fn unshown(item: &MergeRequest, file: &FileDiff) -> Option<String> {
     }
 }
 
-/// A long or generated file, whose lines wait for a click.
 fn waits_for_click(file: &FileDiff) -> bool {
     file.lines.len() > LARGE_FILE || file.generated_file
 }
 
-/// The Conversation tab's rows: every thread, those on a line too, then the comment box.
 fn conversation_rows(talk: Option<&Loadable<Rc<Vec<Discussion>>>>, threads: usize) -> Vec<Row> {
     let mut rows = Vec::new();
     match talk {
@@ -1639,8 +1404,6 @@ fn conversation_rows(talk: Option<&Loadable<Rc<Vec<Discussion>>>>, threads: usiz
     rows
 }
 
-/// Shows the tab `jump` is on, and scrolls to the place it names there: a file unfolds first,
-/// and a line's file shows all its lines.
 pub fn go(s: &mut App, tx: &mut Tx, jump: Jump) {
     if !matches!(jump, Jump::Tab(_)) {
         history::remember(s);
@@ -1658,7 +1421,6 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
     }
     let files = s.store.review_files(&id).and_then(Loadable::value).cloned().unwrap_or_default();
     if matches!(jump, Jump::File(Some(_)) | Jump::Line(_)) && commits::on() {
-        // Files and threads are the whole request's: the list goes back to its files to show them.
         prefs::update(|p| p.commits_mode = false);
     }
     match jump {
@@ -1698,7 +1460,6 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
             let threads = s.store.discussions.get(&id).and_then(Loadable::value).cloned().unwrap_or_default();
             let head = s.store.diff_refs.get(&id).map(|r| r.head_sha.as_str());
             let Some((f, l)) = threads.iter().find(|t| t.id == thread).and_then(|t| line_of(t, head, &files)) else { return };
-            // The reader is in the thread's file now: V marks that one. A file the quick filter hides shows for it.
             filter::reveal(s, &id, &files, f);
             let (row, anchor) = row_for(&files, f, l);
             s.spies.entry(id.clone()).or_default().file = Some(Picked::new(f, row));
@@ -1721,8 +1482,6 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
     }
 }
 
-/// An analysis result may have no line in the current request (e.g. a reverted edit).
-/// Fall back to the file header in that case.
 pub fn open_source(s: &mut App, tx: &mut Tx, f: usize, line: Option<i64>) {
     let Some(id) = s.store.selected_id.clone() else { return };
     let Some(files) = s.store.review_files(&id).and_then(Loadable::value).cloned() else { return };
@@ -1755,26 +1514,19 @@ fn open_diff_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>,
     }
 }
 
-/// Scrolls `tab`'s row `key` to `at` points under the top of the page. A row far down a big diff
-/// isn't built yet: revealing it builds it, then it lands.
 fn land(tx: &mut Tx, tab: Tab, key: String, at: f32) {
     tx.scroll_into_view_in(tab.list_key(), key.clone());
     tx.scroll_key_to(format!("{}/{key}", tab.list_key()), at);
 }
 
-/// Whether the Changes tab lists commits rather than files.
 pub fn lists_commits() -> bool {
     commits::on()
 }
 
-/// `[` and `]`: the previous or next commit's header at the top, in commit mode. False in file
-/// mode, where the keys are for typing.
 pub fn step_commit(s: &mut App, tx: &mut Tx, by: i64) -> bool {
     commits::step(s, tx, by)
 }
 
-/// J and K: on the Changes tab, the next or previous file's header at the top; on another tab J
-/// opens the Changes tab. False with nothing open.
 pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
     if commits::on() {
         return commits::step(s, tx, by);
@@ -1798,28 +1550,20 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
         go(s, tx, Jump::File(target));
         return true;
     }
-    // Only the files the quick filter leaves are stepped through, and only when it hides some.
     let shown = files.as_ref().zip(s.store.item(&id)).and_then(|(files, item)| filter::shown(s, item, files));
     let to = step_to(shown.as_deref(), files.map_or(0, |f| f.len()), from, by);
     go(s, tx, Jump::File(to));
     true
 }
 
-/// N and P (`open`), ⇧N and ⇧P: the next or previous thread, open ones only or every one. On the
-/// Changes tab it's the threads on the diff's lines, in their order, each shown under its line;
-/// elsewhere the Conversation tab opens at the thread's card. It starts from the thread it last
-/// went to while that's on screen, or else from the first row on screen, and stops at the ends,
-/// saying so. False with nothing open.
 pub fn step_thread(s: &mut App, tx: &mut Tx, forward: bool, open: bool) -> bool {
     let Some(id) = s.store.selected_id.clone() else { return false };
     let tab = if s.tab(&id) == Tab::Changes { Tab::Changes } else { Tab::Conversation };
     let (threads, places) = thread_places(s, &id, tab);
     let mut spy = s.spies.get(&id).cloned().unwrap_or_default();
     if tab == Tab::Changes && (commits::on() || s.store.scoped(&id)) {
-        // The rows on screen are a commit's, not the request's: N starts from the first thread, P from the last.
         spy.first[0] = if forward { (0, 0) } else { (usize::MAX, 0) };
     }
-    // Use visual ranks for traversal, keeping original file indices for the jump.
     let mut order: Vec<_> = places.iter().filter(|(_, t)| !open || is_open(&threads[*t])).copied().collect();
     if tab == Tab::Changes
         && !s.store.scoped(&id)
@@ -1855,8 +1599,6 @@ pub fn step_thread(s: &mut App, tx: &mut Tx, forward: bool, open: bool) -> bool 
     true
 }
 
-/// Each thread's place on `tab` of request `id`, and its index, in the tab's order: (file, line)
-/// for those on the diff's lines in the changes, (index, 0) for every one in the conversation.
 fn thread_places(s: &App, id: &str, tab: Tab) -> (Rc<Vec<Discussion>>, Vec<((usize, usize), usize)>) {
     let threads = s.store.discussions.get(id).and_then(Loadable::value).cloned().unwrap_or_default();
     let places = if tab == Tab::Changes {
@@ -1864,12 +1606,10 @@ fn thread_places(s: &App, id: &str, tab: Tab) -> (Rc<Vec<Discussion>>, Vec<((usi
         let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
         let placed = Placed::new(&threads, head, &files);
         let mode = prefs::read(|p| p.diff_mode);
-        // In Inline and Split a row can hold two lines, out of their order: a thread goes by its row's place.
         let place = |(f, l): (usize, usize)| match files.get(f) {
             Some(file) if mode != DiffMode::Unified => (f, diff::items(file, mode).iter().find(|i| i.has(l)).map_or(l, |i| i.place())),
             _ => (f, l),
         };
-        // N and P go by the threads the Changes tab shows: those on a file the quick filter hides are in the conversation.
         let filter = s.store.item(id).map(|item| filter::current(s, item, &files));
         let shown = |f: usize| filter.as_ref().is_none_or(|filter| !filter.is_hidden(f));
         let mut places: Vec<_> = placed.at.iter().enumerate().filter_map(|(t, at)| at.filter(|&(f, _)| shown(f)).map(|at| (place(at), t))).collect();
@@ -1881,7 +1621,6 @@ fn thread_places(s: &App, id: &str, tab: Tab) -> (Rc<Vec<Discussion>>, Vec<((usi
     (threads, places)
 }
 
-/// Picks thread `t` (`thread` by id) on `tab` for the keys, and gives the jump that shows it.
 fn pick(s: &mut App, id: &str, tab: Tab, thread: &str, places: &[((usize, usize), usize)], t: usize) -> Jump {
     let row = match places.iter().find(|(_, i)| *i == t) {
         Some(((f, l), _)) if tab == Tab::Changes => row_for(&s.store.diffs.get(id).and_then(Loadable::value).cloned().unwrap_or_default(), *f, *l).0,
@@ -1891,8 +1630,6 @@ fn pick(s: &mut App, id: &str, tab: Tab, thread: &str, places: &[((usize, usize)
     if tab == Tab::Changes { Jump::Line(thread.to_string()) } else { Jump::Thread(thread.to_string()) }
 }
 
-/// A thread of the selected request picked on `tab` as N would pick it, and the jump to it, for
-/// the scenes. None when the tab doesn't show it.
 pub fn pick_thread(s: &mut App, tab: Tab, thread: &str) -> Option<Jump> {
     let id = s.store.selected_id.clone()?;
     let (threads, places) = thread_places(s, &id, tab);
@@ -1900,7 +1637,6 @@ pub fn pick_thread(s: &mut App, tab: Tab, thread: &str) -> Option<Jump> {
     Some(pick(s, &id, tab, thread, &places, t))
 }
 
-/// The thread N or P is on, on the tab that's open: its id.
 fn picked_thread(s: &App, id: &str) -> Option<String> {
     let tab = s.tab(id);
     if tab == Tab::Overview {
@@ -1909,20 +1645,14 @@ fn picked_thread(s: &App, id: &str) -> Option<String> {
     s.spies.get(id)?.thread[slot(tab)].as_ref().map(|p| p.what.clone())
 }
 
-/// Fold Thread: folds the thread N or P is on, or opens it again.
 pub fn fold_picked(s: &mut App, tx: &mut Tx) -> bool {
     threads::toggle_picked(s, tx)
 }
 
-/// Fold All Threads, or with `open` Unfold All Threads: the threads on the changes' lines.
 pub fn fold_all(s: &mut App, tx: &mut Tx, open: bool) -> bool {
     threads::set_all(s, tx, open)
 }
 
-/// V, on the Changes tab: marks the file the reader is on viewed, folding it, and goes on to the
-/// next file not viewed yet, as the checkbox on its header and then J would; on a file already
-/// viewed, unmarks and unfolds it and stays. Above the first file it goes to the first not
-/// viewed. False on another tab or with nothing open.
 pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     let Some(item) = s.store.selected().cloned() else { return false };
     if s.tab(&item.id) != Tab::Changes {
@@ -1936,12 +1666,10 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     if files.is_empty() {
         return true;
     }
-    // With the keyboard in the file list, V is for the row it's on.
     if files::toggle_viewed(s, tx, &item, &files) {
         return true;
     }
     let spy = s.spies.get(&item.id).cloned().unwrap_or_default();
-    // The quick filter's hidden files aren't on the page to be marked or gone on to.
     let filter = filter::current(s, &item, &files);
     let shown = filter.shown();
     let hidden = filter.hidden_count();
@@ -1968,10 +1696,8 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     let f = shown[at];
     let now = guide::viewed(s, &files[f], &item) != Viewed::Yes;
     if now {
-        // The file folds: a control among its lines hands the keyboard to its head.
         walk::fold_takes_focus(s, tx, &item.id, f);
     }
-    // Capture the chapter before marking the file removes it from the guide.
     if now && guide::applies(s, &item, &files) {
         let next = guide::plan(s, &item, &files, &filter).after(f);
         set_viewed(s, &item, &files[f], true);
@@ -1988,14 +1714,12 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     let next = if now { next_unviewed(&viewed, at).map(|i| shown[i]) } else { Some(f) };
     go(s, tx, Jump::File(Some(next.unwrap_or(f))));
     if next.is_none() {
-        // The jump back to its header unfolds it; the file just marked stays folded.
         s.collapsed.insert(format!("{}|{}", item.id, files[f].id()));
         s.store.show(&every);
     }
     true
 }
 
-/// Marks a file viewed, folding it, or not, unfolding it: the Viewed checkbox and V.
 fn set_viewed(s: &mut App, item: &MergeRequest, file: &FileDiff, now: bool) {
     let key = s.fold_key(&item.id, &file.id());
     if s.store.scoped(&item.id) {
@@ -2005,7 +1729,6 @@ fn set_viewed(s: &mut App, item: &MergeRequest, file: &FileDiff, now: bool) {
         } else {
             s.store.scoped_marks.remove(&file.id());
         }
-        // Only transfer a mark if the two patches match.
         if let Some(full) = s.store.diffs.get(&item.id).and_then(Loadable::value).cloned()
             && let Some(current) = full.iter().find(|f| f.id() == file.id())
             && current.digest == file.digest
@@ -2022,7 +1745,6 @@ fn set_viewed(s: &mut App, item: &MergeRequest, file: &FileDiff, now: bool) {
     }
 }
 
-/// R: a reply to the thread N or P is on, with the caret in it; with none picked, how to pick one.
 pub fn reply_to_picked(s: &mut App, tx: &mut Tx) -> bool {
     let Some(item) = s.store.selected().cloned() else { return false };
     let Some(thread) = picked_thread(s, &item.id) else {
@@ -2037,15 +1759,12 @@ pub fn reply_to_picked(s: &mut App, tx: &mut Tx) -> bool {
         return true;
     }
     tx.instant();
-    // On a folded thread the box needs the card.
     threads::unfold(s, &item.id, &thread.id);
     s.replying.insert(format!("{}|{}", item.id, thread.id));
     focus_draft(s, tx, &DraftKey::Reply(item.id.clone(), thread.id.clone()));
     true
 }
 
-/// C: the comment box at the end of the conversation, with the caret in it. False with nothing
-/// open.
 pub fn write_comment(s: &mut App, tx: &mut Tx) -> bool {
     let open = s.store.selected_id.is_some();
     if open {
@@ -2054,13 +1773,10 @@ pub fn write_comment(s: &mut App, tx: &mut Tx) -> bool {
     open
 }
 
-/// Clears the Changes tab's quick filter, as Show all does.
 pub fn show_all_files(s: &mut App, tx: &mut Tx) {
     filter::show_all(s, tx);
 }
 
-/// The first file of `item` I haven't viewed, or have and it changed since, among those the quick
-/// filter shows.
 pub fn first_unviewed(s: &App, item: &MergeRequest) -> Option<usize> {
     let files = s.store.review_files(&item.id).and_then(Loadable::value)?;
     let filter = filter::current(s, item, files);
@@ -2070,7 +1786,6 @@ pub fn first_unviewed(s: &App, item: &MergeRequest) -> Option<usize> {
     files.iter().enumerate().position(|(f, file)| !filter.is_hidden(f) && s.store.viewed(file, item) != Viewed::Yes)
 }
 
-/// The conversation on its way: the outline of two threads, where the threads will be.
 fn threads_loading(p: &Pal, k: &Kit) -> El {
     let thread = |name: f32, lines: usize| {
         let words = col()
@@ -2087,10 +1802,7 @@ fn threads_loading(p: &Pal, k: &Kit) -> El {
     col().key("threads-loading").role("status").label("Loading the conversation…").w_full().gap(16.0).child(thread(132.0, 2)).child(thread(96.0, 3))
 }
 
-/// Centres a row's content in its tab's column, the reading measure or the changes' wider one,
-/// with the page's margins.
 fn frame(tab: Tab, room: Room, count: usize, i: usize, top: f32, content: El) -> El {
-    // A card with no room for the bar written out has none to spare for wide margins either.
     let reading = if room == Room::Wide { 44.0 } else { 22.0 };
     let (width, inset) = if tab == Tab::Changes { (PAGE_WIDTH, CHANGES_INSET) } else { (READING_WIDTH, reading) };
     let mut outer = row().w_full().px(inset).justify_center();
@@ -2103,7 +1815,6 @@ fn frame(tab: Tab, room: Room, count: usize, i: usize, top: f32, content: El) ->
     outer.child(col().w_full().max_w(width).child(content))
 }
 
-/// Row `i` of a tab's page, before the page's margins go round it.
 fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
     let p = &page.look.p;
     let k = &*page.look.k;
@@ -2199,8 +1910,6 @@ fn row_content(s: &App, page: &Page, tab: Tab, rows: &[Row], i: usize) -> El {
     content
 }
 
-/// A tab whose load failed: what the forge said, and the way to ask it again. The key is one
-/// the whole page has once, so the keyboard stays on it while the load runs and fails again.
 fn load_failed(p: &Pal, k: &Kit, item: &MergeRequest, tab: Tab, what: &str, message: &str) -> El {
     let it = item.clone();
     let again = action_button(p, "load-again", Some(&I::REFRESH), "Try Again", false, true).label(format!("Try loading the {what} again")).on_press(
@@ -2215,7 +1924,6 @@ fn load_failed(p: &Pal, k: &Kit, item: &MergeRequest, tab: Tab, what: &str, mess
     Callout::danger().role("alert").description(format!("Couldn’t load the {what}: {message}")).action(again).build(k).max_w(READING_WIDTH)
 }
 
-/// A part's title over a rule.
 fn heading(p: &Pal, title: &str) -> El {
     col()
         .w_full()
@@ -2224,7 +1932,6 @@ fn heading(p: &Pal, title: &str) -> El {
         .child(text(title.to_string()).font(serif(22.0, SEMIBOLD).lines(1.25)).color(p.text).pt(22.0).selectable(true).selection_color(p.selection()))
 }
 
-/// Where the review stands, in one sentence: what's left to view and which threads are open.
 fn sum_up(s: &App, page: &Page) -> String {
     let item = &page.item;
     let open = page.threads.iter().filter(|t| is_open(t)).count();
@@ -2249,8 +1956,6 @@ fn sum_up(s: &App, page: &Page) -> String {
     }
 }
 
-/// The end of the overview of a request I'm reviewing: where the review stands, and the way into
-/// the changes at the first file not viewed yet.
 fn standing(s: &App, p: &Pal, page: &Page) -> El {
     if page.since.is_some() || (guide::guided(s, &page.item) && !page.files.is_empty()) {
         return guide::overview(s, p, page);
@@ -2285,13 +1990,10 @@ fn standing(s: &App, p: &Pal, page: &Page) -> El {
     )
 }
 
-/// The end of the overview of an open request of my own: what stands between it and its merge.
 fn before_it_merges(s: &App, p: &Pal, item: &MergeRequest) -> El {
     col().w_full().gap(14.0).child(heading(p, "Before it merges")).child(crate::ui::mine::checklist(s, p, item))
 }
 
-/// The end of the overview of a request that's merged or closed, mine or not: there's nothing
-/// left to review or to do.
 fn how_it_ended(p: &Pal, item: &MergeRequest) -> El {
     let end = if item.state == "merged" { "was merged" } else { "was closed without merging" };
     col().w_full().gap(14.0).child(heading(p, "How it ended")).child(
@@ -2304,7 +2006,6 @@ fn how_it_ended(p: &Pal, item: &MergeRequest) -> El {
     )
 }
 
-/// How a request ended, and on one of mine just closed, the way to reopen it.
 fn how_it_ended_here(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let ended = how_it_ended(p, item);
     match crate::ui::manage::reopen_button(s, p, item) {
@@ -2313,27 +2014,20 @@ fn how_it_ended_here(s: &App, p: &Pal, item: &MergeRequest) -> El {
     }
 }
 
-/// The Conversation tab at the first thread someone can still resolve.
 pub fn jump_to_open_thread(s: &mut App, tx: &mut Tx) {
     destination::thread(s, tx, None);
 }
 
-/// Whether a thread that can be resolved has been; none for one that can't (a plain comment).
 fn resolved(thread: &Discussion) -> Option<bool> {
     let mut notes = thread.notes.iter().filter(|n| !n.system && !n.pending).peekable();
     (notes.peek()?.resolvable == Some(true)).then(|| notes.all(|n| n.resolved == Some(true)))
 }
 
-/// A thread someone can still resolve.
 fn is_open(thread: &Discussion) -> bool {
     resolved(thread) == Some(false)
 }
 
-/// Approve, or Revoke Approval once approved, as the `room` allows: written out, then Revoke
-/// for short, then their icons alone, named in full in their labels and tips.
 fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
-    // With comments pending the filled button is Review's; Approve waits as a neutral one. So
-    // it does where approving is rarely the next step, and its tip says which.
     let pending = s.store.pending_count(item);
     let quiet = approve_is_quiet(item).filter(|_| pending == 0);
     let prominent = pending == 0 && quiet.is_none();
@@ -2351,44 +2045,29 @@ fn approval_button(s: &App, p: &Pal, item: &MergeRequest, room: Room) -> El {
             }
         })
     } else {
-        // With comments pending it opens the review panel, where they go out with the approval,
-        // and its face says it opens something: "Approve…", as the command is "Finish Review…".
         let title = if pending > 0 { "Approve…" } else { "Approve" };
-        // Pressed with nothing pending it approves, which it can't before the changes are here
-        // to have been read: it waits for them, and its tip says so.
         if let Some(why) = s.store.approval_waits(item).filter(|_| pending == 0) {
             let waiting = match room {
                 Room::Tight => action_icon_button_waiting(p, APPROVE_BUTTON, &I::SEAL_CHECK, title, why),
                 _ => action_button_waiting(p, APPROVE_BUTTON, Some(&I::CHECK), title, why),
             };
-            // A scene holds its tip open, to draw it.
             return waiting.help_open(s.tip_held == Some(APPROVE_BUTTON));
         }
         let approve = match room {
-            // Its icon alone is a seal: a bare tick in a bordered square reads as a checkbox.
             Room::Tight => action_icon_button(p, APPROVE_BUTTON, &I::SEAL_CHECK, title, prominent, idle),
-            // Written out with its three dots it's a word longer than the tabs beside Ask have
-            // room for, so there it goes without its tick.
             Room::Narrow if pending > 0 => action_button(p, APPROVE_BUTTON, None, title, prominent, idle),
             _ => action_button(p, APPROVE_BUTTON, Some(&I::CHECK), title, prominent, idle),
         };
         let approve = match (pending, quiet) {
-            // Its name and keys, then why it isn't the filled button; said to a screen reader
-            // whether or not it has keys for the tip to carry it.
             (0, Some(why)) => Tip::new("Approve").command("approve").row(why).on(approve.description(why)),
             (0, None) => approve.tip_if_keys("Approve", "approve"),
             (1, _) => approve.tip_for("Opens your review, to send your pending comment with the approval", "approve"),
             _ => approve.tip_for("Opens your review, to send your pending comments with the approval", "approve"),
         };
-        // A scene holds its tip open, to draw it.
         approve.help_open(s.tip_held == Some(APPROVE_BUTTON)).on_press(actions::approve)
     }
 }
 
-/// Why Approve isn't the filled button on a request with nothing pending: it's still a draft,
-/// or its pipeline failed, and approving is rarely what comes next. The button is as it is
-/// with comments pending, neutral and working, so the loudest thing on screen isn't the step
-/// least likely to be right.
 pub(super) fn approve_is_quiet(item: &MergeRequest) -> Option<&'static str> {
     if item.draft {
         Some("Still a draft")
@@ -2399,7 +2078,6 @@ pub(super) fn approve_is_quiet(item: &MergeRequest) -> Option<&'static str> {
     }
 }
 
-/// Viewed, changed since, or not yet, its marks knocked out in `ink` (the surface under them).
 fn viewed_mark(p: &Pal, state: Viewed, ink: rune::Color) -> El {
     match state {
         Viewed::Yes => filled_mark(&I::DISC, &I::SMALL_CHECK, p.green, ink, 12.0).help("Viewed"),
@@ -2407,8 +2085,6 @@ fn viewed_mark(p: &Pal, state: Viewed, ink: rune::Color) -> El {
         Viewed::No => icon(&I::PLAIN_CIRCLE, 12.0).color(p.tertiary).help("Not viewed yet"),
     }
 }
-
-// MARK: Header
 
 fn header(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
     let mut top = row()
@@ -2458,7 +2134,6 @@ fn header(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
     c.child(reviewers(s, p, item))
 }
 
-/// "You opened this 2 days ago", for a merge request of my own.
 fn opened_line(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let line = format!("You opened this {}", relative(item.created_at));
     row()
@@ -2478,8 +2153,6 @@ fn request_line(s: &App, p: &Pal, item: &MergeRequest) -> El {
     };
     let line = format!("{name}{rest}");
     let spans = vec![Span::new(0, name.len()).weight(SEMIBOLD).color(p.text)];
-    // The picture and the sentence keep to one row, the sentence wrapping in what the picture
-    // leaves; only what's said after it goes to a line of its own on a narrow card.
     let asked = row()
         .gap(8.0)
         .items_start()
@@ -2501,7 +2174,6 @@ fn request_line(s: &App, p: &Pal, item: &MergeRequest) -> El {
 
 fn chips(p: &Pal, item: &MergeRequest, mine: bool) -> El {
     let branch = item.source_branch.clone();
-    // Its name says what a press does; the chip's own text, both branches, is read after it.
     let copies = chip(p, Some(&I::BRANCH), &format!("{} → {}", item.source_branch, item.target_branch), p.secondary, None, true)
         .key("branch")
         .role("button")
@@ -2514,7 +2186,6 @@ fn chips(p: &Pal, item: &MergeRequest, mine: bool) -> El {
         });
     let mut r = row().w_full().gap(6.0).flex_wrap().child(reach(p, copies));
     let files = if item.file_count == 1 { "file" } else { "files" };
-    // The same green and red as the file list, so the totals read as the sum of its rows.
     r = r.child(
         row()
             .h(22.0)
@@ -2540,7 +2211,6 @@ fn chips(p: &Pal, item: &MergeRequest, mine: bool) -> El {
                 .child(text(format!("Pipeline {}", pipe.label().to_lowercase())).font(ui(12.0, MEDIUM)).color(p.secondary).single_line()),
         );
     }
-    // On my own, the next step says where the merge stands, stack and all.
     if item.is_open() && !mine {
         if let Some(status) = item.merge_status_label() {
             let tint = if item.merge_status.as_deref() == Some("conflict") { p.red } else { p.secondary };
@@ -2571,8 +2241,6 @@ fn reviewers(s: &App, p: &Pal, item: &MergeRequest) -> El {
             .child(avatar(s, p, &reviewer.person, 18.0))
             .child(text(name).font(ui(12.0, MEDIUM)).color(p.text).single_line())
             .child(mark);
-        // The whole line is what their card hangs from: it says the state the tooltip would.
-        // And it is a Tab stop while the card is on: few of them, once, at the head of the page.
         let said = format!("{}, {}", reviewer.person.name, reviewer.state.label());
         r = r.child(crate::ui::hover::person_stop(line.radius(5.0), p, &format!("reviewer-{}", reviewer.person.username), said, &reviewer.person, item));
     }
@@ -2587,25 +2255,15 @@ fn i_approved(s: &App, item: &MergeRequest) -> bool {
     item.approved_by.iter().any(|a| a.eq_ignore_ascii_case(&me.username))
 }
 
-// MARK: Changes
-
-/// The file list's head: how many of the files I've viewed, in words and as a bar, and under it
-/// the quick filter's chips when it's on. The count is of every file, hidden or not.
 fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     let files = &page.files;
     let narrow = page.room != Room::Wide;
-    // Below the Wide room the diff's layout is a menu, so the toolbar stays one line; the count
-    // shortens too where the reading order or the checkpoint's tools want the room.
     let compact = narrow && (guide::offers(s, &page.item, files) || guide::local_tools(s, &page.item));
     let (viewed, status) = viewed_status(s, page, compact);
     let done = viewed == files.len() && viewed > 0;
-    // The chips take what the toolbar has free, and a row of their own only when that's too little.
     let inline = chips_on_toolbar(s, page);
     let tight = inline == Some(OnToolbar::Tight);
-    // On a return visit the rows say why their files come first, so the reading order keeps
-    // only its menu, in this toolbar, and no line of its own.
     let order = since::marks_files(page.since.as_deref()).then(|| guide::order_menu(s, p, page, narrow || tight)).flatten();
-    // Below the Wide room the count's bar gives its place to that menu: the two don't both fit.
     let bar = (!tight && (!narrow || order.is_none()))
         .then(|| progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { PROGRESS_BAR }).a11y_hidden());
     let progress =
@@ -2635,7 +2293,6 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     }
 }
 
-/// Unified, Inline and Split as a menu named for the one that shows, where the switch has no room.
 fn diff_menu(p: &Pal) -> El {
     let now = prefs::read(|p| p.diff_mode);
     ChromeButton::new("diff-view-menu", now.name())
@@ -2658,8 +2315,6 @@ fn diff_menu(p: &Pal) -> El {
         })
 }
 
-/// Unified, Inline and Split as one control, the same as the Files and Commits switch beside it;
-/// a pick lays the diffs out at once.
 pub fn diff_switch(k: &Kit) -> El {
     let now = prefs::read(|p| p.diff_mode);
     let names: Vec<&str> = DiffMode::ALL.iter().map(|m| m.name()).collect();
@@ -2673,39 +2328,27 @@ pub fn diff_switch(k: &Kit) -> El {
         .build(k)
 }
 
-/// A slice of the file list's card: its sides, and with `top` its rounded top too. The list is
-/// one card drawn a row at a time, so a request touching thousands of files builds only the
-/// rows in sight.
 fn list_edge(p: &Pal, top: bool) -> El {
     let edge = col().w_full().px(1.0).fill(p.well);
     if top { edge.pt(6.0).corners([10.0, 10.0, 0.0, 0.0]).border_sides([1.0, 1.0, 0.0, 1.0], p.line) } else { edge.border_sides([0.0, 1.0, 0.0, 1.0], p.line) }
 }
 
-/// What remembers whether a folder of `item`'s file list is open.
 fn folder_key(id: &str, path: &str) -> String {
     format!("{id}|{path}")
 }
 
-/// Whether folder `d` of `item`'s file list is open: as it was left, or as the list's length
-/// decides; in a list the experimental filter narrows, as that says.
 fn folder_open(s: &App, item: &MergeRequest, tree: &FileTree, d: usize) -> bool {
     let path = &tree.folders[d].path;
     files::narrowed_open(s, &item.id, path).unwrap_or_else(|| s.folders.get(&folder_key(&item.id, path)).copied().unwrap_or_else(|| tree.opens(d)))
 }
 
-/// How far a row of the file list sits in for each folder it's in: a child's icon lines up
-/// under its folder's name.
 const LIST_INDENT: f32 = 22.0;
 
-/// A folder of the file list: its path from the folder it's in, how many files it holds (or of
-/// them I've viewed, once I've viewed some), their lines, and a viewed mark for the lot. A click
-/// opens or closes it, at once. The keyboard reaches it as a tree's row (`files`).
 fn folder_row(s: &App, p: &Pal, page: &Page, d: usize, seat: files::Seat) -> El {
     let item = &page.item;
     let folder = &page.tree.folders[d];
     let (id, path) = (item.id.clone(), folder.path.clone());
     let open = folder_open(s, item, &page.tree, d);
-    // In a list the experimental filter narrows, the row speaks of the files it leaves.
     let listed = files::folder(page, d);
     let states: Vec<Viewed> = listed.files.iter().map(|&f| s.store.viewed(&page.files[f], item)).collect();
     let viewed = states.iter().filter(|v| **v == Viewed::Yes).count();
@@ -2761,9 +2404,6 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize, seat: files::Seat) -> El 
     list_edge(p, false).child(files::item(row, p, seat, folder.depth, Some(open)))
 }
 
-/// A file of the file list: what kind of change it is, its name (its whole path in a flat
-/// list), its lines and whether I've viewed it. A click goes to its diff. The keyboard reaches it
-/// as a tree's row (`files`).
 fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
     let file = &page.files[f];
     let state = guide::viewed(s, file, &page.item);
@@ -2781,12 +2421,10 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
     let (label_at, depth) = if page.ordered { (0, 0) } else { (page.tree.label_at[f], page.tree.depth[f]) };
     let label =
         files::name(s, p, &page.item.id, path, label_at).font(mono(12.0, 400.0)).color(if state == Viewed::Yes { p.tertiary } else { p.text }).single_line();
-    // A whole path loses its folders first; a name in a folder keeps its start and its extension.
     let label = if label_at > 0 { label.truncate_middle() } else { label.truncate_head() }.grow(1.0).shrink().min_w(0.0);
     let whole = if file.renamed_file && file.old_path != file.new_path { format!("{} → {path}", file.old_path) } else { path.to_string() };
     let label = path_tip(label, &whole, label_at == 0 && whole == path);
     let (id, at) = (page.item.id.clone(), path.to_string());
-    // On a return visit the row says why the file wants another look, a changed patch included.
     let since = since::of(page.since.as_deref(), path);
     let hint = if since.is_some_and(since::says_changed) {
         None
@@ -2816,9 +2454,6 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
         .hover(p.hover)
         .child(el().w(14.0).center().child(icon(glyph, 12.0).color(tint)))
         .child(label);
-    // What's said of a file stands in one column, ending where the counts begin: what it exports,
-    // why it wants another look since my review, then where it is in the reading order. A viewed
-    // file's notes go quiet with its name, unless they're why it's to be looked at again.
     let quiet = state == Viewed::Yes && revisit.is_none();
     let mut notes = rune::row().gap(6.0).center_y().opacity(if quiet { 0.6 } else { 1.0 });
     let said = [exports::mark(p, file, exported), revisit, hint.map(|hint| entry_note(p, hint))];
@@ -2839,26 +2474,20 @@ fn entry_row(s: &App, p: &Pal, page: &Page, f: usize, seat: files::Seat) -> El {
     list_edge(p, false).child(files::item(row, p, seat, depth, None))
 }
 
-/// A note on a file's row in the list (its step, that it changed, what it exports): quiet words.
 fn entry_note(p: &Pal, says: String) -> El {
     text(says).font(ui(11.5, 400.0).features("'tnum' 1")).color(p.secondary).single_line()
 }
 
-/// A list row's whole path, as the tip of the `name` it shows. On the name and not on the row,
-/// which the keyboard focuses on its way down the list: a tip would open under every row it
-/// passed. A name that `says` the whole of it has a tip only while it's cut short.
 fn path_tip(name: El, whole: &str, says: bool) -> El {
     if says { name.help_when_truncated(whole) } else { name.help(whole) }
 }
 
-/// A single run for a whole path, so a narrow header clips its directory before its name.
 fn file_path(p: &Pal, path: &str) -> El {
     let basename = path.rfind('/').map_or(0, |slash| slash + 1);
     let name = Span::new(basename, path.len()).color(p.text).weight(MEDIUM);
     path_tip(rich(path.to_string(), vec![name]).font(mono(12.0, 400.0)).color(p.secondary).single_line().truncate_head().shrink().min_w(0.0), path, true)
 }
 
-/// Lines added and removed, each left out at none.
 fn counts(p: &Pal, added: usize, removed: usize) -> El {
     let mut r = row().gap(6.0);
     if added > 0 {
@@ -2870,7 +2499,6 @@ fn counts(p: &Pal, added: usize, removed: usize) -> El {
     r
 }
 
-/// Lines added and removed in two right-aligned columns, for lists whose rows line up.
 fn count_columns(p: &Pal, added: usize, removed: usize) -> El {
     let cell = |said: Option<String>, tint: rune::Color| {
         let c = row().min_w(40.0).justify_end();
@@ -2882,8 +2510,6 @@ fn count_columns(p: &Pal, added: usize, removed: usize) -> El {
     row().gap(6.0).child(cell((added > 0).then(|| format!("+{added}")), p.green)).child(cell((removed > 0).then(|| format!("−{removed}")), p.removed))
 }
 
-/// A file's bar: its name (a press on it is `fold`, which folds or unfolds the file), what kind
-/// of change it is, its threads and counts, and the Viewed checkbox. `open` is how it's drawn.
 fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&mut App) + 'static) -> El {
     let item = &page.item;
     let file = &page.files[f];
@@ -2957,7 +2583,6 @@ fn file_bar(s: &App, p: &Pal, page: &Page, f: usize, open: bool, fold: impl Fn(&
                 );
             },
         );
-    // The file J, K or V put the reader on wears the selected row's tint, as the queue's does.
     if s.spies.get(&item.id).and_then(|spy| spy.file.as_ref()).is_some_and(|picked| picked.what == f) {
         box_ = box_.fill(p.selected);
     }
@@ -2987,7 +2612,6 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
                 .gap(NOTE_GAP)
                 .child(text("Author’s note").font(ui(NOTE_LABEL, MEDIUM)).color(p.secondary))
                 .child(text(note.to_owned()).font(ui(NOTE_WORDS, 400.0)).color(p.text).wrap().selectable(true).selection_color(p.selection()));
-            // A band under it is the well's colour too: one hairline tells them apart.
             let rule = (exports || notes.is_some()).then(|| band_rule(p));
             content = content.child(col().w_full().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(words).children(rule));
         }
@@ -2996,22 +2620,16 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
     el().w_full().pb(if open { 0.0 } else { 14.0 }).child(box_)
 }
 
-/// The hairline between two bands of the well's colour under a file's header.
 fn band_rule(p: &Pal) -> El {
     el().w_full().h(BAND_RULE).fill(p.line)
 }
 
-/// Whether file `f`'s header ends in a band of the well's colour: the author's note, or what a
-/// local comparison found in it.
 fn header_bands(s: &App, page: &Page, f: usize) -> bool {
     let item = &page.item;
     guide::guided(s, item)
         && (page.steps.get(page.files[f].path()).is_some_and(|(_, note)| !note.is_empty()) || guide::annotation_parts(s, &page.look.p, page, f).is_some())
 }
 
-/// The 4 points between a file's header and its first row. Under a band of the well's colour
-/// they're the well's too, so no strip of paper shows between that band and a hunk's rule or
-/// the hidden lines' band, which gets the hairline that tells the two apart.
 fn top_row(s: &App, p: &Pal, page: &Page, rows: &[Row], i: usize) -> El {
     let top = el().w_full().h(4.0).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line);
     let banded = match i.checked_sub(1).map(|before| &rows[before]) {
@@ -3020,8 +2638,6 @@ fn top_row(s: &App, p: &Pal, page: &Page, rows: &[Row], i: usize) -> El {
         _ => false,
     };
     if !banded {
-        // Under the header J, K or V put the reader on they wear its tint, as they wear a
-        // band's: paper there was a seam between the header and its first hunk's rule.
         let picked = match (&rows[i], s.spies.get(&page.item.id).and_then(|spy| spy.file.as_ref())) {
             (Row::Top(f), Some(picked)) => picked.what == *f,
             _ => false,
@@ -3037,7 +2653,6 @@ fn viewed_toggle(p: &Pal, page: &Page, f: usize, state: Viewed) -> El {
     let file = page.files[f].clone();
     let on = state == Viewed::Yes;
     let mark = viewed_check(p, on);
-    // Three states: viewed, not, and viewed before it changed, which a checkbox calls mixed.
     let said = if state == Viewed::Changed { "Changed since viewed" } else { "Viewed" };
     let b = row().key("viewed").role("checkbox").label(said);
     let b = if state == Viewed::Changed { b.checked_mixed() } else { b.checked(on) };
@@ -3070,21 +2685,14 @@ fn viewed_toggle(p: &Pal, page: &Page, f: usize, state: Viewed) -> El {
     reach(p, down_the_page(tip, b))
 }
 
-/// The box of a Viewed checkbox, on a file's header and on a commit's. Ticked, it's the green a
-/// viewed file's mark has in the list (`viewed_mark`), its check knocked out the same way: every
-/// "viewed" in a review is one colour, and clay stays for unread, pending and action.
 pub(super) fn viewed_check(p: &Pal, on: bool) -> El {
     if on { filled_mark(&I::ROUNDED_FILL, &I::SMALL_CHECK, p.green, p.paper, 13.0) } else { icon(&I::SQUARE, 13.0).color(p.tertiary) }
 }
 
-/// What a Viewed checkbox stands on: ticked, the neutral fill of anything switched on.
 pub(super) fn viewed_ground(p: &Pal, checkbox: El, on: bool) -> El {
     if on { checkbox.fill(p.hover) } else { checkbox.hover(p.hover) }
 }
 
-/// A tip on a stop every file or thread has (Viewed, a thread's place): the pointer's alone, as
-/// on what the arrows move through, so Tab from one to the next down a long page doesn't open
-/// the same card at each. A screen reader is still told its keys.
 fn down_the_page(tip: Tip, control: El) -> El {
     tip.for_pointer(control)
 }
@@ -3102,7 +2710,6 @@ fn notice(s: &App, p: &Pal, page: &Page, f: usize, message: &str, expands: bool)
         let id = page.item.id.clone();
         t = reach_within(p, t.key("show-diff").role("button").label(message.to_string()).hover(p.hover)).on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
-            // Its lines take its place: the keyboard goes back to the file's head.
             walk::fold_takes_focus(s, tx, &id, f);
             s.expanded_large.insert(key.clone());
         });
@@ -3121,8 +2728,6 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     if line.kind == LineKind::Hunk {
         let picked = hunks::is_current(s, &item.id, f, l);
         let header = diff::hunk_text(p, &line.text);
-        // One hairline over the header, from edge to edge, under Ask and Explain too. The row
-        // is the hover group that brings those two to their full ink.
         return row()
             .w_full()
             .fill(p.paper)
@@ -3142,9 +2747,6 @@ fn line_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, l: usize) -> El {
     under_lines(s, p, k, page, f, &[(l, threads::Side::Whole)], col().w_full().fill(p.paper).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(view))
 }
 
-/// A diff row's card with what hangs under it: the threads on its lines (`lines` are their indices
-/// in the file, the old side's first, each with the part of the row its thread hangs in), and the
-/// comment box if one of them is being written.
 fn under_lines(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[(usize, threads::Side)], mut c: El) -> El {
     let item = &page.item;
     let file = &page.files[f];
@@ -3172,7 +2774,6 @@ fn under_lines(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[(usize
     c
 }
 
-/// Inline: a changed line once. Its comments go on the new line; threads on the old one sit here too.
 fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new: usize) -> El {
     let item = &page.item;
     let file = &page.files[f];
@@ -3188,7 +2789,6 @@ fn merged_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: usize, new:
     under_lines(s, p, k, page, f, &[(old, threads::Side::Whole), (new, threads::Side::Whole)], card)
 }
 
-/// Split: the old line beside the new. Each half's comment button writes on its own line.
 fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize>, new: Option<usize>) -> El {
     let item = &page.item;
     let file = &page.files[f];
@@ -3198,7 +2798,6 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
     let mut lines: Vec<usize> = old.into_iter().chain(new).collect();
     lines.dedup();
     let sites: Vec<find::Site> = lines.iter().map(|&l| find::Site::Line(l)).collect();
-    // A line both columns show has its thread under the new one.
     let marks = threads::marks(s, p, page, f, (old.filter(|&o| Some(o) != new), new));
     let halves =
         find::marked(s, page, f, &sites, diff::split_view_with(p, k, file, side(old), side(new), page.code.digits[f], Some(s.selecting_old_side), marks));
@@ -3211,12 +2810,8 @@ fn split_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, old: Option<usize
     under_lines(s, p, k, page, f, &hung, card)
 }
 
-// MARK: Context
-
-/// A gap of this many lines or fewer shows whole with one click.
 const SMALL_GAP: i64 = 20;
 
-/// A gap's row: the ways to show its lines, or the file loading for them. Clicks land at once.
 fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
     let item = &page.item;
     let file = &page.files[f];
@@ -3240,7 +2835,6 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
             .center_y()
             .radius(6.0)
             .hover(p.hover)
-            // Quiet between every hunk; the accent, which says “act”, only under the pointer.
             .hover_group_pointer()
             .child(icon(glyph, 12.0).color(p.secondary).group_color(p.accent))
             .child(text(title).font(ui(12.0, MEDIUM)).color(p.secondary).group_color(p.accent).single_line())
@@ -3251,8 +2845,6 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
             })
     };
     let noun = |n: i64| if n == 1 { "line" } else { "lines" };
-    // Its first glyph stands where the lines' code starts: the gutter, less a control's own inset
-    // and the 3 points of air its glyph has in its box.
     let columns = if prefs::read(|p| p.diff_mode) == DiffMode::Split { 1 } else { 2 };
     let inset = diff::gutter_width(columns, page.code.digits[f]) - 9.0;
     let mut controls = row().gap(2.0).center_y().grow(1.0).shrink().min_w(0.0);
@@ -3265,7 +2857,6 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
                 .child(text("Loading the file…").font(ui(12.0, 400.0)).color(p.secondary).single_line());
         }
         Some(Loadable::Failed(e)) => {
-            // Said whole, however long, with the way to try again in it; the row grows to hold it.
             let again = reveal(Reveal::Down, &I::REFRESH, "Try Again".into(), "Load the file again").focusable(true).press_on_return();
             let said = Callout::danger().role("alert").description(format!("Couldn’t load the file: {e}")).trailing(again).build(k);
             return row()
@@ -3298,7 +2889,6 @@ fn gap_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, gap: &Gap) -> El {
     row().w_full().h(30.0).center_y().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(el().w(inset)).child(controls)
 }
 
-/// A line from a gap, shown: a context line with both its numbers, coloured with the whole file.
 fn shown_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, new: i64, old: i64) -> El {
     let item = &page.item;
     let file = &page.files[f];
@@ -3331,18 +2921,11 @@ fn shown_row(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, new: i64, old: i6
     c
 }
 
-/// Where each thread sits in the changes: under the diff line it's about, when a line row shows
-/// that line. The rest (general comments, and positions outdated or not in the diff) are in the
-/// conversation only, where every thread is.
 #[derive(Default)]
 struct Placed {
-    /// Each thread's file and line, by the thread's index.
     at: Vec<Option<(usize, usize)>>,
     by_line: HashMap<(usize, usize), Vec<usize>>,
-    /// The threads under each file's lines.
     by_file: Vec<Vec<usize>>,
-    /// How many threads were left on files the quick filter hides, on a line the diff shows or
-    /// not, outdated or not. Counted only when the experiment hides a file.
     on_hidden: usize,
 }
 
@@ -3359,24 +2942,19 @@ impl Placed {
         placed
     }
 
-    /// How many threads were left on the files the quick filter hides.
     fn on_hidden(&self) -> usize {
         self.on_hidden
     }
 
-    /// Whether no thread is on a line of the changes.
     fn is_empty(&self) -> bool {
         self.by_line.is_empty()
     }
 
-    /// The threads under line `l` of file `f`.
     fn on(&self, f: usize, l: usize) -> &[usize] {
         self.by_line.get(&(f, l)).map_or(&[], Vec::as_slice)
     }
 }
 
-/// The file and the line of it a thread is on, when the diff shows that line and the thread was
-/// left on this version of it.
 fn line_of(thread: &Discussion, head: Option<&str>, files: &[FileDiff]) -> Option<(usize, usize)> {
     let position = thread.notes.iter().find(|n| !n.system).and_then(|n| n.position.as_ref())?;
     if let (Some(head), Some(at)) = (head, position.head_sha.as_deref()) {
@@ -3398,26 +2976,16 @@ fn line_of(thread: &Discussion, head: Option<&str>, files: &[FileDiff]) -> Optio
     Some((f, l))
 }
 
-// MARK: Discussion
-
-/// What a thread card shows above its notes.
 #[derive(Clone, Copy, PartialEq)]
 enum Head {
-    /// Nothing: it sits under its line.
     Bare,
-    /// The file and line it was left on.
     Place,
-    /// That place, as a way to its line in the changes.
     Link,
 }
 
-/// A thread's card; `here`, the one N or P went to, is outlined as keyboard focus is, and its
-/// Reply names R.
 fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion, shows: Head, here: bool) -> El {
     let notes: Vec<&Note> = thread.notes.iter().filter(|n| !n.system).collect();
     let resolved = resolved(thread) == Some(true);
-    // A thread on a line has a card on both tabs, and a box being written in is one text model:
-    // only the card on the open tab builds it, so the caret has one field to be in.
     let live = s.tab(&item.id) == if shows == Head::Bare { Tab::Changes } else { Tab::Conversation };
     let edge = if here { here_line(p) } else { p.strong_line };
     let mut c = col().key(format!("thread-{}", thread.id)).w_full().radius(10.0).fill(p.paper).border(1.0, edge).clip_rounded(10.0);
@@ -3458,7 +3026,6 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
     }
     for (index, note) in notes.iter().enumerate() {
         if index > 0 {
-            // A pending note's tint runs from the card's edge, so the rule over it does too.
             c = c.child(el().w_full().pl(if note.pending { 0.0 } else { 46.0 }).child(rule(p)));
         }
         c = c.child(note_view(s, p, k, item, thread, note, live));
@@ -3486,7 +3053,6 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
             let reply = reach_within(p, reply).on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.replying.insert(open.clone());
-                // The button gives way to the box, which has the caret.
                 focus_draft(s, tx, &key);
             });
             let mut foot = row().w_full().center_y().child(reply);
@@ -3502,26 +3068,19 @@ fn thread_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussi
     c
 }
 
-/// The outline of the thread the keys are on: the colour of rune-kit's focus ring in Mrow's
-/// palette, so it reads as where they act.
 fn here_line(p: &Pal) -> rune::Color {
     p.accent.alpha(0.55)
 }
 
-/// Whether `thread` is the one N or P went to on `tab`.
 fn is_here(s: &App, item: &MergeRequest, tab: Tab, thread: &Discussion) -> bool {
     s.spies.get(&item.id).and_then(|spy| spy.thread[slot(tab)].as_ref()).is_some_and(|p| p.what == thread.id)
 }
 
-/// A thread with something to reply to: a thread of my pending comments alone has nothing to reply
-/// to or resolve yet, and a plain comment off the diff takes none.
 fn takes_replies(thread: &Discussion) -> bool {
     let notes: Vec<&Note> = thread.notes.iter().filter(|n| !n.system).collect();
     notes.iter().any(|n| !n.pending) && (!thread.individual_note || notes.first().and_then(|n| n.position.as_ref()).is_some())
 }
 
-/// Resolves the thread, or reopens a resolved one. It reads so at once. On the thread the keys
-/// are on (`here`), its tip names the key that does the same.
 fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: bool, here: bool) -> El {
     let (it, th) = (item.clone(), thread.clone());
     let title = if resolved { "Unresolve" } else { "Resolve" };
@@ -3537,7 +3096,6 @@ fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: b
         .hover(p.hover)
         .child(icon(if resolved { &I::UNDO_CIRCLE } else { &I::CHECK }, 11.0).color(p.secondary))
         .child(text(title).font(ui(12.0, MEDIUM)).color(p.secondary));
-    // Its face says the words: the tip is there for the key, which is this thread's alone.
     let face = if here { face.tip_if_keys(name, "resolve-thread") } else { face };
     reach_within(p, face).on_press(move |s: &mut App, tx: &mut Tx| {
         tx.instant();
@@ -3546,26 +3104,21 @@ fn resolve_button(p: &Pal, item: &MergeRequest, thread: &Discussion, resolved: b
     })
 }
 
-/// Why E would do nothing to the thread N or P is on, for the palette: none picked, or one that
-/// nobody resolves. None when it would resolve or reopen it.
 pub fn cannot_resolve(s: &App) -> Option<&'static str> {
     resolving(s).err()
 }
 
-/// Whether the thread N or P is on is resolved, for the command's title. None with none to resolve.
 pub fn picked_is_resolved(s: &App) -> Option<bool> {
     resolving(s).ok().map(|(_, _, done)| done)
 }
 
 const PICK_TO_RESOLVE: &str = "Press N to pick a thread to resolve.";
 
-/// The thread N or P is on with its request, and whether it's resolved; or why it can't be.
 fn resolving(s: &App) -> Result<(MergeRequest, Discussion, bool), &'static str> {
     let item = s.store.selected().ok_or(PICK_TO_RESOLVE)?;
     let picked = picked_thread(s, &item.id).ok_or(PICK_TO_RESOLVE)?;
     let threads = s.store.discussions.get(&item.id).and_then(Loadable::value).ok_or(PICK_TO_RESOLVE)?;
     let thread = threads.iter().find(|t| t.id == picked).ok_or(PICK_TO_RESOLVE)?;
-    // As the card's own button: on an open request, a thread that takes replies and can be resolved.
     match resolved(thread).filter(|_| takes_replies(thread)) {
         Some(done) if item.is_open() => Ok((item.clone(), thread.clone(), done)),
         Some(_) => Err("Threads on a request that isn’t open stay as they are."),
@@ -3573,8 +3126,6 @@ fn resolving(s: &App) -> Result<(MergeRequest, Discussion, bool), &'static str> 
     }
 }
 
-/// E: resolves the thread N or P is on, or reopens it if it's resolved; with none picked, or one
-/// that can't be, says so. False with nothing open.
 pub fn resolve_picked(s: &mut App, tx: &mut Tx) -> bool {
     if s.store.selected().is_none() {
         return false;
@@ -3598,7 +3149,6 @@ fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion
         meta.child(text(relative(note.created_at)).font(ui(12.0, 400.0)).color(p.tertiary).single_line().help(long_date(note.created_at)))
     };
     if s.store.is_fresh(item, note) {
-        // A word as well as the dot, so it isn't told by colour alone.
         meta = meta.child(
             row()
                 .gap(4.0)
@@ -3646,7 +3196,6 @@ fn note_view(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, thread: &Discussion
     if note.pending {
         r.fill(p.accent.alpha(0.05))
     } else if mine {
-        // Edit and Delete show while the pointer is over the comment, or Tab reaches them.
         r.hover_group().hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
     } else {
         r
@@ -3670,10 +3219,8 @@ fn note_buttons(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, note
     if item.kind().deletes_note(thread) {
         let delete =
             ChromeButton::new(format!("delete-{n}"), "Delete").icon(&I::TRASH, 13.0).enabled(idle).build(p).on_press(move |s: &mut App, tx: &mut Tx| {
-                // Deleting can't be taken back, so it asks first, as merging does.
                 tx.instant();
                 s.confirm_delete = Some((id.clone(), th.clone(), n));
-                // The button goes as the question comes: the keyboard goes to its safe answer.
                 if tx.by_keys() {
                     tx.focus_when_shown_in(confirm_delete_key(n), "cancel", true);
                 }
@@ -3687,8 +3234,6 @@ fn confirm_delete_key(note: i64) -> String {
     format!("confirm-delete-{note}")
 }
 
-/// Takes back the question before a comment is deleted: its Cancel, and Escape. The keyboard,
-/// when it was on the question's buttons, goes back to the Delete that asked.
 pub fn cancel_delete(s: &mut App, tx: &mut Tx) {
     tx.instant();
     let Some((id, _, note)) = s.confirm_delete.take() else { return };
@@ -3697,7 +3242,6 @@ pub fn cancel_delete(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// The second press that deletes a posted comment, under its text.
 fn delete_confirmation(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, note: &Note) -> El {
     let idle = s.store.busy.is_none();
     let (id, th, n) = (item.id.clone(), thread.id.clone(), note.id);
@@ -3717,10 +3261,7 @@ fn delete_confirmation(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussio
         .child(delete.on_press(move |s: &mut App| s.delete_posted(&id, &th, n)))
 }
 
-/// "Pending": a comment held in my review, which nobody else sees until it's submitted.
 fn pending_mark(p: &Pal) -> El {
-    // On paper the pill is two thirds of the soft accent: at the whole of it, over the note's own
-    // tint, the accent's ink falls a hair under 4.5 to 1 at this size.
     let fill = if p.dark { p.accent_soft } else { p.accent_soft.alpha(p.accent_soft.a * 2.0 / 3.0) };
     el().h(18.0)
         .px(6.0)
@@ -3731,7 +3272,6 @@ fn pending_mark(p: &Pal) -> El {
         .child(text("Pending").font(ui(11.0, SEMIBOLD)).color(p.accent).single_line())
 }
 
-/// Edit and Delete on a pending comment of mine.
 fn draft_buttons(s: &App, p: &Pal, item: &MergeRequest, note: &Note) -> El {
     let idle = s.store.busy.is_none();
     let (id, editing) = (item.id.clone(), note.clone());
@@ -3756,7 +3296,6 @@ fn draft_buttons(s: &App, p: &Pal, item: &MergeRequest, note: &Note) -> El {
 /// the box's first control: rune-kit's text area keeps the field itself inside a keyed scroller,
 /// so no path of keys names it.
 pub(crate) fn focus_draft(s: &App, tx: &mut Tx, key: &DraftKey) {
-    // Experimental: in Rune's diff view a box is under its line there, not in the page's list.
     let within = kit_diff::holds(s, key.item()).unwrap_or_else(|| s.tab(key.item()).list_key());
     tx.focus_when_shown_in(within, composer_key(key), false);
 }
@@ -3797,9 +3336,6 @@ pub(crate) fn review_action(s: &App, key: &DraftKey) -> ReviewAction {
     if s.store.has_pending_review(item) { ReviewAction::AddToReview } else { ReviewAction::StartReview }
 }
 
-/// A comment box: the text, "⌘↩ to post", and Cancel (for all but the comment at the end) and
-/// post. Where a review in progress can hold the comment, it offers that too, and once a review
-/// is under way, holding it is what ⌘↩ does.
 pub fn composer(s: &App, p: &Pal, k: &Kit, key: DraftKey, placeholder: &str, submit: &str, compact: bool) -> El {
     let empty = TextEditHolder::empty();
     let edit = s.draft(&key).unwrap_or(&empty.0);
@@ -3892,7 +3428,6 @@ fn cancel(s: &mut App, key: &DraftKey) {
     }
 }
 
-/// An empty draft for a box nobody has typed in yet.
 struct TextEditHolder(rune::TextEdit);
 
 impl TextEditHolder {
@@ -3901,7 +3436,6 @@ impl TextEditHolder {
     }
 }
 
-/// Opens the comment box under a diff line (a `DraftKey::Line` or `Context`) and puts the caret in it.
 pub fn comment_on_line(s: &mut App, tx: &mut Tx, key: DraftKey) {
     focus_draft(s, tx, &key);
     s.line_range.alone();
@@ -3912,7 +3446,6 @@ pub fn comment_on_line(s: &mut App, tx: &mut Tx, key: DraftKey) {
 mod tests {
     use super::*;
 
-    /// The window on the first review's changes, showing `files`, in the default settings.
     fn changes(files: Vec<FileDiff>, prepare: impl FnOnce(&mut App, &MergeRequest)) -> rune::Runtime<App> {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let (accounts, diffs, threads) = crate::fixtures::load();
@@ -3932,13 +3465,9 @@ mod tests {
     }
 
     thread_local! {
-        /// What the open Changes tab's list was last told its first rows would be, by row key.
         pub(super) static ESTIMATED: RefCell<Vec<(String, Option<f32>)>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// Draws `scene` in a window of `size` and checks every row of the changes that's built
-    /// against what the list was told to expect of it. Returns the kinds of row it checked, by
-    /// the start of their keys.
     fn rows_are_as_tall_as_estimated(scene: fn(&mut App), size: (f32, f32)) -> std::collections::BTreeSet<String> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
@@ -3952,9 +3481,6 @@ mod tests {
         for e in rt.elements() {
             let Some((_, row)) = e.path.rsplit_once("/changes-rows/") else { continue };
             let Some((key, Some(estimate))) = estimated.iter().find(|(key, _)| !row.contains('/') && e.key.as_deref() == Some(key)) else { continue };
-            // A line with a thread under it is estimated from its words, and only roughly; and in
-            // a card narrower than the widest tried a long line wraps, which nothing knows
-            // before it's laid out.
             if key.starts_with("line:") && (size.0 < 1240.0 || (*estimate != CODE_LINE && *estimate != diff::HUNK_HEIGHT)) {
                 continue;
             }
@@ -3972,12 +3498,9 @@ mod tests {
                 assert!(kinds.contains(*kind), "no {kind} row was checked: {kinds:?}");
             }
         };
-        // Everything at once, in both rooms: the Since card, the list's head with the chips, the
-        // list with its rows' reasons, a file's header with the author's note under it.
         for size in [(1240.0, 820.0), (760.0, 820.0)] {
             let kinds = rows_are_as_tall_as_estimated(crate::scene_changes_stacked, size);
             has(&kinds, &["since-review", "files", "entry", "files-end", "file"]);
-            // The head with the reading order's line, and the plain one.
             has(&rows_are_as_tall_as_estimated(crate::scene_changes_reading, size), &["files", "file", "exports", "top"]);
             has(&rows_are_as_tall_as_estimated(crate::scene_changes, size), &["files", "entry", "file"]);
             has(&rows_are_as_tall_as_estimated(crate::scene_changes_filtered, size), &["files", "folder", "entry", "file", "footer"]);
@@ -3986,10 +3509,6 @@ mod tests {
         for size in [(1240.0, 820.0), (760.0, 820.0)] {
             has(&rows_are_as_tall_as_estimated(crate::scene_commits, size), &["commits", "commit-entry", "files-end"]);
         }
-        // The list's head has two heights: with the quick filter's chips on its toolbar, where
-        // they measure to fit, and with their row under it. Window by window across the widths
-        // where that changes, what's drawn is what was told, so the chips never wrap a toolbar
-        // that was counted as one line.
         let head = |scene: fn(&mut App), width: f32| {
             has(&rows_are_as_tall_as_estimated(scene, (width, 820.0)), &["files"]);
             ESTIMATED.with(|e| e.borrow().iter().find(|(key, _)| key == "files").and_then(|(_, height)| *height)).expect("the head's height")
@@ -4000,7 +3519,6 @@ mod tests {
             assert_eq!(heights[0] - heights[14], LIST_CHIPS, "the chips' row is what a wide card saves: {heights:?}");
         }
         assert_eq!(head(crate::scene_changes_stacked, 760.0) - head(crate::scene_changes_stacked, 1240.0), LIST_CHIPS, "a narrow card keeps the row");
-        // Split halves the room a line has, so its long lines wrap like a narrow card's.
         has(&rows_are_as_tall_as_estimated(crate::scene_diff_inline, (1240.0, 820.0)), &["line"]);
     }
 
@@ -4016,7 +3534,6 @@ mod tests {
         }
         let key = scroll_key(rt.state.store.selected_id.as_deref().unwrap(), Tab::Changes);
         let offset = |rt: &rune::Runtime<App>| rt.scroll_offset_f64(&key).unwrap().1;
-        // A line of code that's on screen, and where: it must move by exactly the wheel's step.
         let top_of = |rt: &rune::Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect[1]);
         let mut at = offset(&rt);
         for step in 0..60 {
@@ -4040,7 +3557,6 @@ mod tests {
         assert!(at > 20_000.0, "well into the diff");
     }
 
-    /// Scrolls to a line of code that starts with `start`, clicks it, selects all and copies.
     fn copy_all(rt: &mut rune::Runtime<App>, start: &str) -> String {
         let mut found = None;
         for _ in 0..200 {
@@ -4122,7 +3638,6 @@ mod tests {
         let mut rt = changes(Vec::new(), |app, item| {
             let files = diffs.remove(&item.id).expect("the review's diff");
             app.store.diffs.insert(item.id.clone(), Loadable::Loaded(Rc::new(files)));
-            // The thread is resolved, so it starts folded: its words are in the open card.
             app.thread_folds.insert(format!("{}|t4", item.id), true);
         });
         let mut found = None;
@@ -4180,12 +3695,10 @@ mod tests {
         assert!(copied.contains("cursor: Option<RowId>,") && !copied.contains("cursor: Cursor,"), "{copied}");
     }
 
-    /// Four files, one of each kind the quick filter hides and one plain.
     fn quick_files() -> Vec<FileDiff> {
         crate::fixtures::filter_files(&["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"])
     }
 
-    /// The settings with `hidden` hidden by the quick filter.
     fn quick_prefs(hidden: &[&str]) -> prefs::Prefs {
         prefs::Prefs { quick_filter_hidden: hidden.iter().map(|h| h.to_string()).collect(), ..Default::default() }
     }
@@ -4216,7 +3729,6 @@ mod tests {
         let marked = files.clone();
         let rt = changes(files, |app, item| {
             prefs::set_ephemeral(Some(quick_prefs(&["tests", "generated"])));
-            // One file I can see and one I can't, viewed.
             app.store.set_viewed(true, &marked[0], item);
             app.store.set_viewed(true, &marked[1], item);
         });
@@ -4395,7 +3907,6 @@ mod tests {
         let mut rt = changes(quick_files(), |_, _| {});
         let id = rt.state.store.selected_id.clone().unwrap();
         assert_eq!(guide::cannot_ask_hunk(&rt.state), Some("Move to a hunk first."));
-        // The hunk's buttons are for the pointer: no Tab stop, so Tab down a diff skips them.
         let stop = |rt: &rune::Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.focusable);
         assert_eq!((stop(&rt, "ask-hunk-0-0"), stop(&rt, "explain-hunk-0-0")), (Some(false), Some(false)));
         rt.update(|s, tx| go(s, tx, Jump::Hunk(0, 0)));
@@ -4433,7 +3944,6 @@ mod tests {
         assert!(chat.entries.is_empty(), "nothing is sent until I press Return");
         assert_eq!(chat.draft.text, crate::data::ask::review::CHECK_REVIEW);
         assert!(rt.state.review_panel.is_none() && rt.state.ask_visible);
-        // What I've typed is kept: the question isn't written over it.
         rt.update(|s, _| {
             s.ask.chat_mut(&id).draft = rune::TextEdit::new("my own words".to_owned());
             assert!(outbox::attach_review(s, &id));
@@ -4519,7 +4029,6 @@ mod tests {
         let id = rt.state.store.selected_id.clone().unwrap();
         to_start(&mut rt);
         press(&mut rt, "start-changes");
-        // The rest keep the forge's order: README before the contract.
         for index in [1, 0, 2] {
             assert_eq!(rt.state.tab(&id), Tab::Changes);
             assert_eq!(rt.state.spies[&id].file.as_ref().map(|p| p.what).or(rt.state.spies[&id].aimed), Some(index));
@@ -4530,7 +4039,6 @@ mod tests {
                 rt.frame(1.0 / 60.0);
             }
         }
-        // The reading order ended with the last changed file, so the last V is a plain one: it stays.
         assert_eq!(rt.state.tab(&id), Tab::Changes);
         let item = rt.state.store.selected().unwrap();
         assert_eq!(rt.state.store.viewed_count(&marked, item), 4);
@@ -4538,7 +4046,6 @@ mod tests {
         assert_eq!(rt.state.store.viewed(&marked[3], item), Viewed::No);
     }
 
-    /// Scrolls the overview until its card's button is in view.
     fn to_start(rt: &mut rune::Runtime<App>) {
         for _ in 0..20 {
             if rt.elements().iter().any(|e| e.key.as_deref() == Some("start-changes") && e.rect[1] < 740.0) {
@@ -4549,7 +4056,6 @@ mod tests {
         }
     }
 
-    /// Writes a "Review guide" of `steps` into the first review's description.
     fn walkthrough(app: &mut App, item: &MergeRequest, steps: &[&str]) {
         let mut words = String::from("Streams one batch at a time.\n\n## Review guide\n");
         for step in steps {
@@ -4559,7 +4065,6 @@ mod tests {
         request.description = words;
     }
 
-    /// The files in the order the list draws them, by path.
     fn reading(rt: &rune::Runtime<App>) -> Vec<String> {
         let s = &rt.state;
         let item = s.store.selected().unwrap();
@@ -4592,7 +4097,6 @@ mod tests {
         let mut rt = changes(files, |app, item| walkthrough(app, item, &["pnpm-lock.yaml", "src/export.rs"]));
         assert_eq!(reading(&rt), ["pnpm-lock.yaml", "src/export.rs", "src/export.test.ts", "web/Button.stories.tsx"]);
         assert!(says(&rt, "2 walkthrough steps  ·  2 other files"));
-        // The order is mine to switch: the control is a Tab stop, and the choice is kept.
         let choose = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("reading-order-menu")).expect("the control is in the list's head");
         assert_eq!((choose.role, choose.focusable, choose.label.as_deref()), ("button", true, Some("Reading Order")));
         rt.update(|_, _| prefs::update(|p| p.reading_order = false));
@@ -4693,14 +4197,12 @@ mod tests {
                 rt.frame(1.0 / 60.0);
             }
         };
-        // Straight after one another, as the keys come: the page hasn't scrolled between them.
         for expect in [3, 0, 1] {
             rt.update(|s, tx| assert!(step(s, tx, 1)));
             assert_eq!(at(&rt), Some(expect), "J goes down the reading order");
         }
         rt.update(|s, tx| assert!(step(s, tx, -1)));
         assert_eq!(at(&rt), Some(0), "and K back up it");
-        // V on the first of the order marks it and goes to the second.
         rt.update(|s, tx| go(s, tx, Jump::File(Some(3))));
         settle(&mut rt);
         rt.update(|s, tx| assert!(toggle_viewed(s, tx)));
@@ -4708,7 +4210,6 @@ mod tests {
         assert_eq!(at(&rt), Some(0));
         let item = rt.state.store.selected().unwrap().clone();
         assert_eq!(first_unviewed(&rt.state, &item), Some(0));
-        // Switched to the forge's order, J and K and the first file follow that.
         prefs::update(|p| p.reading_order = false);
         settle(&mut rt);
         assert_eq!(first_unviewed(&rt.state, &item), Some(0));
@@ -4779,7 +4280,6 @@ mod tests {
         let marked = Rc::new(files.clone());
         let (mut hiding, mut all) = (None, None);
         let _rt = changes(files, |app, item| {
-            // Only the test file and the lock file are left to view.
             app.store.set_viewed(true, &marked[0], item);
             app.store.set_viewed(true, &marked[2], item);
             prefs::set_ephemeral(Some(quick_prefs(&["tests", "generated"])));
@@ -4818,7 +4318,6 @@ mod tests {
 
     #[test]
     fn j_and_k_from_a_file_the_filter_hides_again_go_to_its_neighbours() {
-        // A jump revealed file 5, then a chip hid it again: it sits between 3 and 6.
         let shown = [0, 2, 3, 6];
         assert_eq!(step_shown(&shown, Some(5), 1), Some(6), "J goes to the first shown after it");
         assert_eq!(step_shown(&shown, Some(5), -1), Some(3), "K to the last shown before it, not the one before that");
@@ -4851,7 +4350,6 @@ mod tests {
         assert_eq!(first.len(), 4);
     }
 
-    /// The first thread of the fixtures, moved to line 2 of `path`, as the only thread.
     fn thread_on(app: &mut App, item: &MergeRequest, path: &str, head_sha: Option<&str>) {
         let mut thread = app.store.discussions.get(&item.id).and_then(Loadable::value).and_then(|t| t.first().cloned()).expect("a thread");
         for note in &mut thread.notes {
@@ -4892,7 +4390,6 @@ mod tests {
     fn the_hidden_threads_are_counted_by_their_file_outdated_or_not() {
         let _serial = crate::test_support::serial();
         let rt = changes(quick_files(), |app, item| {
-            // Left on an older commit of the test file: no line of today's diff, still a thread on it.
             thread_on(app, item, "src/export.test.ts", Some("0ld5ha"));
             app.store
                 .diff_refs
@@ -4904,8 +4401,6 @@ mod tests {
 
     #[test]
     fn threads_step_in_the_tabs_order_and_stop_at_the_ends() {
-        // Threads 3 and 1 on line 8 of the first file, 0 on line 2 of the second: by place, then
-        // by index on a shared line.
         let order = [((0, 8), 1), ((0, 8), 3), ((1, 2), 0)];
         assert_eq!(thread_after(&order, Some(((0, 8), 1)), (0, 0), true), Some(3), "the other thread on the same line comes next");
         assert_eq!(thread_after(&order, Some(((0, 8), 3)), (0, 0), true), Some(0));
@@ -4927,8 +4422,6 @@ mod tests {
 
     #[test]
     fn open_threads_step_on_from_a_thread_just_resolved() {
-        // The picked thread (index 1) was just resolved: it's out of the open threads but keeps
-        // its place, so N goes on past it rather than back to the top.
         let open = [((0, 3), 0), ((2, 1), 2)];
         assert_eq!(thread_after(&open, Some(((1, 4), 1)), (0, 0), true), Some(2));
         assert_eq!(thread_after(&open, Some(((1, 4), 1)), (0, 0), false), Some(0));
@@ -4972,7 +4465,6 @@ mod tests {
 
     #[test]
     fn inline_and_split_rows_place_in_the_order_they_show() {
-        // Three removed lines, two added: Inline keeps the third apart, Split leaves it alone.
         let diff = "@@ -1,3 +1,2 @@\n-let a = 1;\n-let b = 2;\n-let c = 3;\n+let a = 10;\n+let b = 20;\n tail\n";
         let lines = DiffLine::parse(diff);
         let marked: Vec<usize> = crate::data::styler::word_marks(&lines).into_iter().map(|(l, _)| l).collect();
@@ -5037,14 +4529,11 @@ mod tests {
         assert_eq!(conversation_rows(talk.as_ref(), 0)[0], Row::Empty("No comments yet."));
 
         let placed = Placed::new(threads, None, &files);
-        // Two on lines of job.rs (one a pending draft) and one on exports.ts; general notes, and
-        // one on a file the diff doesn't have, sit nowhere.
         assert_eq!(placed.at.iter().flatten().count(), 3);
         assert_eq!(placed.by_file[0].len(), 2);
         let lines: Vec<usize> = (0..files[0].lines.len()).filter(|&l| !placed.on(0, l).is_empty()).collect();
         assert_eq!(lines.len(), 2, "each under its own line");
         assert_eq!(placed.at[placed.on(0, lines[0])[0]], Some((0, lines[0])), "a jump to its line finds the row it's under");
-        // The fixture's positions name no commit, so they hold for any head.
         assert_eq!(Placed::new(threads, Some("abc"), &files).at, placed.at);
     }
 
@@ -5075,7 +4564,6 @@ mod tests {
     fn the_bar_tightens_as_the_card_narrows() {
         assert_eq!(room([0.0, 0.0, 900.0, 600.0]), Room::Wide);
         assert_eq!(room([0.0, 0.0, 600.0, 600.0]), Room::Narrow);
-        // The Ask panel open beside the default sidebar in an 1100pt window.
         assert_eq!(room([0.0, 0.0, 384.0, 600.0]), Room::Tight);
     }
 
@@ -5097,16 +4585,12 @@ mod tests {
         assert!(rt.elements().iter().any(|e| e.role == "alert"));
     }
 
-    /// Viewed is one colour wherever a review says it: the mark in the list, the checkbox on a
-    /// file's header and the one on a commit's are the same green. Clay is for unread, pending
-    /// and action, so a ticked box has none of it, in its mark or under it.
     #[test]
     fn every_viewed_mark_is_the_same_green() {
         let _serial = crate::test_support::serial();
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         let p = Pal::new(true);
         let near = |a: rune::Color, b: rune::Color| (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() + (a.a - b.a).abs() < 0.004;
-        // A commit's checkbox, then a file's: each scene has one ticked and its mark in the list.
         for scene in [crate::scene_commits as fn(&mut App), crate::scene_start_file] {
             prefs::set_ephemeral(Some(prefs::Prefs::default()));
             let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
@@ -5124,7 +4608,6 @@ mod tests {
             let mark = inks(&ticked.path);
             assert!(near(mark[0], p.green), "its box is green: {mark:?}");
             assert!(!mark.iter().any(|ink| near(*ink, p.accent)) && !near(ticked.fill, p.accent_soft), "and nothing of it is clay");
-            // The same green as the mark the list gives what's viewed.
             let elsewhere = all
                 .iter()
                 .filter(|e| e.role == "icon" && !e.path.starts_with(&ticked.path))
@@ -5132,7 +4615,6 @@ mod tests {
                 .filter(|ink| near(*ink, mark[0]))
                 .count();
             assert!(elsewhere > 0, "the list marks it in the same green");
-            // A box not ticked is the quiet square it was.
             let open = boxes.iter().find(|b| b.fill.a == 0.0).expect("one not viewed");
             assert!(inks(&open.path).iter().all(|ink| near(*ink, p.tertiary)));
         }
@@ -5161,7 +4643,6 @@ mod tests {
     fn c_and_r_put_the_caret_in_the_comment_box_on_the_open_tab() {
         let _serial = crate::test_support::serial();
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
-        // Where the caret is after `key`, on a scene with `thread` picked on `tab` as N would.
         let caret = |scene: fn(&mut App), picked: Option<(Tab, &'static str)>, key: &str| {
             prefs::set_ephemeral(Some(prefs::Prefs::default()));
             let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
@@ -5183,24 +4664,18 @@ mod tests {
             field.path
         };
         assert!(caret(crate::scene_changes, None, "c").contains("conversation-rows/composer"));
-        // The first thread is on a line near the top, so both tabs draw its card: the box is
-        // the open tab's.
         let on_changes = caret(crate::scene_changes, Some((Tab::Changes, "t1")), "r");
         assert!(on_changes.contains("changes-rows") && on_changes.contains("thread-t1"), "{on_changes}");
         let in_talk = caret(crate::scene_discussion, Some((Tab::Conversation, "t1")), "r");
         assert!(in_talk.contains("conversation-rows") && in_talk.contains("thread-t1"), "{in_talk}");
     }
 
-    /// Approve is the filled button only where approving is the likely next step. On a draft,
-    /// or under a failed pipeline, it's the neutral button it is with comments pending: still
-    /// there, still approving when pressed, and its tip says why it's quiet.
     #[test]
     fn approve_is_not_the_filled_button_on_a_draft_or_under_a_failed_pipeline() {
         let _serial = crate::test_support::serial();
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         let p = Pal::new(true);
         let near = |a: rune::Color, b: rune::Color| (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() + (a.a - b.a).abs() < 0.004;
-        // The first review, with nothing pending unless `pending`, as `shape` leaves it.
         let window = |pending: bool, shape: fn(&mut MergeRequest)| {
             prefs::set_ephemeral(Some(prefs::Prefs::default()));
             let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
@@ -5226,7 +4701,6 @@ mod tests {
             tree.nodes.iter().map(|(_, n)| n).find(|n| n.author_id() == Some(APPROVE_BUTTON)).and_then(|n| n.description().map(str::to_string))
         };
 
-        // Ready to approve: the filled clay action, with nothing more to say.
         let rt = window(false, |item| (item.draft, item.pipeline) = (false, Some(PipelineStatus::Success)));
         let approve = button(&rt, APPROVE_BUTTON);
         assert!(near(approve.fill, p.accent) && !approve.disabled, "{:?}", approve.fill);
@@ -5235,7 +4709,6 @@ mod tests {
         let quiet: [(fn(&mut MergeRequest), &str); 3] = [
             (|item| (item.draft, item.pipeline) = (true, Some(PipelineStatus::Success)), "Still a draft"),
             (|item| (item.draft, item.pipeline) = (false, Some(PipelineStatus::Failed)), "Its pipeline failed"),
-            // Both: a draft is the reason that comes first.
             (|item| (item.draft, item.pipeline) = (true, Some(PipelineStatus::Failed)), "Still a draft"),
         ];
         for (shape, said) in quiet {
@@ -5244,7 +4717,6 @@ mod tests {
             assert!(near(approve.fill, p.elevated), "{said}: neutral, as it is beside a filled Review: {:?}", approve.fill);
             assert!(!approve.disabled && approve.focusable, "{said}: and still there to press");
             assert_eq!((approve.accessible_name.as_deref(), why(&rt).as_deref()), (Some("Approve"), Some(said)));
-            // Its tip names it, with its keys, and then says why.
             let at = rt.find(APPROVE_BUTTON).expect("on screen");
             rt.pointer_move(at.0, at.1);
             for _ in 0..60 {
@@ -5252,7 +4724,6 @@ mod tests {
             }
             let tip = rt.help_tooltip().map(|(words, _)| words.to_string()).expect("its tip");
             assert!(tip.starts_with("Approve") && tip.ends_with(said), "{tip}");
-            // Pressed, it approves as it always did.
             let id = rt.state.store.selected_id.clone().unwrap();
             rt.update(|s, _| {
                 s.store
@@ -5267,15 +4738,12 @@ mod tests {
             assert_eq!(rt.state.store.item(&id).map(|item| item.my_state), Some(ReviewState::Approved), "{said}");
         }
 
-        // With comments pending the bar is as it was, draft or not: Review is the filled one,
-        // and Approve says it opens the review, not why it's quiet.
         let rt = window(true, |item| (item.draft, item.pipeline) = (true, Some(PipelineStatus::Failed)));
         let (review, approve) = (button(&rt, REVIEW_BUTTON), button(&rt, APPROVE_BUTTON));
         assert!(near(review.fill, p.accent) && near(approve.fill, p.elevated));
         assert_eq!(approve.accessible_name.as_deref(), Some("Approve…"));
         assert!(why(&rt).is_some_and(|said| said.starts_with("Opens your review")));
 
-        // The rule itself: nothing else quiets it.
         let (accounts, ..) = crate::fixtures::load();
         let mut item = accounts.values().next().unwrap().open[0].clone();
         for pipeline in [None, Some(PipelineStatus::Success), Some(PipelineStatus::Running), Some(PipelineStatus::Pending), Some(PipelineStatus::Canceled)] {

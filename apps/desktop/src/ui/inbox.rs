@@ -1,6 +1,3 @@
-//! The inbox: a bell at the top of the sidebar counting what's new, and the popover it opens
-//! with what changed on your requests and reviews, new first.
-
 use std::rc::Rc;
 
 use rune::{El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, text};
@@ -18,27 +15,18 @@ use crate::ui::overlay::{Arrival, Panel};
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, mono, ui};
 use crate::ui::tips::Tipped;
 
-/// The bell's key, which the popover hangs from and hands focus back to.
 const BELL: &str = "inbox-bell";
-/// The list's scroll view, and the list in it.
 const SCROLL: &str = "inbox-scroll";
 const LIST: &str = "inbox-rows";
-/// How far the list fades at an edge it runs on past: two lines of a row, so the row the panel's
-/// end cuts through goes out over its last lines instead of stopping mid-letter.
 const INBOX_FADE: f32 = 28.0;
-/// How the fade runs from the edge in: its first third (some 10 points) is the panel's colour
-/// alone, so no ghost of a half-cut line shows at the very edge, then it eases up to the row.
 const INBOX_FADE_STOPS: [(f32, f32); 3] = [(0.35, 0.0), (0.65, 0.5), (0.85, 0.9)];
-/// How tall the list takes a request's row to be before it's measured: its three lines.
 const ROW_HEIGHT: f32 = 70.0;
 
-/// A line of the list: "New" or "Earlier" over its requests, or one request.
 enum Line {
     Caption(&'static str),
     Request { lead: Event, summary: Option<String>, newest: Date },
 }
 
-/// The colour of an event's glyph, as Mine colours a standing mark.
 fn kind_color(p: &Pal, kind: Kind) -> rune::Color {
     match kind {
         Kind::Ready | Kind::Approved => p.green,
@@ -48,9 +36,6 @@ fn kind_color(p: &Pal, kind: Kind) -> rune::Color {
     }
 }
 
-/// The glyph that opens an event's headline, so its kind is told by a shape as well as a colour:
-/// in some themes the accent and the warning red are one ink. The shapes are the ones the lists
-/// already use (Mine's standing marks, the queue's badges).
 fn kind_mark(p: &Pal, e: &Event) -> El {
     const SIZE: f32 = 12.0;
     let color = kind_color(p, e.kind);
@@ -69,12 +54,10 @@ fn kind_mark(p: &Pal, e: &Event) -> El {
         Kind::Closed if e.title.starts_with("Merged") => glyph(&I::MERGE),
         Kind::Closed => glyph(&I::CLOSED_CIRCLE),
     };
-    // The headline's first line is 16 points tall; the glyph sits on its middle.
     el().key("kind").size(SIZE, 16.0).center().child(mark).a11y_hidden()
 }
 
 pub fn toggle(s: &mut App, tx: &mut Tx) {
-    // Opened and closed often, from the keyboard too: it lands at once.
     tx.instant();
     if !s.sidebar_visible {
         s.set_sidebar_visible(true);
@@ -83,7 +66,6 @@ pub fn toggle(s: &mut App, tx: &mut Tx) {
     s.inbox_open = !s.inbox_open;
 }
 
-/// The bell, with a count of what's new beside it.
 pub fn bell(s: &App, p: &Pal) -> El {
     let count = s.store.news_count();
     let open = s.inbox_open;
@@ -98,7 +80,6 @@ pub fn bell(s: &App, p: &Pal) -> El {
         .on_press(toggle)
 }
 
-/// "New" or "Earlier": the name of the group of events under it, and no event itself.
 fn caption(p: &Pal, title: &str) -> El {
     el().role("group")
         .label(title.to_string())
@@ -109,7 +90,6 @@ fn caption(p: &Pal, title: &str) -> El {
         .child(text(title.to_string()).font(ui(12.0, MEDIUM)).color(p.tertiary).single_line().a11y_hidden())
 }
 
-/// The popover under the bell, as layers over the window.
 pub fn panel(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     let store = &s.store;
     let width = (s.sidebar_shown() - 16.0).max(360.0);
@@ -153,8 +133,6 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
             .collect();
         let (keys, built) = (lines.clone(), lines.clone());
         let pal = *p;
-        // Only the rows in view are built. One is the Tab stop; the keys move the keyboard
-        // from request to request.
         let list = col()
             .key(LIST)
             .role("listbox")
@@ -190,7 +168,6 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
             .child(list)
     };
     let content = col().w(width).max_h(560.0).min_h(0.0).child(head).child(rule(p)).child(body);
-    // Opened and closed often: it lands at once both ways.
     Panel { key: "inbox", label: "Inbox", anchor: BELL, placement: Placement::BottomEnd, gap: 4.0, arrival: Arrival::Plain }.layers(
         k,
         content,
@@ -201,7 +178,6 @@ pub fn panel(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     )
 }
 
-/// Opens the most pressing event on a request and deals with its whole row.
 fn open(s: &mut App, tx: &mut Tx, request: &str) {
     let Some(event) = groups(&s.store.inbox).into_iter().map(|g| g.lead).find(|e| e.request == request).cloned() else { return };
     tx.instant();
@@ -225,21 +201,16 @@ fn open(s: &mut App, tx: &mut Tx, request: &str) {
     tx.focus("queue", false);
 }
 
-/// The landing for inbox pushes, ready for the Since your review section in Changes.
 fn jump_to_new_commits(s: &mut App, tx: &mut Tx) {
     detail::go(s, tx, Jump::File(None));
 }
 
-/// Puts the keyboard on a request's row, scrolling the list only as far as shows it.
 fn stand_on(tx: &mut Tx, request: &str) {
     tx.instant();
     tx.scroll_into_view_in(SCROLL, request);
     tx.focus_when_shown_in(LIST, request, true);
 }
 
-/// The keys in the list, with the keyboard on a request. The arrows, Home, End and the paging keys
-/// mean what they do in the queue (rune-kit's `list_nav`), and j and k step as the arrows do;
-/// Return opens the lead event; Delete marks the request's updates done and moves on to the next.
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.mods.cmd || !list_nav::allows_list_mods(ev.mods) {
         return false;
@@ -249,7 +220,6 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let ids: Vec<String> = groups.into_iter().map(|Group { lead, .. }| lead.request.clone()).collect();
     let at = tx.focused().and_then(|key| ids.iter().position(|id| id == key));
     let go = |tx: &mut Tx, step: NavStep| {
-        // With the keyboard on none of them, every step but End starts from the top.
         let to = match (at, step) {
             (None, NavStep::Up | NavStep::Down | NavStep::PageUp(_) | NavStep::PageDown(_)) => Some(0),
             _ => step.target(at, ids.len(), false),
@@ -267,8 +237,6 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
             if at < new {
                 tx.instant();
                 s.store.mark_request_done(&ids[at]);
-                // Done, it leaves for Earlier, which may be out of view: the keyboard stays with
-                // what's new, on the request that took its place, so Delete after Delete clears them.
                 let next = if at + 1 < new { Some(at + 1) } else { at.checked_sub(1) };
                 stand_on(tx, &ids[next.unwrap_or(at)]);
             }
@@ -279,7 +247,6 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match NavPolicy::list(false).decode(ev, 1) {
         Some(NavAction::Move { step: step @ (NavStep::PageUp(_) | NavStep::PageDown(_)), .. }) => {
             let down = matches!(step, NavStep::PageDown(_));
-            // A page is what the list shows, which only its layout knows.
             tx.read_layout(SCROLL, move |_: &mut App, rect: Option<[f32; 4]>, tx: &mut Tx| {
                 let page = list_nav::page_size(rect.map_or(0.0, |rect| rect[3]), ROW_HEIGHT);
                 let step = if down { NavStep::PageDown(page) } else { NavStep::PageUp(page) };
@@ -301,14 +268,12 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// The lead update, the request it happened to, and any additional updates.
 fn request_row(p: &Pal, e: &Event, summary: Option<&str>, newest: Date, show_forge: bool) -> El {
     let new = !e.done;
     let time = text(short_time(newest)).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(p.tertiary).single_line().help(long_date(newest));
     let mut corner = el().h(16.0).min_w(22.0).child(row().w_full().justify_end().child(if new { time.group_opacity(1.0, 0.0) } else { time }));
     if new {
         let id = e.request.clone();
-        // The time gives way to the check while the pointer is on the row.
         corner = corner.child(
             el().key("done")
                 .role("button")
@@ -334,7 +299,6 @@ fn request_row(p: &Pal, e: &Event, summary: Option<&str>, newest: Date, show_for
         .items_start()
         .gap(6.0)
         .child(kind_mark(p, e))
-        // In the page's own ink: the glyph before it carries the kind, in colour and in shape.
         .child(text(e.title.clone()).font(ui(13.0, MEDIUM)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
         .child(corner);
     let mut reference = row().gap(5.0).center_y().w_full();
@@ -345,8 +309,6 @@ fn request_row(p: &Pal, e: &Event, summary: Option<&str>, newest: Date, show_for
     if let Some(summary) = summary {
         reference = reference.child(text(format!("· {summary}")).font(ui(12.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0));
     }
-    // The row says all three lines in one name; the check that shows under the pointer is an
-    // action of the row's for a screen reader, which has no pointer to show it.
     let body = col()
         .gap(3.0)
         .grow(1.0)
@@ -418,7 +380,6 @@ mod tests {
         frames(rt);
     }
 
-    /// The window with the inbox open on the fixture's events and `more` older ones, dealt with.
     fn window(more: usize) -> Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
@@ -443,20 +404,17 @@ mod tests {
         groups(&rt.state.store.inbox).into_iter().map(|g| g.lead.request.clone()).collect()
     }
 
-    /// Puts the keyboard on the event at `at`, as the keys would.
     fn on(rt: &mut Runtime<App>, at: usize) {
         let id = ids(rt)[at].clone();
         rt.update(move |_, tx| stand_on(tx, &id));
         frames(rt);
     }
 
-    /// Which event the keyboard is on.
     fn at(rt: &Runtime<App>) -> Option<usize> {
         let key = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)?;
         ids(rt).iter().position(|id| *id == key)
     }
 
-    /// Whether the focused row is drawn whole inside the list's scroll view.
     fn in_view(rt: &Runtime<App>) -> bool {
         let view = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(SCROLL)).expect("the scroll view").rect;
         let row = rt.elements().into_iter().find(|e| e.focused).expect("a focused row").rect;
@@ -531,13 +489,11 @@ mod tests {
         press(&mut rt, Key::Backspace);
         assert_eq!(rt.state.store.news_count(), new - 2);
         assert_eq!(at(&rt), Some(0));
-        // One that's dealt with has nothing to mark.
         on(&mut rt, new - 2);
         let before = rt.state.store.inbox.clone();
         press(&mut rt, Key::Delete);
         assert_eq!(rt.state.store.inbox, before);
 
-        // Return opens the event's request and hands the keyboard to the queue.
         on(&mut rt, 0);
         let event = groups(&rt.state.store.inbox)[0].lead.clone();
         press(&mut rt, Key::Enter);

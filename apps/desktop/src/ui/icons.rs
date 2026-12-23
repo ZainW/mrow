@@ -1,7 +1,3 @@
-//! Mrow's icons: the SF Symbols the Swift app used, redrawn as small SVG bodies on a 16 pt grid
-//! with round 1.4 pt strokes, so they rasterise into Rune's glyph atlas on every platform. The
-//! few drawn at 12 pt have a 12-unit grid of their own, so their edges land on whole pixels.
-
 use rune::Icon;
 
 macro_rules! icon {
@@ -143,7 +139,6 @@ icon!(
     "bubble-text",
     r#"<path d="M2.6 4c0-.9.7-1.6 1.6-1.6h7.6c.9 0 1.6.7 1.6 1.6v5.2c0 .9-.7 1.6-1.6 1.6H7l-3 2.6v-2.6h0c-.8 0-1.4-.7-1.4-1.6z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M5.2 5.4h5.6M5.2 7.6h3.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
 );
-// Ask's mark: asking the agent, wherever that's offered. The bubble is for comments and reviews.
 icon!(
     SPARK,
     "spark",

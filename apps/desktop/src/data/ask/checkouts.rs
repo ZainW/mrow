@@ -1,19 +1,11 @@
-//! Where the user's own clone of a project lives, so Cursor's agent can read the code around a
-//! change. Found by reading `.git/config` remotes in the usual places; a folder picked by hand
-//! wins. Nothing here runs git or changes the checkout.
-
 use std::path::{Path, PathBuf};
 
 use crate::data::prefs;
 
-/// Folders whose children are searched first; then the home folder's own children, then the
-/// children of every other folder in home (`~/acme/api`).
 const ROOTS: [&str; 9] = ["code", "src", "dev", "Developer", "projects", "repos", "work", "git", "GitHub"];
 
-/// Home folders that never hold clones and can be large.
 const SKIP: [&str; 9] = ["Library", "Applications", "Pictures", "Music", "Movies", "Downloads", "Documents", "Desktop", "Public"];
 
-/// The folders in home that aren't roots or skipped, by name.
 fn other_folders(home: &Path) -> Vec<PathBuf> {
     let Ok(read) = std::fs::read_dir(home) else { return Vec::new() };
     let mut dirs: Vec<PathBuf> = read
@@ -29,7 +21,6 @@ fn other_folders(home: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// A remembered or found clone of `project` ("group/name"), or nil.
 pub fn find(project: &str) -> Option<PathBuf> {
     if let Some(saved) = prefs::read(|p| p.checkouts.get(project).cloned()) {
         if Path::new(&saved).exists() {
@@ -42,7 +33,6 @@ pub fn find(project: &str) -> Option<PathBuf> {
     for folder in folders {
         let Ok(read) = std::fs::read_dir(&folder) else { continue };
         let mut children: Vec<PathBuf> = read.filter_map(|e| e.ok()).filter(|e| !e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path()).collect();
-        // The plain name first (api before api-hotfix).
         children.sort_by(|a, b| {
             let (an, bn) = (a.file_name().is_some_and(|n| n == name), b.file_name().is_some_and(|n| n == name));
             bn.cmp(&an).then_with(|| a.cmp(b))

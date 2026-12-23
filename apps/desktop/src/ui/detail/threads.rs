@@ -1,17 +1,3 @@
-//! A thread under a line of the changes: anchored to the line it's about, and foldable.
-//!
-//! A mark in the line's gutter (the line's own, drawn by `diff::gutter`) says there's a thread
-//! here: in the accent when it has a note I haven't seen or one of mine still pending, quiet
-//! otherwise. A thin rule runs from it down the left of the thread, whose card starts where the
-//! line's code does, so the thread reads as hanging from its line.
-//!
-//! A thread folds to one row of its people, its first words, its replies and its state. The state
-//! is per thread and kept while the app runs, under "request id|thread id" in
-//! `App::thread_folds` (true is open): a thread nobody has touched is as `starts_open` says, which
-//! is every thread but a resolved one with nothing unseen, pending or being written. A jump to a
-//! thread (N and P, the Conversation tab's location, the inbox, the review outbox, "Since your
-//! review") and R open it; the Conversation tab's cards are never folded.
-
 use rune::{El, Tx, col, el, icon, row, text};
 use rune_kit::Kit;
 
@@ -23,13 +9,10 @@ use crate::ui::diff::{self, MARK_ROOM, MARK_TARGET};
 use crate::ui::theme::{MEDIUM, Pal, SEMIBOLD, ui};
 use crate::ui::tips::Tip;
 
-/// How tall a folded thread's row is.
 const FOLDED_HEIGHT: f32 = 30.0;
-/// The space above and below a thread's card or folded row.
 const MARGIN: f32 = 8.0;
 const FOLDED_MARGIN: f32 = 4.0;
 
-/// Which part of the row's width a thread hangs in: all of it, or one column of a split row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Side {
     Whole,
@@ -38,7 +21,6 @@ pub(super) enum Side {
 }
 
 impl Side {
-    /// How many line numbers the gutter its code starts after holds.
     fn columns(self) -> usize {
         if self == Side::Whole { 2 } else { 1 }
     }
@@ -48,18 +30,14 @@ fn state_key(item: &str, thread: &str) -> String {
     format!("{item}|{thread}")
 }
 
-/// A note in the thread I haven't seen, or one of mine not yet posted.
 pub(super) fn wants_eyes(s: &App, item: &MergeRequest, thread: &Discussion) -> bool {
     thread.notes.iter().any(|n| !n.system && (n.pending || s.store.is_fresh(item, n)))
 }
 
-/// Whether a thread no one has folded or unfolded shows open: all but a resolved one with
-/// nothing unseen or pending in it and no box being written in.
 pub(super) fn starts_open(s: &App, item: &MergeRequest, thread: &Discussion) -> bool {
     resolved(thread) != Some(true) || wants_eyes(s, item, thread) || s.is_replying(item, thread)
 }
 
-/// Whether the thread shows open on the Changes tab.
 pub(super) fn shows_open(s: &App, item: &MergeRequest, thread: &Discussion) -> bool {
     s.thread_folds.get(&state_key(&item.id, &thread.id)).copied().unwrap_or_else(|| starts_open(s, item, thread))
 }
@@ -69,7 +47,6 @@ pub(super) fn set_open(s: &mut App, item: &str, thread: &str, open: bool) {
     s.thread_folds_version += 1;
 }
 
-/// Opens the thread if it's folded, as a jump to it does.
 pub(super) fn unfold(s: &mut App, item: &str, thread: &str) {
     let folded =
         s.store.item(item).zip(s.store.discussions.get(item).and_then(|t| t.value())).and_then(|(it, ts)| ts.iter().find(|t| t.id == thread).map(|t| (it, t)));
@@ -78,14 +55,11 @@ pub(super) fn unfold(s: &mut App, item: &str, thread: &str) {
     }
 }
 
-/// Keeps the thread as it shows now, before a change to it that would flip what it starts as: a
-/// thread being resolved stays open under the pointer instead of folding away.
 pub(super) fn stay(s: &mut App, item: &MergeRequest, thread: &Discussion) {
     let open = shows_open(s, item, thread);
     set_open(s, &item.id, &thread.id, open);
 }
 
-/// Fold Thread: folds the thread N or P is on, or opens it if it's folded.
 pub(super) fn toggle_picked(s: &mut App, tx: &mut Tx) -> bool {
     let Some(item) = s.store.selected().cloned() else { return false };
     tx.instant();
@@ -101,8 +75,6 @@ pub(super) fn toggle_picked(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-/// Fold All Threads, or with `open` Unfold All Threads: every thread of the request on a line of
-/// the changes.
 pub(super) fn set_all(s: &mut App, tx: &mut Tx, open: bool) -> bool {
     let Some(item) = s.store.selected().cloned() else { return false };
     tx.instant();
@@ -118,7 +90,6 @@ pub(super) fn set_all(s: &mut App, tx: &mut Tx, open: bool) -> bool {
     true
 }
 
-/// Where a thread is, for a name: "src/ledger/export.rs line 28" or "lines 24 to 28".
 fn named(thread: &Discussion) -> String {
     let Some(position) = thread.position() else { return "a line".into() };
     let path = position.new_path.clone().or_else(|| position.old_path.clone()).unwrap_or_default();
@@ -129,8 +100,6 @@ fn named(thread: &Discussion) -> String {
     format!("{path} {at}")
 }
 
-/// The mark of the threads on one line, for the line's gutter. A press folds them, or opens them
-/// if every one is folded. None when no thread is on the line.
 pub(super) fn mark(s: &App, p: &Pal, page: &Page, f: usize, l: usize) -> Option<El> {
     let item = &page.item;
     if s.store.scoped(&item.id) {
@@ -166,14 +135,10 @@ pub(super) fn mark(s: &App, p: &Pal, page: &Page, f: usize, l: usize) -> Option<
     )
 }
 
-/// The marks of a row's lines: the old line's and the new line's, or the left's and the right's.
 pub(super) fn marks(s: &App, p: &Pal, page: &Page, f: usize, (first, second): (Option<usize>, Option<usize>)) -> (Option<El>, Option<El>) {
     (first.and_then(|l| mark(s, p, page, f, l)), second.and_then(|l| mark(s, p, page, f, l)))
 }
 
-/// The threads on `lines` of file `f`, each set hanging from its line: a rule down the left, from
-/// the line's mark, a card (or the folded row) starting at the line's code. `lines` are the
-/// file's line indices with the part of the row each one's thread hangs in.
 pub(super) fn hang(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[(usize, Side)]) -> Vec<El> {
     let item = &page.item;
     let digits = page.code.digits[f];
@@ -196,7 +161,6 @@ pub(super) fn hang(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[(u
                 cards = cards.child(el().w_full().py(FOLDED_MARGIN).child(folded(s, p, item, thread, here).max_w(760.0)));
             }
         }
-        // The rule sits under the mark, which is centred in the room at the gutter's right end.
         let rail = el().w(reach).self_stretch().child(el().pin(Some(reach - MARK_ROOM / 2.0 - 0.5), Some(0.0), None, Some(0.0)).w(1.0).fill(rail_ink));
         let block = row().w_full().child(rail).child(cards);
         blocks.push(place(p, block, side));
@@ -204,8 +168,6 @@ pub(super) fn hang(s: &App, p: &Pal, k: &Kit, page: &Page, f: usize, lines: &[(u
     blocks
 }
 
-/// `block` where `side` has it: all of a row's width, or a split row's column, with the divider
-/// between its columns running on through it.
 fn place(p: &Pal, block: El, side: Side) -> El {
     let band = row().w_full().fill(p.well);
     let column = |inside: El| el().grow(1.0).flex_basis(0.0).min_w(0.0).child(inside);
@@ -217,8 +179,6 @@ fn place(p: &Pal, block: El, side: Side) -> El {
     }
 }
 
-/// A folded thread: its people's faces, the first words of it, how many replied and where it
-/// stands. One Tab stop; Return or a click opens it.
 fn folded(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, here: bool) -> El {
     let notes: Vec<&Note> = thread.notes.iter().filter(|n| !n.system).collect();
     let mut people: Vec<&crate::data::models::Person> = Vec::new();
@@ -276,9 +236,6 @@ fn folded(s: &App, p: &Pal, item: &MergeRequest, thread: &Discussion, here: bool
     col().key(format!("thread-{}", thread.id)).w_full().child(line)
 }
 
-/// How tall a diff row is with its threads hung under it, for the rows not built yet: the row's
-/// own height, and for each thread a card as the notes and their words fill it, or the folded
-/// row. The built rows are measured; this is only where the list starts from.
 pub(super) fn estimate(s: &App, page: &Page, row: &Row) -> Option<f32> {
     let item = &page.item;
     if s.store.scoped(&item.id) || page.placed.is_empty() {
@@ -302,11 +259,8 @@ pub(super) fn estimate(s: &App, page: &Page, row: &Row) -> Option<f32> {
     (extra > 0.0).then(|| LINE_HEIGHT + extra)
 }
 
-/// A line's own row: one line of code between its padding.
 const LINE_HEIGHT: f32 = 20.0;
 
-/// An open card's height: each note's header and padding and its lines of words, the rules
-/// between, the Reply row, and the card's edge.
 fn card_height(thread: &Discussion) -> f32 {
     let notes: Vec<&Note> = thread.notes.iter().filter(|n| !n.system).collect();
     let words: f32 = notes.iter().map(|n| n.body.lines().map(|l| (l.chars().count() as f32 / 95.0).ceil().max(1.0)).sum::<f32>() * 22.0).sum();
@@ -314,8 +268,6 @@ fn card_height(thread: &Discussion) -> f32 {
     2.0 + notes.len() as f32 * 46.0 + words + notes.len().saturating_sub(1) as f32 + reply
 }
 
-/// The side of a split row a thread on line `l` hangs in: the left for a removed line the row
-/// pairs with another, else the right.
 pub(super) fn split_side(page: &Page, f: usize, l: usize, old: Option<usize>, new: Option<usize>) -> Side {
     let _ = (page, f);
     if old == Some(l) && old != new { Side::Left } else { Side::Right }
@@ -329,7 +281,6 @@ mod tests {
     use super::*;
     use crate::ui::actions;
 
-    /// The whole window on a made-up scene, with settings that are never saved.
     fn app(scene: fn(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
@@ -396,18 +347,15 @@ mod tests {
     fn a_resolved_thread_starts_folded_and_what_wants_eyes_starts_open() {
         let _serial = crate::test_support::serial();
         let mut rt = app(crate::scene_thread_fold);
-        // Resolved, read, nothing of mine in it: folded. Unresolved, with a note I haven't seen or one pending, or read long ago: open.
         assert!(!open(&rt, "t4"));
         assert!(open(&rt, "t1"), "a new note and a pending one");
         assert!(open(&rt, "draft-22"), "a pending note alone");
         assert!(open(&rt, "t5"), "unresolved and read");
-        // A resolved thread with a pending note of mine, or a reply being written, is open.
         let (item, mut resolved_pending) = (item(&rt), thread(&rt, "t4"));
         resolved_pending.notes.push(Note { pending: true, ..resolved_pending.notes[0].clone() });
         assert!(starts_open(&rt.state, &item, &resolved_pending));
         rt.state.replying.insert(format!("{}|t4", item.id));
         assert!(open(&rt, "t4"), "a reply under way keeps it open");
-        // What I did by hand outranks the rule, both ways.
         rt.state.replying.clear();
         rt.update(|s, _| set_open(s, &item.id, "t4", true));
         assert!(open(&rt, "t4"));
@@ -420,13 +368,11 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = app(crate::scene_thread_fold);
         assert!(!open(&rt, "t4"));
-        // The Conversation tab's location link, the review outbox and "Since your review" all go through this jump.
         rt.update(|s, tx| go(s, tx, Jump::Line("t4".into())));
         frames(&mut rt, 6);
         assert!(open(&rt, "t4"));
         assert!(find(&rt, "thread-t4", "resolve").is_some(), "its card is drawn");
         assert!(find(&rt, "thread-t4", "fold").is_none());
-        // A jump to a thread that's open leaves the others as they were.
         rt.update(|s, tx| go(s, tx, Jump::Line("t5".into())));
         frames(&mut rt, 6);
         assert_eq!(rt.state.thread_folds.len(), 1, "only the folded one was written down");
@@ -439,11 +385,9 @@ mod tests {
         let id = item(&rt).id;
         jump_to(&mut rt, "t5");
         assert!(!open(&rt, "t4"));
-        // Shift-N is the next thread of any kind: the resolved one under t5.
         rt.update(|s, tx| assert!(step_thread(s, tx, true, false)));
         frames(&mut rt, 6);
         assert!(open(&rt, "t4"));
-        // P goes back up to t5, which I folded in between.
         rt.update(|s, _| set_open(s, &id, "t5", false));
         rt.update(|s, tx| assert!(step_thread(s, tx, false, false)));
         frames(&mut rt, 6);
@@ -462,7 +406,6 @@ mod tests {
         assert!(open(&rt, "t4"));
         assert!(rt.state.replying.contains(&format!("{id}|t4")));
         assert!(find(&rt, "thread-t4", "reply").is_none() && find(&rt, "thread-t4", "fold").is_none(), "the box has the card");
-        // Fold Thread again opens a folded thread, and says what it needs when none is picked.
         let mut rt = app(crate::scene_thread_fold);
         command(&mut rt, "fold-thread");
         assert_eq!(rt.state.store.toast.take().as_deref(), Some("Press N to pick a thread on the changes to fold."));
@@ -477,7 +420,6 @@ mod tests {
         for id in ["t1", "t4", "t5", "draft-22"] {
             assert!(!open(&rt, id), "{id}");
         }
-        // The two that aren't on a line of the changes aren't the Changes tab's to fold.
         let id = item(&rt).id;
         assert!(["t3", "draft-23"].iter().all(|t| !rt.state.thread_folds.contains_key(&format!("{id}|{t}"))));
         command(&mut rt, "unfold-threads");
@@ -497,13 +439,11 @@ mod tests {
         let mut rt = app(crate::scene_thread_fold);
         rt.update(|s, tx| go(s, tx, Jump::File(Some(1))));
         frames(&mut rt, 8);
-        // The resolved thread is one row, a button that says where it is and that it's folded.
         let row = find(&rt, "thread-t4", "fold").expect("the folded row");
         assert_eq!((row.role, row.expanded, row.focusable), ("button", Some(false), true));
         let name = row.accessible_name.clone().unwrap_or_default();
         assert!(name.contains("web/src/exports.ts line 7") && name.contains("Every two seconds"), "{name}");
         assert!((26.0..=34.0).contains(&row.rect[3]), "about thirty points: {:?}", row.rect);
-        // Both lines carry a mark, in their own gutters, each naming its thread's place and state.
         let marks: Vec<ElementInfo> = rt
             .elements()
             .into_iter()
@@ -514,7 +454,6 @@ mod tests {
             [(Some(true), "Thread on web/src/exports.ts line 6".to_string()), (Some(false), "Thread on web/src/exports.ts line 7".to_string()),]
         );
         assert!(marks.iter().all(|m| !m.focusable), "the mark is for the pointer; the folded row and the commands are the keyboard's");
-        // A press on the row opens it; a press on the open thread's mark folds it again.
         click(&mut rt, &row);
         assert!(open(&rt, "t4"));
         let mark = rt
@@ -542,9 +481,7 @@ mod tests {
                 .unwrap();
             let card = find(&rt, "thread-t5", "reply").expect("its card").rect;
             let code = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("const done"))).expect("the line's code").rect;
-            // The card's left edge is at the code column (its own border and a gap in), never under the gutter.
             assert!(card[0] >= mark.rect[0] + mark.rect[2] && card[0] - code[0] < 20.0, "mark {:?}, card {card:?}, code {code:?}", mark.rect);
-            // The mark is on the line's own row: level with its code, not the thread's.
             assert!(mark.rect[1] >= code[1] - 4.0 && mark.rect[1] + mark.rect[3] <= code[1] + code[3] + 4.0, "{:?} {code:?}", mark.rect);
         }
     }

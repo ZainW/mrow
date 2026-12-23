@@ -1,8 +1,5 @@
-//! The hunk at the top of Changes, or the one a jump put the reader on.
-
 use super::*;
 
-/// A file and the index of its hunk header in the parsed diff.
 pub(super) type Place = (usize, usize);
 
 #[derive(Clone, Debug, Default)]
@@ -39,7 +36,6 @@ impl Cursor {
     }
 }
 
-/// Lookup by virtual row position. Rows above a file's first hunk still stand on the file.
 pub(super) fn at_row(hunks: &[(usize, Place)], row: usize, file: Option<usize>) -> Option<Place> {
     let before = hunks.partition_point(|(at, _)| *at <= row);
     let &(_, place) = hunks.get(before.checked_sub(1)?)?;
@@ -58,8 +54,6 @@ pub(super) fn is_current(s: &App, id: &str, f: usize, l: usize) -> bool {
     s.spies.get(id).and_then(|spy| spy.hunks.current()) == Some((f, l))
 }
 
-/// The mark of the hunk the keys are on: a short clay bar standing clear of the edge and of the
-/// header's rules, so it can't be read as the stripe of the removed lines under it.
 pub(super) fn header_mark(p: &Pal, picked: bool) -> Option<El> {
     picked.then(|| el().key("current-hunk").w(3.0).h(diff::HUNK_HEIGHT - 10.0).absolute(3.0, 5.0).radius(1.5).fill(p.accent).inert())
 }
