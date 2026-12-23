@@ -2218,7 +2218,11 @@ fn load_failed(p: &Pal, k: &Kit, item: &MergeRequest, tab: Tab, what: &str, mess
 
 /// A part's title over a rule.
 fn heading(p: &Pal, title: &str) -> El {
-    col().w_full().pt(44.0).child(rule(p)).child(text(title.to_string()).font(serif(22.0, SEMIBOLD).lines(1.25)).color(p.text).pt(22.0).selectable(true))
+    col()
+        .w_full()
+        .pt(44.0)
+        .child(rule(p))
+        .child(text(title.to_string()).font(serif(22.0, SEMIBOLD).lines(1.25)).color(p.text).pt(22.0).selectable(true).selection_color(p.selection()))
 }
 
 /// Where the review stands, in one sentence: what's left to view and which threads are open.
@@ -2267,7 +2271,17 @@ fn standing(s: &App, p: &Pal, page: &Page) -> El {
             .gaps(12.0, 16.0)
             .center_y()
             .flex_wrap()
-            .child(text(sum_up(s, page)).font(serif(16.0, 400.0).lines(1.6)).color(p.text).wrap().selectable(true).grow(1.0).shrink().min_w(0.0))
+            .child(
+                text(sum_up(s, page))
+                    .font(serif(16.0, 400.0).lines(1.6))
+                    .color(p.text)
+                    .wrap()
+                    .selectable(true)
+                    .selection_color(p.selection())
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
             .child(start),
     )
 }
@@ -2281,11 +2295,14 @@ fn before_it_merges(s: &App, p: &Pal, item: &MergeRequest) -> El {
 /// left to review or to do.
 fn how_it_ended(p: &Pal, item: &MergeRequest) -> El {
     let end = if item.state == "merged" { "was merged" } else { "was closed without merging" };
-    col()
-        .w_full()
-        .gap(14.0)
-        .child(heading(p, "How it ended"))
-        .child(text(format!("This {} {end}.", item.kind().noun())).font(serif(16.0, 400.0).lines(1.6)).color(p.text).wrap().selectable(true))
+    col().w_full().gap(14.0).child(heading(p, "How it ended")).child(
+        text(format!("This {} {end}.", item.kind().noun()))
+            .font(serif(16.0, 400.0).lines(1.6))
+            .color(p.text)
+            .wrap()
+            .selectable(true)
+            .selection_color(p.selection()),
+    )
 }
 
 /// How a request ended, and on one of mine just closed, the way to reopen it.
@@ -2416,9 +2433,14 @@ fn header(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
     }
     let title = match crate::ui::manage::title_field(s, p, k, item) {
         Some(field) => field,
-        None => {
-            text(item.title.clone()).font(serif(27.0, SEMIBOLD).lines(1.15).tracking(-0.2)).color(p.text).wrap().selectable(true).w_full().max_w(READING_WIDTH)
-        }
+        None => text(item.title.clone())
+            .font(serif(27.0, SEMIBOLD).lines(1.15).tracking(-0.2))
+            .color(p.text)
+            .wrap()
+            .selectable(true)
+            .selection_color(p.selection())
+            .w_full()
+            .max_w(READING_WIDTH),
     };
     let mut c = col()
         .w_full()
@@ -2965,7 +2987,7 @@ fn file_header(s: &App, p: &Pal, page: &Page, f: usize) -> El {
                 .py(NOTE_PAD)
                 .gap(NOTE_GAP)
                 .child(text("Author’s note").font(ui(NOTE_LABEL, MEDIUM)).color(p.secondary))
-                .child(text(note.to_owned()).font(ui(NOTE_WORDS, 400.0)).color(p.text).wrap().selectable(true));
+                .child(text(note.to_owned()).font(ui(NOTE_WORDS, 400.0)).color(p.text).wrap().selectable(true).selection_color(p.selection()));
             // A band under it is the well's colour too: one hairline tells them apart.
             let rule = (exports || notes.is_some()).then(|| band_rule(p));
             content = content.child(col().w_full().fill(p.well).border_sides([0.0, 1.0, 0.0, 1.0], p.strong_line).child(words).children(rule));

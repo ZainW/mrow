@@ -139,6 +139,12 @@ impl Pal {
         })
     }
 
+    /// Behind selected text, as rune-kit's Markdown draws it: Rune's own is a white wash, which
+    /// can't be seen on a light theme. Every `selectable` text here sets it.
+    pub fn selection(&self) -> Color {
+        self.accent.alpha(0.3)
+    }
+
     /// What dims the window behind a sheet. On a dark theme it's black, as a shadow is. On a light
     /// one it's the theme's own ink: black takes a warm paper to a green-grey, and the ink, which
     /// is the paper's hue at its darkest, dims it to a deeper shade of itself.
@@ -412,6 +418,27 @@ mod tests {
             }
         }
         assert!(!Rc::ptr_eq(&Pal::new(true).kit(), &Pal::new(false).kit()));
+    }
+
+    #[test]
+    fn selected_text_shows_and_still_reads_in_every_theme() {
+        let contrast = |a: Color, b: Color| {
+            let (a, b) = (a.luminance(), b.luminance());
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for t in rex_themes::THEMES.iter().map(Pal::from_rex).chain([Pal::new(false), Pal::new(true)]) {
+            let wash = t.selection();
+            let encode = rune::theme::srgb_encode;
+            // As the window blends it: in sRGB.
+            let mix = |w: f32, u: f32| rune::theme::srgb_decode(encode(w) * wash.a + encode(u) * (1.0 - wash.a));
+            for under in [t.paper, t.well] {
+                let lit = Color { r: mix(wash.r, under.r), g: mix(wash.g, under.g), b: mix(wash.b, under.b), a: 1.0 };
+                let step = |a: f32, b: f32| (encode(a) - encode(b)).abs();
+                let step = step(lit.r, under.r).max(step(lit.g, under.g)).max(step(lit.b, under.b));
+                assert!(step >= 0.08, "dark={}: it stands off what's under it: {step}", t.dark);
+                assert!(contrast(t.text, lit) >= 4.5, "dark={}: the words on it read: {}", t.dark, contrast(t.text, lit));
+            }
+        }
     }
 
     #[test]

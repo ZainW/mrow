@@ -478,7 +478,9 @@ fn question(p: &Pal, item: &MergeRequest, e: &Entry, context: Option<&Entry>) ->
             )
             .child(rule(p));
     }
-    c.child(text(e.text.clone()).font(ui(14.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).px(12.0).py(10.0).w_full())
+    c.child(
+        text(e.text.clone()).font(ui(14.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).selection_color(p.selection()).px(12.0).py(10.0).w_full(),
+    )
 }
 
 /// A message sent mid-answer, waiting for the agent to stop: the question it will become, dimmed.
@@ -857,7 +859,7 @@ fn note(p: &Pal, e: &Entry) -> El {
 /// What went wrong, where the answer would have been. The one the chat stopped on is said aloud
 /// and offers another try; the ones above it are history.
 fn failure(p: &Pal, k: &Kit, item: &MergeRequest, e: &Entry, retry: bool) -> El {
-    let said = text(e.text.clone()).font(ui(13.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).w_full();
+    let said = text(e.text.clone()).font(ui(13.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).selection_color(p.selection()).w_full();
     let mut c = Callout::danger().role(if retry { "alert" } else { "note" }).child(said);
     if retry {
         let id = item.id.clone();
@@ -1057,7 +1059,7 @@ fn step_row(s: &App, p: &Pal, k: &Kit, chat: &Chat, step: &Entry, live: bool, la
             let body = step.text.trim().to_string();
             let long = body.chars().count() > 280;
             let mut c = col().w_full().gap(4.0).child(el().h(18.0).center_y().child(text(title).font(ui(12.0, MEDIUM)).color(p.secondary))).child({
-                let t = text(body).font(ui(12.0, 400.0).lines(1.45)).color(p.tertiary).wrap().selectable(true);
+                let t = text(body).font(ui(12.0, 400.0).lines(1.45)).color(p.tertiary).wrap().selectable(true).selection_color(p.selection());
                 if whole { t } else { t.max_lines(4) }
             });
             if long {

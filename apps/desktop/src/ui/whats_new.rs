@@ -300,7 +300,7 @@ fn head(p: &Pal, release: &Release) -> El {
                 .gap(6.0)
                 .pt(1.0)
                 .child(text(keys(&hero.title)).font(ui(14.0, SEMIBOLD)).color(p.text).wrap())
-                .child(text(keys(&hero.body)).font(ui(13.0, 400.0).lines(1.5)).color(p.secondary).wrap().selectable(true)),
+                .child(text(keys(&hero.body)).font(ui(13.0, 400.0).lines(1.5)).color(p.secondary).wrap().selectable(true).selection_color(p.selection())),
         );
     }
     r
@@ -382,7 +382,7 @@ fn card(p: &Pal, feature: &Feature) -> El {
                 .pb(10.0)
                 .gap(4.0)
                 .child(text(keys(&feature.title)).font(ui(13.0, SEMIBOLD)).color(p.text).wrap())
-                .child(text(keys(&feature.body)).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap().selectable(true)),
+                .child(text(keys(&feature.body)).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap().selectable(true).selection_color(p.selection())),
         )
 }
 

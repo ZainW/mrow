@@ -336,8 +336,8 @@ fn whole_operators(line: El, code: &str) -> El {
 }
 
 /// A line's text, which selects with the lines around it.
-fn selectable_code(code: El, key: &'static str) -> El {
-    code_cell(code).key(key).selectable(true)
+fn selectable_code(p: &Pal, code: El, key: &'static str) -> El {
+    code_cell(code).key(key).selectable(true).selection_color(p.selection())
 }
 
 /// Paint continuation marks beside the laid-out text, so only the side that wraps gets marks.
@@ -570,7 +570,7 @@ pub(super) fn hunk_text(p: &Pal, header: &str) -> El {
         .h(HUNK_HEIGHT)
         .px(12.0)
         .center_y()
-        .child(selectable_code(rich(header.to_owned(), spans).color(p.tertiary), ASIDE).single_line().help_when_truncated(header))
+        .child(selectable_code(p, rich(header.to_owned(), spans).color(p.tertiary), ASIDE).single_line().help_when_truncated(header))
 }
 
 /// A diff line's row; `comment` is where its comment button's box writes, on a line that takes one.
@@ -597,9 +597,9 @@ pub fn line_view_with(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize,
         LineKind::Context => CODE,
     };
     let code = match line.kind {
-        LineKind::Hunk | LineKind::Note => selectable_code(text(line.text.clone()).color(p.tertiary), key),
-        _ if line.text.is_empty() => selectable_code(blank(p), key),
-        _ => selectable_code(whole_operators(rich(line.text.clone(), spans).color(p.text), &line.text), key),
+        LineKind::Hunk | LineKind::Note => selectable_code(p, text(line.text.clone()).color(p.tertiary), key),
+        _ if line.text.is_empty() => selectable_code(p, blank(p), key),
+        _ => selectable_code(p, whole_operators(rich(line.text.clone(), spans).color(p.text), &line.text), key),
     };
     let fill = match line.kind {
         LineKind::Added => Some(p.added_line),
@@ -685,7 +685,7 @@ pub fn merged_view_with(
         .pr(12.0)
         .fill(p.merged_line())
         .child(gutter(p, &numbers, digits, Some(("~", p.amber)), comment.clone(), new_mark.or(old_mark)))
-        .child(selectable_code(code, CODE));
+        .child(selectable_code(p, code, CODE));
     hovering(continuations(r, p, CODE), comment.is_some())
 }
 
@@ -704,12 +704,13 @@ fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>)>, digits: usize, old_side: 
         LineKind::Removed => (Some(("−", p.red)), Some((p.removed_line, p.red))),
         _ => (None, None),
     };
-    let mut code = if line.text.is_empty() { blank(p) } else { whole_operators(rich(line.text.clone(), spans).color(p.text), &line.text) };
+    let code = if line.text.is_empty() { blank(p) } else { whole_operators(rich(line.text.clone(), spans).color(p.text), &line.text) };
+    let key = if old_side { OLD } else { NEW };
+    let mut code = selectable_code(p, code, key);
     if unlit {
         code = code.selection_color(Color::TRANSPARENT);
     }
-    let key = if old_side { OLD } else { NEW };
-    let r = cell.items_start().py(1.0).child(gutter(p, &[number], digits, sign, comment, mark)).child(selectable_code(code, key).on_any_press(
+    let r = cell.items_start().py(1.0).child(gutter(p, &[number], digits, sign, comment, mark)).child(code.on_any_press(
         move |s: &mut App, button, at, tx: &mut Tx| {
             // Shift goes on from where the selection began, in that column.
             if pressed_in(button, at) && !tx.mods().shift {
@@ -1072,6 +1073,25 @@ mod tests {
         let to = end(new);
         assert_eq!(flick(&mut rt, to, to), format!("{FIRST}\n{SECOND}"));
         assert!(rt.state.selecting_old_side);
+    }
+
+    #[test]
+    fn a_split_selection_is_drawn_in_its_own_column_alone() {
+        let _serial = crate::test_support::serial();
+        let mut rt = open(split);
+        // Linear colours, so a highlight is told by the one it was given.
+        rt.set_srgb_blend(false);
+        rt.frame(1.0 / 60.0);
+        let wash = Pal::new(true).selection().premul(1.0);
+        let drawn = |rt: &Runtime<App>| -> Vec<f32> { rt.core().instances.iter().filter(|i| i.fill == wash).map(|i| i.rect[0]).collect() };
+        assert!(drawn(&rt).is_empty(), "nothing is selected yet");
+        for column in [0, 1] {
+            let (first, last) = (cells(&rt, FIRST)[column], cells(&rt, LAST)[column]);
+            drag(&mut rt, start(first), end(last));
+            let lit = drawn(&rt);
+            assert!(!lit.is_empty(), "column {column}: the highlight shows");
+            assert!(lit.iter().all(|x| (*x < 500.0) == (column == 0)), "column {column}: {lit:?}");
+        }
     }
 
     /// Split, with only what the job's diff takes out.
