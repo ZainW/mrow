@@ -326,7 +326,7 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
     let fold = folded(s, item, set, c);
     let n = set.spans[c].len();
     let mut top = row().w_full().gap(10.0).center_y().child(chip(p, None, commit.short(), p.secondary, None, true));
-    top = top.child(title_of(p, commit, mark, 14.0, SEMIBOLD).wrap().selectable(true).selection_color(p.selection()).grow(1.0).shrink().min_w(0.0));
+    top = top.child(title_of(p, commit, mark, 14.0, SEMIBOLD).wrap().selectable(true).selection_style(p.quiet_selection()).grow(1.0).shrink().min_w(0.0));
     top = top.child(viewed_box(p, &item.clone(), &commit.sha, mark)).child(skip_button(p, item, &commit.sha, mark));
     // Its words select apart from the diff's lines, so copying code across commits leaves them.
     let mut card = col().w_full().gap(10.0).px(14.0).py(12.0).fill(p.paper).radius(10.0).border(1.0, p.strong_line).selection_group(true).child(top);
