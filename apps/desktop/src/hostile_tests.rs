@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::app::App;
 use crate::data::ask::{EntryKind, Phase, citations};
-use crate::data::{markup, prefs};
+use crate::data::{markup, prefs, store::Loadable};
 use crate::test_support::{serial, worked};
 use crate::ui::{lightbox, markdown, spelling};
 
@@ -125,26 +125,37 @@ fn sections_stop_nesting_before_they_overflow_the_stack() {
     assert_eq!((words("more"), words("word"), words("deepest")), (1_000, 1_000, 1), "the words of the ones past that stay");
     assert!(!parts.iter().any(|part| part.source.contains("<details") || part.source.contains("summary>")), "and their tags don't");
 
-    // A description, and an answer of Ask's beside it, on a test's stack: a quarter of the app's.
+    // Each place that draws one, on a test's stack, a quarter of the app's: a description with an
+    // answer of Ask's beside it, then a comment with one Ask drafted.
     crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
     prefs::set_ephemeral(Some(Default::default()));
     let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
-    rt.update(move |s: &mut App, _| {
-        crate::scene_ask(s);
-        let id = s.store.selected_id.clone().unwrap();
-        s.ask.insert_fixture(&id, None, vec![(EntryKind::Answer, &source, 1.0)], Phase::Idle);
-        for item in s.store.accounts.values_mut().flat_map(|account| &mut account.open).filter(|item| item.id == id) {
-            item.description = source.clone();
+    let show = |rt: &mut rune::Runtime<App>, description: String, answer: String, comment: String| {
+        rt.update(move |s: &mut App, _| {
+            crate::scene_ask(s);
+            let id = s.store.selected_id.clone().unwrap();
+            s.ask.insert_fixture(&id, None, vec![(EntryKind::Answer, &answer, 1.0)], Phase::Idle);
+            for item in s.store.accounts.values_mut().flat_map(|account| &mut account.open).filter(|item| item.id == id) {
+                item.description = description.clone();
+            }
+            let mut threads = s.store.discussions[&id].value().unwrap().to_vec();
+            for note in threads.iter_mut().flat_map(|thread| &mut thread.notes) {
+                note.body = comment.clone();
+            }
+            s.store.discussions.insert(id, Loadable::Loaded(threads.into()));
+        });
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
         }
-    });
-    for _ in 0..3 {
-        rt.frame(1.0 / 60.0);
-    }
+    };
+    show(&mut rt, source.clone(), source.clone(), "A comment.".into());
     // A section's own element is keyed by the document's key and one `#0` or `#1` for each it's in.
-    let sections = |of: &str| {
+    let sections = |rt: &rune::Runtime<App>, of: &str| {
         let depth = |key: &str| key.strip_prefix(of).map_or(0, |inside| inside.matches('#').count());
         rt.elements().iter().filter_map(|e| e.key.as_deref().map(depth)).max()
     };
     let id = rt.state.store.selected_id.clone().unwrap();
-    assert_eq!((sections(&format!("details-ask-{id}")), sections(&format!("details-{id}"))), (Some(markup::NESTED), Some(markup::NESTED)));
+    assert_eq!((sections(&rt, &format!("details-ask-{id}")), sections(&rt, &format!("details-{id}"))), (Some(markup::NESTED), Some(markup::NESTED)));
+    show(&mut rt, "A description.".into(), format!("```comment\n{source}\n```"), source);
+    assert_eq!((sections(&rt, "details-proposal-"), sections(&rt, "details-note-")), (Some(markup::NESTED), Some(markup::NESTED)));
 }
