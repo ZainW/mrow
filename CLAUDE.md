@@ -156,7 +156,8 @@ Start site, pnpm).
 - Every control is a Tab stop through `components::reach`, rune-kit's buttons and the ones drawn
   by hand alike: focus from the keyboard only, Return as Space, the accent ring (`reach_within`
   draws it inside a control that fills its row of a clipped card). In a review that's a file's
-  fold head and Viewed, a thread's place, Reply and Resolve, a long file's "Show the diff", a
+  fold head and Viewed, a thread's place, Reply and Resolve, a long file's "Show the diff", "Show more" under a file's last
+  hunk, a
   failed load's Try again, the branch chip, a job that opens on the forge, on a return visit a
   file row's reason that goes to its thread (`since::marks`: why a file wants another look is on
   its row of the list, and the Since your review card is one line) and, while hover cards
@@ -239,7 +240,9 @@ Start site, pnpm).
   keeps its threads, comment box and lit lines in step; `detail::go` drives it for every jump. What stands under a file's header (exports, an SVG's
   pictures, the author's note, "Show the diff") is `under_header`, drawn on the row after it, since
   the kit pins a header only once its whole row has scrolled away. Ask and Explain are laid over the
-  hunk's header by `decorate_row`. A place in Changes is a file and a row within it
+  hunk's header by `decorate_row`, and so is `more` put under a file's last line: the kit draws
+  nothing for the lines after the last hunk until it has the file's text, so "Show more" stands
+  there, wherever `goes_on` says the file may go on, and reads it. A place in Changes is a file and a row within it
   (`row_in_file`). The kit writes zero-width spaces into long lines, so a test comparing drawn code
   strips them.
 - Inline is the kit's unified layout of other lines: `patch::inline` makes a removed line and the

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, rich, row, rule, text};
+use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, rule, text};
 use rune_kit::Kit;
 use rune_kit::diff::{self as kit, Annotation, DiffAction, DiffLook, DiffRowKind, DiffRowMeta, DiffState, DiffView, LineRange, LineRef, PreparedDiff, Side};
 
@@ -14,12 +14,14 @@ use super::{
     waits_for_click, walk,
 };
 use crate::app::{App, DraftKey, FoldKey};
-use crate::data::diff::DiffMode;
+use crate::data::diff::{DiffMode, LineKind};
 use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, fnv1a};
 use crate::data::patch::{self, Lines};
 use crate::data::prefs;
 use crate::data::store::Loadable;
 use crate::data::styler;
+use crate::ui::components::reach_within;
+use crate::ui::icons as I;
 use crate::ui::theme::{MEDIUM, Pal, mono, ui};
 
 const FILES_ROOM: f32 = 234.0;
@@ -162,6 +164,10 @@ impl Shown {
         code.as_ref().expect("just read").1.clone()
     }
 
+    fn last_row(&self, e: usize) -> usize {
+        self.first_row(e + 1) - 1
+    }
+
     fn first_row(&self, e: usize) -> usize {
         let (mut from, mut to) = (0, self.diff.row_count());
         while from < to {
@@ -278,6 +284,7 @@ impl Shown {
         let gone = turned(focus.entry) && now(focus.entry) != Some(focus.entry);
         let on = if gone { Some(focus.entry.min(entries.0.len().saturating_sub(1))) } else { now(focus.entry) };
         match on.and_then(|e| entries.at(e)) {
+            Some(Entry::File(_)) if focus.key.starts_with(MORE) => tx.focus(CARD, focus.ring),
             Some(Entry::File(f)) => {
                 tx.focus_when_shown_in(format!("file-{f}"), if focus.header { focus.key } else { "fold".into() }, focus.ring);
             }
@@ -427,6 +434,9 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
         match head.and_then(|sha| store.file_texts.get(&format!("{sha}|{}", files[f].new_path))) {
             Some(Loadable::Loaded(lines)) => {
                 shown.diff.attach_file_text(e, lines.join("\n"));
+                if let Some(focus) = focus(tx, id).filter(|focus| focus.key == more_key(f)) {
+                    tx.focus(CARD, focus.ring);
+                }
             }
             Some(Loadable::Loading) => continue,
             Some(Loadable::Failed(why)) => {
@@ -831,10 +841,14 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
                         let row = hunk_header(s, &page, f, meta, row);
                         // The kit pins a file's header once the header's row has scrolled away whole,
                         // so what stands under it is on the row after.
-                        match beside(meta.index.checked_sub(1)) {
+                        let row = match beside(meta.index.checked_sub(1)) {
                             Some(above) if above.kind == DiffRowKind::FileHeader => col().w_full().children(under_header(s, &page, f)).child(row),
                             _ => row,
+                        };
+                        if beside(meta.index.checked_add(1)).is_none() && goes_on(s, &page.item.id, meta.file) {
+                            return col().w_full().child(row).child(more(s, &page, meta.file, f));
                         }
+                        row
                     }
                     None => row,
                 }
@@ -938,6 +952,53 @@ fn under_header(s: &App, page: &Page, f: usize) -> Vec<El> {
         under.push(show_diff(p, page, s, f));
     }
     under
+}
+
+const MORE: &str = "more-";
+/// As tall as the kit draws a gap.
+const MORE_HEIGHT: f32 = 32.0;
+
+fn more_key(f: usize) -> String {
+    format!("{MORE}{f}")
+}
+
+/// Whether the file may go on under its last hunk, by lines the kit can't count and so draws
+/// nothing for. A diff has three unchanged lines under a change wherever the file does.
+fn goes_on(s: &App, id: &str, e: usize) -> bool {
+    let Some((item, shown)) = s.store.item(id).zip(s.diff_view.shown.get(id)) else { return false };
+    let Some(file) = shown.entries.file(e).map(|f| &shown.files[f]) else { return false };
+    if commits::on() || s.store.scoped(id) || !s.store.expandable(item, file) || shown.diff.collapsed(e) {
+        return false;
+    }
+    let read = s.store.file_text(item, file).and_then(Loadable::value);
+    let ends = read.is_some_and(|lines| file.lines.last().and_then(|line| line.new_number) >= i64::try_from(lines.len()).ok());
+    let cut = file.lines.iter().rev().take(3).all(|line| line.kind == LineKind::Context);
+    cut && !ends && shown.diff.hidden(e, shown.diff.files()[e].hunks.len()).is_none()
+}
+
+/// What stands for the lines under a file's last hunk until its text is read and the kit's own row
+/// can count them. It's drawn as that row is.
+fn more(s: &App, page: &Page, e: usize, f: usize) -> El {
+    let p = &page.look.p;
+    let diff = s.diff_view.diff(&page.item.id);
+    let gap = diff.files()[e].hunks.len();
+    let gutter = DiffView::new(|s: &App| &s.diff_view.none, |s: &mut App| &mut s.diff_view.none).code_font(code_font()).annotation_gutter_w(diff, e);
+    let loading = "Loading the file…";
+    let (says, label) = if diff.gap_pending(e, gap) { (loading, loading) } else { ("Show more", "Show more: the lines under the last change") };
+    let face = row()
+        .key(more_key(f))
+        .role("button")
+        .label(label)
+        .w_full()
+        .h(MORE_HEIGHT)
+        .center_y()
+        .gap(12.0)
+        .fill(p.well)
+        .hover(p.hover)
+        .child(row().w(gutter).center().child(icon(&I::CHEVRON_DOWN, 16.0).color(p.secondary)))
+        .child(text(says).font(mono(12.0, 400.0)).color(p.secondary).px(6.0));
+    let id = page.item.id.clone();
+    reach_within(p, face).on_press(move |s: &mut App, tx: &mut Tx| reveal_context(s, tx, &id, f, &[(gap, kit::Expand::Down)]))
 }
 
 fn ordinal(shown: &Shown, meta: DiffRowMeta) -> Option<usize> {
@@ -1062,6 +1123,7 @@ pub(super) enum Stop {
     Header(Entry),
     Thread(String),
     Composer,
+    More(usize),
 }
 
 pub(super) fn next_stop(s: &App, id: &str, from: &str, back: bool) -> Option<Stop> {
@@ -1077,9 +1139,14 @@ pub(super) fn next_stop(s: &App, id: &str, from: &str, back: bool) -> Option<Sto
             continue;
         }
         stops.push(((shown.first_row(e), 0), Stop::Header(*entry)));
+        if let Entry::File(f) = *entry
+            && goes_on(s, id, e)
+        {
+            stops.push(((shown.last_row(e), usize::MAX), Stop::More(f)));
+        }
     }
     let threads = shown.threads.as_ref().map_or(&[][..], |t| t.as_slice());
-    let mut here = None;
+    let mut here = within.rsplit('/').next().filter(|key| key.starts_with(MORE)).map(|_| (shown.last_row(e), usize::MAX));
     for (i, note) in shown.diff.annotations().iter().enumerate() {
         let Some(row) = shown.diff.row_of_line(note.file, note.at.side, note.at.line) else { continue };
         let place = (row, i + 1);
@@ -1132,6 +1199,13 @@ pub(super) fn land_on(s: &mut App, tx: &mut Tx, id: &str, stop: Stop, back: bool
                 shown.diff.scroll_to_line(e, at, tx);
             }
             tx.focus_when_shown_in(CARD, format!("a.{COMPOSER}"), true);
+        }
+        Stop::More(f) => {
+            let Some(e) = shown.entries.of(Entry::File(f)) else { return };
+            if let Some(last) = shown.files[f].lines.len().checked_sub(1).and_then(|l| shown.line(e, l)) {
+                shown.diff.scroll_to_line(e, last, tx);
+            }
+            tx.focus_when_shown_in(CARD, more_key(f), true);
         }
     }
 }
@@ -1211,7 +1285,6 @@ pub(super) mod tests {
     use rune::{Env, Mods, Runtime};
 
     use super::*;
-    use crate::data::diff::LineKind;
 
     pub fn window_at(width: f32, scene: fn(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, Ordering::Relaxed);
@@ -1718,6 +1791,106 @@ pub(super) mod tests {
         assert_eq!(diff(&rt).hidden(0, 0), Some(0));
         assert!(diff(&rt).row_count() >= rows + hidden as usize - 1, "the fold's lines are rows now");
         assert!(text_at(&rt, "//! The ledger export").is_some(), "the file's first line is drawn");
+    }
+
+    /// Files with an edit at line 200 and `under` unchanged lines after it.
+    fn edited(s: &mut App, under: &[usize]) {
+        crate::scene_changes(s);
+        let id = s.store.selected_id.clone().unwrap();
+        at_head(s, &id);
+        let names: Vec<String> = (0..under.len()).map(|f| format!("src/part_{f}.rs")).collect();
+        let mut files = crate::fixtures::filter_files(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        for (file, under) in files.iter_mut().zip(under) {
+            let added: String = (0..50).map(|n| format!("+added {n}\n")).collect();
+            let after: String = (0..*under).map(|n| format!(" after {n}\n")).collect();
+            file.diff = format!("@@ -200,{} +200,{} @@\n before\n{added}{after}", 1 + under, 51 + under);
+            file.lines = crate::data::diff::DiffLine::parse(&file.diff);
+        }
+        s.store.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(Vec::new())));
+        s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+    }
+
+    fn tab(rt: &mut Runtime<App>, back: bool) -> String {
+        rt.key(KeyEvent { key: Key::Tab, mods: Mods { shift: back, ..Default::default() } });
+        frames(rt);
+        focused(rt).expect("the keyboard is on something")
+    }
+
+    #[test]
+    fn the_lines_under_a_files_last_change_open_from_the_keyboard_in_every_layout() {
+        let _serial = crate::test_support::serial();
+        for mode in [DiffMode::Unified, DiffMode::Split, DiffMode::Inline] {
+            let mut rt = window(|s| edited(s, &[3, 3]));
+            rt.update(move |s, tx| {
+                prefs::update(|p| p.diff_mode = mode);
+                let text = format!("{}|src/part_0.rs", crate::fixtures::HEAD);
+                s.store.file_texts.insert(text, Loadable::Loading);
+                tx.focus_in("file-0", "viewed", true);
+            });
+            frames(&mut rt);
+            assert!(!has_key(&rt, "more-0"), "it's further down than the screen");
+            assert!(tab(&mut rt, false).ends_with("/more-0"), "{mode:?}");
+            assert!(tab(&mut rt, false).ends_with("/file-1/fold"), "{mode:?}");
+            assert!(tab(&mut rt, true).ends_with("/more-0"), "{mode:?}");
+            let more = rt.elements().into_iter().find(|e| e.focused).unwrap();
+            assert_eq!((more.role, more.accessible_name.as_deref()), ("button", Some("Show more: the lines under the last change")));
+            let last = text_at(&rt, "after 2").unwrap();
+            assert!(more.rect[1] >= last[1] + last[3] && more.rect[1] < last[1] + 2.0 * LINE, "{mode:?}: right under the last line");
+
+            press(&mut rt, Key::Enter);
+            assert!(diff(&rt).gap_pending(0, 1), "{mode:?}");
+            let more = rt.elements().into_iter().find(|e| e.focused).unwrap();
+            assert_eq!((more.key.as_deref(), more.accessible_name.as_deref()), (Some("more-0"), Some("Loading the file…")));
+
+            let text: String = (1..=300).map(|n| format!("line {n}\n")).collect();
+            rt.update(move |s, _| s.store.insert_file_text(crate::fixtures::HEAD, "src/part_0.rs", &text));
+            frames(&mut rt);
+            assert_eq!(diff(&rt).hidden(0, 1), Some(300 - 253 - kit::EXPAND_STEP), "{mode:?}");
+            assert!(text_at(&rt, "line 254").is_some(), "{mode:?}: the line under the diff's last");
+            assert!(!has_key(&rt, "more-0"), "the kit counts what is left");
+            rt.update(|s, tx| {
+                let id = s.store.selected_id.clone().unwrap();
+                s.diff_view.shown.get_mut(&id).unwrap().diff.scroll_to_line(0, LineRef::new(Side::New, 273), tx);
+            });
+            frames(&mut rt);
+            let counted = rt.elements().into_iter().find(|e| e.label.as_deref() == Some("27 unchanged lines")).expect("the kit's row").rect;
+            assert_eq!(counted[3], more.rect[3], "one is as tall as the other");
+            assert!(focused(&rt).unwrap().ends_with("/diff"), "{mode:?}: the keyboard stays in the diff");
+        }
+    }
+
+    #[test]
+    fn nothing_offers_more_lines_where_a_file_ends_or_its_text_cannot_be_read() {
+        let _serial = crate::test_support::serial();
+        let offers = |rt: &mut Runtime<App>, f: usize| {
+            let id = id(rt);
+            let e = rt.state.diff_view.shown[&id].entries.of(Entry::File(f)).unwrap();
+            rt.update(move |s, tx| {
+                let shown = s.diff_view.shown.get_mut(&id).unwrap();
+                let last = LineRef::new(Side::New, 250 + f as u32);
+                shown.diff.scroll_to_line(e, last, tx);
+            });
+            frames(rt);
+            has_key(rt, &format!("more-{f}"))
+        };
+        let mut rt = window(|s| edited(s, &[0, 1, 2, 3, 4]));
+        assert_eq!([0, 1, 2, 3, 4].map(|f| offers(&mut rt, f)), [false, false, false, true, true], "a diff has three lines under a change that has them");
+
+        let text: String = (1..=253).map(|n| format!("line {n}\n")).collect();
+        rt.update(move |s, _| s.store.insert_file_text(crate::fixtures::HEAD, "src/part_3.rs", &text));
+        frames(&mut rt);
+        assert!(!offers(&mut rt, 3), "the file is known to end there");
+
+        let id = id(&rt);
+        rt.update(move |s, _| {
+            s.store.diff_refs.remove(&id);
+        });
+        frames(&mut rt);
+        assert!(!offers(&mut rt, 4), "there's no commit to read it at");
+
+        let mut rt = window(crate::scene_comparison);
+        assert!(rt.state.store.scoped(&super::tests::id(&rt)));
+        assert!((0..3).all(|f| !offers(&mut rt, f)), "a comparison has only its patch");
     }
 
     #[test]
