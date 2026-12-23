@@ -1253,6 +1253,12 @@ pub(super) mod tests {
         rt.state.store.diffs.get(&id(rt)).and_then(Loadable::value).cloned().expect("its changes")
     }
 
+    /// Has the request know its head commit, which a file's whole text is read at.
+    pub fn at_head(s: &mut App, id: &str) {
+        let refs = crate::data::models::DiffRefs { base_sha: "a07c3e".into(), start_sha: "a07c3e".into(), head_sha: crate::fixtures::HEAD.into() };
+        s.store.diff_refs.insert(id.into(), refs);
+    }
+
     /// Whether an element's text starts with `start`. The kit's wrapped code has zero-width
     /// spaces where a long line may break, which aren't the line's.
     fn starts(text: Option<&str>, start: &str) -> bool {

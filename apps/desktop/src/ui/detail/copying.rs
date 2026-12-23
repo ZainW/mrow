@@ -131,7 +131,8 @@ impl Code {
                     if opened.as_ref().is_none_or(|(entry, _)| *entry != row.entry) {
                         opened = Some((row.entry, self.texts.get(&row.entry).map_or_else(Vec::new, |text| text.split('\n').collect())));
                     }
-                    opened.as_ref().and_then(|(_, lines)| lines.get(at.line as usize - 1).copied()).unwrap_or_default()
+                    // The text is the head's, so it's read by the new number in the old column too.
+                    opened.as_ref().zip(row.new).and_then(|((_, lines), new)| lines.get(new as usize - 1).copied()).unwrap_or_default()
                 }
             };
             let was = number(Side::Old).and_then(|old| self.lines[f].index(old)).filter(|_| self.mode == DiffMode::Inline && known.is_some());
@@ -381,6 +382,24 @@ mod tests {
             frames(&mut rt);
             assert_eq!(copy_over(&mut rt), want, "side {side}, the pointer over the other");
         }
+    }
+
+    #[test]
+    fn each_column_of_split_copies_the_unchanged_lines_opened_between_hunks() {
+        let _serial = crate::test_support::serial();
+        let diff = "@@ -1,2 +1,4 @@\n first\n+added a\n+added b\n second\n@@ -6,2 +8,2 @@\n-was sixth\n+is eighth\n last\n";
+        let mut rt = job_with(DiffMode::Split, |file| (file.diff, file.lines) = (diff.into(), DiffLine::parse(diff)));
+        let id = id(&rt);
+        rt.update(move |s, tx| {
+            at_head(s, &id);
+            s.store.insert_file_text(crate::fixtures::HEAD, JOB, "first\nadded a\nadded b\nsecond\nfifth\nsixth\nseventh\nis eighth\nlast\n");
+            diff_view::reveal_context(s, tx, &id, 0, &[(1, rune_kit::diff::Expand::All)]);
+        });
+        frames(&mut rt);
+        let (first, last) = (cells(&rt, "first"), cells(&rt, "last"));
+        assert_eq!(drag(&mut rt, start(first[0]), end(last[0])), "first\nsecond\nfifth\nsixth\nseventh\nwas sixth\nlast");
+        let new = "first\nadded a\nadded b\nsecond\nfifth\nsixth\nseventh\nis eighth\nlast";
+        assert_eq!(drag(&mut rt, start(first[1]), end(last[1])), new);
     }
 
     #[test]
