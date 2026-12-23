@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use crate::app::App;
-use crate::data::ask::{EntryKind, Phase, citations};
+use crate::data::ask::{EntryKind, Phase, citations, context};
 use crate::data::{markup, prefs, store::Loadable};
 use crate::test_support::{serial, worked};
 use crate::ui::{lightbox, markdown, spelling};
@@ -60,13 +60,14 @@ fn worst(n: usize) -> Vec<(String, String)> {
 }
 
 /// What reads the text of a description, a comment, a draft or an answer, with a number made of it.
-const READERS: [(&str, fn(&str) -> usize); 6] = [
+const READERS: [(&str, fn(&str) -> usize); 7] = [
     ("markup::parse", |s| markup::parse(s).len()),
     ("markup::strip_sizes", |s| markup::strip_sizes(s).0.len()),
     ("lightbox::extract", |s| lightbox::extract(&[("a".into(), s)], None).len()),
     ("find", |s| markdown::parts("a", s, Some("https://a.example/b")).iter().map(|part| part.find("c", Default::default()).len()).sum()),
     ("spelling::not_prose", |s| spelling::not_prose(s).len()),
     ("citations::expand", |s| citations::expand(s, None).len()),
+    ("context::strip_comments", |s| context::strip_comments(s).len()),
 ];
 
 /// How long `run` takes over the first of two texts, and over the second, a quarter as long, when

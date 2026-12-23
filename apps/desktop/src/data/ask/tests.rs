@@ -305,6 +305,27 @@ fn opencode_only_reads() {
 }
 
 #[test]
+fn comments_are_taken_out_of_what_a_chat_is_told_and_one_that_never_closes_stays() {
+    // One at a time, from the start.
+    let slowly = |text: &str| {
+        let mut text = text.to_string();
+        while let Some(start) = text.find("<!--")
+            && let Some(end) = text[start..].find("-->")
+        {
+            text.replace_range(start..start + end + 3, "");
+        }
+        text
+    };
+    let strip = super::context::strip_comments;
+    assert_eq!(strip("a <!-- b --> c <!-- d"), "a  c <!-- d");
+    let pieces = ["<!--", "-->", "<!", "--", "-", ">", "<", "!", "a", " \n"];
+    for n in 0..100_000 {
+        let text: String = (0..5).map(|at| pieces[n / 10_usize.pow(at) % 10]).collect();
+        assert_eq!(strip(&text), slowly(&text), "{text:?}");
+    }
+}
+
+#[test]
 fn my_pending_comments_stay_out_of_what_a_chat_is_told() {
     let (accounts, _, _) = crate::fixtures::load();
     let item = accounts[&crate::data::forge::Forge::Gitlab].open[0].clone();

@@ -136,7 +136,7 @@ pub fn clean(source: &str) -> String {
         return text;
     }
     if text.contains(COMMENT) {
-        text = without_comments(&text);
+        text = without_comments(&text).0;
     }
     if !text.contains("```") && !text.contains("~~~") {
         return html(&text);
@@ -168,9 +168,10 @@ pub fn clean(source: &str) -> String {
     output.join("\n")
 }
 
-const COMMENT: &str = "<!--";
+pub const COMMENT: &str = "<!--";
 
-fn without_comments(text: &str) -> String {
+/// `text` with its comments taken out, up to one that never closes, and what that one says.
+pub fn without_comments(text: &str) -> (String, Option<&str>) {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     loop {
@@ -182,7 +183,7 @@ fn without_comments(text: &str) -> String {
             let at = rest.find(COMMENT).unwrap_or(rest.len());
             out.push_str(&rest[..at]);
             if at == rest.len() {
-                return out;
+                return (out, None);
             }
             rest = &rest[at + COMMENT.len()..];
         }
@@ -191,8 +192,10 @@ fn without_comments(text: &str) -> String {
             1
         } else if rest.starts_with("->") {
             2
+        } else if let Some(end) = rest.find("-->") {
+            end + 3
         } else {
-            rest.find("-->").map_or(rest.len(), |end| end + 3)
+            return (out, Some(rest));
         };
         rest = &rest[end..];
     }
