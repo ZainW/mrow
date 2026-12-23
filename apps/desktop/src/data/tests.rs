@@ -2184,11 +2184,12 @@ mod saved {
     use chrono::Utc;
 
     use crate::data::cache::{self, Disk, MAX_DETAILS, VERSION};
+    use crate::data::cli::TAPE;
     use crate::data::forge::{Forge, QueueResult};
     use crate::data::inbox::Kind;
     use crate::data::models::{Discussion, FileDiff, MergeRequest, ReviewState};
     use crate::data::prefs;
-    use crate::data::store::{Account, Loadable, Msg, Store};
+    use crate::data::store::{Account, Loadable, Msg, Store, Written};
 
     /// A folder of its own under the system's temporary one, gone afterwards, holding the
     /// settings for the test it belongs to: the inbox keeps its snapshot in them.
@@ -2388,6 +2389,29 @@ mod saved {
     }
 
     #[test]
+    fn an_older_save_never_lands_over_a_newer_one() {
+        let dir = Dir::new("order");
+        let disk = dir.disk();
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let item = &accounts[&Forge::Gitlab].open[0];
+        let (files, resolved) = (&diffs[&item.id], &threads[&item.id]);
+        let kept = || disk.read_detail(&item.id, item.updated_at).map(|d| d.threads);
+        // Resolved and opened again before the first save of it was done.
+        cache::last_first(|| {
+            disk.write_detail(&item.id, item.updated_at, files, None, resolved);
+            disk.write_detail(&item.id, item.updated_at, files, None, &[]);
+        });
+        assert_eq!(kept(), Some(Vec::new()));
+        // Another request's saves have nothing to do with it.
+        cache::last_first(|| {
+            disk.write_detail(&item.id, item.updated_at, files, None, resolved);
+            disk.write_detail("gitlab:acme/web!1", item.updated_at, files, None, &[]);
+        });
+        assert_eq!(kept().as_ref(), Some(resolved));
+        assert!(cache::has_detail(&disk, "gitlab:acme/web!1"));
+    }
+
+    #[test]
     fn only_the_most_recently_used_details_are_kept() {
         let dir = Dir::new("lru");
         let disk = dir.disk();
@@ -2417,6 +2441,108 @@ mod saved {
         cache::prune(&dir.0.join("details"), 100, size * 3 + size / 2);
         assert_eq!(std::fs::read_dir(dir.0.join("details")).unwrap().count(), 3);
         assert!(cache::has_detail(&disk, "gitlab:acme/web!new") && cache::has_detail(&disk, &ids[5]));
+    }
+
+    /// Lands what's on its way, no forge being asked.
+    fn wait(store: &mut Store) {
+        for _ in 0..40 {
+            store.poll(0.0);
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    #[test]
+    fn details_read_from_disk_before_a_refresh_dont_land_after_it() {
+        let dir = Dir::new("evicted");
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut store = live(&dir);
+        fetch(&mut store, &accounts);
+        let here = store.selected_id.clone().unwrap();
+        let other = store.every_id().into_iter().find(|id| *id != here && diffs.contains_key(id) && threads.contains_key(id)).unwrap();
+        let at = store.item(&other).unwrap().updated_at;
+        dir.disk().write_detail(&other, at, &diffs[&other], None, &threads[&other]);
+        let loaded =
+            |store: &Store| store.diffs.get(&other).and_then(Loadable::value).is_some() || store.discussions.get(&other).and_then(Loadable::value).is_some();
+
+        *TAPE.lock().unwrap() = Some(Vec::new());
+        store.bg.inert = false;
+        store.select(Some(other.clone()));
+        store.select(Some(here));
+        fetch(&mut store, &accounts);
+        wait(&mut store);
+        assert!(!loaded(&store), "read before the refresh, and shown after it");
+        // Opened again, it shows what's kept while it loads.
+        store.select(Some(other.clone()));
+        wait(&mut store);
+        assert!(loaded(&store));
+        *TAPE.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn an_edit_the_forge_hasnt_taken_isnt_kept() {
+        let dir = Dir::new("unsaved");
+        let (accounts, ..) = crate::fixtures::load();
+        let mut store = live(&dir);
+        fetch(&mut store, &accounts);
+        let item = accounts[&Forge::Gitlab].mine[0].clone();
+        let kept = || {
+            let queue = dir.disk().read_queue().unwrap();
+            queue.accounts[&Forge::Gitlab].mine.iter().find(|m| m.id == item.id).unwrap().clone()
+        };
+        let retitle = |store: &mut Store, title: &str| {
+            let from = Written { title: item.title.clone(), description: item.description.clone() };
+            store.answer = Some(Ok(()));
+            store.edit_request(&item, &from, title, &item.description);
+        };
+        // Both still on their way: nothing answers.
+        retitle(&mut store, "Mine");
+        retitle(&mut store, "Mine, again");
+        fetch(&mut store, &accounts);
+        assert_eq!(store.item(&item.id).unwrap().title, "Mine, again", "it shows");
+        assert_eq!(kept(), item, "written as the refresh landed");
+        std::fs::remove_file(cache::queue_path(&dir.disk())).unwrap();
+        store.save_now();
+        assert_eq!(kept(), item, "and on quitting");
+
+        // One the forge took is kept, though no refresh has said so yet.
+        let mut store = live(&dir);
+        *TAPE.lock().unwrap() = Some(Vec::new());
+        store.hold_refreshes();
+        store.bg.inert = false;
+        retitle(&mut store, "Mine");
+        wait(&mut store);
+        *TAPE.lock().unwrap() = None;
+        store.save_now();
+        assert_eq!(kept().title, "Mine");
+    }
+
+    #[test]
+    fn a_resolve_the_forge_hasnt_taken_isnt_kept() {
+        for answer in [Ok(()), Err("no".to_string())] {
+            let dir = Dir::new("unresolved");
+            let (accounts, diffs, _) = crate::fixtures::load();
+            let mut store = live(&dir);
+            fetch(&mut store, &accounts);
+            let id = store.selected_id.clone().unwrap();
+            let item = store.item(&id).unwrap().clone();
+            let mut thread = crate::fixtures::inbox_reply();
+            thread.notes.iter_mut().for_each(|n| (n.resolvable, n.resolved) = (Some(true), Some(false)));
+            load(&mut store, &id, diffs[&id].clone(), vec![thread.clone()]);
+            let kept = || dir.disk().read_detail(&id, item.updated_at).unwrap().threads[0].notes[0].resolved == Some(true);
+            assert!(!kept());
+
+            store.set_resolved(&item, &thread, true);
+            // Its changes load again meanwhile, and are kept with the threads.
+            fetch(&mut store, &accounts);
+            store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok((vec![thread.clone()], false)) });
+            store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((diffs[&id][..1].to_vec(), None)) });
+            store.poll(0.0);
+            assert!(!kept(), "it shows resolved, and the forge hasn't said so");
+            let took = answer.is_ok();
+            store.bg.send(Msg::Resolved { id: id.clone(), thread: thread.id.clone(), resolved: true, result: answer });
+            store.poll(0.0);
+            assert_eq!(kept(), took);
+        }
     }
 
     /// Three launches: the first refresh, a launch that finds the same, and one after a review
@@ -4420,7 +4546,7 @@ mod all_accounts {
         goes_home("auto-merge", "231", "44", |s, m| s.set_auto_merge(m, true));
         goes_home("close", "231", "44", |s, m| s.set_open(m, false));
         goes_home("edit", "231", "44", |s, m| {
-            s.edit_request(m, "A new title", "A new description");
+            s.edit_request(m, &Default::default(), "A new title", "A new description");
         });
         goes_home("update branch", "231", "44", |s, m| s.update_branch(m));
     }
@@ -4507,7 +4633,7 @@ mod resolving_threads {
     use crate::data::cli::TAPE;
     use crate::data::models::{Discussion, MergeRequest};
     use crate::data::prefs;
-    use crate::data::store::{Loadable, Store};
+    use crate::data::store::{Loadable, Msg, Store};
 
     /// A request with one open thread on screen.
     fn store() -> (Store, MergeRequest, Discussion) {
@@ -4571,6 +4697,69 @@ mod resolving_threads {
             assert_eq!(resolved(&store, &item), stands);
             assert_eq!(store.toast.as_deref(), Some(said));
         }
+    }
+
+    /// Starts a load of the request's threads, the `n`th here, that `read` lands.
+    fn ask(store: &mut Store, item: &MergeRequest) {
+        let shown = store.discussions.remove(&item.id).unwrap();
+        store.load_details_if_needed(item);
+        store.discussions.insert(item.id.clone(), shown);
+    }
+
+    fn read(store: &mut Store, item: &MergeRequest, n: u64, resolved: bool) {
+        let mut threads = store.discussions[&item.id].value().unwrap().as_ref().clone();
+        threads[0].notes.iter_mut().for_each(|n| n.resolved = Some(resolved));
+        store.bg.send(Msg::Threads { id: item.id.clone(), request: n, result: Ok((threads, false)) });
+        store.poll(0.0);
+    }
+
+    fn answered(store: &mut Store, item: &MergeRequest, thread: &Discussion, resolved: bool, result: Result<(), String>) {
+        store.bg.send(Msg::Resolved { id: item.id.clone(), thread: thread.id.clone(), resolved, result });
+        store.poll(0.0);
+    }
+
+    #[test]
+    fn refused_it_stands_as_a_load_meanwhile_found_it() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item, thread) = store();
+        store.bg.inert = true;
+        store.set_resolved(&item, &thread, true);
+        ask(&mut store, &item);
+        // Someone else resolved it first.
+        read(&mut store, &item, 1, true);
+        assert!(resolved(&store, &item));
+        answered(&mut store, &item, &thread, true, Err("no".into()));
+        assert!(resolved(&store, &item), "the forge has it resolved");
+    }
+
+    #[test]
+    fn threads_read_before_it_was_resolved_dont_open_it_again() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item, thread) = store();
+        store.bg.inert = true;
+        ask(&mut store, &item);
+        store.set_resolved(&item, &thread, true);
+        answered(&mut store, &item, &thread, true, Ok(()));
+        read(&mut store, &item, 1, false);
+        assert!(resolved(&store, &item), "asked for before it was resolved");
+        // Threads asked for after it are the forge's word.
+        ask(&mut store, &item);
+        read(&mut store, &item, 2, false);
+        assert!(!resolved(&store, &item));
+    }
+
+    #[test]
+    fn a_refused_reopening_goes_back_to_resolved_over_threads_read_before_that() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item, thread) = store();
+        store.bg.inert = true;
+        ask(&mut store, &item);
+        store.set_resolved(&item, &thread, true);
+        answered(&mut store, &item, &thread, true, Ok(()));
+        store.set_resolved(&item, &thread, false);
+        read(&mut store, &item, 1, false);
+        answered(&mut store, &item, &thread, false, Err("no".into()));
+        assert!(resolved(&store, &item));
     }
 
     #[test]
@@ -4719,7 +4908,12 @@ mod finishing_a_review {
     }
 
     /// `scripted` on whatever holds the store: the app, for what the panel does.
-    fn scripted_on<T>(on: &mut T, store: fn(&mut T) -> &mut Store, replies: &[(&'static str, Result<&str, &str>)], act: impl FnOnce(&mut T)) -> Vec<String> {
+    pub(super) fn scripted_on<T>(
+        on: &mut T,
+        store: fn(&mut T) -> &mut Store,
+        replies: &[(&'static str, Result<&str, &str>)],
+        act: impl FnOnce(&mut T),
+    ) -> Vec<String> {
         *REPLIES.lock().unwrap() = replies.iter().map(|(marker, reply)| (*marker, reply.map(str::to_owned).map_err(str::to_owned))).collect();
         *TAPE.lock().unwrap() = Some(Vec::new());
         store(on).hold_refreshes();
@@ -5404,5 +5598,353 @@ mod an_older_forge {
         let (held, calls) = scripted(&replies, || github::draft_reply(&item, &thread, "Once is enough."));
         assert_eq!(held, Err("gh: HTTP 502".to_string()));
         assert_eq!(calls.iter().filter(|c| c.contains("addPullRequestReviewThreadReply")).count(), 1, "{calls:#?}");
+    }
+}
+
+/// Answers land in their own time: lists read before a change of mine arrive after it, someone
+/// else edits what I have open, a request is left while its threads are on their way.
+mod landing_out_of_order {
+    use std::collections::BTreeMap;
+
+    use super::finishing_a_review::scripted_on;
+    use crate::app::App;
+    use crate::data::forge::{Forge, QueueResult};
+    use crate::data::models::{MergeRequest, Person, ReviewState, Reviewer, ReviewerKind};
+    use crate::data::prefs;
+    use crate::data::store::{Account, Loadable, Store, Written, description_moved};
+
+    type Reply<'a> = (&'static str, Result<&'a str, &'a str>);
+
+    /// One of mine on each forge, by its number.
+    const MINE: [(Forge, &str); 2] = [(Forge::Gitlab, "231"), (Forge::Github, "44")];
+    const SAVES: [Reply; 2] = [("-X PUT", Ok("{}")), ("-X PATCH", Ok("{}"))];
+
+    fn app(forge: Forge, iid: &str) -> (App, String) {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let mut app = App::default();
+        crate::fixture(&mut app);
+        crate::fixtures::github_extras(&mut app.store.accounts);
+        let id = app.store.item_by_iid(forge, iid).expect("one of mine").id;
+        (app, id)
+    }
+
+    fn store() -> (Store, MergeRequest) {
+        let (app, id) = app(Forge::Gitlab, "231");
+        let item = app.store.item(&id).unwrap().clone();
+        (app.store, item)
+    }
+
+    /// Changes the request in `accounts`, as the forge would list it.
+    fn there(accounts: &mut BTreeMap<Forge, Account>, id: &str, change: impl Fn(&mut MergeRequest)) {
+        for account in accounts.values_mut() {
+            account.open.iter_mut().chain(&mut account.done).chain(&mut account.mine).filter(|m| m.id == id).for_each(&change);
+        }
+    }
+
+    fn queue(accounts: &BTreeMap<Forge, Account>) -> Vec<(Forge, Result<QueueResult, String>)> {
+        let result = |a: &Account| QueueResult {
+            setting: a.setting.clone(),
+            me: a.me.clone().unwrap(),
+            open: a.open.clone(),
+            done: a.done.clone(),
+            mine: a.mine.clone(),
+            mine_error: None,
+        };
+        accounts.iter().map(|(f, a)| (*f, Ok(result(a)))).collect()
+    }
+
+    fn settle(store: &mut Store) {
+        for _ in 0..400 {
+            store.poll(0.0);
+            if store.busy.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the edit never landed");
+    }
+
+    fn retitle(store: &mut Store, item: &MergeRequest, title: &str) {
+        let from = Written { title: item.title.clone(), description: item.description.clone() };
+        store.edit_request(item, &from, title, &item.description);
+    }
+
+    fn title(store: &Store, id: &str) -> String {
+        store.item(id).unwrap().title.clone()
+    }
+
+    fn asked(store: &Store, id: &str) -> Vec<String> {
+        store.item(id).unwrap().reviewers.iter().map(|r| r.person.username.clone()).collect()
+    }
+
+    /// What was sent to change the request, out of everything that was called.
+    fn saves(calls: &[String]) -> Vec<&String> {
+        calls.iter().filter(|c| c.contains("-X PUT") || c.contains("-X PATCH")).collect()
+    }
+
+    /// Presses Save, the forge answering as scripted, and lands what comes back.
+    fn save(app: &mut App, replies: &[Reply]) -> Vec<String> {
+        let calls = scripted_on(app, |app| &mut app.store, replies, |app| app.save_request_edit());
+        app.settle_posts();
+        calls
+    }
+
+    #[test]
+    fn saving_a_title_leaves_a_description_changed_there_meanwhile() {
+        let _serial = crate::test_support::serial();
+        for (forge, iid) in MINE {
+            let (mut app, id) = app(forge, iid);
+            app.edit_request(&id);
+            // A refresh lands while I type.
+            there(&mut app.store.accounts, &id, |m| m.description = "Theirs, written since.".into());
+            app.request_edit.as_mut().unwrap().title = rune::TextEdit::new("A better title");
+            let calls = save(&mut app, &SAVES);
+            let sent = saves(&calls);
+            assert_eq!(sent.len(), 1, "{forge:?}: {calls:#?}");
+            assert!(sent[0].contains("A better title"));
+            assert!(!sent[0].contains(r#""description":"#) && !sent[0].contains(r#""body":"#), "{forge:?} was sent the old description: {}", sent[0]);
+            assert_eq!(app.store.item(&id).unwrap().description, "Theirs, written since.");
+            assert!(app.request_edit.is_none(), "the editor closes");
+        }
+    }
+
+    #[test]
+    fn a_description_changed_there_meanwhile_isnt_overwritten_unasked() {
+        let _serial = crate::test_support::serial();
+        for (forge, iid) in MINE {
+            let (mut app, id) = app(forge, iid);
+            app.edit_request(&id);
+            app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+            // Changed since the last refresh: only the forge knows.
+            let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"Theirs.","body":"Theirs."}"#))]);
+            assert!(saves(&calls).is_empty(), "{forge:?}: {calls:#?}");
+            assert_eq!(app.store.toast, Some(description_moved(forge)));
+            let edit = app.editing_request(&id).expect("the editor is open again");
+            assert_eq!(edit.description.text, "Mine.", "with what I wrote");
+
+            // I've been told: saving again replaces that one, and only that one.
+            let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"Theirs again.","body":"Theirs again."}"#))]);
+            assert!(saves(&calls).is_empty(), "{forge:?}: {calls:#?}");
+            let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"Theirs again.","body":"Theirs again."}"#))]);
+            assert_eq!(saves(&calls).len(), 1, "{forge:?}: {calls:#?}");
+            assert!(saves(&calls)[0].contains("Mine."));
+            assert!(app.request_edit.is_none());
+        }
+    }
+
+    #[test]
+    fn a_description_nobody_else_changed_saves_at_once() {
+        let _serial = crate::test_support::serial();
+        for (forge, iid) in MINE {
+            let (mut app, id) = app(forge, iid);
+            there(&mut app.store.accounts, &id, |m| m.description = "One.\nTwo.".into());
+            app.edit_request(&id);
+            // A title someone else gives it meanwhile isn't sent back.
+            there(&mut app.store.accounts, &id, |m| m.title = "Theirs".into());
+            app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+            // The same words, with a browser's line endings.
+            let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"One.\r\nTwo.","body":"One.\r\nTwo."}"#))]);
+            assert_eq!(saves(&calls).len(), 1, "{forge:?}: {calls:#?}");
+            assert!(!saves(&calls)[0].contains(r#""title":"#), "{}", saves(&calls)[0]);
+            assert!(app.request_edit.is_none());
+        }
+    }
+
+    /// A request's description as GitLab 19.7 says it, with the version a save can name.
+    const READ: &str = "merge_requests/231";
+    /// Anything else read of the request.
+    const REST: Reply = ("merge_requests/231/", Err("not now"));
+    const STALE: Reply = ("-X PUT", Err("glab: 409 Conflict: Resource lock (HTTP 409)"));
+
+    #[test]
+    fn a_description_saved_there_between_my_read_and_my_save_isnt_overwritten() {
+        let _serial = crate::test_support::serial();
+        let (mut app, id) = app(Forge::Gitlab, "231");
+        there(&mut app.store.accounts, &id, |m| m.description = "Before.".into());
+        app.edit_request(&id);
+        app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+        let read = (READ, Ok(r#"{"description":"Before.","lock_version":7}"#));
+        let again = (READ, Ok(r#"{"description":"Theirs.","lock_version":8}"#));
+        let calls = save(&mut app, &[REST, STALE, read, again]);
+        assert_eq!(saves(&calls).len(), 1, "sent once, and refused: {calls:#?}");
+        assert!(saves(&calls)[0].contains(r#""lock_version":7"#), "{}", saves(&calls)[0]);
+        assert_eq!(app.store.toast, Some(description_moved(Forge::Gitlab)));
+        assert_eq!(app.editing_request(&id).expect("the editor is open again").description.text, "Mine.");
+
+        // I've been told: saving again replaces that one.
+        let calls = save(&mut app, &[REST, SAVES[0], again]);
+        assert_eq!(saves(&calls).len(), 1, "{calls:#?}");
+        assert!(saves(&calls)[0].contains(r#""lock_version":8"#), "{}", saves(&calls)[0]);
+        assert!(app.request_edit.is_none());
+    }
+
+    #[test]
+    fn a_title_saved_there_between_my_read_and_my_save_doesnt_stop_a_description() {
+        let _serial = crate::test_support::serial();
+        let (mut app, id) = app(Forge::Gitlab, "231");
+        there(&mut app.store.accounts, &id, |m| m.description = "Before.".into());
+        app.edit_request(&id);
+        app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+        // The version counts titles too: the description is as I read it.
+        let read = (READ, Ok(r#"{"description":"Before.","lock_version":7}"#));
+        let again = (READ, Ok(r#"{"description":"Before.","lock_version":8}"#));
+        let calls = save(&mut app, &[REST, STALE, SAVES[0], read, again]);
+        let sent = saves(&calls);
+        assert_eq!(sent.len(), 2, "{calls:#?}");
+        assert!(sent[1].contains(r#""lock_version":8"#) && sent[1].contains("Mine."), "{}", sent[1]);
+        assert!(app.request_edit.is_none());
+    }
+
+    #[test]
+    fn a_host_that_counts_no_versions_is_sent_none() {
+        let _serial = crate::test_support::serial();
+        for (forge, iid) in MINE {
+            let (mut app, id) = app(forge, iid);
+            there(&mut app.store.accounts, &id, |m| m.description = "Before.".into());
+            app.edit_request(&id);
+            app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+            let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"Before.","body":"Before."}"#))]);
+            assert_eq!(saves(&calls).len(), 1, "{forge:?}: {calls:#?}");
+            assert!(!saves(&calls)[0].contains("lock_version"), "{}", saves(&calls)[0]);
+            assert!(app.request_edit.is_none());
+        }
+    }
+
+    #[test]
+    fn a_description_isnt_sent_when_the_forge_cant_say_what_it_has() {
+        let _serial = crate::test_support::serial();
+        let (mut app, id) = app(Forge::Gitlab, "231");
+        app.edit_request(&id);
+        app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+        let calls = save(&mut app, &[SAVES[0], ("", Err("offline"))]);
+        assert!(saves(&calls).is_empty(), "{calls:#?}");
+        assert_eq!(app.store.toast.as_deref(), Some("offline"));
+        assert_eq!(app.editing_request(&id).unwrap().description.text, "Mine.");
+    }
+
+    #[test]
+    fn a_saved_title_stands_over_lists_read_before_it() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        let before = store.accounts.clone();
+        let stale = store.start_refresh();
+        store.answer = Some(Ok(()));
+        retitle(&mut store, &item, "Mine");
+        settle(&mut store);
+        store.land_queue(stale, queue(&before));
+        assert_eq!(title(&store, &item.id), "Mine");
+        // Lists read after it are the forge's word.
+        let fresh = store.start_refresh();
+        store.land_queue(fresh, queue(&before));
+        assert_eq!(title(&store, &item.id), item.title);
+    }
+
+    #[test]
+    fn a_title_being_saved_stands_over_lists_read_before_it() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        let before = store.accounts.clone();
+        let stale = store.start_refresh();
+        store.answer = Some(Ok(()));
+        retitle(&mut store, &item, "Mine");
+        store.land_queue(stale, queue(&before));
+        assert_eq!(title(&store, &item.id), "Mine", "while it's on its way");
+        settle(&mut store);
+        assert_eq!(title(&store, &item.id), "Mine", "and once it's saved");
+    }
+
+    #[test]
+    fn a_closed_request_stays_closed_over_lists_read_before_it() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        let before = store.accounts.clone();
+        let stale = store.start_refresh();
+        store.answer = Some(Ok(()));
+        store.set_open(&item, false);
+        settle(&mut store);
+        store.land_queue(stale, queue(&before));
+        assert!(!store.item(&item.id).unwrap().is_open());
+    }
+
+    #[test]
+    fn the_second_of_two_people_asked_in_a_row_stays_asked() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        store.answer = Some(Ok(()));
+        store.add_reviewer(&item, &Person::new("zed", "Zed Zhao"));
+        settle(&mut store);
+        // The refresh that follows has read the first of them when the second goes out.
+        let before = store.accounts.clone();
+        let stale = store.start_refresh();
+        let now = store.item(&item.id).unwrap().clone();
+        store.answer = Some(Ok(()));
+        store.add_reviewer(&now, &Person::new("ivy", "Ivy Ito"));
+        settle(&mut store);
+        store.land_queue(stale, queue(&before));
+        let names = asked(&store, &item.id);
+        for who in ["zed", "ivy"] {
+            assert_eq!(names.iter().filter(|n| *n == who).count(), 1, "{who} is asked, once: {names:?}");
+        }
+    }
+
+    #[test]
+    fn threads_left_loading_before_a_refresh_load_again_when_next_opened() {
+        let _serial = crate::test_support::serial();
+        let (mut app, _) = app(Forge::Gitlab, "231");
+        let first = app.store.item_by_iid(Forge::Gitlab, "214").unwrap();
+        let other = app.store.item_by_iid(Forge::Github, "42").unwrap();
+        app.store.select(None);
+        app.store.discussions.remove(&first.id);
+        let old: [Reply; 1] = [("/discussions", Ok("[]"))];
+        scripted_on(
+            &mut app,
+            |app| &mut app.store,
+            &old,
+            |app| {
+                app.store.select(Some(first.id.clone()));
+                app.store.select(Some(other.id.clone()));
+                // What was read of it before the refresh lands after it.
+                let lists = queue(&app.store.accounts);
+                let fetch = app.store.start_refresh();
+                app.store.land_queue(fetch, lists);
+            },
+        );
+        assert!(!matches!(app.store.discussions.get(&first.id), Some(Loadable::Loaded(_))), "read before the refresh, and shown after it");
+        let calls = scripted_on(&mut app, |app| &mut app.store, &old, |app| app.store.select(Some(first.id.clone())));
+        assert!(calls.iter().any(|c| c.contains("merge_requests/214/discussions")), "its threads are read again: {calls:#?}");
+    }
+
+    #[test]
+    fn a_refused_title_goes_back_to_what_the_forge_last_said() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        let mut lists = store.accounts.clone();
+        there(&mut lists, &item.id, |m| m.title = "Theirs".into());
+        let fetch = store.start_refresh();
+        store.answer = Some(Err("no".into()));
+        retitle(&mut store, &item, "Mine");
+        // The refresh brings a title someone else gave it, then the forge refuses mine.
+        store.land_queue(fetch, queue(&lists));
+        settle(&mut store);
+        assert_eq!(title(&store, &item.id), "Theirs");
+        let next = store.start_refresh();
+        store.land_queue(next, queue(&lists));
+        assert_eq!(title(&store, &item.id), "Theirs", "and nothing of mine is left to come back");
+    }
+
+    #[test]
+    fn a_refused_ask_leaves_someone_a_refresh_found_already_asked() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        let zed = Reviewer { person: Person::new("zed", "Zed Zhao"), state: ReviewState::Approved, approved: true, kind: ReviewerKind::Person };
+        let mut lists = store.accounts.clone();
+        there(&mut lists, &item.id, |m| m.reviewers.push(zed.clone()));
+        let fetch = store.start_refresh();
+        store.answer = Some(Err("no".into()));
+        store.add_reviewer(&item, &zed.person);
+        store.land_queue(fetch, queue(&lists));
+        settle(&mut store);
+        let found: Vec<bool> = store.item(&item.id).unwrap().reviewers.iter().filter(|r| r.person.username == "zed").map(|r| r.approved).collect();
+        assert_eq!(found, [true], "as the forge has them");
     }
 }

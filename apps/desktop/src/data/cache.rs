@@ -111,28 +111,15 @@ impl Disk {
     /// Writes the queue off the UI thread. Writes land in the order they were asked for.
     pub fn write_queue(&self, queue: &SavedQueue) {
         let Ok(bytes) = serde_json::to_vec(queue) else { return };
-        let turn = QUEUE_TURN.fetch_add(1, Ordering::Relaxed) + 1;
-        let path = self.queue_file();
-        io(move || write_queue_turn(&path, &bytes, turn));
+        let (path, turn) = (self.queue_file(), next_turn());
+        io(move || write_turn(&path, Some(&bytes), turn));
     }
 
     /// Writes it now, on this thread: when quitting. Writes asked for before it are skipped.
     pub fn write_queue_now(&self, queue: &SavedQueue) {
         if let Ok(bytes) = serde_json::to_vec(queue) {
-            write_queue_turn(&self.queue_file(), &bytes, QUEUE_TURN.fetch_add(1, Ordering::Relaxed) + 1);
+            write_turn(&self.queue_file(), Some(&bytes), next_turn());
         }
-    }
-}
-
-/// The last queue write asked for, and the last one written: an older one never lands over a newer.
-static QUEUE_TURN: AtomicU64 = AtomicU64::new(0);
-static QUEUE_WRITTEN: Mutex<u64> = Mutex::new(0);
-
-fn write_queue_turn(path: &Path, bytes: &[u8], turn: u64) {
-    let mut last = QUEUE_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-    if turn > *last {
-        write_atomic(path, bytes);
-        *last = turn;
     }
 }
 
@@ -189,21 +176,16 @@ impl Disk {
         })
     }
 
-    /// Keeps a request's details, off the UI thread, then lets the least recently used go.
+    /// Keeps a request's details, off the UI thread, then lets the least recently used go. Those
+    /// of one request land in the order they were asked for.
     pub fn write_detail(&self, id: &str, updated_at: Date, files: &[FileDiff], refs: Option<&DiffRefs>, threads: &[Discussion]) {
         let out = DetailOut { version: VERSION, id, updated_at, files, refs, threads };
         let Ok(bytes) = serde_json::to_vec(&out) else { return };
-        let path = self.detail_file(id);
-        if bytes.len() > MAX_DETAIL_FILE {
-            // Too big to be worth reading back; an older, smaller copy is out of date too.
-            io(move || {
-                let _ = std::fs::remove_file(path);
-            });
-            return;
-        }
-        let dir = self.details_dir();
+        let (path, dir, turn) = (self.detail_file(id), self.details_dir(), next_turn());
+        // Too big to be worth reading back; an older, smaller copy is out of date too.
+        let bytes = (bytes.len() <= MAX_DETAIL_FILE).then_some(bytes);
         io(move || {
-            write_atomic(&path, &bytes);
+            write_turn(&path, bytes.as_deref(), turn);
             prune(&dir, MAX_DETAILS, MAX_DETAIL_BYTES);
         });
     }
@@ -239,12 +221,54 @@ pub fn prune(dir: &Path, count: usize, bytes: u64) {
 
 // MARK: Writing
 
-/// Runs file work off the UI thread; inline in the self-tests, so they can look straight after.
+/// Runs file work off the UI thread, each piece on a thread of its own, so they can finish in any
+/// order; inline in the self-tests, so they can look straight after.
 fn io(work: impl FnOnce() + Send + 'static) {
-    if cfg!(test) {
-        work();
-    } else {
-        std::thread::spawn(work);
+    #[cfg(not(test))]
+    std::thread::spawn(work);
+    #[cfg(test)]
+    match HELD.take() {
+        Some(mut held) => {
+            held.push(Box::new(work));
+            HELD.set(Some(held));
+        }
+        None => work(),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static HELD: std::cell::Cell<Option<Vec<Box<dyn FnOnce()>>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Does the file work `ask` asks for once it returns, the last asked for first.
+#[cfg(test)]
+pub fn last_first(ask: impl FnOnce()) {
+    HELD.set(Some(Vec::new()));
+    ask();
+    HELD.take().into_iter().flatten().rev().for_each(|work| work());
+}
+
+/// The last write asked for, and the last one made of each file.
+static TURN: AtomicU64 = AtomicU64::new(0);
+static WRITTEN: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+fn next_turn() -> u64 {
+    TURN.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// Writes `bytes` to `path`, or with none takes the file away. An older turn never lands over a
+/// newer one.
+fn write_turn(path: &Path, bytes: Option<&[u8]>, turn: u64) {
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    let last = written.entry(path.to_path_buf()).or_default();
+    if turn <= *last {
+        return;
+    }
+    *last = turn;
+    match bytes {
+        Some(bytes) => write_atomic(path, bytes),
+        None => drop(std::fs::remove_file(path)),
     }
 }
 

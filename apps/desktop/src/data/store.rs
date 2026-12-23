@@ -138,13 +138,22 @@ struct Resolving {
     want: bool,
 }
 
+/// Marks a thread's notes resolved or not. False when it isn't among `threads`.
+fn mark_resolved(threads: &mut [Discussion], thread: &str, resolved: bool) -> bool {
+    let Some(found) = threads.iter_mut().find(|t| t.id == thread) else { return false };
+    for note in found.notes.iter_mut().filter(|n| n.resolvable == Some(true)) {
+        note.resolved = Some(resolved);
+    }
+    true
+}
+
 /// The fewest of my own requests a forge's query can return when it has run out of pages
 /// (GitHub's two pages of 30). At or past this, the list may be cut short.
 const MINE_PAGE_FLOOR: usize = 60;
 
 /// Puts back, from the request as it was, only what an edit changed: another action may have
 /// changed the rest since.
-type Undo = Box<dyn Fn(&mut MergeRequest, &MergeRequest) + Send>;
+type Undo = Box<dyn Fn(&mut MergeRequest, &MergeRequest)>;
 
 /// What an action changes here once the forge says it went through, before the lists or
 /// threads say so. Nothing of it shows when the action fails.
@@ -188,13 +197,25 @@ impl Outcome {
     }
 }
 
-/// A finished action's change to a request, laid over every queue that lands until one fetched
-/// after it (numbered `from` or later) does: a fetch already on its way when the action finished
-/// would otherwise put the request back as it was. That later one is the forge's word, kept or not.
+/// An action's change to a request, laid over every queue that lands until one fetched after it
+/// finished (numbered `from` or later) does: a fetch already on its way by then would otherwise
+/// put the request back as it was. That later one is the forge's word, kept or not.
 struct Overlay {
     key: RequestKey,
     from: u64,
     change: Rc<dyn Fn(&mut MergeRequest)>,
+    /// Set for an edit still being saved. It shows before the forge answers, so no queue that
+    /// lands meanwhile was fetched after it.
+    saving: Option<Saving>,
+}
+
+/// An edit on its way: its ticket, the request without it, as the forge last listed it, and what
+/// puts that back. Until the forge takes the edit, only the window has it: a refusal and what's
+/// kept on disk both go by this.
+struct Saving {
+    ticket: u64,
+    was: MergeRequest,
+    undo: Undo,
 }
 
 /// How long a walk waits on a part (a pipeline, usually) before it gives up.
@@ -295,11 +316,8 @@ pub enum Msg {
         key: (String, String),
         result: Result<Vec<Person>, String>,
     },
-    /// A change to one of my requests, already shown; `was` is the request before it, and
-    /// `undo` puts back what the change touched if the forge said no.
+    /// The forge's answer to a change to one of my requests, already shown (see `Saving`).
     Edited {
-        was: MergeRequest,
-        undo: Undo,
         result: Result<(), String>,
         message: String,
         ticket: u64,
@@ -310,9 +328,11 @@ pub enum Msg {
         request: u64,
         result: Result<String, String>,
     },
-    /// A request's details as kept on disk, when they still match it.
+    /// A request's details as kept on disk, when they still match it. `requests` numbers the loads
+    /// of its changes and threads they were read to stand in for.
     Cached {
         id: String,
+        requests: (u64, u64),
         detail: Option<Box<Detail>>,
     },
 }
@@ -340,6 +360,9 @@ pub struct Store {
     pub walks: Vec<Walk>,
     /// Threads whose resolving (or reopening) the forge hasn't answered, by request and thread.
     resolving: HashMap<(String, String), Resolving>,
+    /// What the forge took of them since their request's threads were last asked for: a load on
+    /// its way may have read them before that.
+    settled: HashMap<(String, String), bool>,
     pub selected_id: Option<String>,
     /// Requests showing in windows of their own (the experimental review windows). A refresh
     /// keeps and loads their changes and threads again as it does the selected one's.
@@ -426,6 +449,8 @@ pub struct Store {
     requests: HashMap<String, u64>,
     /// Finished actions whose result a view is waiting for (a comment box clears on success).
     pub finished: HashMap<u64, bool>,
+    /// What a save of a description found the forge had instead, by its ticket, where it did.
+    pub overtaken: HashMap<u64, Arc<OnceLock<String>>>,
     next_ticket: u64,
     pub bg: Bg<Msg>,
     /// Short messages the window hasn't taken yet (see `show`).
@@ -472,6 +497,7 @@ impl Default for Store {
             review_stacks: HashMap::new(),
             walks: Vec::new(),
             resolving: HashMap::new(),
+            settled: HashMap::new(),
             selected_id: None,
             windowed: Vec::new(),
             tabs: p.tabs,
@@ -520,6 +546,7 @@ impl Default for Store {
             host_says: None,
             requests: HashMap::new(),
             finished: HashMap::new(),
+            overtaken: HashMap::new(),
             next_ticket: 0,
             bg: Bg::default(),
             said: Vec::new(),
@@ -1503,7 +1530,7 @@ impl Store {
         // An overlay goes once a fetch started after it lands for its account, or the account goes.
         let loaded: Vec<Forge> = results.iter().filter(|(_, r)| r.is_ok()).map(|(f, _)| *f).collect();
         let accounts: Vec<Forge> = self.accounts.keys().copied().chain(loaded.iter().copied()).collect();
-        self.overlays.retain(|o| accounts.contains(&o.key.forge) && !(fetch >= o.from && loaded.contains(&o.key.forge)));
+        self.overlays.retain(|o| accounts.contains(&o.key.forge) && !(o.saving.is_none() && fetch >= o.from && loaded.contains(&o.key.forge)));
         for (forge, result) in results {
             let account = self.accounts.entry(forge).or_default();
             match result {
@@ -1560,16 +1587,19 @@ impl Store {
         }
         // Changes and threads may have moved on; fetch them again when next shown.
         let selected = self.selected_id.clone();
-        // A load ahead still on its way would land data from before this refresh: drop it.
-        let ahead: Vec<String> = self.fetched_ahead.drain().map(|(id, _)| id).filter(|id| Some(id) != selected.as_ref()).collect();
-        for id in ahead {
+        let windowed = self.windowed.clone();
+        let on_screen = |id: &String| Some(id) == selected.as_ref() || windowed.contains(id);
+        // Any still on their way were asked for before this refresh: they don't land.
+        self.fetched_ahead.clear();
+        let gone: HashSet<String> = self.diffs.keys().chain(self.discussions.keys()).filter(|id| !on_screen(id)).cloned().collect();
+        for id in gone {
             self.start_request(format!("diffs {id}"));
             self.start_request(format!("threads {id}"));
         }
-        let windowed = self.windowed.clone();
-        self.diffs.retain(|k, _| Some(k) == selected.as_ref() || windowed.contains(k));
-        self.discussions.retain(|k, _| Some(k) == selected.as_ref() || windowed.contains(k));
+        self.diffs.retain(|k, _| on_screen(k));
+        self.discussions.retain(|k, _| on_screen(k));
         self.pending_reviews.retain(|k| self.discussions.contains_key(k));
+        self.settled.retain(|(id, _), _| self.discussions.contains_key(id));
         self.saved.forget(selected.as_deref());
         self.forget_jobs(selected.as_deref());
         self.forget_file_texts(selected.as_deref());
@@ -1599,9 +1629,13 @@ impl Store {
         self.prune_holds(&loaded, &fresh);
         self.prune_moved_back(&loaded);
         // After the inbox has compared what the forge said with what it said last time.
-        let overlays = std::mem::take(&mut self.overlays);
-        for o in overlays.iter().filter(|o| loaded.contains(&o.key.forge)) {
-            self.reshape(&o.key, &*o.change);
+        let mut overlays = std::mem::take(&mut self.overlays);
+        for o in overlays.iter_mut().filter(|o| loaded.contains(&o.key.forge)) {
+            let was = self.reshape(&o.key, &*o.change);
+            // An edit that's refused goes back to what this queue says.
+            if let (Some(saving), Some(was)) = (&mut o.saving, was) {
+                saving.was = was;
+            }
         }
         self.overlays = overlays;
         self.advance_walks();
@@ -1621,14 +1655,16 @@ impl Store {
         if self.offline {
             return;
         }
-        if !self.diffs.contains_key(&item.id) && !self.discussions.contains_key(&item.id) {
-            self.read_saved_detail(item);
-        }
-        if !self.diffs.contains_key(&item.id) {
+        let (diffs, threads) = (!self.diffs.contains_key(&item.id), !self.discussions.contains_key(&item.id));
+        if diffs {
             self.load_diffs(item);
         }
-        if !self.discussions.contains_key(&item.id) {
+        if threads {
             self.load_discussions(item);
+        }
+        // To show while both load: whatever stops those from landing stops this too.
+        if diffs && threads {
+            self.read_saved_detail(item);
         }
     }
 
@@ -1646,6 +1682,12 @@ impl Store {
         let n = self.requests.entry(key).or_insert(0);
         *n += 1;
         *n
+    }
+
+    /// Whether `request` is still the last load of `kind` ("diffs", say) asked for on `id`: one
+    /// asked for since, or a refresh since, has the word instead.
+    fn is_latest(&self, kind: &str, id: &str, request: u64) -> bool {
+        self.requests.get(&format!("{kind} {id}")) == Some(&request)
     }
 
     fn load_diffs(&mut self, item: &MergeRequest) {
@@ -1669,6 +1711,7 @@ impl Store {
             self.discussions.insert(item.id.clone(), Loadable::Loading);
         }
         let request = self.start_request(format!("threads {}", item.id));
+        self.settled.retain(|(id, _), _| *id != item.id);
         self.saved.asked.insert(format!("threads {}", item.id), item.updated_at);
         let item = item.clone();
         self.bg.spawn(move || Msg::Threads { id: item.id.clone(), request, result: item.kind().discussions(&item) });
@@ -2090,6 +2133,9 @@ impl Store {
     /// was pressed last goes out now, unless that's what the forge has already.
     fn landed_resolved(&mut self, id: String, thread: String, resolved: bool, result: Result<(), String>) {
         let Some(mut ask) = self.resolving.remove(&(id.clone(), thread.clone())) else { return };
+        if result.is_ok() {
+            self.settled.insert((id.clone(), thread.clone()), resolved);
+        }
         match result {
             Ok(()) if ask.want != resolved => {
                 ask.has = resolved;
@@ -2108,18 +2154,35 @@ impl Store {
                 self.show(&format!("Couldn’t {verb} the thread: {e}"));
             }
         }
+        self.keep_detail(&id);
     }
 
-    /// Marks a loaded thread's notes resolved or not. False when the thread isn't there.
+    /// Shows a loaded thread resolved or not. False when the thread isn't there.
     fn show_resolved(&mut self, id: &str, thread: &str, resolved: bool) -> bool {
         let Some(Loadable::Loaded(threads)) = self.discussions.get(id) else { return false };
-        let Some(at) = threads.iter().position(|t| t.id == thread) else { return false };
         let mut threads = threads.as_ref().clone();
-        for note in threads[at].notes.iter_mut().filter(|n| n.resolvable == Some(true)) {
-            note.resolved = Some(resolved);
+        let found = mark_resolved(&mut threads, thread, resolved);
+        if found {
+            self.discussions.insert(id.to_string(), Loadable::Loaded(Rc::new(threads)));
+        }
+        found
+    }
+
+    /// Shows a request's threads as just read, with what I've resolved and reopened since they
+    /// were. `fresh` from the forge, they say what a refusal of one still on its way goes back to;
+    /// from disk they don't.
+    fn show_threads(&mut self, id: &str, mut threads: Vec<Discussion>, fresh: bool) {
+        for ((_, thread), took) in self.settled.iter().filter(|((of, _), _)| of == id) {
+            mark_resolved(&mut threads, thread, *took);
+        }
+        for ((_, thread), ask) in self.resolving.iter_mut().filter(|((of, _), _)| of == id) {
+            let said = threads.iter().find(|t| t.id == *thread).and_then(|t| t.notes.iter().find(|n| n.resolvable == Some(true)));
+            if let Some(note) = said.filter(|_| fresh) {
+                ask.has = note.resolved == Some(true);
+            }
+            mark_resolved(&mut threads, thread, ask.want);
         }
         self.discussions.insert(id.to_string(), Loadable::Loaded(Rc::new(threads)));
-        true
     }
 
     // MARK: Reviews
@@ -2429,7 +2492,7 @@ impl Store {
                 self.verdicts_owed.remove(&key.id);
             }
             self.reshape(&key, &*change);
-            self.overlays.push(Overlay { key, from: self.refresh_gen + 1, change });
+            self.overlays.push(Overlay { key, from: self.refresh_gen + 1, change, saving: None });
         }
         if let Some((id, change)) = outcome.threads
             && let Some(Loadable::Loaded(threads)) = self.discussions.get(&id)
@@ -2516,7 +2579,7 @@ impl Store {
                 }
                 Msg::Queue(fetch, results) => effects.merge(self.landed_queue(fetch, results)),
                 Msg::Diffs { id, request, result } => {
-                    if self.requests.get(&format!("diffs {id}")) != Some(&request) {
+                    if !self.is_latest("diffs", &id, request) {
                         continue;
                     }
                     match result {
@@ -2543,7 +2606,7 @@ impl Store {
                     }
                 }
                 Msg::Threads { id, request, result } => {
-                    if self.requests.get(&format!("threads {id}")) != Some(&request) {
+                    if !self.is_latest("threads", &id, request) {
                         continue;
                     }
                     match result {
@@ -2555,13 +2618,7 @@ impl Store {
                             }
                             personal.extend(self.thread_events(&id, &threads));
                             let threads = threads.into_iter().filter(|t| !t.notes.iter().all(|n| n.system)).collect();
-                            self.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(threads)));
-                            // They may have been read before a change that's still on its way.
-                            let on_their_way: Vec<_> =
-                                self.resolving.iter().filter(|((of, _), _)| *of == id).map(|((_, t), ask)| (t.clone(), ask.want)).collect();
-                            for (thread, want) in on_their_way {
-                                self.show_resolved(&id, &thread, want);
-                            }
+                            self.show_threads(&id, threads, true);
                             self.saved.landed(format!("threads {id}"));
                             self.keep_detail(&id);
                         }
@@ -2693,10 +2750,11 @@ impl Store {
                 Msg::People { key, result } => {
                     self.people.insert(key, result.map_or_else(Loadable::Failed, |found| Loadable::Loaded(Rc::new(found))));
                 }
-                Msg::Edited { was, undo, result, message, ticket } => self.landed_edit(was, undo, result, message, ticket),
+                Msg::Edited { result, message, ticket } => self.landed_edit(result, message, ticket),
                 Msg::FileText { key, request, result } => self.landed_file_text(key, request, result),
-                Msg::Cached { id, detail } => {
-                    if let Some(detail) = detail {
+                Msg::Cached { id, requests, detail } => {
+                    let latest = self.is_latest("diffs", &id, requests.0) && self.is_latest("threads", &id, requests.1);
+                    if let Some(detail) = detail.filter(|_| latest) {
                         self.land_cached(id, *detail);
                     }
                 }
@@ -3131,6 +3189,27 @@ impl Store {
     }
 }
 
+/// A request's title, without a GitLab draft's prefix, and its description.
+#[derive(Clone, Debug, Default)]
+pub struct Written {
+    pub title: String,
+    pub description: String,
+}
+
+/// How many times a save goes out when each finds someone else's got in just before it.
+const SAVE_TRIES: usize = 3;
+
+/// Whether two descriptions read the same: a forge may keep the line endings of the browser
+/// they were typed in.
+fn same_text(a: &str, b: &str) -> bool {
+    a.trim_end().lines().eq(b.trim_end().lines())
+}
+
+/// Said when a description isn't saved because someone else changed it since the editor opened.
+pub fn description_moved(forge: Forge) -> String {
+    format!("The description changed on {} while you were editing. Save again to replace it with yours.", forge.name())
+}
+
 /// Said when an approval is stopped because the request's changes aren't on screen to approve.
 pub const NOT_LOADED: &str = "The changes haven’t loaded yet, so there’s nothing to approve.";
 
@@ -3539,8 +3618,8 @@ impl Store {
         item: &MergeRequest,
         label: &str,
         message: String,
-        change: impl Fn(&mut MergeRequest),
-        undo: impl Fn(&mut MergeRequest, &MergeRequest) + Send + 'static,
+        change: impl Fn(&mut MergeRequest) + 'static,
+        undo: impl Fn(&mut MergeRequest, &MergeRequest) + 'static,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> u64 {
         let ticket = self.ticket();
@@ -3552,20 +3631,31 @@ impl Store {
             self.finished.insert(ticket, false);
             return ticket;
         }
-        let was = self.reshape(&item.key(), change).unwrap_or_else(|| item.clone());
+        let was = self.reshape(&item.key(), &change).unwrap_or_else(|| item.clone());
+        let saving = Some(Saving { ticket, was, undo: Box::new(undo) });
+        self.overlays.push(Overlay { key: item.key(), from: self.refresh_gen + 1, change: Rc::new(change), saving });
         self.busy = Some(label.into());
-        let undo: Undo = Box::new(undo);
-        self.bg.spawn(move || Msg::Edited { was, undo, result: answer.unwrap_or_else(work), message, ticket });
+        self.bg.spawn(move || Msg::Edited { result: answer.unwrap_or_else(work), message, ticket });
         ticket
     }
 
-    fn landed_edit(&mut self, was: MergeRequest, undo: Undo, result: Result<(), String>, message: String, ticket: u64) {
+    fn landed_edit(&mut self, result: Result<(), String>, message: String, ticket: u64) {
         self.busy = None;
         self.finished.insert(ticket, result.is_ok());
+        let from = self.refresh_gen + 1;
+        let at = self.overlays.iter().position(|o| o.saving.as_ref().is_some_and(|s| s.ticket == ticket));
         match result {
-            Ok(()) => self.show(&message),
+            Ok(()) => {
+                if let Some(at) = at {
+                    let saved = &mut self.overlays[at];
+                    (saved.saving, saved.from) = (None, from);
+                }
+                self.show(&message);
+            }
             Err(e) => {
-                self.reshape(&was.key(), |m| undo(m, &was));
+                if let Some(Overlay { key, saving: Some(Saving { was, undo, .. }), .. }) = at.map(|at| self.overlays.remove(at)) {
+                    self.reshape(&key, |m| undo(m, &was));
+                }
                 self.show(&e);
             }
         }
@@ -3586,8 +3676,17 @@ impl Store {
             item,
             &format!("Asking {first}…"),
             format!("Asked {first} to review"),
-            move |m| m.reviewers.push(added.clone()),
-            move |m, _| m.reviewers.retain(|r| !same_reviewer(r, &undone)),
+            // A queue it's laid over may have them already.
+            move |m| {
+                if !m.reviewers.iter().any(|r| same_reviewer(r, &added)) {
+                    m.reviewers.push(added.clone());
+                }
+            },
+            move |m, was| {
+                if !was.reviewers.iter().any(|r| same_reviewer(r, &undone)) {
+                    m.reviewers.retain(|r| !same_reviewer(r, &undone));
+                }
+            },
             move || it.kind().add_reviewer(&it, &who.username),
         );
     }
@@ -3608,9 +3707,9 @@ impl Store {
             format!("Removed {}", reviewer.person.name),
             move |m| m.reviewers.retain(|r| !same_reviewer(r, &gone)),
             move |m, was| {
-                if !m.reviewers.iter().any(|r| same_reviewer(r, &back)) {
-                    let at = was.reviewers.iter().position(|r| same_reviewer(r, &back)).unwrap_or(usize::MAX);
-                    m.reviewers.insert(at.min(m.reviewers.len()), back.clone());
+                let at = was.reviewers.iter().position(|r| same_reviewer(r, &back));
+                if let Some(at) = at.filter(|_| !m.reviewers.iter().any(|r| same_reviewer(r, &back))) {
+                    m.reviewers.insert(at.min(m.reviewers.len()), was.reviewers[at].clone());
                 }
             },
             move || it.kind().remove_reviewer(&it, &who),
@@ -3639,7 +3738,7 @@ impl Store {
             &format!("Asking {who} again…"),
             format!("Asked {who} again"),
             move |m| {
-                m.updated_at = at;
+                m.updated_at = m.updated_at.max(at);
                 for r in m.reviewers.iter_mut().filter(|r| asked.iter().any(|a| same_reviewer(r, a))) {
                     r.state = ReviewState::Unreviewed;
                 }
@@ -3674,13 +3773,14 @@ impl Store {
     pub fn set_open(&mut self, item: &MergeRequest, open: bool) {
         let it = item.clone();
         let (label, done) = if open { ("Reopening…", "Reopened") } else { ("Closing…", "Closed") };
+        let closed_at = (!open).then(Utc::now);
         self.perform_edit(
             item,
             label,
             format!("{done} {}", item.short_reference()),
             move |m| {
                 m.state = if open { "opened" } else { "closed" }.into();
-                m.closed_at = (!open).then(Utc::now);
+                m.closed_at = closed_at;
             },
             |m, was| {
                 m.state = was.state.clone();
@@ -3690,21 +3790,28 @@ impl Store {
         );
     }
 
-    /// Saves a new title and description, sending only what changed. `title` is as typed: on a
-    /// GitLab draft, its prefix goes back on (see `mine::edited_title`).
-    pub fn edit_request(&mut self, item: &MergeRequest, title: &str, description: &str) -> u64 {
-        let title = mine::edited_title(item, title);
-        let new_title = (title != item.title).then(|| title.clone());
-        let new_description = (description.trim_end() != item.description.trim_end()).then(|| description.trim_end().to_string());
+    /// Saves a new title and description, sending only what I changed `from` what the editor
+    /// opened with. `title` is as typed: on a GitLab draft, its prefix goes back on (see
+    /// `mine::edited_title`). A description that has changed there too isn't replaced: the save
+    /// is refused, says so, and leaves the forge's in `overtaken`, under the ticket. It's read just
+    /// before the save, and a GitLab that counts versions (`gitlab::edit`) refuses the save if
+    /// someone else's got in between. On GitHub and an older GitLab one can still be overwritten in
+    /// that moment.
+    pub fn edit_request(&mut self, item: &MergeRequest, from: &Written, title: &str, description: &str) -> u64 {
+        let new_title = (title.trim() != from.title.trim()).then(|| mine::edited_title(item, title));
+        let new_description = (description.trim_end() != from.description.trim_end()).then(|| description.trim_end().to_string());
         if new_title.is_none() && new_description.is_none() {
             let t = self.ticket();
             self.finished.insert(t, true);
             return t;
         }
         let it = item.clone();
+        let opened_with = from.description.clone();
+        let theirs = Arc::new(OnceLock::new());
+        let found = theirs.clone();
         let (t, d) = (new_title.clone(), new_description.clone());
         let (titled, described) = (t.is_some(), d.is_some());
-        self.perform_edit(
+        let ticket = self.perform_edit(
             item,
             "Saving…",
             "Saved".into(),
@@ -3724,8 +3831,28 @@ impl Store {
                     m.description = was.description.clone();
                 }
             },
-            move || it.kind().edit(&it, new_title.as_deref(), new_description.as_deref()),
-        )
+            move || {
+                let forge = it.kind();
+                let title = new_title.as_deref();
+                let Some(mine) = new_description.as_deref() else { return forge.edit(&it, title, None, None) };
+                let mut tries = 0;
+                loop {
+                    let now = forge.description(&it)?;
+                    if !same_text(&now.text, &opened_with) && !same_text(&now.text, mine) {
+                        let _ = found.set(now.text);
+                        return Err(description_moved(forge));
+                    }
+                    tries += 1;
+                    match forge.edit(&it, title, Some(mine), now.version) {
+                        // Someone saved since that read, though maybe only the title: read it again.
+                        Err(e) if tries < SAVE_TRIES && forge.edit_overtaken(&e) => {}
+                        saved => return saved,
+                    }
+                }
+            },
+        );
+        self.overtaken.insert(ticket, theirs);
+        ticket
     }
 }
 
@@ -3805,25 +3932,33 @@ impl Store {
         self.viewed_forges().iter().any(|f| self.saved.restored.contains(f))
     }
 
-    /// Every account as it stands, for the next launch.
+    /// Every account as the forges have it, for the next launch: without the edits still on their
+    /// way, which one may refuse once this Mrow has gone.
     fn saved_queue(&self) -> Option<SavedQueue> {
         if self.offline || self.saved.disk.is_none() {
             return None;
         }
-        let accounts = self
-            .accounts
-            .iter()
+        let mut accounts = self.accounts.clone();
+        // Last first: each goes back to what the ones before it left.
+        for o in self.overlays.iter().rev() {
+            let Some(saving) = &o.saving else { continue };
+            for account in accounts.values_mut() {
+                account.open.iter_mut().chain(&mut account.done).chain(&mut account.mine).filter(|m| m.is(&o.key)).for_each(|m| (saving.undo)(m, &saving.was));
+            }
+        }
+        let accounts = accounts
+            .into_iter()
             .filter_map(|(forge, a)| {
                 let account = SavedAccount {
-                    host: a.setting.clone(),
-                    me: a.me.clone()?,
-                    open: a.open.clone(),
-                    done: a.done.clone(),
-                    mine: a.mine.clone(),
-                    mine_error: a.mine_error.clone(),
+                    host: a.setting,
+                    me: a.me?,
+                    open: a.open,
+                    done: a.done,
+                    mine: a.mine,
+                    mine_error: a.mine_error,
                     refreshed_at: a.last_refreshed?,
                 };
-                Some((*forge, account))
+                Some((forge, account))
             })
             .collect();
         Some(SavedQueue { version: cache::VERSION, saved_at: Utc::now(), selected: self.selected_id.clone(), accounts })
@@ -3836,13 +3971,15 @@ impl Store {
         }
     }
 
-    /// Starts reading a request's kept details, to show while its own load runs.
+    /// Starts reading a request's kept details, to show while its own loads, just started, run.
     fn read_saved_detail(&mut self, item: &MergeRequest) {
         let Some(disk) = self.saved.disk.clone() else { return };
         let (id, at) = (item.id.clone(), item.updated_at);
+        let number = |kind: &str| self.requests.get(&format!("{kind} {id}")).copied().unwrap_or_default();
+        let requests = (number("diffs"), number("threads"));
         self.bg.spawn(move || {
             let detail = disk.read_detail(&id, at).map(Box::new);
-            Msg::Cached { id, detail }
+            Msg::Cached { id, requests, detail }
         });
     }
 
@@ -3863,7 +4000,7 @@ impl Store {
             self.saved.basis.insert(format!("diffs {id}"), detail.updated_at);
         }
         if threads {
-            self.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(detail.threads)));
+            self.show_threads(&id, detail.threads, false);
             self.saved.basis.insert(format!("threads {id}"), detail.updated_at);
         }
         if diffs && threads {
@@ -3872,7 +4009,8 @@ impl Store {
     }
 
     /// Keeps a request's changes and threads for the next launch, once both have loaded for it
-    /// as it stands now (a load asked before it last changed doesn't count).
+    /// as it stands now (a load asked before it last changed doesn't count). A thread whose
+    /// resolving is still on its way is kept as the forge has it.
     fn keep_detail(&mut self, id: &str) {
         if self.offline || self.saved.disk.is_none() || self.selected_id.as_deref() != Some(id) {
             return;
@@ -3883,13 +4021,17 @@ impl Store {
             return;
         }
         let (Some(Loadable::Loaded(files)), Some(Loadable::Loaded(threads))) = (self.diffs.get(id), self.discussions.get(id)) else { return };
+        let mut threads = threads.as_ref().clone();
+        for ((_, thread), ask) in self.resolving.iter().filter(|((of, _), _)| of == id) {
+            mark_resolved(&mut threads, thread, ask.has);
+        }
         let refs = self.diff_refs.get(id);
-        let print = cache::fingerprint(updated_at, files, refs, threads);
+        let print = cache::fingerprint(updated_at, files, refs, &threads);
         if self.saved.kept.get(id) == Some(&print) {
             return;
         }
         if let Some(disk) = &self.saved.disk {
-            disk.write_detail(id, updated_at, files, refs, threads);
+            disk.write_detail(id, updated_at, files, refs, &threads);
         }
         self.saved.kept.insert(id.to_string(), print);
     }

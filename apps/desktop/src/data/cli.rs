@@ -37,7 +37,8 @@ pub(crate) static TAPE: Mutex<Option<Vec<(&'static str, String)>>> = Mutex::new(
 
 /// What the tape answers in place of its refusal: a call whose words contain a marker gets the
 /// answer beside the first marker that matches, so a self-test can follow an action past its
-/// first call. Empty it when the test is done.
+/// first call. A marker given more than once answers in turn, the last from then on. Empty it
+/// when the test is done.
 #[cfg(test)]
 pub(crate) static REPLIES: Mutex<Vec<(&'static str, Result<String, String>)>> = Mutex::new(Vec::new());
 
@@ -265,7 +266,11 @@ impl Cli {
         #[cfg(test)]
         if let Some(tape) = TAPE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             let said = args.join(" ");
-            let reply = REPLIES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(marker, _)| said.contains(marker)).map(|(_, reply)| reply.clone());
+            let mut replies = REPLIES.lock().unwrap_or_else(|e| e.into_inner());
+            let reply = replies.iter().position(|(marker, _)| said.contains(marker)).map(|at| {
+                let marker = replies[at].0;
+                if replies[at + 1..].iter().any(|(later, _)| *later == marker) { replies.remove(at).1 } else { replies[at].1.clone() }
+            });
             // Ahead of the call, which ends in its path as it's run.
             let sent = input.map(|body| format!("{} ", String::from_utf8_lossy(body))).unwrap_or_default();
             tape.push((self.name, sent + &said));

@@ -1355,6 +1355,17 @@ pub fn set_open(item: &MergeRequest, open: bool) -> Result<(), String> {
     item.cli().send(&base(item), "PATCH", &json!({ "state": if open { "open" } else { "closed" } })).map(drop)
 }
 
+/// GitHub counts no versions of a description, and neither its REST call nor its
+/// `updatePullRequest` takes anything to check a save against.
+pub fn description(item: &MergeRequest) -> Result<Described, String> {
+    #[derive(Deserialize)]
+    struct Now {
+        body: Option<String>,
+    }
+    let now: Now = serde_json::from_slice(&item.cli().api(&[base(item)], None)?).map_err(|e| format!("GitHub sent something unexpected: {e}"))?;
+    Ok(Described { text: now.body.unwrap_or_default(), version: None })
+}
+
 pub fn edit(item: &MergeRequest, title: Option<&str>, description: Option<&str>) -> Result<(), String> {
     let mut body = json!({});
     if let Some(title) = title {
