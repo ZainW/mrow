@@ -952,7 +952,8 @@ fn page_rows(s: &App, item: &MergeRequest) -> PageRows {
         folded_commits: set.map_or_else(Vec::new, |set| commits::folds(s, item, set)),
         commits: commits.clone(),
         quick,
-        guided: (commits.is_none() && guide::guided(s, item)).then(|| (guide::steps(item), s.store.viewed_revision, guide::applies(s, item, files))),
+        guided: (commits.is_none() && guide::guided(s, item))
+            .then(|| (guide::steps(item), s.store.viewed_revision, diff.is_some_and(|files| guide::applies(s, item, files)))),
         scoped,
         revealed,
         find: files::narrowing(s, &item.id),
@@ -3494,7 +3495,7 @@ mod tests {
             app.store.set_viewed(true, &marked[0], item);
         });
         let item = rt.state.store.selected().unwrap();
-        assert!(!guide::offers(&rt.state, item, &marked), "nothing to put first");
+        assert!(!guide::offers(&rt.state, item, &Rc::new(marked)), "nothing to put first");
         assert_eq!(reading(&rt), ["src/export.rs", "src/export.test.ts", "web/Button.stories.tsx", "pnpm-lock.yaml"], "a viewed file stays where it is");
         assert!(rt.find("reading-order").is_none(), "no line over the list, no order to choose");
         assert!(rt.find("reading-order-menu").is_none());

@@ -403,6 +403,28 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn n_out_of_a_comparison_starts_with_the_first_file_of_all_changes_viewed_there_or_not() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| compared(s, &[0, 2]));
+        rt.update(|s, tx| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.store.accounts.values_mut().flat_map(|account| account.open.iter_mut()).find(|m| m.id == id).unwrap().description.clear();
+            let item = s.store.item(&id).unwrap().clone();
+            s.store.viewed_files.remove(&id);
+            s.store.scoped_marks.clear();
+            s.store.set_viewed(true, &files()[0], &item);
+            s.spies.remove(&id);
+            tx.blur();
+        });
+        frames(&mut rt);
+        assert!(rt.state.store.scoped(&id(&rt)));
+        key(&mut rt, "n");
+        frames(&mut rt);
+        assert!(!rt.state.store.scoped(&id(&rt)), "a thread is on All Changes");
+        assert_eq!(picked(&rt).as_deref(), Some("on-0"));
+    }
+
+    #[test]
     fn a_folder_in_a_comparison_counts_the_files_viewed_there() {
         let _serial = crate::test_support::serial();
         let mut rt = window(|s| {

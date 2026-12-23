@@ -18,15 +18,15 @@ enum Chapter {
     Rest,
 }
 
-pub(super) fn offers(s: &App, item: &MergeRequest, files: &[FileDiff]) -> bool {
+pub(super) fn offers(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> bool {
     if !guided(s, item) {
         return false;
     }
-    let steps = steps(item);
-    files.iter().any(|file| steps.contains_key(file.path()) || viewed(s, file, item) == Viewed::Changed)
+    let (steps, scoped) = (steps(item), compares(s, item, files));
+    files.iter().any(|file| steps.contains_key(file.path()) || viewed_in(s, file, item, scoped) == Viewed::Changed)
 }
 
-pub(super) fn applies(s: &App, item: &MergeRequest, files: &[FileDiff]) -> bool {
+pub(super) fn applies(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> bool {
     prefs::read(|p| p.reading_order) && offers(s, item, files)
 }
 
