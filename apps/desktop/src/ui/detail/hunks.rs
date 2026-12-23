@@ -101,7 +101,7 @@ impl<'a> Changes<'a> {
             .ok_or("Move to a hunk first.")
     }
 
-    fn fold_key(&self, s: &App, f: usize) -> String {
+    fn fold_key(&self, s: &App, f: usize) -> FoldKey {
         s.fold_key(&self.item.id, &self.files[f].id())
     }
 
@@ -178,7 +178,7 @@ pub(crate) enum Command {
 
 enum Action {
     Step(Place),
-    Fold { id: String, f: usize, key: String, folded: bool },
+    Fold { id: String, f: usize, key: FoldKey, folded: bool },
     Context { id: String, f: usize, gaps: Vec<(usize, Expand)> },
     Comment(usize, usize),
     CopyPath(String),

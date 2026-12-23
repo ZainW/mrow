@@ -10,6 +10,29 @@ use crate::data::store::{Loadable, Store, Written};
 
 const PANE_MOTION: f64 = 0.4;
 
+/// One file's place among the folds. The same file has one in All Changes, in each comparison between
+/// checkpoints and in each commit, and what's done to one leaves the others as they are.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FoldKey(String);
+
+impl FoldKey {
+    /// Where Files shows `file` now: the comparison that's on, or All Changes.
+    pub fn shown(store: &Store, id: &str, file: &str) -> FoldKey {
+        match store.scope.as_ref().filter(|_| store.scoped(id)) {
+            Some(range) => FoldKey(format!("{id}|{}..{}|{file}", range.from, range.to)),
+            None => FoldKey::all_changes(id, file),
+        }
+    }
+
+    pub fn all_changes(id: &str, file: &str) -> FoldKey {
+        FoldKey(format!("{id}|{file}"))
+    }
+
+    pub fn in_commit(id: &str, sha: &str, file: &str) -> FoldKey {
+        FoldKey(format!("{id}|{sha}|{file}"))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Confirm {
     Merge,
@@ -66,7 +89,7 @@ pub struct App {
     pub squeezed_ask_width: std::cell::Cell<Option<f32>>,
     pub fitted: std::cell::Cell<(bool, bool)>,
     pub grips: crate::ui::panes::Grips,
-    pub collapsed: HashSet<String>,
+    pub collapsed: HashSet<FoldKey>,
     pub folders: HashMap<String, bool>,
     pub thread_folds: HashMap<String, bool>,
     pub file_list: crate::ui::detail::files::State,
@@ -93,8 +116,8 @@ pub struct App {
     pub settings_dirty: bool,
     pub images: crate::ui::images::Images,
     pub details: HashMap<String, bool>,
-    pub expanded_large: HashSet<String>,
-    pub expanded_exports: HashSet<String>,
+    pub expanded_large: HashSet<FoldKey>,
+    pub expanded_exports: HashSet<FoldKey>,
     pub revealed: crate::data::file_category::Revealed,
     pub commits_open: HashSet<String>,
     pub folded_viewed: HashSet<String>,
@@ -353,11 +376,8 @@ impl App {
         self.drafts.get(key).map(|e| e.text.trim().to_string()).unwrap_or_default()
     }
 
-    pub fn fold_key(&self, id: &str, file: &str) -> String {
-        if let Some(range) = self.store.scope.as_ref().filter(|_| self.store.scoped(id)) {
-            return format!("{id}|{}..{}|{file}", range.from, range.to);
-        }
-        format!("{id}|{file}")
+    pub fn fold_key(&self, id: &str, file: &str) -> FoldKey {
+        FoldKey::shown(&self.store, id, file)
     }
 
     pub fn is_collapsed(&self, item: &MergeRequest, file: &str) -> bool {

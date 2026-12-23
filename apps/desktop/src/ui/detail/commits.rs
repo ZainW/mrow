@@ -7,8 +7,8 @@ pub fn on() -> bool {
     prefs::read(|p| p.commits_mode)
 }
 
-pub(super) fn expand_key(item: &MergeRequest, set: &CommitSet, f: usize) -> String {
-    format!("{}|{}|{}", item.id, set.commits[set.owner[f]].sha, set.files[f].id())
+pub(super) fn fold_key(item: &MergeRequest, set: &CommitSet, f: usize) -> FoldKey {
+    FoldKey::in_commit(&item.id, &set.commits[set.owner[f]].sha, &set.files[f].id())
 }
 
 fn open_key(item: &MergeRequest, commit: &Commit) -> String {

@@ -13,7 +13,7 @@ use super::{
     image_diff, is_here, line_rows, list_hidden, page_rows, ranges, row_content, show_diff, slot, takes_replies, thread_card, threads, unshown,
     waits_for_click, walk,
 };
-use crate::app::{App, DraftKey};
+use crate::app::{App, DraftKey, FoldKey};
 use crate::data::diff::DiffMode;
 use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, fnv1a};
 use crate::data::patch::{self, Lines};
@@ -82,7 +82,8 @@ struct Shown {
     files: Rc<Vec<FileDiff>>,
     entries: Rc<Entries>,
     lines: Rc<Vec<Lines>>,
-    keys: Vec<String>,
+    /// Each file's fold, by its place among `files`.
+    keys: Vec<FoldKey>,
     mode: DiffMode,
     head: Option<String>,
     diff: DiffState,
@@ -309,10 +310,6 @@ fn rewrites(was: DiffMode, now: DiffMode) -> bool {
     was != now && (was == DiffMode::Inline || now == DiffMode::Inline)
 }
 
-fn fold_key(id: &str, file: &FileDiff) -> String {
-    format!("{id}|{}", file.id())
-}
-
 pub fn follow(s: &mut App, tx: &mut Tx) -> bool {
     let ids: Vec<String> = crate::ui::windows::on_screen(s).into_iter().map(str::to_string).collect();
     s.diff_view.shown.retain(|id, _| ids.contains(id));
@@ -356,20 +353,15 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     let moved = !Rc::ptr_eq(&shown.files, &files) || !(Rc::ptr_eq(&shown.entries, &entries) || shown.entries == entries);
     if moved {
         let set = store.commits.get(id).and_then(Loadable::value).filter(|_| commits::on());
-        let key = |entry: &Entry| match (entry, set) {
-            (Entry::File(f), Some(set)) => commits::expand_key(&item, set, *f),
-            (Entry::File(f), None) => fold_key(id, &files[*f]),
-            (Entry::Section(_), _) => String::new(),
-        };
-        shown.keys = entries.0.iter().map(key).collect();
+        let key = |f: usize| set.map_or_else(|| FoldKey::shown(store, id, &files[f].id()), |set| commits::fold_key(&item, set, f));
+        shown.keys = (0..files.len()).map(key).collect();
     }
     let folded: Vec<bool> = entries
         .0
         .iter()
-        .zip(&shown.keys)
-        .map(|(entry, key)| match entry {
+        .map(|entry| match entry {
             Entry::Section(_) => true,
-            Entry::File(f) => collapsed.contains(key) || (waits_for_click(&files[*f]) && !expanded_large.contains(key)),
+            Entry::File(f) => collapsed.contains(&shown.keys[*f]) || (waits_for_click(&files[*f]) && !expanded_large.contains(&shown.keys[*f])),
         })
         .collect();
     let turned: Vec<usize> = (0..folded.len()).filter(|&e| shown.diff.collapsed(e) != folded[e]).collect();
@@ -920,7 +912,7 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
 
 fn under_header(s: &App, page: &Page, f: usize) -> Vec<El> {
     let (p, item, file) = (&page.look.p, &page.item, &page.files[f]);
-    let key = page.expand_key(s, f);
+    let key = page.fold_key(s, f);
     let mut under = Vec::new();
     if s.collapsed.contains(&key) {
         return under;
@@ -1078,7 +1070,7 @@ pub(super) fn next_stop(s: &App, id: &str, from: &str, back: bool) -> Option<Sto
     let e = row.split(['.', '#']).next()?.parse().ok()?;
     let mut stops: Vec<((usize, usize), Stop)> = Vec::new();
     for (e, entry) in shown.entries.0.iter().enumerate() {
-        let waits = |f: usize| waits_for_click(&shown.files[f]) && !s.expanded_large.contains(&shown.keys[e]);
+        let waits = |f: usize| waits_for_click(&shown.files[f]) && !s.expanded_large.contains(&shown.keys[f]);
         if matches!(*entry, Entry::File(f) if commits::on() && !waits(f)) {
             continue;
         }
@@ -1145,7 +1137,7 @@ pub(super) fn land_on(s: &mut App, tx: &mut Tx, id: &str, stop: Stop, back: bool
 fn last_under_header(s: &App, id: &str, e: usize, f: usize) -> (String, String) {
     let header = (format!("file-{f}"), "viewed".to_string());
     let Some(shown) = s.diff_view.shown.get(id) else { return header };
-    let key = &shown.keys[e];
+    let key = &shown.keys[f];
     if s.collapsed.contains(key) {
         return header;
     }
@@ -1663,6 +1655,42 @@ pub(super) mod tests {
         frames(&mut rt);
         assert!(!diff(&rt).collapsed(0));
         assert_eq!(diff(&rt).row_count(), rows);
+    }
+
+    pub fn press_key(rt: &mut Runtime<App>, within: &'static str, key: &'static str) {
+        rt.update(move |_, tx| tx.focus_in(within, key, true));
+        frames(rt);
+        press(rt, Key::Enter);
+    }
+
+    #[test]
+    fn a_comparisons_files_fold_and_open_apart_from_the_whole_diffs() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| {
+            crate::scene_comparison(s);
+            let mut files = s.store.scoped_files.as_ref().and_then(Loadable::value).unwrap().as_ref().clone();
+            files[1].generated_file = true;
+            s.store.scoped_files = Some(Loadable::Loaded(Rc::new(files)));
+        });
+        let id = id(&rt);
+        assert!(rt.state.store.scoped(&id));
+        assert_eq!((0..3).map(|e| diff(&rt).collapsed(e)).collect::<Vec<_>>(), [false, true, false]);
+        press_key(&mut rt, "file-0", "fold");
+        assert!(diff(&rt).collapsed(0), "folded from its head");
+        press_key(&mut rt, CARD, "show-diff");
+        assert!(!diff(&rt).collapsed(1), "Show the diff shows it");
+        press_key(&mut rt, "file-0", "fold");
+        assert!(!diff(&rt).collapsed(0));
+
+        for _ in 0..3 {
+            letter(&mut rt, "v");
+        }
+        assert!((0..3).all(|e| diff(&rt).collapsed(e)), "each is viewed");
+        rt.update(|s, _| s.store.scope = None);
+        frames(&mut rt);
+        assert!(!rt.state.store.scoped(&id) && diff(&rt).files().len() == 5);
+        let open: Vec<bool> = (0..5).map(|e| !diff(&rt).collapsed(e)).collect();
+        assert_eq!(open, [true; 5], "none of it folds the whole diff's files, which hold more to read");
     }
 
     #[test]

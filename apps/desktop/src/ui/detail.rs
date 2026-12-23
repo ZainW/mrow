@@ -21,7 +21,7 @@ use rune_kit::diff::Expand;
 use rune_kit::headless::{TabItem, Tabs};
 use rune_kit::{Callout, Kit, Placement, SegmentedControl, Skeleton, Spinner};
 
-use crate::app::{App, DraftKey};
+use crate::app::{App, DraftKey, FoldKey};
 use crate::data::diff::{DiffMode, LineKind};
 use crate::data::file_category::{Filtered, Hide};
 use crate::data::file_tree::FileTree;
@@ -305,9 +305,9 @@ impl Page {
         }
     }
 
-    fn expand_key(&self, s: &App, f: usize) -> String {
+    fn fold_key(&self, s: &App, f: usize) -> FoldKey {
         match &self.commits {
-            Some(set) => commits::expand_key(&self.item, set, f),
+            Some(set) => commits::fold_key(&self.item, set, f),
             None => s.fold_key(&self.item.id, &self.files[f].id()),
         }
     }
@@ -1162,7 +1162,7 @@ fn open_file(s: &mut App, id: &str, files: &Rc<Vec<FileDiff>>, f: usize) {
     let key = match set.zip(s.store.item(id).cloned()) {
         Some((set, item)) => {
             s.commits_open.insert(commits::key_for_file(&item, &set, f));
-            commits::expand_key(&item, &set, f)
+            commits::fold_key(&item, &set, f)
         }
         None => {
             filter::reveal(s, id, files, f);
@@ -2296,7 +2296,7 @@ fn down_the_page(tip: Tip, control: El) -> El {
 
 fn show_diff(p: &Pal, page: &Page, s: &App, f: usize) -> El {
     let message = format!("{} lines. Show the diff", page.files[f].lines.len());
-    let key = page.expand_key(s, f);
+    let key = page.fold_key(s, f);
     let face = el()
         .key("show-diff")
         .role("button")
@@ -3329,7 +3329,7 @@ mod tests {
             partial.diff.push_str("+extra line\n");
             set_viewed(s, &item, &partial.prepared(), true);
             assert_eq!(s.store.viewed(&full[1], &item), Viewed::No);
-            assert!(!s.collapsed.contains(&format!("{}|{}", item.id, full[1].id())));
+            assert!(!s.collapsed.contains(&FoldKey::all_changes(&item.id, &full[1].id())));
             set_viewed(s, &item, &files[0], true);
             set_viewed(s, &item, &files[2], true);
             assert!(s.store.scoped(&item.id), "marking files viewed keeps the comparison open");

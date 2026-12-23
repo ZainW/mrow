@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{AppSpec, Chrome, Tx, Waker};
 
-use app::App;
+use app::{App, FoldKey};
 use data::ask;
 use data::diff::DiffMode;
 use data::forge::Forge;
@@ -210,7 +210,8 @@ fn fold_viewed(s: &mut App) -> bool {
         return false;
     }
     let Some(files) = s.store.diffs.get(&item.id).and_then(|l| l.value()) else { return false };
-    let keys: Vec<String> = files.iter().filter(|f| s.store.viewed(f, &item) == Viewed::Yes).map(|f| format!("{}|{}", item.id, f.id())).collect();
+    let viewed = files.iter().filter(|f| s.store.viewed(f, &item) == Viewed::Yes);
+    let keys: Vec<FoldKey> = viewed.map(|f| FoldKey::all_changes(&item.id, &f.id())).collect();
     s.folded_viewed.insert(item.id.clone());
     let any = !keys.is_empty();
     s.collapsed.extend(keys);
