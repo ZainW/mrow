@@ -763,7 +763,8 @@ pub(super) fn approval(sha: &str) -> Value {
 }
 
 /// Whether GitLab refused an approval or a merge because the head isn't the commit's: "409 Conflict",
-/// "SHA does not match HEAD of source branch".
+/// "SHA does not match HEAD of source branch". An edit of a version that's been changed is the first
+/// of those: "409 Conflict: Resource lock".
 pub(super) fn head_moved(error: &str) -> bool {
     let error = error.to_lowercase();
     error.contains("sha does not match") || error.contains("http 409") || error.contains("409 conflict")
@@ -1107,22 +1108,30 @@ pub fn set_open(item: &MergeRequest, open: bool) -> Result<(), String> {
     item.cli().send(&base(item), "PUT", &json!({ "state_event": if open { "reopen" } else { "close" } })).map(drop)
 }
 
-pub fn description(item: &MergeRequest) -> Result<String, String> {
+pub fn description(item: &MergeRequest) -> Result<Described, String> {
     #[derive(Deserialize)]
     struct Now {
         description: Option<String>,
+        lock_version: Option<i64>,
     }
     let now: Now = serde_json::from_slice(&item.cli().api(&[base(item)], None)?).map_err(|e| format!("GitLab sent something unexpected: {e}"))?;
-    Ok(now.description.unwrap_or_default())
+    Ok(Described { text: now.description.unwrap_or_default(), version: now.lock_version })
 }
 
-pub fn edit(item: &MergeRequest, title: Option<&str>, description: Option<&str>) -> Result<(), String> {
+/// `version` is the `lock_version` the title and description were read at: GitLab answers 409 when
+/// either has changed since. It came with GitLab 19.7
+/// (https://docs.gitlab.com/api/merge_requests/#update-a-merge-request); an older one doesn't say a
+/// version, and so is sent none.
+pub fn edit(item: &MergeRequest, title: Option<&str>, description: Option<&str>, version: Option<i64>) -> Result<(), String> {
     let mut body = json!({});
     if let Some(title) = title {
         body["title"] = json!(title);
     }
     if let Some(description) = description {
         body["description"] = json!(description);
+    }
+    if let Some(version) = version {
+        body["lock_version"] = json!(version);
     }
     item.cli().send(&base(item), "PUT", &body).map(drop)
 }

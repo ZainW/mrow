@@ -5538,6 +5538,66 @@ mod landing_out_of_order {
         }
     }
 
+    /// A request's description as GitLab 19.7 says it, with the version a save can name.
+    const READ: &str = "merge_requests/231";
+    /// Anything else read of the request.
+    const REST: Reply = ("merge_requests/231/", Err("not now"));
+    const STALE: Reply = ("-X PUT", Err("glab: 409 Conflict: Resource lock (HTTP 409)"));
+
+    #[test]
+    fn a_description_saved_there_between_my_read_and_my_save_isnt_overwritten() {
+        let _serial = crate::test_support::serial();
+        let (mut app, id) = app(Forge::Gitlab, "231");
+        there(&mut app.store.accounts, &id, |m| m.description = "Before.".into());
+        app.edit_request(&id);
+        app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+        let read = (READ, Ok(r#"{"description":"Before.","lock_version":7}"#));
+        let again = (READ, Ok(r#"{"description":"Theirs.","lock_version":8}"#));
+        let calls = save(&mut app, &[REST, STALE, read, again]);
+        assert_eq!(saves(&calls).len(), 1, "sent once, and refused: {calls:#?}");
+        assert!(saves(&calls)[0].contains(r#""lock_version":7"#), "{}", saves(&calls)[0]);
+        assert_eq!(app.store.toast, Some(description_moved(Forge::Gitlab)));
+        assert_eq!(app.editing_request(&id).expect("the editor is open again").description.text, "Mine.");
+
+        // I've been told: saving again replaces that one.
+        let calls = save(&mut app, &[REST, SAVES[0], again]);
+        assert_eq!(saves(&calls).len(), 1, "{calls:#?}");
+        assert!(saves(&calls)[0].contains(r#""lock_version":8"#), "{}", saves(&calls)[0]);
+        assert!(app.request_edit.is_none());
+    }
+
+    #[test]
+    fn a_title_saved_there_between_my_read_and_my_save_doesnt_stop_a_description() {
+        let _serial = crate::test_support::serial();
+        let (mut app, id) = app(Forge::Gitlab, "231");
+        there(&mut app.store.accounts, &id, |m| m.description = "Before.".into());
+        app.edit_request(&id);
+        app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+        // The version counts titles too: the description is as I read it.
+        let read = (READ, Ok(r#"{"description":"Before.","lock_version":7}"#));
+        let again = (READ, Ok(r#"{"description":"Before.","lock_version":8}"#));
+        let calls = save(&mut app, &[REST, STALE, SAVES[0], read, again]);
+        let sent = saves(&calls);
+        assert_eq!(sent.len(), 2, "{calls:#?}");
+        assert!(sent[1].contains(r#""lock_version":8"#) && sent[1].contains("Mine."), "{}", sent[1]);
+        assert!(app.request_edit.is_none());
+    }
+
+    #[test]
+    fn a_host_that_counts_no_versions_is_sent_none() {
+        let _serial = crate::test_support::serial();
+        for (forge, iid) in MINE {
+            let (mut app, id) = app(forge, iid);
+            there(&mut app.store.accounts, &id, |m| m.description = "Before.".into());
+            app.edit_request(&id);
+            app.request_edit.as_mut().unwrap().description = rune::TextEdit::new("Mine.");
+            let calls = save(&mut app, &[SAVES[0], SAVES[1], ("", Ok(r#"{"description":"Before.","body":"Before."}"#))]);
+            assert_eq!(saves(&calls).len(), 1, "{forge:?}: {calls:#?}");
+            assert!(!saves(&calls)[0].contains("lock_version"), "{}", saves(&calls)[0]);
+            assert!(app.request_edit.is_none());
+        }
+    }
+
     #[test]
     fn a_description_isnt_sent_when_the_forge_cant_say_what_it_has() {
         let _serial = crate::test_support::serial();

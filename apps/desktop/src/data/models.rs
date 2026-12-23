@@ -221,6 +221,14 @@ pub struct RequestKey {
     pub id: String,
 }
 
+/// A request's description on its host, read just now, and the version a save of it can name
+/// (GitLab's `lock_version`), where the host counts them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Described {
+    pub text: String,
+    pub version: Option<i64>,
+}
+
 /// What a host says about a request's reviewers, asked just now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewRequests {

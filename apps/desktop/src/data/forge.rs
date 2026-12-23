@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use super::cli::{Cli, parallel_map};
 use super::models::{
-    CommentRange, Commit, Cut, DiffRefs, Discussion, FileDiff, FilesRead, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, ReviewRequests, Reviewer,
-    Stopped, Verdict,
+    CommentRange, Commit, Cut, Described, DiffRefs, Discussion, FileDiff, FilesRead, Job, JobLog, LOG_LINES, MergeRequest, Note, Person, ReviewRequests,
+    Reviewer, Stopped, Verdict,
 };
 use super::{github, gitlab};
 use crate::data::diff::DiffLine;
@@ -429,7 +429,7 @@ impl Forge {
     }
 
     /// The request's description on its host right now.
-    pub fn description(self, item: &MergeRequest) -> Result<String, String> {
+    pub fn description(self, item: &MergeRequest) -> Result<Described, String> {
         match self {
             Forge::Gitlab => gitlab::description(item),
             Forge::Github => github::description(item),
@@ -482,12 +482,18 @@ impl Forge {
         }
     }
 
-    /// Changes the title, the description, or both; None leaves one as it is.
-    pub fn edit(self, item: &MergeRequest, title: Option<&str>, description: Option<&str>) -> Result<(), String> {
+    /// Changes the title, the description, or both; None leaves one as it is. Given the `version`
+    /// they were read at, the host refuses when either has changed since (`edit_overtaken`).
+    pub fn edit(self, item: &MergeRequest, title: Option<&str>, description: Option<&str>, version: Option<i64>) -> Result<(), String> {
         match self {
-            Forge::Gitlab => gitlab::edit(item, title, description),
+            Forge::Gitlab => gitlab::edit(item, title, description, version),
             Forge::Github => github::edit(item, title, description),
         }
+    }
+
+    /// Whether an error from `edit` says someone else saved after the version it named.
+    pub fn edit_overtaken(self, error: &str) -> bool {
+        self == Forge::Gitlab && gitlab::head_moved(error)
     }
 
     // A file as it stands at a commit, for the unchanged lines a diff leaves out.

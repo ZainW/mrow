@@ -3151,6 +3151,9 @@ pub struct Written {
     pub description: String,
 }
 
+/// How many times a save goes out when each finds someone else's got in just before it.
+const SAVE_TRIES: usize = 3;
+
 /// Whether two descriptions read the same: a forge may keep the line endings of the browser
 /// they were typed in.
 fn same_text(a: &str, b: &str) -> bool {
@@ -3745,7 +3748,10 @@ impl Store {
     /// Saves a new title and description, sending only what I changed `from` what the editor
     /// opened with. `title` is as typed: on a GitLab draft, its prefix goes back on (see
     /// `mine::edited_title`). A description that has changed there too isn't replaced: the save
-    /// is refused, says so, and leaves the forge's in `overtaken`, under the ticket.
+    /// is refused, says so, and leaves the forge's in `overtaken`, under the ticket. It's read just
+    /// before the save, and a GitLab that counts versions (`gitlab::edit`) refuses the save if
+    /// someone else's got in between. On GitHub and an older GitLab one can still be overwritten in
+    /// that moment.
     pub fn edit_request(&mut self, item: &MergeRequest, from: &Written, title: &str, description: &str) -> u64 {
         let new_title = (title.trim() != from.title.trim()).then(|| mine::edited_title(item, title));
         let new_description = (description.trim_end() != from.description.trim_end()).then(|| description.trim_end().to_string());
@@ -3781,14 +3787,23 @@ impl Store {
                 }
             },
             move || {
-                if let Some(mine) = &new_description {
-                    let now = it.kind().description(&it)?;
-                    if !same_text(&now, &opened_with) && !same_text(&now, mine) {
-                        let _ = found.set(now);
-                        return Err(description_moved(it.kind()));
+                let forge = it.kind();
+                let title = new_title.as_deref();
+                let Some(mine) = new_description.as_deref() else { return forge.edit(&it, title, None, None) };
+                let mut tries = 0;
+                loop {
+                    let now = forge.description(&it)?;
+                    if !same_text(&now.text, &opened_with) && !same_text(&now.text, mine) {
+                        let _ = found.set(now.text);
+                        return Err(description_moved(forge));
+                    }
+                    tries += 1;
+                    match forge.edit(&it, title, Some(mine), now.version) {
+                        // Someone saved since that read, though maybe only the title: read it again.
+                        Err(e) if tries < SAVE_TRIES && forge.edit_overtaken(&e) => {}
+                        saved => return saved,
                     }
                 }
-                it.kind().edit(&it, new_title.as_deref(), new_description.as_deref())
             },
         );
         self.overtaken.insert(ticket, theirs);
