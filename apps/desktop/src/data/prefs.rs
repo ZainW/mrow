@@ -259,7 +259,7 @@ pub fn fresh_install() -> bool {
 static EPHEMERAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static SHARED: LazyLock<RwLock<Shared>> = LazyLock::new(|| {
-    let ephemeral = EPHEMERAL.load(std::sync::atomic::Ordering::Relaxed);
+    let ephemeral = cfg!(test) || EPHEMERAL.load(std::sync::atomic::Ordering::Relaxed);
     let prefs = if ephemeral { Prefs::default() } else { load() };
     RwLock::new(Shared { prefs, persist: !ephemeral })
 });
