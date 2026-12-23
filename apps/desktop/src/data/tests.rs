@@ -2184,6 +2184,7 @@ mod saved {
     use chrono::Utc;
 
     use crate::data::cache::{self, Disk, MAX_DETAILS, VERSION};
+    use crate::data::cli::TAPE;
     use crate::data::forge::{Forge, QueueResult};
     use crate::data::inbox::Kind;
     use crate::data::models::{Discussion, FileDiff, MergeRequest, ReviewState};
@@ -2417,6 +2418,41 @@ mod saved {
         cache::prune(&dir.0.join("details"), 100, size * 3 + size / 2);
         assert_eq!(std::fs::read_dir(dir.0.join("details")).unwrap().count(), 3);
         assert!(cache::has_detail(&disk, "gitlab:acme/web!new") && cache::has_detail(&disk, &ids[5]));
+    }
+
+    /// Lands what's on its way, no forge being asked.
+    fn wait(store: &mut Store) {
+        for _ in 0..40 {
+            store.poll(0.0);
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    #[test]
+    fn details_read_from_disk_before_a_refresh_dont_land_after_it() {
+        let dir = Dir::new("evicted");
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut store = live(&dir);
+        fetch(&mut store, &accounts);
+        let here = store.selected_id.clone().unwrap();
+        let other = store.every_id().into_iter().find(|id| *id != here && diffs.contains_key(id) && threads.contains_key(id)).unwrap();
+        let at = store.item(&other).unwrap().updated_at;
+        dir.disk().write_detail(&other, at, &diffs[&other], None, &threads[&other]);
+        let loaded =
+            |store: &Store| store.diffs.get(&other).and_then(Loadable::value).is_some() || store.discussions.get(&other).and_then(Loadable::value).is_some();
+
+        *TAPE.lock().unwrap() = Some(Vec::new());
+        store.bg.inert = false;
+        store.select(Some(other.clone()));
+        store.select(Some(here));
+        fetch(&mut store, &accounts);
+        wait(&mut store);
+        assert!(!loaded(&store), "read before the refresh, and shown after it");
+        // Opened again, it shows what's kept while it loads.
+        store.select(Some(other.clone()));
+        wait(&mut store);
+        assert!(loaded(&store));
+        *TAPE.lock().unwrap() = None;
     }
 
     /// Three launches: the first refresh, a launch that finds the same, and one after a review

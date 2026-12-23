@@ -318,9 +318,11 @@ pub enum Msg {
         request: u64,
         result: Result<String, String>,
     },
-    /// A request's details as kept on disk, when they still match it.
+    /// A request's details as kept on disk, when they still match it. `requests` numbers the loads
+    /// of its changes and threads they were read to stand in for.
     Cached {
         id: String,
+        requests: (u64, u64),
         detail: Option<Box<Detail>>,
     },
 }
@@ -1638,14 +1640,16 @@ impl Store {
         if self.offline {
             return;
         }
-        if !self.diffs.contains_key(&item.id) && !self.discussions.contains_key(&item.id) {
-            self.read_saved_detail(item);
-        }
-        if !self.diffs.contains_key(&item.id) {
+        let (diffs, threads) = (!self.diffs.contains_key(&item.id), !self.discussions.contains_key(&item.id));
+        if diffs {
             self.load_diffs(item);
         }
-        if !self.discussions.contains_key(&item.id) {
+        if threads {
             self.load_discussions(item);
+        }
+        // To show while both load: whatever stops those from landing stops this too.
+        if diffs && threads {
+            self.read_saved_detail(item);
         }
     }
 
@@ -1663,6 +1667,12 @@ impl Store {
         let n = self.requests.entry(key).or_insert(0);
         *n += 1;
         *n
+    }
+
+    /// Whether `request` is still the last load of `kind` ("diffs", say) asked for on `id`: one
+    /// asked for since, or a refresh since, has the word instead.
+    fn is_latest(&self, kind: &str, id: &str, request: u64) -> bool {
+        self.requests.get(&format!("{kind} {id}")) == Some(&request)
     }
 
     fn load_diffs(&mut self, item: &MergeRequest) {
@@ -2529,7 +2539,7 @@ impl Store {
                 }
                 Msg::Queue(fetch, results) => effects.merge(self.landed_queue(fetch, results)),
                 Msg::Diffs { id, request, result } => {
-                    if self.requests.get(&format!("diffs {id}")) != Some(&request) {
+                    if !self.is_latest("diffs", &id, request) {
                         continue;
                     }
                     match result {
@@ -2556,7 +2566,7 @@ impl Store {
                     }
                 }
                 Msg::Threads { id, request, result } => {
-                    if self.requests.get(&format!("threads {id}")) != Some(&request) {
+                    if !self.is_latest("threads", &id, request) {
                         continue;
                     }
                     match result {
@@ -2708,8 +2718,9 @@ impl Store {
                 }
                 Msg::Edited { undo, result, message, ticket } => self.landed_edit(undo, result, message, ticket),
                 Msg::FileText { key, request, result } => self.landed_file_text(key, request, result),
-                Msg::Cached { id, detail } => {
-                    if let Some(detail) = detail {
+                Msg::Cached { id, requests, detail } => {
+                    let latest = self.is_latest("diffs", &id, requests.0) && self.is_latest("threads", &id, requests.1);
+                    if let Some(detail) = detail.filter(|_| latest) {
                         self.land_cached(id, *detail);
                     }
                 }
@@ -3918,13 +3929,15 @@ impl Store {
         }
     }
 
-    /// Starts reading a request's kept details, to show while its own load runs.
+    /// Starts reading a request's kept details, to show while its own loads, just started, run.
     fn read_saved_detail(&mut self, item: &MergeRequest) {
         let Some(disk) = self.saved.disk.clone() else { return };
         let (id, at) = (item.id.clone(), item.updated_at);
+        let number = |kind: &str| self.requests.get(&format!("{kind} {id}")).copied().unwrap_or_default();
+        let requests = (number("diffs"), number("threads"));
         self.bg.spawn(move || {
             let detail = disk.read_detail(&id, at).map(Box::new);
-            Msg::Cached { id, detail }
+            Msg::Cached { id, requests, detail }
         });
     }
 
