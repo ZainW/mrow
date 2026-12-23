@@ -5,9 +5,8 @@
 //! A button beside the zoom bar (and ⌘C) copies what's showing.
 
 use rune::{Color, Cursor, El, Key, KeyEvent, SurfaceFit, Transition, Tx, col, el, row, text};
+use rune_kit::markdown::Block;
 use rune_kit::{DiagramFrame, IconButton, IconButtonVariant, ImageFrame, ImageZoom, Kit, Preview, Spinner, image_zoom, mermaid};
-use rune_markdown::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-use std::borrow::Cow;
 
 use crate::app::App;
 use crate::data::images::ImageSource;
@@ -124,51 +123,21 @@ pub fn extract(docs: &[(String, &str)], base: Option<&str>) -> Vec<Entry> {
 fn collect(key: &str, source: &str, base: Option<&str>, depth: usize, out: &mut Vec<Entry>) {
     for (index, section) in markup::parse_inside(source, depth).into_iter().enumerate() {
         match section {
-            Section::Markdown(text) => scan(key, &text, base, out),
+            Section::Markdown(text) => shots(key, &markdown::blocks(&text, base), base, out),
             Section::Details { body, .. } => collect(&format!("{key}#{index}"), &body, base, depth + 1, out),
         }
     }
 }
 
-fn scan(key: &str, source: &str, base: Option<&str>, out: &mut Vec<Entry>) {
-    let (source, _) = markup::strip_sizes(source);
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
-    // The picture or fence being read: its alt text or its lines so far.
-    let mut picture: Option<(Cow<'_, str>, String)> = None;
-    let mut fence: Option<String> = None;
-    // What the pictures' addresses may come to: once for each written beside its picture, and what
-    // the page allows the shared ones.
-    let mut room = source.len() + source.len().max(markdown::SHARED);
-    for event in Parser::new_ext(&source, options) {
-        match event {
-            Event::Start(Tag::Image { dest_url, .. }) => picture = Some((dest_url, String::new())),
-            Event::End(TagEnd::Image) => {
-                if let Some((src, alt)) = picture.take()
-                    && src.len() <= room
-                {
-                    room -= src.len();
-                    out.push(Entry::picture(key, &src, base.map(str::to_string), &alt));
-                }
-            }
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
-                // As Rune reads a fence: its first word, before a space or a comma.
-                let word = info.split(|c: char| c.is_whitespace() || c == ',').next().unwrap_or("");
-                if word.eq_ignore_ascii_case("mermaid") {
-                    fence = Some(String::new());
-                }
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                if let Some(source) = fence.take() {
-                    out.push(Entry::diagram(key, &source));
-                }
-            }
-            Event::Text(t) | Event::Code(t) => {
-                if let Some(source) = &mut fence {
-                    source.push_str(&t);
-                } else if let Some((_, alt)) = &mut picture {
-                    alt.push_str(&t);
-                }
-            }
+/// The pictures and diagrams of the blocks the page draws, so the viewer has the ones it shows: a
+/// picture inside a link or a table is only its words there.
+fn shots(key: &str, blocks: &[Block], base: Option<&str>, out: &mut Vec<Entry>) {
+    for block in blocks {
+        match block {
+            Block::Image { src, alt, .. } => out.push(Entry::picture(key, src, base.map(str::to_string), alt)),
+            Block::Mermaid(source) => out.push(Entry::diagram(key, source)),
+            Block::List { items, .. } => items.iter().for_each(|item| shots(key, item, base, out)),
+            Block::Quote(inside) => shots(key, inside, base, out),
             _ => {}
         }
     }
@@ -627,7 +596,7 @@ mod tests {
             what,
             vec![
                 &Shot::Picture { src: "/uploads/a/one.png".into(), base: Some(BASE.into()), alt: "first".into() },
-                &Shot::Diagram { source: "graph LR\n  A --> B\n".into() },
+                &Shot::Diagram { source: "graph LR\n  A --> B".into() },
                 &Shot::Picture { src: "https://example.com/two.png".into(), base: Some(BASE.into()), alt: "second".into() },
                 &Shot::Picture { src: "uploads/c/three.png".into(), base: Some(BASE.into()), alt: "third".into() },
             ]
@@ -663,6 +632,22 @@ mod tests {
     fn a_fence_that_isnt_mermaid_and_a_picture_in_code_are_not_shots() {
         assert!(shots(&[("n", "```text\n![no](x.png)\n```\n\n`![no](y.png)`")]).is_empty());
         assert_eq!(shots(&[("n", "```Mermaid title=\"flow\"\ngraph TD\n  A --> B\n```")]).len(), 1, "a fence names its language first, in any case");
+    }
+
+    #[test]
+    fn the_viewer_has_the_pictures_the_page_draws() {
+        // The page keeps the second picture and the last, and there's no room for the first's address
+        // as often as it's used.
+        let source = format!(
+            "{}\n\n![kept][b]\n\n![inline](/uploads/a/c.png)\n\n[a]: /uploads/a/{}.png\n[b]: /uploads/a/b.png",
+            "![a]\n\n".repeat(20),
+            "a".repeat(9_000)
+        );
+        let names = |source: &str| shots(&[("n", source)]).iter().map(Entry::name).collect::<Vec<_>>();
+        assert_eq!(names(&source), ["kept", "inline"]);
+        // Only the words of these are on the page.
+        assert!(names("[![in a link](a.png)](b.md)\n\n# ![in a heading](c.png)\n\n|a|\n|-|\n|![in a table](d.png)|").is_empty());
+        assert_eq!(names("- ![in a list](a.png)\n\n> ![in a quote](b.png)"), ["in a list", "in a quote"]);
     }
 
     #[test]

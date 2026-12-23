@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{El, InlineAlign, InlineBox, Tx, col, el, row, text};
-use rune_kit::markdown::Dialect;
+use rune_kit::markdown::{Block, Dialect, parse_cached_with, parse_cached_with_transform};
 use rune_kit::search::Fold;
 use rune_kit::{Case, Collapsible, ControlSize, InlineDecorations, InlineTextCtx, InputEdit, InputTransform, Kit, Markdown, MarkdownStyle};
 use rune_markdown::{Event, LinkType, Options, Parser, Tag};
@@ -185,6 +185,15 @@ fn block(s: &App, p: &Pal, k: &Kit, doc: &Doc<'_>, index: usize, source: &str) -
     markdown.build(k).w_full()
 }
 
+/// The blocks `source`, a run of markdown on its own, is drawn as. The page keeps the same parse.
+pub fn blocks(source: &str, base: Option<&str>) -> Rc<Vec<Block>> {
+    let (source, _sizes) = markup::strip_sizes(source);
+    match whole_links(&source, base) {
+        Some(links) => parse_cached_with_transform(&source, Dialect::new(), &links),
+        None => parse_cached_with(&source, Dialect::new()),
+    }
+}
+
 /// Whether `source` writes a link's destination: after a link's `](`, or a definition's `]:`.
 fn writes_links(source: &str) -> bool {
     source.contains("](") || source.contains("]:")
@@ -221,7 +230,7 @@ pub fn resolve_link(url: &str, base: Option<&str>) -> String {
 /// How many bytes a block's definitions may come to, each counted for every link and picture that
 /// uses it, when that's more than the block itself. rune-kit keeps a copy for each: 256 KB of text,
 /// half of it one address, took 12 GB. GitHub's parser and GitLab's stop at the same.
-pub const SHARED: usize = 100_000;
+const SHARED: usize = 100_000;
 
 /// What to write over each link's destination in `source` to make it absolute, as
 /// [`resolve_link`] reads it. Pictures keep theirs: they load through the forge's CLI. A definition
