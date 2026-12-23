@@ -1350,7 +1350,7 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
     let next = if now { next_unviewed(&viewed, at).map(|i| shown[i]) } else { Some(f) };
     go(s, tx, Jump::File(Some(next.unwrap_or(f))));
     if next.is_none() {
-        s.collapsed.insert(format!("{}|{}", item.id, files[f].id()));
+        s.collapsed.insert(s.fold_key(&item.id, &files[f].id()));
         s.store.show(&every);
     }
     true
@@ -3335,6 +3335,25 @@ mod tests {
             assert!(s.store.scoped(&item.id), "marking files viewed keeps the comparison open");
             assert_eq!(guide::checkpoint(&item), s.store.scope.as_ref().map(|range| range.from.clone()));
             assert_eq!(s.store.viewed(&full[1], &item), Viewed::No);
+        });
+    }
+
+    #[test]
+    fn v_on_a_comparisons_last_file_folds_it_there_and_not_in_all_changes() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(quick_files(), |app, _| {
+            crate::scene_comparison(app);
+            prefs::update(|p| p.reading_order = false);
+        });
+        rt.update(|s, tx| {
+            let item = s.store.selected().unwrap().clone();
+            for _ in 0..3 {
+                toggle_viewed(s, tx);
+            }
+            let files = s.store.review_files(&item.id).unwrap().value().unwrap().clone();
+            assert!(files.iter().all(|file| s.is_collapsed(&item, &file.id())), "every file is folded in the comparison");
+            s.store.scope = None;
+            assert!(!files.iter().any(|file| s.is_collapsed(&item, &file.id())), "and none in All Changes");
         });
     }
 
