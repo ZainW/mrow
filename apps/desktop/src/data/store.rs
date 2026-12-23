@@ -1863,23 +1863,35 @@ impl Store {
             }
             let next = left.first().and_then(|id| account.mine.iter().find(|m| &m.id == id)).cloned();
             let step = mine::walk_step(next.as_ref(), &walk.target, &self.open_in(walk.forge));
+            // The commit I agreed to, while the part is still at it.
+            let agreed = next.as_ref().and_then(|next| {
+                let sha = walk.heads.get(&next.id)?;
+                next.head_sha.as_ref().is_none_or(|now| now == sha).then(|| sha.clone())
+            });
             self.walks[at].ids = left;
             let waited = (Utc::now() - walk.moved_at).num_minutes();
-            match (step, next) {
-                (WalkStep::Done, _) | (_, None) => {
+            match (step, next, agreed) {
+                (WalkStep::Done, ..) | (_, None, _) => {
                     self.walks.remove(at);
                     self.show("The stack is merged");
                 }
-                (WalkStep::Stop(why), Some(next)) => {
+                (WalkStep::Stop(why), Some(next), _) => {
                     self.walks.remove(at);
                     self.show(&format!("Stopped merging the stack at {}: {why}", next.reference()));
                 }
-                (WalkStep::Wait, Some(next)) if waited >= WALK_PATIENCE_MINUTES => {
+                (WalkStep::Wait, Some(next), _) if waited >= WALK_PATIENCE_MINUTES => {
                     self.walks.remove(at);
                     self.show(&format!("Stopped merging the stack: {} still isn’t ready after {waited} minutes", next.reference()));
                 }
-                (WalkStep::Wait, _) => at += 1,
-                (WalkStep::Retarget(branch), Some(next)) => {
+                (WalkStep::Wait, ..) => at += 1,
+                // Nothing is asked of a part that may have commits I didn't agree to: it keeps its
+                // target branch too. One whose commit wasn't known can't be told from one pushed to.
+                (WalkStep::Retarget(_) | WalkStep::Merge, Some(next), None) => {
+                    let why = if walk.heads.contains_key(&next.id) { MERGE_MOVED } else { NO_HEAD };
+                    self.walks.remove(at);
+                    self.show(&format!("Stopped merging the stack at {}: {why}", next.reference()));
+                }
+                (WalkStep::Retarget(branch), Some(next), Some(_)) => {
                     self.walks[at].moved_at = Utc::now();
                     let label = format!("Moving {} onto {branch}…", next.reference());
                     let done = format!("Moved {} onto {branch}", next.reference());
@@ -1888,15 +1900,7 @@ impl Store {
                     self.perform(&label, done, true, None, shown, move || next.kind().retarget(&next, &branch));
                     return;
                 }
-                (WalkStep::Merge, Some(next)) => {
-                    // One whose commit wasn't known then can't be told from one pushed to since.
-                    let asked = walk.heads.get(&next.id).cloned();
-                    let why = if asked.is_some() { MERGE_MOVED } else { NO_HEAD };
-                    let Some(sha) = asked.filter(|sha| next.head_sha.as_ref().is_none_or(|now| now == sha)) else {
-                        self.walks.remove(at);
-                        self.show(&format!("Stopped merging the stack at {}: {why}", next.reference()));
-                        continue;
-                    };
+                (WalkStep::Merge, Some(next), Some(sha)) => {
                     self.walks[at].moved_at = Utc::now();
                     self.walks[at].merged.push(next.id.clone());
                     self.send_merge(&next, sha);

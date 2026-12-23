@@ -193,6 +193,14 @@ impl Forge {
         }
     }
 
+    /// What auto-merge does once it's on, and what a later push does to it.
+    pub fn merges_by_itself(self) -> &'static str {
+        match self {
+            Forge::Gitlab => "GitLab merges it by itself once everything passes. A new push turns that off.",
+            Forge::Github => "GitHub merges it by itself once everything passes, with any commits pushed by then.",
+        }
+    }
+
     /// Has the forge merge it by itself once everything passes; with none, stops that. It's only
     /// turned on while the head is `at`. After that GitHub goes on with what's pushed by anyone who
     /// can write to the repository; GitLab turns it off at the next push.

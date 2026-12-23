@@ -607,7 +607,7 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
             Standing::Waiting | Standing::Quiet => {
                 actions.push(
                     act(action_button(p, "auto-merge", Some(&I::MERGE), "Merge When Ready", false, idle), |s, item| s.store.set_auto_merge(item, true))
-                        .help(format!("{} merges it by itself once everything passes", item.kind().name())),
+                        .help(item.kind().merges_by_itself()),
                 );
             }
             Standing::Draft if default.is_some() => {

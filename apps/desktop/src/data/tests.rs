@@ -4116,6 +4116,29 @@ mod approving_what_was_read {
     }
 
     #[test]
+    fn a_part_i_didnt_agree_to_keeps_its_target_branch() {
+        let _serial = crate::test_support::serial();
+        for (known, why) in [(None, NO_HEAD), (Some("c".repeat(40)), MERGE_MOVED)] {
+            let (mut store, bottom) = ready();
+            store.set_head(&bottom.id, "a".repeat(40));
+            let second = store.mine().iter().find(|m| m.iid == "241").cloned().unwrap();
+            if let Some(sha) = known {
+                store.set_head(&second.id, sha);
+            }
+            store.merge_stack(&bottom);
+            store.busy = None;
+            // The bottom merged, and the second still points at its branch.
+            store.accounts.get_mut(&Forge::Gitlab).unwrap().mine.retain(|m| m.iid != "240");
+            store.set_head(&second.id, "d".repeat(40));
+            store.toast = None;
+            store.answer = Some(Ok(()));
+            store.advance_walks();
+            assert!(!store.walking() && store.busy.is_none(), "it wasn't moved");
+            assert_eq!(store.toast.as_deref(), Some(format!("Stopped merging the stack at !241: {why}").as_str()));
+        }
+    }
+
+    #[test]
     fn a_forge_refusing_the_head_reads_as_new_changes() {
         let _serial = crate::test_support::serial();
         let (mut store, item) = store();

@@ -362,7 +362,7 @@ pub fn explain(item: &MergeRequest, status: &Status, below: Option<&MergeRequest
                 None => "Something on the request needs you before it can merge.".into(),
             },
         },
-        Standing::Waiting | Standing::Quiet if item.auto_merge => format!("{} merges it by itself once everything passes.", item.kind().name()),
+        Standing::Waiting | Standing::Quiet if item.auto_merge => item.kind().merges_by_itself().into(),
         Standing::Quiet => format!("{} {was} asked {} ago and {has} reviewed yet. Ask again, or add someone else.", names(&pending), span(item.updated_at)),
         Standing::Waiting if pending.is_empty() && offers_reviewer => "Nobody asked yet.".into(),
         Standing::Waiting if pending.is_empty() => "Nothing for you to do right now.".into(),
