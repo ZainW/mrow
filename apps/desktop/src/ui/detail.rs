@@ -1266,8 +1266,8 @@ fn next_thread<P: Ord + Copy>(
     forward: bool,
     open: bool,
 ) -> Result<usize, bool> {
+    let on = on.and_then(|id| places.iter().find(|(_, t)| threads[*t].id == id)).copied();
     let order: Vec<_> = places.iter().filter(|(_, t)| !open || is_open(&threads[*t])).copied().collect();
-    let on = on.and_then(|id| order.iter().find(|(_, t)| threads[*t].id == id)).copied();
     thread_after(&order, on, top, forward).ok_or(order.is_empty())
 }
 

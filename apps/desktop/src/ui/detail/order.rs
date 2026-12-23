@@ -175,6 +175,37 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_next_open_thread_is_found_from_one_just_resolved() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| {
+            scene(s);
+            let id = s.store.selected_id.clone().unwrap();
+            let mut threads = s.store.discussions[&id].value().unwrap().as_ref().clone();
+            for (t, line) in [6, 7, 8].into_iter().enumerate() {
+                threads[t].notes.iter_mut().filter_map(|note| note.position.as_mut()).for_each(|position| position.new_line = Some(line));
+            }
+            s.store.discussions.insert(id, Loadable::Loaded(Rc::new(threads)));
+        });
+        rt.update(|s, tx| {
+            step_thread(s, tx, true, true);
+        });
+        settle(&mut rt);
+        rt.update(|s, tx| {
+            step_thread(s, tx, true, true);
+        });
+        settle(&mut rt);
+        assert_eq!(picked(&rt).as_deref(), Some("on-1"));
+        rt.update(|s, tx| {
+            let id = s.store.selected_id.clone().unwrap();
+            let mut threads = s.store.discussions[&id].value().unwrap().as_ref().clone();
+            threads[1].notes.iter_mut().for_each(|note| note.resolved = Some(true));
+            s.store.discussions.insert(id, Loadable::Loaded(Rc::new(threads)));
+            step_thread(s, tx, true, true);
+        });
+        assert_eq!(picked(&rt).as_deref(), Some("on-2"), "and not the one above it");
+    }
+
+    #[test]
     fn l_and_h_go_to_the_next_hunk_drawn_and_go_back_returns() {
         let _serial = crate::test_support::serial();
         let mut rt = window(both);
