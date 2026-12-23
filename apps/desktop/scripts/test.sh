@@ -8,7 +8,7 @@ JOBS="${JOBS:-$((cores > 16 ? 16 : cores))}"
 dir="$(mktemp -d)"
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$dir"' EXIT
 
-cargo test --no-run 2>&1 | tee "$dir/build" >&2
+cargo test --no-run --color never 2>&1 | tee "$dir/build" >&2
 bin="$(sed -n 's/^ *Executable unittests .*(\(.*\))$/\1/p' "$dir/build")"
 "$bin" --list "$@" 2>/dev/null | sed -n 's/: test$//p' >"$dir/names"
 if [[ ! -s "$dir/names" ]]; then
