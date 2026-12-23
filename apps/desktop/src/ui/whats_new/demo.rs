@@ -288,7 +288,7 @@ fn code(s: &App, p: &Pal, k: &Kit, at: usize, header: Option<Header>, under: fn(
                 return el();
             }
             let drawn = &s.demo_diffs.drawn()[at];
-            line_rows::dress(&pal, &drawn.file, &drawn.lines, &drawn.diff, meta, |_| Vec::new(), row)
+            line_rows::dress(&pal, &drawn.file, &drawn.lines, &drawn.diff, meta, None, |_| Vec::new(), row)
         })
         .build(s, k)
 }

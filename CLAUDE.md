@@ -251,6 +251,10 @@ Start site, pnpm).
   `decorate_row`: the struck words, the tint, the screen reader's label, and in every layout the
   sign beside a changed line's numbers, in the room the kit leaves there. A row it has dressed is
   kept for as long as the kit keeps its own.
+- A copy from the diff is the lines' own text (`src/ui/detail/copying.rs`), read from the rows as
+  they're laid out, so neither a line that isn't drawn nor the size of the diff cuts it short: a
+  removed line counts in Unified and Inline, and Split copies the column a drag began in or a click
+  picked (`Shown::picked`). What stands between the lines isn't among them.
 - `src/ui/detail/hunks.rs` tracks the hunk keyed by the first visible diff row, or the one a jump
   aimed at until the reader scrolls. L and H move between hunks, within a single commit in
   Commits mode. Commands reach the current file, its context, and the hunk's first changed line.

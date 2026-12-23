@@ -12,7 +12,7 @@ use rune::{Color, El, Span, TextHighlight, text};
 use rune_kit::diff::{self as kit, DiffRowKind, DiffRowMeta, DiffState, LineRef, Side};
 
 use super::diff_view::{code_font, flat};
-use super::find;
+use super::{copying, find};
 use crate::data::diff::DiffLine;
 use crate::data::models::FileDiff;
 use crate::data::patch::Lines;
@@ -26,19 +26,23 @@ const WORD_WASH: f32 = 0.30;
 const SIGN_REACH: f32 = 5.5;
 
 /// `struck` finds in the words taken out of a removed line, joined with [`find::BETWEEN`].
+/// `picked` is the column of Split a selection takes, where one can be made.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn dress(
     p: &Pal,
     file: &FileDiff,
     lines: &Lines,
     diff: &DiffState,
     meta: DiffRowMeta,
+    picked: Option<Side>,
     struck: impl FnOnce(usize) -> Vec<TextHighlight>,
     row: El,
 ) -> El {
     let split = diff.mode() == kit::DiffMode::Split;
     let index = |side, n: Option<u32>| n.filter(|_| meta.kind == DiffRowKind::Line).and_then(|n| lines.index(LineRef::new(side, n)));
     let (old, new) = (index(Side::Old, meta.old_line), index(Side::New, meta.new_line));
-    if old == new {
+    let columns = picked.filter(|_| split && meta.kind == DiffRowKind::Line);
+    if old == new && columns.is_none() {
         return row;
     }
     let merged = old.zip(new).filter(|_| !split).map(|(old, new)| (&file.lines[old], &file.lines[new]));
@@ -50,18 +54,25 @@ pub(crate) fn dress(
             sign(line, &["gutter", "nn"], "~", p.amber);
             merge(p, line, old, new, &found);
         } else if split {
-            old.inspect(|_| sign(line, &["old", "n"], "−", p.red));
-            new.inspect(|_| sign(line, &["new", "n"], "+", p.green));
+            if old != new {
+                old.inspect(|_| sign(line, &["old", "n"], "−", p.red));
+                new.inspect(|_| sign(line, &["new", "n"], "+", p.green));
+            }
+            columns.inspect(|&picked| copying::columns(p, line, picked));
         } else {
             let (mark, ink) = if old.is_some() { ("−", p.red) } else { ("+", p.green) };
             sign(line, &["gutter", "nn"], mark, ink);
+            if let Some(code) = part(line, &["code", "text"]) {
+                change(code, |code| code.selectable(true).selection_color(p.selection()));
+            }
         }
         row
     };
     // The kit gives a row it has drawn before the same id, so ours is built again only with it.
     let kept = row.memo_built().map(|built| built.id).filter(|_| found.is_empty());
     let Some((id, key)) = kept.zip(row.key_ref().map(str::to_string)) else { return dressed(row) };
-    let ours = rune::memo::memo_with_hash(format!("{key}+"), id, || {
+    let mark = if columns == Some(Side::Old) { "-" } else { "+" };
+    let ours = rune::memo::memo_with_hash(format!("{key}{mark}"), id, || {
         let mut row = dressed(row);
         row.key = rune::el::ElKey::NONE;
         row
@@ -69,17 +80,53 @@ pub(crate) fn dress(
     ours.key(key)
 }
 
+/// The most the kit draws of a line, in bytes.
+const SHOWN: usize = 4096;
+
+/// Where `drawn`, an offset in what's drawn of `line`, is in the line itself, an edited one's
+/// when `was` is the text it replaced. What isn't the line's is passed over: a tab's padding, the
+/// breaks a long chain may take, and the struck words. Past what the kit draws of a very long
+/// line is the end of it.
+pub(super) fn offset(line: &str, was: Option<&str>, drawn: usize) -> usize {
+    let edit = was.and_then(|was| Some((was, styler::edit(was, line)?)));
+    let struck = edit.map(|(was, edit)| edit.struck(was).into_iter().zip(edit.cuts).map(|(word, (cut, _))| (cut, word.len())).collect::<Vec<_>>());
+    let mut struck = struck.unwrap_or_default().into_iter().peekable();
+    let (mut at, mut column) = (0, 0);
+    let mut chars = line.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        while let Some((_, len)) = struck.next_if(|&(cut, _)| cut <= i) {
+            at += len;
+        }
+        if drawn <= at {
+            return i;
+        }
+        at += ch.len_utf8();
+        if at > SHOWN {
+            break;
+        }
+        column += 1;
+        if ch == '\t' {
+            let pad = 3 - (column - 1) % 4;
+            at += pad;
+            column += pad;
+        } else if matches!(ch, '.' | '(' | '[' | '/') && chars.peek().is_some_and(|(_, next)| !next.is_whitespace()) {
+            at += '\u{200b}'.len_utf8();
+        }
+    }
+    line.len()
+}
+
 fn has(el: &mut El, key: &str) -> bool {
     part(el, &[key]).is_some()
 }
 
-fn part<'a>(el: &'a mut El, keys: &[&str]) -> Option<&'a mut El> {
+pub(super) fn part<'a>(el: &'a mut El, keys: &[&str]) -> Option<&'a mut El> {
     let Some((key, keys)) = keys.split_first() else { return Some(el) };
     el.expand_memo();
     part(el.children.iter_mut().find(|child| child.key_ref() == Some(key))?, keys)
 }
 
-fn change(el: &mut El, with: impl FnOnce(El) -> El) {
+pub(super) fn change(el: &mut El, with: impl FnOnce(El) -> El) {
     *el = with(std::mem::replace(el, rune::el()));
 }
 
@@ -296,12 +343,13 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_has_the_new_text_and_neither_signs_nor_struck_words() {
+    fn a_copy_has_neither_signs_nor_struck_words() {
         let _serial = crate::test_support::serial();
-        for mode in [DiffMode::Unified, DiffMode::Inline] {
-            let mut rt = showing(EDITS, mode);
-            let copied = copy_all(&mut rt, "fn start()");
-            assert_eq!(copied, "fn start() {\n\tlet total = store.price(&quantity).unwrap();\n  return x;\nxyz completely different\n}", "{mode:?}");
+        let edited = "\tlet total = store.price(&quantity).unwrap();\n  return x;\n";
+        let unified = format!("\tlet total = store.price(&count);\n    return x;\nabc\n{edited}");
+        for (mode, lines) in [(DiffMode::Unified, unified), (DiffMode::Inline, format!("{edited}abc\n"))] {
+            let copied = copy_all(&mut showing(EDITS, mode), "fn start()");
+            assert_eq!(copied, format!("fn start() {{\n{lines}xyz completely different\n}}"), "{mode:?}");
         }
     }
 

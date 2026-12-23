@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -6,6 +7,7 @@ use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Span, TextStyle, Tx
 use rune_kit::Kit;
 use rune_kit::diff::{self as kit, Annotation, DiffAction, DiffLook, DiffRowKind, DiffRowMeta, DiffState, DiffView, LineRange, LineRef, PreparedDiff, Side};
 
+use super::copying::{self, Code};
 use super::{
     CHANGES_INSET, CHANGES_TOP, Head, PAGE_WIDTH, Page, PageRows, Row, Tab, changed_files, commits, composer, exports, file_bar, find, guide, hunks,
     image_diff, is_here, line_rows, list_hidden, page_rows, ranges, row_content, show_diff, slot, takes_replies, thread_card, threads, unshown,
@@ -90,6 +92,8 @@ struct Shown {
     marked: HashSet<(usize, Side, u32)>,
     lit: Option<LineRange>,
     asked: HashSet<usize>,
+    code: RefCell<Option<(u64, Rc<Code>)>>,
+    picked: Side,
 }
 
 impl State {
@@ -108,6 +112,12 @@ impl State {
     pub fn of(&self, id: &str) -> Option<&DiffState> {
         self.shown.get(id).map(|shown| &shown.diff)
     }
+}
+
+/// Sets the column of Split a selection takes, and says whether it was the other.
+pub(super) fn pick(s: &mut App, side: Side) -> bool {
+    let shown = s.store.selected_id.as_ref().and_then(|id| s.diff_view.shown.get_mut(id));
+    shown.is_some_and(|shown| std::mem::replace(&mut shown.picked, side) != side)
 }
 
 struct Focus {
@@ -139,6 +149,16 @@ impl Shown {
 
     fn lines(&self, e: usize) -> Option<&Lines> {
         self.lines.get(self.entries.file(e)?)
+    }
+
+    /// The rows laid out now, read again only after they were laid out again.
+    fn code(&self) -> Rc<Code> {
+        let mut code = self.code.borrow_mut();
+        let rev = self.diff.rev();
+        if code.as_ref().is_none_or(|(was, _)| *was != rev) {
+            *code = Some((rev, Rc::new(Code::of(&self.diff, &self.files, &self.entries, &self.lines, self.mode))));
+        }
+        code.as_ref().expect("just read").1.clone()
     }
 
     fn first_row(&self, e: usize) -> usize {
@@ -743,6 +763,7 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
     let p = &page.look.p;
     let k = &*page.look.k;
     let item = &page.item;
+    let picked = shown.picked;
     let id = item.id.clone();
     let (get, get_mut) = (id.clone(), id.clone());
     let mut view = DiffView::new(move |s: &App| s.diff_view.diff(&get), move |s: &mut App| s.diff_view.diff_mut(&get_mut))
@@ -786,7 +807,7 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
                             return col().w_full().children(over).child(row).children(under);
                         }
                         let struck = |l| find::on_line(s, &page, f, find::Site::Struck(l));
-                        let row = line_rows::dress(&page.look.p, &page.files[f], &lines[f], diff, meta, struck, row);
+                        let row = line_rows::dress(&page.look.p, &page.files[f], &lines[f], diff, meta, Some(picked), struck, row);
                         let row = hunk_header(s, &page, f, meta, row);
                         // The kit pins a file's header once the header's row has scrolled away whole,
                         // so what stands under it is on the row after.
@@ -841,6 +862,13 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
             find::on_line(s, &page, f, site)
         });
     }
+    let code = shown.code();
+    let laid_out = (Rc::as_ptr(&shown.files) as u64).rotate_left(32) ^ shown.diff.keys_rev();
+    let rows = col().w_full().grow(1.0).min_h(0.0).child(view.build(s, k)).virtual_document_copy(laid_out, {
+        let code = code.clone();
+        move |range| code.copied(range, picked)
+    });
+    let rows = if shown.mode == DiffMode::Split { copying::picks_a_column(rows, code) } else { rows };
     // The card is the diff's Tab stop: the kit's own would take j and k for its hunks.
     col()
         .key(CARD)
@@ -861,7 +889,7 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
         // trail down the diff.
         .hover_motion_within(rune::Anim::INSTANT, rune::Anim::INSTANT)
         // The watch is inside the card: ⇧Tab from the diff's first control goes to the card itself.
-        .child(walk::watch_diff(col().w_full().grow(1.0).min_h(0.0).child(view.build(s, k)), &id))
+        .child(walk::watch_diff(rows, &id))
 }
 
 fn under_header(s: &App, page: &Page, f: usize) -> Vec<El> {
@@ -1713,7 +1741,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn select_all_and_copy_takes_the_new_sides_code_without_numbers() {
+    fn select_all_and_copy_takes_both_sides_code_without_numbers() {
         let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_changes);
         let line = text_at(&rt, "pub struct ExportJob").expect("a line of code");
@@ -1731,7 +1759,7 @@ pub(super) mod tests {
         let copied = clipboard.text().expect("copying wrote the clipboard").to_string();
         assert!(copied.contains("pub struct ExportJob {"), "{copied}");
         assert!(copied.contains("    cursor: Cursor,"), "the new side's line: {copied}");
-        assert!(!copied.contains("Option<RowId>"), "the old side's is left out: {copied}");
+        assert!(copied.contains("    cursor: Option<RowId>,"), "and the old side's: {copied}");
         assert!(!copied.lines().any(|l| l.trim().parse::<u32>().is_ok()), "no line numbers: {copied}");
     }
 

@@ -41,6 +41,7 @@ use crate::ui::tips::{Tip, Tipped};
 use crate::ui::{Look, actions, look};
 
 mod commits;
+mod copying;
 pub(crate) mod destination;
 pub(crate) mod diff_view;
 mod exports;
@@ -2952,19 +2953,6 @@ mod tests {
         rt.wheel_event(notch);
         rt.frame(1.0 / 60.0);
         assert!((offset(&rt) - 204.0).abs() < 0.5);
-    }
-
-    #[test]
-    fn select_all_copies_the_new_side_of_every_file() {
-        let _serial = crate::test_support::serial();
-        let files = crate::fixtures::big_diff(30, 300);
-        let kept = |l: &&crate::data::diff::DiffLine| matches!(l.kind, LineKind::Added | LineKind::Context);
-        let want = files.iter().flat_map(|f| &f.lines).filter(kept).map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
-        assert!(want.lines().count() > 4_000);
-        let mut rt = changes(files, |_, _| {});
-        let copied = copy_all(&mut rt, "    fn entry_");
-        assert_eq!(copied.lines().count(), want.lines().count());
-        assert!(copied == want, "the lines, in order");
     }
 
     #[test]
