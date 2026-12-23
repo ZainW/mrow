@@ -2389,6 +2389,29 @@ mod saved {
     }
 
     #[test]
+    fn an_older_save_never_lands_over_a_newer_one() {
+        let dir = Dir::new("order");
+        let disk = dir.disk();
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let item = &accounts[&Forge::Gitlab].open[0];
+        let (files, resolved) = (&diffs[&item.id], &threads[&item.id]);
+        let kept = || disk.read_detail(&item.id, item.updated_at).map(|d| d.threads);
+        // Resolved and opened again before the first save of it was done.
+        cache::last_first(|| {
+            disk.write_detail(&item.id, item.updated_at, files, None, resolved);
+            disk.write_detail(&item.id, item.updated_at, files, None, &[]);
+        });
+        assert_eq!(kept(), Some(Vec::new()));
+        // Another request's saves have nothing to do with it.
+        cache::last_first(|| {
+            disk.write_detail(&item.id, item.updated_at, files, None, resolved);
+            disk.write_detail("gitlab:acme/web!1", item.updated_at, files, None, &[]);
+        });
+        assert_eq!(kept().as_ref(), Some(resolved));
+        assert!(cache::has_detail(&disk, "gitlab:acme/web!1"));
+    }
+
+    #[test]
     fn only_the_most_recently_used_details_are_kept() {
         let dir = Dir::new("lru");
         let disk = dir.disk();
