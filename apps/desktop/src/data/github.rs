@@ -41,11 +41,15 @@ fn pull_fields(mine: bool) -> String {
     )
 }
 
+const SEARCH_PAGE: usize = 30;
+const MINE_PAGES: usize = 2;
+pub const MINE_LIMIT: usize = SEARCH_PAGE * MINE_PAGES;
+
 fn search_query(mine: bool) -> String {
     format!(
         "query($q: String!, $after: String) {{
       viewer {{ login name avatarUrl }}
-      search(query: $q, type: ISSUE, first: 30, after: $after) {{
+      search(query: $q, type: ISSUE, first: {SEARCH_PAGE}, after: $after) {{
         pageInfo {{ hasNextPage endCursor }}
         nodes {{ ... on PullRequest {{ {} }} }}
       }}
@@ -265,7 +269,7 @@ pub fn queue(done_days: i64) -> Result<QueueResult, String> {
             Box::new(move || search(&on, &q, pages, false)) as Box<dyn FnOnce() -> Found + Send>
         })
         .collect();
-    jobs.push(Box::new(move || search(&on, &format!("{common} is:open author:@me"), 2, true)));
+    jobs.push(Box::new(move || search(&on, &format!("{common} is:open author:@me"), MINE_PAGES, true)));
     let mut results = parallel(jobs).into_iter();
     let (asked, mine, done_a, done_b) = (results.next().unwrap()?, results.next().unwrap()?, results.next().unwrap()?, results.next().unwrap()?);
     let viewer = asked.0.clone().or(mine.0.clone()).ok_or("gh isn’t signed in.")?;

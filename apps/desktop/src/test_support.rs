@@ -2,6 +2,8 @@ use std::sync::{Mutex, MutexGuard};
 
 static SHARED: Mutex<()> = Mutex::new(());
 
+/// A test that reads or changes the settings, the CLI paths they name or the headless flag holds
+/// this for its whole body: they belong to the process, which other tests share.
 pub(crate) fn serial() -> MutexGuard<'static, ()> {
     SHARED.lock().unwrap_or_else(|e| e.into_inner())
 }
