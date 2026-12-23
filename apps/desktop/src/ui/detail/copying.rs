@@ -465,6 +465,18 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_goes_on_is_set_in_and_takes_its_operator_whole() {
+        let _serial = crate::test_support::serial();
+        let mut rt = job(DiffMode::Split);
+        let line = "    pub async fn run(&mut self, out: &mut Writer) -> Result<()> {";
+        let [x, y, w, h] = cells(&rt, line)[0];
+        assert_eq!(h, 40.0, "it takes two rows");
+        assert_eq!(drag(&mut rt, (x + 14.5, y + 30.0), (x + w - 1.0, y + 30.0)), "-> Result<()> {");
+        let copied = drag(&mut rt, (x + 14.5 + 7.2, y + 30.0), (x + w - 1.0, y + 30.0));
+        assert_eq!(copied, "> Result<()> {", "the second row begins fourteen points in");
+    }
+
+    #[test]
     fn part_of_a_line_is_copied_as_it_is_written_not_as_its_drawn() {
         assert_eq!(line_rows::offset("\tlet x = a.b(c);", None, 0), 0);
         assert_eq!(line_rows::offset("\tlet x = a.b(c);", None, 4), 1, "past a tab's four columns");

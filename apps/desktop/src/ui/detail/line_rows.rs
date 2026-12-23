@@ -11,7 +11,7 @@ use std::ops::Range;
 use rune::{Color, El, Span, TextHighlight, text};
 use rune_kit::diff::{self as kit, DiffRowKind, DiffRowMeta, DiffState, LineRef, Side};
 
-use super::diff_view::{WORD_WASH, code_font, flat};
+use super::diff_view::{LINE, WORD_WASH, code_font, flat};
 use super::{copying, find};
 use crate::data::diff::DiffLine;
 use crate::data::models::FileDiff;
@@ -22,6 +22,8 @@ use crate::ui::theme::Pal;
 /// How far a sign reaches past its number's cell: that centres it in the room the kit leaves
 /// between a number and the code, where the "+" of a line that can be commented on covers it.
 const SIGN_REACH: f32 = 5.5;
+
+const HANG: f32 = 14.0;
 
 /// `struck` finds in the words taken out of a removed line, joined with [`find::BETWEEN`].
 /// `picked` is the column of Split a selection takes, where one can be made.
@@ -36,14 +38,15 @@ pub(crate) fn dress(
     struck: impl FnOnce(usize) -> Vec<TextHighlight>,
     row: El,
 ) -> El {
-    let split = diff.mode() == kit::DiffMode::Split;
-    let index = |side, n: Option<u32>| n.filter(|_| meta.kind == DiffRowKind::Line).and_then(|n| lines.index(LineRef::new(side, n)));
-    let (old, new) = (index(Side::Old, meta.old_line), index(Side::New, meta.new_line));
-    let columns = picked.filter(|_| split && meta.kind == DiffRowKind::Line);
-    if old == new && columns.is_none() {
+    if meta.kind != DiffRowKind::Line {
         return row;
     }
-    let merged = old.zip(new).filter(|_| !split).map(|(old, new)| (&file.lines[old], &file.lines[new]));
+    let split = diff.mode() == kit::DiffMode::Split;
+    let index = |side, n: Option<u32>| lines.index(LineRef::new(side, n?));
+    let (old, new) = (index(Side::Old, meta.old_line), index(Side::New, meta.new_line));
+    let columns = picked.filter(|_| split);
+    let changed = old != new;
+    let merged = old.zip(new).filter(|_| changed && !split).map(|(old, new)| (&file.lines[old], &file.lines[new]));
     let found = old.filter(|_| merged.is_some()).map(struck).unwrap_or_default();
     let dressed = |mut row: El| {
         let line = if row.key_ref() != Some("line") && has(&mut row, "line") { part(&mut row, &["line"]) } else { Some(&mut row) };
@@ -52,18 +55,20 @@ pub(crate) fn dress(
             sign(line, &["gutter", "nn"], "~", p.amber);
             merge(p, line, old, new, &found);
         } else if split {
-            if old != new {
+            if changed {
                 old.inspect(|_| sign(line, &["old", "n"], "−", p.red));
                 new.inspect(|_| sign(line, &["new", "n"], "+", p.green));
             }
             columns.inspect(|&picked| copying::columns(p, line, picked));
-        } else {
+        } else if changed {
             let (mark, ink) = if old.is_some() { ("−", p.red) } else { ("+", p.green) };
             sign(line, &["gutter", "nn"], mark, ink);
             if let Some(code) = part(line, &["code", "text"]) {
                 change(code, |code| code.selectable(true).selection_color(p.selection()));
             }
         }
+        let codes: &[&[&str]] = if split { &[&["old", "code"], &["new", "code"]] } else { &[&["code"]] };
+        codes.iter().for_each(|path| wrapped(p, line, path));
         row
     };
     // The kit gives a row it has drawn before the same id, so ours is built again only with it.
@@ -76,6 +81,47 @@ pub(crate) fn dress(
         row
     });
     ours.key(key)
+}
+
+/// Has the code at `path` wrap as code is read: a line that goes on is set in, with a mark beside
+/// each row it goes on to, and no operator is cut in two.
+fn wrapped(p: &Pal, line: &mut El, path: &[&str]) {
+    let Some(code) = part(line, path) else { return };
+    let Some(text) = part(code, &["text"]) else { return };
+    let whole = text.text.as_deref().map(|spec| operators(&spec.content)).unwrap_or_default();
+    change(text, |text| {
+        let text = text.hanging_indent(HANG);
+        if whole.is_empty() { text } else { text.no_wrap_ranges(whole) }
+    });
+    let ink = p.tertiary.alpha(0.55);
+    let marks = rune::el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert().shape_between(["text".into()], move |frames, mut shape| {
+        let Some([[x, y, _, height]]) = frames else { return shape };
+        for row in 1..(height / LINE).round() as usize {
+            let middle = y + (row as f32 + 0.5) * LINE;
+            shape = shape.rect([x - 9.0, middle - 3.0, 1.0, 4.0], ink).rect([x - 9.0, middle, 5.0, 1.0], ink);
+        }
+        shape
+    });
+    change(code, |code| code.child(marks));
+}
+
+/// Where `code`, as it's drawn, writes an operator of two characters or more (`->`, `!=`, `||`).
+/// Rune wraps at a space before it cuts a word, but it also takes the break Unicode allows after a
+/// hyphen, a bar or a bang, and the kit writes one of its own after a dot and a slash.
+fn operators(code: &str) -> Vec<Range<usize>> {
+    let mut runs = Vec::new();
+    let mut run = 0..0;
+    for (at, ch) in code.char_indices().chain([(code.len(), ' ')]) {
+        if "-=!<>|&+*/%^~?:.".contains(ch) {
+            run = if run.is_empty() { at } else { run.start }..at + 1;
+        } else if ch != '\u{200b}' {
+            if run.len() > 1 {
+                runs.push(run);
+            }
+            run = 0..0;
+        }
+    }
+    runs
 }
 
 /// The most the kit draws of a line, in bytes.
@@ -293,6 +339,15 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         clipboard.text().expect("copying wrote the clipboard").to_string()
+    }
+
+    #[test]
+    fn an_operator_is_one_word_through_the_breaks_the_kit_writes() {
+        let line = "    pub async fn run(&mut self, out: &mut Writer) -> Result<()> {";
+        let arrow = line.find("->").unwrap();
+        assert_eq!(operators(line), [arrow..arrow + 2], "a lone & or < is nothing to keep together");
+        assert_eq!(operators("for i in 0.\u{200b}.\u{200b}=n"), [10..19]);
+        assert!(operators("self.\u{200b}rows(\u{200b}.\u{200b}5)").is_empty());
     }
 
     const EDITS: &str = "@@ -1,5 +1,5 @@\n fn start() {\n-\tlet total = store.price(&count);\n+\tlet total = store.price(&quantity).unwrap();\n-    return x;\n-abc\n+  return x;\n+xyz completely different\n }\n";

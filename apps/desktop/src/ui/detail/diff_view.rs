@@ -25,7 +25,7 @@ use crate::ui::theme::{MEDIUM, Pal, mono, ui};
 const FILES_ROOM: f32 = 234.0;
 const DIFF_ROOM: f32 = 220.0;
 pub(crate) const HEADER: f32 = 37.0;
-const LINE: f32 = 20.0;
+pub(super) const LINE: f32 = 20.0;
 const LEAD: usize = 4;
 const THREAD_INSET: f32 = 30.0;
 pub(super) const FILES: &str = "diff-files";

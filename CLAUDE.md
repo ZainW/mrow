@@ -249,8 +249,9 @@ Start site, pnpm).
   two of Mrow's lines. The files as parsed stay in `Shown::parsed` meanwhile, for the way back.
   `src/ui/detail/line_rows.rs` adds what the kit doesn't draw, in place in the kit's own row, from
   `decorate_row`: the struck words, the tint, the screen reader's label, and in every layout the
-  sign beside a changed line's numbers, in the room the kit leaves there. A row it has dressed is
-  kept for as long as the kit keeps its own.
+  sign beside a changed line's numbers, in the room the kit leaves there. It also has a long line
+  wrap as code: set in where it goes on, marked there, and no operator cut in two. A row it has
+  dressed is kept for as long as the kit keeps its own.
 - A copy from the diff is the lines' own text (`src/ui/detail/copying.rs`), read from the rows as
   they're laid out, so neither a line that isn't drawn nor the size of the diff cuts it short: a
   removed line counts in Unified and Inline, and Split copies the column a drag began in or a click
