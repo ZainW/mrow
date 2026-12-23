@@ -1566,15 +1566,17 @@ impl Store {
         }
         // Changes and threads may have moved on; fetch them again when next shown.
         let selected = self.selected_id.clone();
-        // A load ahead still on its way would land data from before this refresh: drop it.
-        let ahead: Vec<String> = self.fetched_ahead.drain().map(|(id, _)| id).filter(|id| Some(id) != selected.as_ref()).collect();
-        for id in ahead {
+        let windowed = self.windowed.clone();
+        let on_screen = |id: &String| Some(id) == selected.as_ref() || windowed.contains(id);
+        // Any still on their way were asked for before this refresh: they don't land.
+        self.fetched_ahead.clear();
+        let gone: HashSet<String> = self.diffs.keys().chain(self.discussions.keys()).filter(|id| !on_screen(id)).cloned().collect();
+        for id in gone {
             self.start_request(format!("diffs {id}"));
             self.start_request(format!("threads {id}"));
         }
-        let windowed = self.windowed.clone();
-        self.diffs.retain(|k, _| Some(k) == selected.as_ref() || windowed.contains(k));
-        self.discussions.retain(|k, _| Some(k) == selected.as_ref() || windowed.contains(k));
+        self.diffs.retain(|k, _| on_screen(k));
+        self.discussions.retain(|k, _| on_screen(k));
         self.pending_reviews.retain(|k| self.discussions.contains_key(k));
         self.saved.forget(selected.as_deref());
         self.forget_jobs(selected.as_deref());

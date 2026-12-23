@@ -5399,7 +5399,7 @@ mod landing_out_of_order {
     use crate::data::forge::{Forge, QueueResult};
     use crate::data::models::{MergeRequest, Person};
     use crate::data::prefs;
-    use crate::data::store::{Account, Store, Written, description_moved};
+    use crate::data::store::{Account, Loadable, Store, Written, description_moved};
 
     type Reply<'a> = (&'static str, Result<&'a str, &'a str>);
 
@@ -5613,5 +5613,32 @@ mod landing_out_of_order {
         for who in ["zed", "ivy"] {
             assert_eq!(names.iter().filter(|n| *n == who).count(), 1, "{who} is asked, once: {names:?}");
         }
+    }
+
+    #[test]
+    fn threads_left_loading_before_a_refresh_load_again_when_next_opened() {
+        let _serial = crate::test_support::serial();
+        let (mut app, _) = app(Forge::Gitlab, "231");
+        let first = app.store.item_by_iid(Forge::Gitlab, "214").unwrap();
+        let other = app.store.item_by_iid(Forge::Github, "42").unwrap();
+        app.store.select(None);
+        app.store.discussions.remove(&first.id);
+        let old: [Reply; 1] = [("/discussions", Ok("[]"))];
+        scripted_on(
+            &mut app,
+            |app| &mut app.store,
+            &old,
+            |app| {
+                app.store.select(Some(first.id.clone()));
+                app.store.select(Some(other.id.clone()));
+                // What was read of it before the refresh lands after it.
+                let lists = queue(&app.store.accounts);
+                let fetch = app.store.start_refresh();
+                app.store.land_queue(fetch, lists);
+            },
+        );
+        assert!(!matches!(app.store.discussions.get(&first.id), Some(Loadable::Loaded(_))), "read before the refresh, and shown after it");
+        let calls = scripted_on(&mut app, |app| &mut app.store, &old, |app| app.store.select(Some(first.id.clone())));
+        assert!(calls.iter().any(|c| c.contains("merge_requests/214/discussions")), "its threads are read again: {calls:#?}");
     }
 }
