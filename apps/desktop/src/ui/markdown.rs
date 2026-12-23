@@ -195,9 +195,13 @@ fn writes_links(source: &str) -> bool {
 /// block and the project's address, reads only what's new of a block still arriving, and takes
 /// matches and highlights by the block as it's written.
 fn whole_links(source: &str, base: Option<&str>) -> Option<InputTransform> {
-    let base = base.filter(|_| writes_links(source))?.to_string();
+    // Without a project's address there's only what definitions come to (`SHARED`) to look after.
+    if !(source.contains("]:") || base.is_some() && writes_links(source)) {
+        return None;
+    }
+    let base = base.map(str::to_string);
     let key = base.clone();
-    Some(InputTransform::new(move |written: &str| absolute_links(written, &base)).key(key))
+    Some(InputTransform::new(move |written: &str| absolute_links(written, base.as_deref())).key(key))
 }
 
 /// A link as written, made absolute against the project's web URL.
@@ -214,9 +218,15 @@ pub fn resolve_link(url: &str, base: Option<&str>) -> String {
     format!("{}/{url}", base.trim_end_matches('/'))
 }
 
+/// How many bytes a block's definitions may come to, each counted for every link and picture that
+/// uses it, when that's more than the block itself. rune-kit keeps a copy for each: 256 KB of text,
+/// half of it one address, took 12 GB. GitHub's parser and GitLab's stop at the same.
+pub const SHARED: usize = 100_000;
+
 /// What to write over each link's destination in `source` to make it absolute, as
-/// [`resolve_link`] reads it. Pictures keep theirs: they load through the forge's CLI.
-fn absolute_links(source: &str, base: &str) -> Vec<InputEdit> {
+/// [`resolve_link`] reads it. Pictures keep theirs: they load through the forge's CLI. A definition
+/// used past what there's room for ([`SHARED`]) loses its address, and reads as `[a]()` does.
+fn absolute_links(source: &str, base: Option<&str>) -> Vec<InputEdit> {
     if !writes_links(source) {
         return Vec::new();
     }
@@ -225,36 +235,64 @@ fn absolute_links(source: &str, base: &str) -> Vec<InputEdit> {
     let definitions = parser.reference_definitions().clone();
     // Where each destination is written: after the link's `](`, or its definition's `]:`.
     let mut written = Vec::new();
-    let mut used = Vec::new();
-    // Definitions a picture uses keep their destination: it loads through the forge's CLI. Known
-    // by where they're written, since labels match however they're spaced or cased.
-    let mut pictured = std::collections::HashSet::new();
+    // Each definition used, what it comes to over all its uses, and whether a picture is one. Known
+    // by where it's written, since labels match however they're spaced or cased.
+    let mut used = std::collections::BTreeMap::new();
+    let mut uses = |id: &str, picture: bool| {
+        if let Some(def) = definitions.get(id) {
+            let title = def.title.as_ref().filter(|_| picture).map_or(0, |title| title.len());
+            let (_, size, pictured) = used.entry(def.span.start).or_insert((def, 0, false));
+            *size += def.dest.len() + title;
+            *pictured |= picture;
+        }
+    };
     for (event, range) in parser.into_offset_iter() {
         match event {
             Event::Start(Tag::Link { link_type, dest_url, id, .. }) => match link_type {
                 LinkType::Inline => written.extend(source[range.clone()].rfind("](").map(|at| (range.start + at + 2..range.end, dest_url.to_string()))),
-                LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut => used.push(id.to_string()),
+                LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut => uses(&id, false),
                 _ => {}
             },
-            Event::Start(Tag::Image { id, .. }) => pictured.extend(definitions.get(&id).map(|def| def.span.start)),
+            Event::Start(Tag::Image { id, .. }) => uses(&id, true),
             _ => {}
         }
     }
-    // One definition can serve any number of links, and is made whole once.
-    let mut seen = pictured;
-    for def in used.iter().filter_map(|id| definitions.get(id)).filter(|def| seen.insert(def.span.start)) {
+    // One definition can serve any number of links, and is made whole once. One a picture uses keeps
+    // its destination: it loads through the forge's CLI.
+    let mut room = source.len().max(SHARED);
+    let mut edits = Vec::new();
+    for (def, size, pictured) in used.into_values() {
         let span = def.span.clone();
-        written.extend(source[span.clone()].find("]:").map(|at| (span.start + at + 2..span.end, def.dest.to_string())));
+        let Some(at) = label_end(&source[span.clone()]).map(|at| span.start + at) else { continue };
+        if size > room {
+            // The definition stays, or another of the same label would take its place.
+            let line = if source[span.clone()].ends_with('\n') { " <>\n" } else { " <>" };
+            edits.push(InputEdit::new(at..span.end, line));
+            continue;
+        }
+        room -= size;
+        if !pictured {
+            written.push((at..span.end, def.dest.to_string()));
+        }
     }
-    written
-        .into_iter()
-        .filter_map(|(within, dest)| {
-            let whole = resolve_link(&dest, Some(base));
-            // A destination written with escapes is left as it is; a click still resolves it.
-            let at = within.start + source[within].find(&dest).filter(|_| !dest.is_empty() && whole != dest)?;
-            Some(InputEdit::new(at..at + dest.len(), whole))
-        })
-        .collect()
+    edits.extend(written.into_iter().filter_map(|(within, dest)| {
+        let whole = resolve_link(&dest, base);
+        // A destination written with escapes is left as it is; a click still resolves it.
+        let at = within.start + source[within].find(&dest).filter(|_| !dest.is_empty() && whole != dest)?;
+        Some(InputEdit::new(at..at + dest.len(), whole))
+    }));
+    edits
+}
+
+/// Where a definition's `]:` ends: at the first bracket that isn't escaped.
+fn label_end(definition: &str) -> Option<usize> {
+    let mut escaped = false;
+    let close = definition.bytes().position(|b| {
+        let closes = b == b']' && !escaped;
+        escaped = b == b'\\' && !escaped;
+        closes
+    })?;
+    definition[close..].starts_with("]:").then_some(close + 2)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -395,7 +433,7 @@ mod tests {
     fn links_are_made_whole_and_pictures_are_left() {
         // The block as rune-kit parses it: edits in order, the first of a place kept.
         let whole = |source: &str| {
-            let mut edits = whole_links(source, Some(BASE)).map_or(Vec::new(), |_| absolute_links(source, BASE));
+            let mut edits = whole_links(source, Some(BASE)).map_or(Vec::new(), |_| absolute_links(source, Some(BASE)));
             edits.sort_by_key(|edit| edit.range.start);
             edits.dedup_by_key(|edit| edit.range.start);
             let mut made = source.to_string();
@@ -408,7 +446,7 @@ mod tests {
         assert_eq!(whole("[root](/uploads/x.log)"), "[root](https://gitlab.example.com/uploads/x.log)");
         assert_eq!(whole("[![shot](/uploads/s.png)](b.md)"), format!("[![shot](/uploads/s.png)]({BASE}/b.md)"));
         assert_eq!(whole("[a][d] and [d]\n\n[d]: docs/d.md"), format!("[a][d] and [d]\n\n[d]: {BASE}/docs/d.md"));
-        assert_eq!(absolute_links(&format!("{}\n\n[d]: docs/d.md", "[d] ".repeat(100)), BASE).len(), 1, "written over once, however many links use it");
+        assert_eq!(absolute_links(&format!("{}\n\n[d]: docs/d.md", "[d] ".repeat(100)), Some(BASE)).len(), 1, "written over once, however many links use it");
         for kept in ["[x](https://a.example/y)", "![p](/uploads/p.png)", "`[x](y.md)`", "```\n[x](y.md)\n```", "![p][d]\n\n[d]: p.png"] {
             assert_eq!(whole(kept), kept);
         }
@@ -420,6 +458,56 @@ mod tests {
         // Labels match however they're spaced or cased.
         let spaced = "![preview][Asset  one]\n\n[download][asset one]\n\n[asset one]: /uploads/abc/shot.png\n";
         assert_eq!(whole(spaced), spaced);
+    }
+
+    /// The bytes rune-kit keeps of the addresses in `source`, and of its pictures' titles.
+    fn addresses_kept(source: &str, base: Option<&str>) -> usize {
+        use rune_kit::markdown::{Block, parse_with, parse_with_transform};
+        fn all(blocks: &[Block]) -> usize {
+            let lines = |lines: &[rune_kit::markdown::Inline]| lines.iter().flat_map(|line| &line.links).map(|link| link.2.len()).sum::<usize>();
+            let one = |block: &Block| match block {
+                Block::Para(line) | Block::Heading(_, line) => lines(std::slice::from_ref(line)),
+                Block::List { items, .. } => items.iter().map(|item| all(item)).sum(),
+                Block::Quote(inside) => all(inside),
+                Block::Table(table) => lines(&table.head) + table.rows.iter().map(|row| lines(row)).sum::<usize>(),
+                Block::Image { src, title, .. } => src.len() + title.len(),
+                _ => 0,
+            };
+            blocks.iter().map(one).sum()
+        }
+        all(&match whole_links(source, base) {
+            Some(links) => parse_with_transform(source, Dialect::new(), &links),
+            None => parse_with(source, Dialect::new()),
+        })
+    }
+
+    #[test]
+    fn an_address_written_once_is_not_copied_for_any_number_of_links() {
+        let long = "b".repeat(16_000);
+        let many = |piece: &str| piece.repeat(4_000);
+        // Each comes to 64 MB of copies.
+        for (uses, definition) in [
+            (many("[a] "), format!("[a]: {long}")),
+            (many("[a]\n\n"), format!("[a]: {long} \"A title\"")),
+            (many("- [b][a]\n"), format!("> [a]:\n> <{long}>")),
+            (format!("|a|\n|-|\n{}", many("|[a]|\n")), format!("[a]: {long}")),
+            (many("![x][a]\n\n"), format!("[a]: {long}")),
+            (many("![x][a]\n\n"), format!("[a]: c \"{long}\"")),
+            (many("[a\\]: x] "), format!("[a\\]: x]: {long}")),
+            // The second would take the first one's place.
+            (many("[a] "), format!("[a]: {long}\n[a]: {long}")),
+        ] {
+            let source = format!("{uses}\n\n{definition}\n\n[c]\n\n[c]: https://a.example/c\n");
+            for base in [None, Some(BASE)] {
+                let kept = addresses_kept(&source, base);
+                assert!((19..=2 * SHARED).contains(&kept), "{kept} bytes for {}…", &source[..20]);
+            }
+            let pictures = lightbox::extract(&[("a".into(), &source)], None).len();
+            assert!(pictures <= 2 * SHARED / long.len() || definition.contains(" c "), "{pictures} pictures in the viewer");
+        }
+        // As many as anyone writes keep theirs.
+        let source = format!("{}\n\n[a]: https://a.example/{}", "[a] ".repeat(400), "b".repeat(200));
+        assert_eq!(addresses_kept(&source, Some(BASE)), 400 * 218);
     }
 
     #[test]

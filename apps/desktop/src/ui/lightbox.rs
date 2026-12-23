@@ -7,6 +7,7 @@
 use rune::{Color, Cursor, El, Key, KeyEvent, SurfaceFit, Transition, Tx, col, el, row, text};
 use rune_kit::{DiagramFrame, IconButton, IconButtonVariant, ImageFrame, ImageZoom, Kit, Preview, Spinner, image_zoom, mermaid};
 use rune_markdown::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::borrow::Cow;
 
 use crate::app::App;
 use crate::data::images::ImageSource;
@@ -133,13 +134,19 @@ fn scan(key: &str, source: &str, base: Option<&str>, out: &mut Vec<Entry>) {
     let (source, _) = markup::strip_sizes(source);
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
     // The picture or fence being read: its alt text or its lines so far.
-    let mut picture: Option<(String, String)> = None;
+    let mut picture: Option<(Cow<'_, str>, String)> = None;
     let mut fence: Option<String> = None;
+    // What the pictures' addresses may come to: once for each written beside its picture, and what
+    // the page allows the shared ones.
+    let mut room = source.len() + source.len().max(markdown::SHARED);
     for event in Parser::new_ext(&source, options) {
         match event {
-            Event::Start(Tag::Image { dest_url, .. }) => picture = Some((dest_url.to_string(), String::new())),
+            Event::Start(Tag::Image { dest_url, .. }) => picture = Some((dest_url, String::new())),
             Event::End(TagEnd::Image) => {
-                if let Some((src, alt)) = picture.take() {
+                if let Some((src, alt)) = picture.take()
+                    && src.len() <= room
+                {
+                    room -= src.len();
                     out.push(Entry::picture(key, &src, base.map(str::to_string), &alt));
                 }
             }
