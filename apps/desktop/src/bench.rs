@@ -448,7 +448,7 @@ impl Driver {
                 }
             }
             Step::Scroll { id, y } => {
-                tx.scroll_to_instant(detail::scroll_key(&id, s.tab(&id)), 0.0, y);
+                tx.scroll_to_instant(detail::diff_view::scroll_key(&id), 0.0, y);
                 tx.wake_after(Duration::from_millis(16));
                 return false;
             }
@@ -735,4 +735,34 @@ fn synthetic_file(lines: usize) -> FileDiff {
         "new_file": false, "renamed_file": false, "deleted_file": false,
     }]);
     gitlab::file_diffs_from_json(json.to_string().as_bytes()).expect("synthetic diff").remove(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::detail::diff_view::tests::{diff, id, window};
+
+    #[test]
+    fn the_scroll_steps_take_the_changes_to_their_end_and_say_how_far_that_was() {
+        let _serial = crate::test_support::serial();
+        let out = std::env::temp_dir().join(format!("mrow-marks-{}.json", std::process::id()));
+        let mut rt = window(crate::scene_big_diff);
+        let id = id(&rt);
+        let steps = |y: f32| (Some("scroll".to_string()), Step::Scroll { id: id.clone(), y });
+        let plan: Plan = (1..=40).map(|i| steps(240.0 * i as f32)).chain((1..=20).map(|i| steps(20_000.0 * i as f32))).collect();
+        let driver = Driver { plan, at: 0, scrolled: false, chat_end: 0.0, marks: Vec::new(), out: out.clone() };
+        rt.update(move |s, _| s.bench = Some(driver));
+        for frame in 0..80 {
+            rt.frame(1.0 / 60.0);
+            if frame == 39 {
+                assert!(diff(&rt).visible_rows().start > 100, "each step moves it: {:?}", diff(&rt).visible_rows());
+            }
+        }
+        assert_eq!(diff(&rt).visible_rows().end, diff(&rt).row_count());
+        let marks: Vec<(String, f64)> = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+        let marks: HashMap<String, f64> = marks.into_iter().collect();
+        std::fs::remove_file(out).unwrap();
+        assert_eq!(marks["@scrolled"], marks["@page height"]);
+        assert!(marks["@scrolled"] > 20.0 * diff(&rt).row_count() as f64 * 0.9);
+    }
 }

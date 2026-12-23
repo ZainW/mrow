@@ -527,8 +527,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
     if finding {
         view = view.scroll_margin(find::ROOM);
     }
-    view = view.on_scroll_offset(s.review_history.watch(&page.item.id, tab));
-    if s.bench.is_some() { view.chain_scroll_offset(crate::bench::note_scroll) } else { view }
+    view.on_scroll_offset(s.review_history.watch(&page.item.id, tab))
 }
 
 fn bar(s: &App, page: &Page, open: Tab, room: Room) -> El {

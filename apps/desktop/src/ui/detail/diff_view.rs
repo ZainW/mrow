@@ -697,7 +697,7 @@ fn view_key(id: &str) -> String {
     format!("diff-{:x}", fnv1a(id))
 }
 
-pub(super) fn scroll_key(id: &str) -> String {
+pub(crate) fn scroll_key(id: &str) -> String {
     format!("{}/scroll-scroll-area/scroll", view_key(id))
 }
 
@@ -802,7 +802,15 @@ fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
         .code_font(code_font())
         .header_height(HEADER)
         .scroll_bar(true)
-        .on_scroll_offset(s.review_history.watch(&id, Tab::Changes))
+        .on_scroll_offset({
+            let (watch, benched) = (s.review_history.watch(&id, Tab::Changes), s.bench.is_some());
+            move |at| {
+                watch(at);
+                if benched {
+                    crate::bench::note_scroll(at);
+                }
+            }
+        })
         .file_header({
             let page = page.clone();
             move |s: &App, e, _| match page.entries.file(e) {
@@ -1279,7 +1287,7 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::Ordering;
 
     use rune::{Env, Mods, Runtime};
