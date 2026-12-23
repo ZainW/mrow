@@ -20,7 +20,6 @@ export const Route = createFileRoute('/changelog')({
 })
 
 function ChangelogPage() {
-  // Entries name keys the Mac way ("⌘W"); a visitor on Linux reads them as their keyboard has them.
   const keys = useKeyText()
   return (
     <Page>

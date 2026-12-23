@@ -1,7 +1,3 @@
-//! The changed-picture row, driven through the real window: which rows there are, that nothing
-//! is asked for while comparing is off or offline, that the row keeps one height whatever it
-//! shows, and the swipe's divider under the keyboard and the pointer.
-
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -16,8 +12,6 @@ use crate::ui::images::Fetched;
 
 const LOGO: &str = "assets/brand/logo.png";
 
-/// The window on a request that changes pictures (`fixtures::picture_files`), its Changes tab at
-/// file `at`, with comparing `on` in `mode`. `prepare` puts the sides in, or leaves them out.
 fn window(on: bool, mode: PictureMode, at: usize, prepare: impl FnOnce(&mut App, &MergeRequest)) -> Runtime<App> {
     prefs::set_ephemeral(Some(prefs::Prefs { experimental_image_diff: on, picture_mode: mode, ..prefs::Prefs::default() }));
     let (accounts, diffs, threads) = fixtures::load();
@@ -30,7 +24,6 @@ fn window(on: bool, mode: PictureMode, at: usize, prepare: impl FnOnce(&mut App,
     app.store.diff_refs.insert(id.clone(), DiffRefs { base_sha: base.clone(), start_sha: base, head_sha: fixtures::HEAD.into() });
     app.detail_tabs.insert(id.clone(), Tab::Changes);
     app.pending_jump = Some(Jump::File(Some(at)));
-    // As a snapshot is: nothing leaves for a forge, whatever a test forgets to put in.
     app.images.offline = true;
     app.images.connect(Arc::new(|| {}));
     let item = app.store.item(&id).cloned().expect("the review");
@@ -40,7 +33,6 @@ fn window(on: bool, mode: PictureMode, at: usize, prepare: impl FnOnce(&mut App,
     rt
 }
 
-/// Frames until the pictures put in have decoded and the page has drawn them.
 fn settle(rt: &mut Runtime<App>) {
     for _ in 0..60 {
         std::thread::sleep(std::time::Duration::from_millis(4));
@@ -61,7 +53,6 @@ fn put_all(s: &mut App, item: &MergeRequest) {
     }
 }
 
-/// The picture rows on screen, by the path of their file.
 fn rows(rt: &Runtime<App>) -> Vec<(String, ElementInfo)> {
     rt.elements()
         .into_iter()
@@ -131,8 +122,6 @@ fn offline_a_picture_keeps_its_notice_and_is_asked_for_once_it_can_be() {
 fn a_picture_is_asked_for_once_its_row_is_on_screen_and_not_before() {
     let _settings = crate::test_support::serial();
     let files = fixtures::picture_files();
-    // Online, with the two pictures at the top put in so that nothing reaches a forge: the list
-    // builds every file's row straight away, most of them below the window's foot.
     let mut rt = window(true, PictureMode::Side, 0, |s, item| {
         s.images.offline = false;
         for (path, new, bytes) in fixtures::pictures() {
@@ -150,7 +139,6 @@ fn a_picture_is_asked_for_once_its_row_is_on_screen_and_not_before() {
         assert!(!s.picture_views.seen(&item, &files[2]));
         assert!(!s.images.asked(&side(&item, "assets/icons/legacy-export.png", false)), "built but never on screen: not asked for");
         assert!(!s.images.asked(&side(&item, "assets/icons/export.svg", true)));
-        // Put in now, so the ask the scroll brings on finds it and reaches no forge either.
         for (path, new, bytes) in fixtures::pictures() {
             if path == "assets/icons/legacy-export.png" {
                 s.images.preload(&side(&item, path, new), bytes);
@@ -174,7 +162,6 @@ fn a_picture_is_asked_for_once_its_row_is_on_screen_and_not_before() {
 fn the_row_is_one_height_whatever_it_shows() {
     let _settings = crate::test_support::serial();
     let height = |rt: &Runtime<App>, path: &str| row_of(rt, path).rect[3];
-    // Still on its way.
     let rt = window(true, PictureMode::Side, 0, |s, item| {
         put_all(s, item);
         for new in [false, true] {
@@ -183,14 +170,12 @@ fn the_row_is_one_height_whatever_it_shows() {
     });
     assert_eq!(height(&rt, LOGO), HEIGHT, "loading");
     assert!(rt.elements().iter().any(|e| e.role == "status" && e.label.as_deref() == Some("Loading the picture")));
-    // Arrived, in each way of comparing.
     for mode in PictureMode::ALL {
         let rt = window(true, mode, 0, put_all);
         assert_eq!(height(&rt, LOGO), HEIGHT, "{mode:?}");
         assert!(says(&rt, "Resized from 320 × 200 to 400 × 240"), "{mode:?}");
         assert!(says(&rt, "320 × 200 · ") && says(&rt, "400 × 240 · "), "each side says its pixels and its bytes ({mode:?})");
     }
-    // The forge refused one side; the other is too large.
     let rt = window(true, PictureMode::Side, 0, |s, item| {
         put_all(s, item);
         s.images.settle(&side(item, LOGO, false), Some(Fetched::Failed("404 Not Found".into())));
@@ -200,12 +185,10 @@ fn the_row_is_one_height_whatever_it_shows() {
     assert!(says(&rt, "Couldn\u{2019}t load this picture") && says(&rt, "404 Not Found") && says(&rt, "Try Again"));
     assert_eq!(height(&rt, "docs/img/export-banner.png"), HEIGHT, "too large");
     assert!(says(&rt, "Too large to compare here"));
-    // Added and deleted: the one version there is.
     let rt = window(true, PictureMode::Swipe, 1, put_all);
     assert_eq!(height(&rt, "docs/img/export-banner.png"), HEIGHT, "added");
     assert_eq!(height(&rt, "assets/icons/legacy-export.png"), HEIGHT, "deleted");
     assert!(says(&rt, "Added") && says(&rt, "Deleted") && says(&rt, "560 × 180 · ") && says(&rt, "16 × 16 · "));
-    // A picture with one version has nothing to compare: the dividers are other files'.
     let dividers: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "slider").filter_map(|e| e.key).collect();
     assert!(!dividers.is_empty() && dividers.iter().all(|key| key.ends_with(LOGO) || key.ends_with("export.svg")), "{dividers:?}");
 }
@@ -214,7 +197,6 @@ fn the_row_is_one_height_whatever_it_shows() {
 fn a_file_that_is_no_picture_after_all_gets_its_notice_back() {
     let _settings = crate::test_support::serial();
     let mut rt = window(true, PictureMode::Side, 0, put_all);
-    // It's the last file: down to the page's end.
     for _ in 0..12 {
         rt.wheel(800.0, 500.0, -300.0);
         rt.frame(1.0 / 60.0);
@@ -242,7 +224,6 @@ fn trying_again_asks_for_the_side_that_failed() {
     });
     let button = rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("picture-retry-"))).expect("Try Again");
     let (x, y) = (button.rect[0] + button.rect[2] / 2.0, button.rect[1] + button.rect[3] / 2.0);
-    // Offline again before the press, so the fresh ask reaches no forge.
     rt.update(|s: &mut App, _| s.images.offline = true);
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
@@ -286,7 +267,6 @@ fn the_divider_goes_where_the_pointer_is_and_a_double_click_puts_it_back() {
     let mut rt = window(true, PictureMode::Swipe, 0, put_all);
     let [x, y, w, h] = slider(&rt).rect;
     let mid = y + h / 2.0;
-    // A press a quarter of the way across puts it there, and a drag keeps it under the pointer.
     rt.pointer_move(x + w * 0.25, mid);
     rt.pointer_down(x + w * 0.25, mid);
     rt.frame(1.0 / 60.0);
@@ -294,14 +274,11 @@ fn the_divider_goes_where_the_pointer_is_and_a_double_click_puts_it_back() {
     rt.pointer_move(x + w * 0.8, mid);
     rt.frame(1.0 / 60.0);
     assert!((swipe_of(&mut rt) - 0.8).abs() < 0.01, "{}", swipe_of(&mut rt));
-    // Past the frame's edge it stays at the edge.
     rt.pointer_move(x + w + 300.0, mid);
     rt.pointer_up(x + w + 300.0, mid);
     rt.frame(1.0 / 60.0);
     assert_eq!(swipe_of(&mut rt), 1.0);
-    // The frame keeps its place and its size while the divider moves: nothing else shifts.
     assert_eq!(slider(&rt).rect, [x, y, w, h]);
-    // Two presses in one place put it back in the middle.
     let at = x + w * 0.3;
     for _ in 0..2 {
         rt.pointer_move(at, mid);
@@ -337,7 +314,6 @@ fn a_press_on_a_side_opens_both_in_the_viewer_the_old_a_step_from_the_new() {
         rt.elements().into_iter().filter(|e| e.role == "button" && e.label.as_deref().is_some_and(|l| l.starts_with("Open Image: logo.png"))).collect();
     assert_eq!(sides.iter().filter_map(|e| e.label.as_deref()).collect::<Vec<_>>(), ["Open Image: logo.png, before", "Open Image: logo.png, after"]);
     assert!(sides.iter().all(|e| e.focusable), "each a Tab stop, opened with Return as with a press");
-    // Both are drawn at one scale: the new one is 400 by 240 to the old one's 320 by 200.
     let ratio = sides[1].rect[2] / sides[0].rect[2];
     assert!((ratio - 1.0).abs() < 0.01, "each side's frame is the same size ({ratio})");
     let [x, y, w, h] = sides[1].rect;
@@ -367,18 +343,15 @@ fn a_side_is_where_the_file_was_and_where_it_is() {
         let (old, new) = sources(s, &item, &files[0]).unwrap();
         assert_eq!(at(&old), Some((LOGO.into(), fixtures::PICTURES_BASE.into())), "the old side at the commit the changes start from");
         assert_eq!(at(&new), Some((LOGO.into(), fixtures::HEAD.into())), "the new side at their head");
-        // A renamed picture is read under each name it had.
         let mut moved = files[0].clone();
         moved.old_path = "assets/logo.png".into();
         moved.renamed_file = true;
         let (old, new) = sources(s, &item, &moved).unwrap();
         assert_eq!((at(&old).unwrap().0, at(&new).unwrap().0), ("assets/logo.png".to_string(), LOGO.to_string()));
-        // Added and deleted have the one side.
         let (old, new) = sources(s, &item, &files[1]).unwrap();
         assert!(old.is_none() && new.is_some());
         let (old, new) = sources(s, &item, &files[2]).unwrap();
         assert!(old.is_some() && new.is_none());
-        // Without the commits there's nothing to read them at.
         s.store.diff_refs.remove(&item.id);
         assert!(sources(s, &item, &files[0]).is_none());
     });
@@ -391,7 +364,6 @@ fn which_files_are_compared() {
     assert!(compares(&files[3]), "an SVG, lines and all");
     let text = fixtures::filter_files(&["web/src/exports.ts"]).remove(0);
     assert!(!compares(&text));
-    // A text file that happens to be named like a picture keeps its lines and gets no row.
     let mut named = text.clone();
     named.new_path = "docs/shot.png".into();
     named.old_path = "docs/shot.png".into();
@@ -416,12 +388,10 @@ fn what_changed_is_said_in_words() {
 
 #[test]
 fn both_sides_share_one_frame_and_small_pictures_are_drawn_larger() {
-    // The frame is the larger of each side's width and of their heights, so each keeps its size.
     let logo = frame([Some([320.0, 200.0]), Some([400.0, 240.0])]);
     assert_eq!(logo, [400.0, 240.0]);
     assert_eq!(frame([Some([800.0, 100.0]), Some([100.0, 600.0])]), [800.0, 600.0]);
     assert_eq!(frame([None, Some([560.0, 180.0])]), [560.0, 180.0], "the one version there is");
-    // Beside each other a side sits in the middle of the frame; under a divider, from its corner.
     let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
     assert!(near(placed([320.0, 200.0], logo, true), [0.1, 1.0 / 12.0, 0.8, 200.0 / 240.0]));
     assert!(near(placed([320.0, 200.0], logo, false), [0.0, 0.0, 0.8, 200.0 / 240.0]));

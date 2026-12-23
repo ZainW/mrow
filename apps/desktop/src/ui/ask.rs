@@ -1,9 +1,3 @@
-//! "Ask": a chat about the merge request beside the card, with a coding agent (Cursor, Claude,
-//! opencode or pi) that can read and search the clone, and on my own requests, when settings
-//! allow it, edit a checkout of the branch and run commands there. A greeting and the composer in the middle
-//! until the first question, then the transcript with the composer at the foot. Comments the
-//! agent drafts show as cards, posted only when the user approves each one.
-
 use std::path::{Path, PathBuf};
 
 use rune::text::Span;
@@ -35,29 +29,24 @@ const SUGGESTIONS: [(&str, &rune::Icon, &str); 4] = [
     ("Trickiest part", &I::PUZZLE, "Explain the trickiest part of the diff"),
 ];
 
-/// Suggestions for a chat that can change the branch.
 const EDIT_SUGGESTIONS: [(&str, &rune::Icon, &str); 3] = [
     ("Address threads", &I::BUBBLE_TEXT, "Address the open review threads: make the changes, then run the relevant tests"),
     ("Run the tests", &I::TESTS, "Run the tests that cover this change and fix what fails"),
     ("Tidy up", &I::SEAL_CHECK, "Tidy this change: fix lint and formatting, then check it still builds"),
 ];
 
-/// Claude Code's working glyph: an asterisk that blooms and folds while the agent works.
 const SPARK: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
 
 thread_local! {
-    /// Whether the system asks for reduced motion, as the view last saw it.
     static REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn spark(p: &Pal, s: &App, animating: bool, size: f32) -> El {
     let animating = animating && !REDUCED.with(std::cell::Cell::get);
     let glyph = if animating { SPARK[((s.now / 0.12) as usize) % SPARK.len()] } else { "✻" };
-    // Every frame in the same box, so the text beside it doesn't jiggle.
     el().size(size + 2.0, size + 2.0).center().a11y_hidden().child(text(glyph).font(ui(size, SEMIBOLD)).color(p.accent))
 }
 
-/// The panel, at the full width of its dock.
 pub fn panel(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, reduced: bool) -> El {
     REDUCED.with(|r| r.set(reduced));
     let chat = s.ask.chat(&item.id);
@@ -116,7 +105,6 @@ fn header(s: &App, p: &Pal, item: &MergeRequest, empty: bool) -> El {
         )
 }
 
-/// "Ask Cursor ▾": picks the agent. Picking another for a chat that has started starts afresh.
 fn agent_chip(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let agent = s.ask.agent_for(&item.id);
     let started = s.ask.chat(&item.id).is_some_and(|c| !c.is_empty());
@@ -231,7 +219,6 @@ fn chips(p: &Pal, item: &MergeRequest, edits: bool) -> El {
     r
 }
 
-/// Asks, or while the agent works, steers it: its turn stops and this goes next.
 pub(crate) fn send(s: &mut App, tx: &mut Tx, id: &str, question: &str) {
     if s.ask.chat(id).is_some_and(|c| c.phase != Phase::Idle) {
         s.ask.steer(id, question);
@@ -241,10 +228,6 @@ pub(crate) fn send(s: &mut App, tx: &mut Tx, id: &str, question: &str) {
     tx.scroll_to_bottom(format!("ask-transcript-{id}"));
 }
 
-// MARK: Transcript
-
-/// An entry by where it sat when the view was built, and its id to know it by: a row is built
-/// after the view is, in layout or as the chat scrolls.
 #[derive(Clone, Copy, Hash)]
 struct At {
     index: usize,
@@ -257,19 +240,14 @@ impl At {
     }
 }
 
-/// The chat as Claude lays it out: your question with what it carried, then the agent's turn,
-/// with its reading and thinking folded into one line between stretches of answer.
 #[derive(Hash)]
 enum Row {
     Question(At, Option<At>),
-    /// A turn's steps: the entries from the first of them to the last that are steps.
     Activity(At, At),
     Answer(At),
     Note(At),
     Failure(At),
-    /// "Pondering…", until the agent's first word or step.
     Working,
-    /// A message sent mid-answer, waiting for the agent to stop.
     Steer,
 }
 
@@ -293,7 +271,6 @@ fn is_step(e: &Entry) -> bool {
 
 fn rows_of(entries: &[Entry]) -> Vec<Row> {
     let at = |index: usize| At { index, id: entries[index].id };
-    // What the first question carried sits after it while asking, before it in a reopened chat.
     let mut contexts: Vec<(u64, At)> = Vec::new();
     for (i, _) in entries.iter().enumerate().filter(|(_, e)| e.kind == EntryKind::Context) {
         if i > 0 && entries[i - 1].kind == EntryKind::Question {
@@ -311,7 +288,6 @@ fn rows_of(entries: &[Entry]) -> Vec<Row> {
                 continue;
             }
             EntryKind::Context => continue,
-            // The blank lines an answer sometimes sends before a tool call aren't worth a block.
             EntryKind::Answer if e.text.trim().is_empty() => continue,
             EntryKind::Question => Row::Question(at(i), contexts.iter().find(|(q, _)| *q == e.id).map(|(_, c)| *c)),
             EntryKind::Answer => Row::Answer(at(i)),
@@ -325,18 +301,14 @@ fn rows_of(entries: &[Entry]) -> Vec<Row> {
     rows
 }
 
-/// What the chat's rows are built from, beyond the app's state: gathered when the view is built.
 struct Page {
     item: MergeRequest,
     pal: Pal,
     kit: std::rc::Rc<Kit>,
     rows: Vec<Row>,
-    /// How many of the rows are the chat's entries: a working line and a steering message follow.
     entries: usize,
 }
 
-/// The chat's rows, of which only the ones in or near the view are built: an answer streaming
-/// in, or a key typed under a long chat, costs what's on screen and not the whole of it.
 fn transcript(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
     let mut rows = rows_of(&chat.entries);
     let entries = rows.len();
@@ -347,7 +319,6 @@ fn transcript(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
         rows.push(Row::Steer);
     }
     let count = rows.len();
-    // Which rows there are, whatever they say: their keys are asked for again only when it changes.
     let version = stamp(&rows);
     let page = std::rc::Rc::new(Page { item: item.clone(), pal: *p, kit: p.kit(), rows, entries });
     let (keys, sizes) = (page.clone(), page.clone());
@@ -374,7 +345,6 @@ fn stamp(of: impl std::hash::Hash) -> u64 {
     hasher.finish()
 }
 
-/// Row `index` of the chat.
 fn chat_row(s: &App, page: &Page, index: usize) -> El {
     #[cfg(test)]
     tests::BUILT.with(|built| built.borrow_mut().push(page.rows[index].key()));
@@ -394,21 +364,16 @@ fn chat_row(s: &App, page: &Page, index: usize) -> El {
         Row::Working => Some(working_row(s, p, item, chat)),
         Row::Steer => chat.steer.as_deref().map(|steer| steering(p, chat, steer)),
     };
-    // An entry gone since the view was built: the next view has no row for it.
     built.unwrap_or_else(el)
 }
 
-/// The steps between `first` and `last`, which are the first and last of them.
 fn steps(chat: &Chat, first: At, last: At) -> Option<Vec<&Entry>> {
     first.entry(chat).and(last.entry(chat))?;
     Some(chat.entries[first.index..=last.index].iter().filter(|e| is_step(e)).collect())
 }
 
-/// About how tall row `index` is before it has been drawn, erring short: what's above a chat
-/// opened at its end, for the scroll bar and for where a jump lands.
 fn estimate(s: &App, page: &Page, index: usize) -> Option<f32> {
     let chat = s.ask.chat(&page.item.id)?;
-    // The reading face at 14 points, on a column the panel's width less its edges.
     let wide = (((s.ask_shown() - 34.0) / 7.5) as usize).max(20);
     let lines = |e: &Entry| (e.text.len() / wide + 1) as f32;
     Some(match page.rows[index] {
@@ -419,7 +384,6 @@ fn estimate(s: &App, page: &Page, index: usize) -> Option<f32> {
     })
 }
 
-/// "Pondering…", or what else is under way before the agent's first word or step.
 fn working_row(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
     let label = if chat.reopening {
         "Opening the earlier chat".to_string()
@@ -434,7 +398,6 @@ fn working_row(s: &App, p: &Pal, item: &MergeRequest, chat: &Chat) -> El {
     working_line(s, p, &label, since, chat.stoppable())
 }
 
-/// Whether this answer is the turn's last: nothing but its steps comes before the next question.
 fn ends_turn(rows: &[Row], index: usize, working: bool) -> bool {
     for later in &rows[index + 1..] {
         match later {
@@ -446,7 +409,6 @@ fn ends_turn(rows: &[Row], index: usize, working: bool) -> bool {
     !working
 }
 
-/// Every stretch of answer since the turn's question, as one markdown text.
 fn turn_answer(rows: &[Row], index: usize, chat: &Chat) -> String {
     let mut parts: Vec<String> = Vec::new();
     for earlier in rows[..=index].iter().rev() {
@@ -483,7 +445,6 @@ fn question(p: &Pal, item: &MergeRequest, e: &Entry, context: Option<&Entry>) ->
     )
 }
 
-/// A message sent mid-answer, waiting for the agent to stop: the question it will become, dimmed.
 fn steering(p: &Pal, chat: &Chat, message: &str) -> El {
     col()
         .key("ask-steer")
@@ -511,7 +472,6 @@ fn steering(p: &Pal, chat: &Chat, message: &str) -> El {
 fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry, live: bool, copy: Option<String>, latest: bool) -> El {
     let mut c = col().key(format!("a-{}", e.id)).w_full().gap(6.0).hover_group();
     let segments = if proposals::has_comments(&e.text) { proposals::split(&e.text) } else { vec![Segment::Text(e.text.clone())] };
-    // Looked for once: it reads the whole chat, and an answer can draft any number of comments.
     let first = if segments.iter().any(|segment| matches!(segment, Segment::Comment(_))) { first_unposted(s, chat, &item.id) } else { None };
     for (index, segment) in segments.into_iter().enumerate() {
         c = c.child(match segment {
@@ -545,7 +505,6 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
     if live {
         c = c.child(spark(p, s, true, 14.0).mt(2.0));
     } else if let Some(copy) = copy {
-        // Both keep the markdown: Copy for anywhere, Comment for this merge request's comment box.
         let id = item.id.clone();
         let body = copy.clone();
         let comment = row()
@@ -563,8 +522,6 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
             .child(text("Comment").font(ui(12.0, 400.0)).color(p.tertiary))
             .on_press(move |s: &mut App, tx: &mut Tx| draft_comment(s, tx, &id, &body));
         let comment = reach(p, comment);
-        // The word beside the icon takes the press too. The icon stays the one button the keyboard
-        // and a screen reader meet, so the word is neither.
         let what = format!("answer-{}", e.id);
         let said = copy.clone();
         let word = row()
@@ -580,15 +537,12 @@ fn answer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: &Chat, e: &Entry
                 tx.wake_after(std::time::Duration::from_millis(1550));
             });
         let buttons = row().gap(4.0).center_y().ml(-5.0).child(copy_button(s, p, &format!("answer-{}", e.id), copy, "Copy Answer")).child(word);
-        // An answer with drafted comments posts through their cards instead.
         let buttons = if proposals::has_comments(&e.text) { buttons } else { buttons.child(comment) };
         c = c.child(if latest { buttons } else { buttons.group_opacity(0.0, 1.0) });
     }
     c
 }
 
-/// A comment the agent drafted, shown whole before anything posts: where it goes, its text
-/// (editable here), and Post. Posting is the user's click, never the agent's.
 fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, proposal: Proposal, first: bool) -> El {
     let state = s.proposal_states.get(key).copied();
     let done = matches!(state, Some(ProposalState::Posted | ProposalState::Held));
@@ -649,14 +603,10 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         let (keys_key, keys_id, keyed) = (key.to_string(), item.id.clone(), proposal.clone());
         let adds = action == ReviewAction::AddToReview;
         let hint = if adds { "⌘↩ to add to your review" } else { "⌘↩ to post" };
-        // A comment for people to read, so its spelling is checked as theirs is. The question
-        // box below isn't: what's asked of an agent is mostly names and paths.
         let field = writing_area(edit)
             .placeholder("The comment, as it will be posted")
             .auto_grow(4, 16)
             .on_edit(move |s: &mut App| s.proposal_edits.entry(edit_key.clone()).or_insert_with(|| rune::TextEdit::new("")))
-            // As in a comment box: ⌘↩ does what the card's filled button does, and Escape leaves
-            // the field with what was typed kept on the card.
             .on_key(move |s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| match ev.key {
                 rune::Key::Enter if ev.mods.cmd => {
                     if adds {
@@ -728,15 +678,11 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
     );
     let (post_key, id, posted) = (key.to_string(), item.id.clone(), proposal.clone());
     let retry = state == Some(ProposalState::Failed);
-    // With a review under way, adding to it leads and posting is the quieter "Post Now", as in a
-    // comment box; with none, posting leads and "Start a Review" sits beside it.
     let post_label = match (retry, &action) {
         (true, _) => "Try Again",
         (_, ReviewAction::AddToReview) => "Post Now",
         _ => "Post",
     };
-    // Of the cards still to post, only the first fills its leading button: the rest say the same
-    // in the neutral face, so a run of drafted comments isn't a column of filled buttons.
     let leads = !matches!(action, ReviewAction::AddToReview);
     let post_help = format!("Post this comment to {} as you", item.kind().name());
     let post_button = {
@@ -766,23 +712,17 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
     card.child(buttons)
 }
 
-/// What a drafted comment's card offers beside Post: its place decides whether my review can hold
-/// it (a comment on a line, or on the whole request where the forge holds those), and a review
-/// already under way makes adding to it the card's main action, as in a comment box.
 pub(crate) fn card_action(s: &App, item: &MergeRequest, target: &ProposalTarget) -> ReviewAction {
     let holdable = match target {
         ProposalTarget::Line(..) | ProposalTarget::Waiting => true,
         ProposalTarget::Whole { .. } => item.kind().drafts_general_comments(),
     };
-    // As a comment box does: any open request, my own with nothing pending included.
     if !holdable || !item.is_open() {
         return ReviewAction::PostOnly(None);
     }
     if s.store.has_pending_review(item) { ReviewAction::AddToReview } else { ReviewAction::StartReview }
 }
 
-/// The key of the first drafted comment in the chat that is still to post: the one card whose
-/// leading button is filled.
 fn first_unposted(s: &App, chat: &Chat, id: &str) -> Option<String> {
     #[cfg(test)]
     tests::LOOKED.with(|looked| looked.set(looked.get() + 1));
@@ -794,13 +734,10 @@ fn first_unposted(s: &App, chat: &Chat, id: &str) -> Option<String> {
     keys.find(|key| !matches!(s.proposal_states.get(key), Some(ProposalState::Posting | ProposalState::Posted | ProposalState::Holding | ProposalState::Held)))
 }
 
-/// The key of a drafted comment's field while it's being edited.
 fn field_key(key: &str) -> String {
     format!("proposal-edit-{key}")
 }
 
-/// Adds an answer to the merge request's comment draft and shows that box, at the end of the
-/// conversation, with the caret in it. Nothing posts until the comment is sent from there.
 fn draft_comment(s: &mut App, tx: &mut Tx, id: &str, body: &str) {
     let key = DraftKey::Comment(id.to_string());
     let draft = s.draft_mut(&key);
@@ -810,7 +747,6 @@ fn draft_comment(s: &mut App, tx: &mut Tx, id: &str, body: &str) {
 }
 
 thread_local! {
-    /// Answers with their citations filled, by text: an answer is drawn every frame it streams.
     static EXPANDED: std::cell::RefCell<std::collections::HashMap<(u64, Option<PathBuf>), std::rc::Rc<str>>> = Default::default();
 }
 
@@ -828,8 +764,6 @@ fn expanded(text: &str, checkout: Option<&std::path::Path>) -> std::rc::Rc<str> 
     })
 }
 
-/// A citation's fence names its file and lines ("```src/x.rs lines 3–9"); shown, that becomes a
-/// caption over a fence typed by the file's extension, so the code is coloured.
 fn captioned(text: &str) -> String {
     let mut out: Vec<String> = Vec::new();
     for line in text.split('\n') {
@@ -859,8 +793,6 @@ fn note(p: &Pal, e: &Entry) -> El {
         .child(text(e.text.clone()).font(ui(12.0, 400.0)).color(p.tertiary).wrap())
 }
 
-/// What went wrong, where the answer would have been. The one the chat stopped on is said aloud
-/// and offers another try; the ones above it are history.
 fn failure(p: &Pal, k: &Kit, item: &MergeRequest, e: &Entry, retry: bool) -> El {
     let said = text(e.text.clone()).font(ui(13.0, 400.0).lines(1.4)).color(p.text).wrap().selectable(true).selection_color(p.selection()).w_full();
     let mut c = Callout::danger().role(if retry { "alert" } else { "note" }).child(said);
@@ -876,15 +808,11 @@ fn failure(p: &Pal, k: &Kit, item: &MergeRequest, e: &Entry, retry: bool) -> El 
     c.build(k).key(format!("f-{}", e.id))
 }
 
-// MARK: Activity
-
 fn duration(seconds: f64) -> String {
     let whole = seconds.round() as i64;
     if whole < 60 { format!("{whole}s") } else { format!("{}m {}s", whole / 60, whole % 60) }
 }
 
-/// "Read src/a/b/x.ts (419 - 463)" → ("Read", "x.ts (419 - 463)"): the verb, then the rest with
-/// paths cut to their file names (the whole title is the tooltip).
 pub fn split_title(title: &str) -> (String, String) {
     let shorten = |t: &str| -> String {
         t.split(' ').map(|w| if w.contains('/') && !w.starts_with('"') { w.rsplit('/').next().unwrap_or(w) } else { w }).collect::<Vec<_>>().join(" ")
@@ -922,7 +850,6 @@ fn live_label(steps: &[&Entry]) -> String {
     }
 }
 
-/// "Thought for 12s, read 2 files and searched the code".
 pub fn summary(steps: &[&Entry]) -> String {
     let (mut reads, mut searches, mut fetches, mut others, mut declined) = (Vec::new(), 0, 0, 0, 0);
     let (mut edits, mut commands) = (0, 0);
@@ -985,8 +912,6 @@ pub fn summary(steps: &[&Entry]) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-/// A turn's steps behind one line that says what they came to (or, live, what the agent is
-/// doing): the line opens them.
 fn activity(s: &App, p: &Pal, k: &Kit, chat: &Chat, steps: &[&Entry], live: bool) -> El {
     let key = format!("{}|{}", chat.id, steps[0].id);
     let open = s.ask_open.contains(&key);
@@ -994,7 +919,6 @@ fn activity(s: &App, p: &Pal, k: &Kit, chat: &Chat, steps: &[&Entry], live: bool
     let said = text(label.clone()).font(ui(13.0, 400.0)).color(p.secondary).single_line().truncate().shrink().min_w(0.0);
     let since = chat.turn_started.filter(|_| live).map(|since| elapsed(p, since, true));
     let toggle = key.clone();
-    // As tall as its words, so the transcript keeps its rhythm.
     let mut fold = Collapsible::new(label, open)
         .key(format!("act-{}", steps[0].id))
         .control_size(ControlSize::Mini)
@@ -1005,7 +929,6 @@ fn activity(s: &App, p: &Pal, k: &Kit, chat: &Chat, steps: &[&Entry], live: bool
         .arrow_color(p.tertiary)
         .title_with(move |_, _| row().gap(6.0).center_y().shrink().min_w(0.0).child(said).children(since))
         .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
-            // Looked at often, mid-answer: it opens and closes at once.
             tx.instant();
             if !s.ask_open.remove(&toggle) {
                 s.ask_open.insert(toggle.clone());
@@ -1044,7 +967,6 @@ fn step_row(s: &App, p: &Pal, k: &Kit, chat: &Chat, step: &Entry, live: bool, la
     let mut gutter =
         col().w(16.0).self_stretch().items_center().child(el().h(18.0).center().child(icon(glyph, 11.0).color(if failed { p.red } else { p.tertiary })));
     if !last {
-        // A rule runs down to the next step.
         gutter = gutter.child(el().w(1.0).grow(1.0).mt(2.0).fill(p.line));
     }
     let content = match &step.kind {
@@ -1066,7 +988,6 @@ fn step_row(s: &App, p: &Pal, k: &Kit, chat: &Chat, step: &Entry, live: bool, la
                 if whole { t } else { t.max_lines(4) }
             });
             if long {
-                // It stays where it is and turns into the way back, so the keyboard keeps its place.
                 let more = Link::new(if whole { "Show less" } else { "Show all" }).font(ui(12.0, MEDIUM)).on_press(move |s: &mut App, tx: &mut Tx| {
                     tx.instant();
                     if !s.ask_open.remove(&key) {
@@ -1101,13 +1022,11 @@ fn step_row(s: &App, p: &Pal, k: &Kit, chat: &Chat, step: &Entry, live: bool, la
     row().w_full().gap(9.0).child(gutter).child(content.grow(1.0).shrink().min_w(0.0).pb(if last { 0.0 } else { 10.0 }))
 }
 
-/// One of Claude Code's verbs, the same for the whole of a turn.
 fn verb(turn: Option<f64>) -> &'static str {
     const VERBS: [&str; 8] = ["Thinking", "Pondering", "Considering", "Mulling", "Reviewing", "Cogitating", "Deliberating", "Puzzling"];
     turn.map_or(VERBS[0], |t| VERBS[(t as i64).rem_euclid(VERBS.len() as i64) as usize])
 }
 
-/// "✻ Pondering… 12s · esc to stop", until the first word or step.
 fn working_line(s: &App, p: &Pal, label: &str, since: Option<f64>, stoppable: bool) -> El {
     let mut r = row()
         .key("ask-working")
@@ -1123,7 +1042,6 @@ fn working_line(s: &App, p: &Pal, label: &str, since: Option<f64>, stoppable: bo
     r
 }
 
-/// "12s · esc to stop", counting up from the turn's start.
 fn elapsed(p: &Pal, since: f64, stoppable: bool) -> El {
     let seconds = (wall() - since).max(0.0).floor();
     let quiet = |words: String| text(words).font(ui(12.0, 400.0).features("'tnum' 1")).color(p.tertiary).single_line();
@@ -1132,11 +1050,8 @@ fn elapsed(p: &Pal, since: f64, stoppable: bool) -> El {
     }
     let escape = crate::ui::tips::keys("escape").filter(|_| stoppable);
     let Some(escape) = escape else { return quiet(duration(seconds)) };
-    // The key as a keycap, as keys are shown everywhere else.
     row().gap(5.0).center_y().child(quiet(format!("{} ·", duration(seconds)))).child(crate::ui::tips::keycaps(&p.kit(), &escape)).child(quiet("to stop".into()))
 }
-
-// MARK: Composer
 
 fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>) -> El {
     let empty_edit = rune::TextEdit::new("");
@@ -1144,7 +1059,6 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
     let working = chat.is_some_and(Chat::stoppable);
     let idle = chat.is_none_or(|c| c.phase == Phase::Idle);
     let typed = !edit.text.trim().is_empty();
-    // While the agent works, a typed message steers it; an empty composer's button stops it.
     let steers = !idle && typed;
     let stops = working && !typed;
     let can_send = (idle || steers) && typed;
@@ -1155,7 +1069,6 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
         _ => format!("How can I help with {}?", item.reference()),
     };
     let (edit_id, key_id) = (item.id.clone(), item.id.clone());
-    // A bare editor: the composer is the field's frame.
     let field = rune::text_input(edit, ui(14.0, 400.0).lines(1.4))
         .key(COMPOSER_INPUT)
         .w_full()
@@ -1165,7 +1078,6 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
         .label(placeholder)
         .on_edit(move |s: &mut App| &mut s.ask.chat_mut(&edit_id).draft)
         .on_input_key(move |s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx| match ev.key {
-            // ↩ sends; ⌥↩ (or ⇧↩) is a new line.
             rune::Key::Enter if !ev.mods.alt && !ev.mods.shift => {
                 let draft = s.ask.chat_mut(&key_id).draft.text.clone();
                 send(s, tx, &key_id, &draft);
@@ -1218,7 +1130,6 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
     let mut attachment = el();
     if let Some(att) = chat.and_then(|chat| chat.attachment.as_ref()) {
         let id = item.id.clone();
-        // A hunk is named by its file, in the code's face; anything else is a few words.
         let names_file = att.label.split(" · ").next().is_some_and(|head| !head.contains(' '));
         let face = if names_file { mono(12.0, 400.0) } else { ui(12.0, MEDIUM) };
         attachment = row().w_full().px(12.0).pt(10.0).child(reach(
@@ -1278,7 +1189,6 @@ fn composer(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, chat: Option<&Chat>)
         )
 }
 
-/// A quiet button in the composer's bottom row: an icon and a few words, filled on hover.
 fn composer_chip(p: &Pal, key: &str, glyph: Option<&'static rune::Icon>, title: String, trailing: Option<String>, tint: rune::Color) -> El {
     let mut r = row().key(key.to_string()).role("button").label(title.clone()).h(28.0).px(8.0).gap(5.0).center_y().radius(8.0).hover(p.hover).press_scale(0.97);
     if let Some(g) = glyph {
@@ -1291,8 +1201,6 @@ fn composer_chip(p: &Pal, key: &str, glyph: Option<&'static rune::Icon>, title: 
     reach(p, r.child(icon(&I::CHEVRON_DOWN, 8.0).color(p.tertiary)))
 }
 
-/// Which clone the agent reads, or for a chat that edits, the checkout it works in: click it to
-/// pick another clone.
 fn clone_chip(p: &Pal, item: &MergeRequest, chat: Option<&Chat>, agent: AgentKind) -> El {
     let checkout = chat.and_then(|c| c.checkout.clone());
     let folder = chat.and_then(Chat::folder).map(Path::to_path_buf);
@@ -1373,7 +1281,6 @@ fn model_chip(s: &App, p: &Pal, item: &MergeRequest) -> El {
         .on_press(move |s: &mut App, tx: &mut Tx| open_model_menu(s, tx, &id))
 }
 
-/// Opens the model menu for the chat's agent, asking the agent for what it is still missing.
 pub fn open_model_menu(s: &mut App, tx: &mut Tx, chat: &str) {
     let agent = s.ask.agent_for(chat);
     s.ask.load_models(agent, false);
@@ -1402,9 +1309,6 @@ fn picked_model(id: &str) -> Option<&str> {
     id.strip_prefix(LED).or_else(|| id.strip_prefix(LISTED))
 }
 
-/// The agent's models as a menu: all of them when there are a few; else the newest of a few
-/// families with a line on when each suits and "More Models" by maker for the rest. Then the
-/// chosen model's effort levels.
 fn model_menu(agent: AgentKind, ask: &Roster) -> PopupMenu {
     let mut menu = PopupMenu::new();
     if ask.models.is_empty() {
@@ -1475,7 +1379,6 @@ fn model_menu(agent: AgentKind, ask: &Roster) -> PopupMenu {
     menu
 }
 
-/// The working glyph and timers move while any chat works: a few redraws a second.
 pub fn animating(s: &App) -> bool {
     s.ask_visible && s.store.selected_id.as_ref().and_then(|id| s.ask.chat(id)).is_some_and(|c| c.phase != Phase::Idle)
 }
@@ -1492,7 +1395,6 @@ mod tests {
         roster.recent = vec!["claude-sonnet-7".into()];
         let menu = model_menu(AgentKind::Cursor, &roster);
         assert_eq!(crate::ui::popup::problem(&menu), None);
-        // The chosen model leads the menu and shows again under More Models; both pick it.
         for id in ["m:claude-sonnet-3", "all:claude-sonnet-3"] {
             assert!(menu.find(id).is_some_and(|item| item.is_checked()), "{id}");
             assert_eq!(picked_model(id), Some("claude-sonnet-3"));
@@ -1503,9 +1405,7 @@ mod tests {
     use rune::{ElementInfo, Env, Key, KeyEvent, Runtime};
 
     thread_local! {
-        /// The key of every row built, in the order they were.
         pub(super) static BUILT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-        /// How often the whole chat was read for its first comment still to post.
         pub(super) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
@@ -1526,12 +1426,10 @@ mod tests {
         }
     }
 
-    /// The first element whose key starts and ends so.
     fn keyed(rt: &Runtime<App>, starts: &str, ends: &str) -> Option<ElementInfo> {
         rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with(starts) && k.ends_with(ends)))
     }
 
-    /// Focuses the element keyed `key` and presses `with` on it.
     fn key_on(rt: &mut Runtime<App>, key: &str, with: Key) {
         let key = key.to_string();
         rt.update(move |_, tx| tx.focus(key.clone(), true));
@@ -1547,7 +1445,6 @@ mod tests {
         let labels = |rt: &Runtime<App>, key: &str| -> Vec<String> {
             rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(key))).filter_map(|e| e.label.clone()).collect()
         };
-        // The fixture's review already holds comments: Add to Review leads, Post becomes Post Now.
         assert!(!labels(&rt, "hold-").is_empty() && labels(&rt, "hold-").iter().all(|l| l == "Add to Review"));
         assert!(labels(&rt, "post-").iter().all(|l| l == "Post Now"));
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1556,7 +1453,6 @@ mod tests {
             let item = s.store.selected().unwrap().clone();
             let (whole, waiting) = (ProposalTarget::Whole { missed: None }, ProposalTarget::Waiting);
             out.borrow_mut().push((card_action(s, &item, &whole), card_action(s, &item, &waiting)));
-            // With nothing held, the same comments start a review and Post leads.
             let mut threads = s.store.discussions[&item.id].value().unwrap().as_ref().clone();
             threads.iter_mut().flat_map(|t| &mut t.notes).for_each(|n| n.pending = false);
             s.store.discussions.insert(item.id.clone(), crate::data::store::Loadable::Loaded(std::rc::Rc::new(threads)));
@@ -1622,13 +1518,10 @@ mod tests {
         assert_eq!(failure.role, "alert");
         let again = keyed(&rt, "ask-retry", "").expect("a way to try again");
         assert_eq!((again.role, again.focusable, again.label.as_deref()), ("button", true, Some("Try Again")));
-        // The conversation that didn't load says so the same way, in the card.
         let said = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Couldn’t load the conversation")));
         assert!(said.is_some());
         assert_eq!(rt.elements().iter().filter(|e| e.role == "alert").count(), 2);
     }
-
-    // MARK: A long chat
 
     const CLONE: &str = "/Users/robin/code/ledger";
 
@@ -1636,7 +1529,6 @@ mod tests {
         format!("ask-transcript-{}", rt.state.store.selected_id.clone().unwrap())
     }
 
-    /// How far the chat is scrolled, and how far it goes.
     fn scrolled(rt: &Runtime<App>) -> (f64, f64) {
         let key = chat_key(rt);
         (rt.scroll_offset_f64(&key).unwrap().1, rt.scroll_max_f64(&key).unwrap().1)
@@ -1646,7 +1538,6 @@ mod tests {
         rt.scroll_at_bottom(&chat_key(rt)) == Some(true)
     }
 
-    /// The agent starts on a question, with an answer to come.
     fn ask(rt: &mut Runtime<App>) {
         rt.update(|s, _| {
             let id = s.store.selected_id.clone().unwrap();
@@ -1656,7 +1547,6 @@ mod tests {
         settle(rt);
     }
 
-    /// The answer under way grows by `more`.
     fn say(rt: &mut Runtime<App>, more: &str) {
         let more = more.to_string();
         rt.update(move |s, _| {
@@ -1667,18 +1557,15 @@ mod tests {
         rt.frame(1.0 / 60.0);
     }
 
-    /// The wheel turned over the chat: up for a positive `by`.
     fn wheel(rt: &mut Runtime<App>, by: f32) {
         rt.wheel(1030.0, 400.0, by);
         settle(rt);
     }
 
-    /// Where the element keyed `key` is drawn, top to bottom.
     fn span(rt: &Runtime<App>, key: &str) -> Option<(f32, f32)> {
         keyed(rt, key, "").map(|e| (e.rect[1], e.rect[1] + e.rect[3]))
     }
 
-    /// The keys of the rows built since this was last asked.
     fn built() -> Vec<String> {
         BUILT.with(|built| std::mem::take(&mut *built.borrow_mut()))
     }
@@ -1696,7 +1583,6 @@ mod tests {
             assert!(at_its_end(&rt), "{:?}", scrolled(&rt));
         }
         assert!(scrolled(&rt).1 > before + 300.0, "the answer grew: {before} to {:?}", scrolled(&rt));
-        // Its last words are in the view, over the composer: the list's 12 points of foot at most.
         let view = span(&rt, &chat_key(&rt)).unwrap();
         let answer = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("a-"))).last().unwrap();
         assert!((answer.rect[1] + answer.rect[3] - view.1).abs() <= 12.0, "{:?} in {view:?}", answer.rect);
@@ -1720,7 +1606,6 @@ mod tests {
         assert!(!at_its_end(&rt));
         assert!((scrolled(&rt).0 - was).abs() < 0.01, "{was} became {:?}", scrolled(&rt));
         assert_eq!(span(&rt, &key).map(|at| at.0), Some(top), "what was being read hasn't moved");
-        // Back at the end, the chat follows again.
         wheel(&mut rt, -100_000.0);
         assert!(at_its_end(&rt));
         say(&mut rt, "Nothing is skipped. ");
@@ -1753,7 +1638,6 @@ mod tests {
         assert!((scrolled(&rt).0 - was).abs() < 0.01);
         assert_eq!(span(&rt, &key).map(|at| at.0), Some(top));
 
-        // At the end of the chat, the steps open with the end still in view.
         wheel(&mut rt, -100_000.0);
         assert!(at_its_end(&rt));
         let last = rt
@@ -1781,7 +1665,6 @@ mod tests {
         };
         let at_end = rows(&rt);
         assert!(!at_end.is_empty());
-        // To the top a screen at a time, so every row is drawn once, and back.
         for _ in 0..80 {
             wheel(&mut rt, 600.0);
         }
@@ -1796,12 +1679,10 @@ mod tests {
         let back = rows(&rt);
         assert_eq!(back.len(), at_end.len());
         for (now, was) in back.iter().zip(&at_end) {
-            // The same rows, as tall as they were, to within what a place this far down rounds to.
             assert!(now.0 == was.0 && now.2 == was.2 && (now.1 - was.1).abs() < 0.05, "{now:?} was {was:?}");
         }
     }
 
-    /// The rows built since `built` was last asked, each once, in order of their keys.
     fn drawn() -> Vec<String> {
         let mut keys = built();
         keys.sort();
@@ -1819,7 +1700,6 @@ mod tests {
         assert!(all.len() >= 180, "{}", all.len());
         let made = drawn();
         assert!(!made.is_empty() && made.len() <= 40, "{} of {} rows built: {made:?}", made.len(), all.len());
-        // The chat opens at its end: the last answer is there, the first question isn't.
         assert!(made.contains(&all.last().unwrap().key()) && !made.contains(&all[0].key()));
         let questions = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("q-"))).count();
         assert!(questions > 0 && questions <= 15, "{questions} of 60 questions in the tree");
@@ -1844,9 +1724,7 @@ mod tests {
         command(&mut rt, 'a');
         command(&mut rt, 'c');
         let whole = clipboard.text().expect("copying wrote the clipboard").to_string();
-        // The answer, and not the question over it or the answer before: each is its own text.
         assert!(whole.starts_with("In round 60 the place") && whole.contains("fail the job when they differ") && !whole.contains("round 59"), "{whole}");
-        // Far up the chat, where the answer is no longer drawn, and back.
         for _ in 0..12 {
             wheel(&mut rt, 600.0);
         }
@@ -1862,8 +1740,6 @@ mod tests {
         assert_eq!(clipboard.text().map(|text| text.to_string()), Some(whole));
     }
 
-    // MARK: Tab
-
     fn press(rt: &mut Runtime<App>, key: Key, shift: bool) {
         rt.key(KeyEvent { key, mods: rune::Mods { shift, ..Default::default() } });
         for _ in 0..3 {
@@ -1871,7 +1747,6 @@ mod tests {
         }
     }
 
-    /// What has the keyboard: its key, and its path.
     fn at(rt: &Runtime<App>) -> (String, String) {
         let e = rt.elements().into_iter().find(|e| e.focused && !e.exiting).expect("something has focus");
         (e.key.unwrap_or_default(), e.path)
@@ -1882,8 +1757,6 @@ mod tests {
         settle(rt);
     }
 
-    /// Tab (or ⇧Tab) from the question box until the keyboard is back on it or out of the panel:
-    /// each stop's key, in order.
     fn walk(rt: &mut Runtime<App>, back: bool) -> Vec<String> {
         to_composer(rt);
         let mut stops = Vec::new();
@@ -1901,7 +1774,6 @@ mod tests {
     #[test]
     fn every_control_in_the_panel_is_a_tab_stop_that_return_presses() {
         let _serial = crate::test_support::serial();
-        // An idle chat with nothing typed: the clone and the model. Send has nothing to send.
         let mut rt = window(crate::scene_ask_comment);
         assert_eq!(walk(&mut rt, false), ["ask-clone", "ask-model"]);
         rt.update(|s, _| {
@@ -1910,12 +1782,9 @@ mod tests {
         });
         settle(&mut rt);
         assert_eq!(walk(&mut rt, false), ["ask-clone", "ask-model", "ask-send"]);
-        // While the agent works the same button stops it, and is a stop for that.
         let mut rt = window(crate::scene_ask_chat);
         assert_eq!(walk(&mut rt, false), ["ask-clone", "ask-model", "ask-send"]);
         assert_eq!(keyed(&rt, "ask-send", "").and_then(|e| e.label).as_deref(), Some("Stop"));
-        // Back from the box: the turns' steps, the finished answer's Comment and Copy, and on up
-        // to the panel's head.
         let up = walk(&mut rt, true);
         let comment = up.iter().find(|k| k.starts_with("comment-")).expect("Comment under the answer").clone();
         assert!(up.iter().any(|k| k.starts_with("copy-answer-")), "{up:?}");
@@ -1924,7 +1793,6 @@ mod tests {
             let stop = keyed(&rt, key, "").unwrap_or_else(|| panic!("no {key}"));
             assert_eq!((stop.role, stop.focusable), ("button", true), "{key}");
         }
-        // Return on Comment puts the answer in the request's comment box.
         let id = rt.state.store.selected_id.clone().unwrap();
         assert!(rt.state.draft(&DraftKey::Comment(id.clone())).is_none_or(|d| d.text.is_empty()));
         key_on(&mut rt, &comment, Key::Enter);
@@ -1939,7 +1807,6 @@ mod tests {
         assert_eq!(stops[..2], ["ask-clone", "ask-model"], "{stops:?}");
         assert_eq!(stops.iter().filter(|k| k.starts_with("suggest-")).count(), SUGGESTIONS.len(), "{stops:?}");
 
-        // What "Check my review" attached: one stop before the box, and Return takes it off.
         let mut rt = window(crate::scene_ask_review);
         let id = rt.state.store.selected_id.clone().unwrap();
         assert!(rt.state.ask.chat(&id).is_some_and(|c| c.attachment.is_some()));
@@ -1954,8 +1821,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_ask_long);
         assert!(keyed(&rt, "q-1", "").is_none(), "the chat opens at its end, its first rows unbuilt");
-        // ⇧Tab from the box: every turn's steps and its answer's Copy, up to the first, and only
-        // then the panel's head. Rune's own Tab order does it, each stop scrolled to building the next.
         let up = walk(&mut rt, true);
         let steps = up.iter().filter(|k| k.starts_with("act-")).count();
         let copies = up.iter().filter(|k| k.starts_with("copy-answer-")).count();
@@ -1963,7 +1828,6 @@ mod tests {
         assert_eq!(up[up.len() - 3..], ["ask-close", "ask-new", "ask-agent"]);
         let first = up.iter().position(|k| k == "ask-close").unwrap();
         assert!(up[..first].iter().all(|k| !k.starts_with("ask-")), "it never left the chat on the way: {up:?}");
-        // And Tab from its first turn comes back down through the same stops to the box.
         key_on(&mut rt, "ask-close", Key::Tab);
         let mut down = vec![at(&rt).0];
         for _ in 0..600 {
@@ -1998,14 +1862,10 @@ mod tests {
         assert_eq!(keyed(&rt, "copy-answer-", "").and_then(|e| e.accessible_name).as_deref(), Some("Copied"), "and the icon says so");
     }
 
-    // MARK: Drafted comments
-
-    /// The labels of the elements whose keys start with `key`.
     fn labels(rt: &Runtime<App>, key: &str) -> Vec<String> {
         rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(key))).filter_map(|e| e.label.clone()).collect()
     }
 
-    /// Nothing pending in the selected request's review.
     fn nothing_pending(rt: &mut Runtime<App>) {
         rt.update(|s, _| {
             let id = s.store.selected_id.clone().unwrap();
@@ -2072,7 +1932,6 @@ mod tests {
         };
         let (add, post) = (fills("hold-"), fills("post-"));
         assert!(add[0] != add[1] && add[1] == post[1] && post[0] == post[1], "one filled button, the rest neutral: {add:?} {post:?}");
-        // Once the first is in my review, the second is the one that leads.
         let held = cards[0].clone();
         rt.update(move |s, _| {
             s.proposal_states.insert(held.clone(), ProposalState::Held);
@@ -2112,11 +1971,9 @@ mod tests {
         assert_eq!(at(&rt).0, format!("edit-{card}"), "and the keyboard on Edit, where the field was opened");
         assert!(rt.state.ask_visible, "the panel stays");
 
-        // ⌘↩ in the field does what the card's leading button does: here, adds to my review.
         key_on(&mut rt, &format!("edit-{card}"), Key::Enter);
         rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods { cmd: true, ..Default::default() } });
         settle(&mut rt);
-        // It went out; with no forge to hear it here, the card says it couldn't.
         let sent = rt.state.proposal_states.get(&card).copied();
         assert!(matches!(sent, Some(ProposalState::Holding | ProposalState::Failed)), "{sent:?}");
         assert!(!rt.state.proposal_editing.contains(&card));

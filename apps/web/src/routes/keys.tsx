@@ -13,8 +13,6 @@ export const Route = createFileRoute('/keys')({
   component: KeysPage,
 })
 
-// COMMANDS and the letter keys in apps/desktop/src/ui/actions.rs, then the keys its lists and
-// panels take themselves (sidebar.rs, inbox.rs, detail/outbox.rs, lightbox.rs).
 const GROUPS: { title: string; note?: string; keys: [string[], string][] }[] = [
   {
     title: 'Lists',

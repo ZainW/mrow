@@ -1,12 +1,3 @@
-//! Updates from the GitHub releases. Each release carries `latest.json`, which names the version
-//! and each platform's archive with its SHA-256, and `latest.json.sig`, an Ed25519 signature of
-//! it made by the release workflow. Mrow fetches both with `curl`, checks the signature against
-//! the key it was built with, downloads and checks its platform's archive, unpacks it into the
-//! cache folder, and puts it in place when the person restarts.
-//!
-//! Only builds made by the release workflow (`MROW_UPDATES` set at build time) update
-//! themselves; anything built from source updates from git.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,10 +10,8 @@ use serde::Deserialize;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ENABLED: bool = option_env!("MROW_UPDATES").is_some();
 pub const RELEASES: &str = "https://github.com/ZainW/mrow/releases";
-/// The release workflow's signing key (`packaging/update-key.hex`).
 const PUBLIC_KEY: &str = include_str!("../../packaging/update-key.hex");
 
-/// Seconds after launch before the first check, then between checks.
 const FIRST_CHECK: f64 = 20.0;
 const CHECK_EVERY: f64 = 6.0 * 3600.0;
 
@@ -36,12 +25,10 @@ pub enum Phase {
     Failed(String),
 }
 
-/// An update unpacked and waiting for a restart.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ready {
     pub version: String,
     pub notes_url: String,
-    /// `Mrow.app` on macOS, the `mrow` binary elsewhere.
     payload: PathBuf,
 }
 
@@ -59,16 +46,12 @@ struct Asset {
 }
 
 pub struct Updater {
-    /// The worker's latest phase, and a count that moves when it changes.
     shared: Arc<Mutex<(u64, Phase)>>,
     seen: u64,
     waker: Option<Waker>,
     pub phase: Phase,
-    /// When the next automatic check runs, on the frame clock (0 before the first poll).
     next_check: f64,
-    /// Whether the running check was asked for, so its outcome is reported either way.
     manual: bool,
-    /// Headless runs never check.
     pub offline: bool,
 }
 
@@ -79,7 +62,6 @@ impl Default for Updater {
 }
 
 impl Updater {
-    /// For the `update` scene: an update downloaded and waiting.
     pub fn insert_fixture(&mut self, version: &str) {
         self.phase = Phase::Ready(Ready { version: version.into(), notes_url: format!("{RELEASES}/tag/v{version}"), payload: PathBuf::new() });
     }
@@ -99,15 +81,12 @@ impl Updater {
         }
     }
 
-    /// Takes the worker's progress and runs the automatic checks. Returns whether the phase
-    /// changed, a line to show the person, and when to wake for the next check.
     pub fn poll(&mut self, clock: f64, automatic: bool) -> (bool, Option<String>, Option<f64>) {
         if !ENABLED || self.offline {
             return (false, None, None);
         }
         if self.next_check == 0.0 {
             self.next_check = clock + FIRST_CHECK;
-            // Whatever an earlier run unpacked is either in place now or out of date.
             let _ = std::fs::remove_dir_all(staging_root());
         }
         let mut changed = false;
@@ -137,8 +116,6 @@ impl Updater {
         (changed, say, automatic.then_some(self.next_check))
     }
 
-    /// A check asked for from the menu or Settings. Returns a line to show when there's no
-    /// check to run.
     pub fn check_now(&mut self) -> Option<String> {
         if !ENABLED {
             return Some("This copy of Mrow was built from source, so it updates from git.".into());
@@ -177,7 +154,6 @@ impl Updater {
     }
 }
 
-/// Finds out whether there's something newer and, if so, downloads, checks and unpacks it.
 fn fetch(set: &dyn Fn(Phase)) -> Result<Phase, String> {
     let latest = format!("{}/latest.json", feed());
     let manifest = download(&latest)?;
@@ -198,8 +174,6 @@ fn fetch(set: &dyn Fn(Phase)) -> Result<Phase, String> {
     Ok(Phase::Ready(Ready { version: manifest.version, notes_url: manifest.notes_url, payload }))
 }
 
-/// Where `latest.json` lives. `MROW_UPDATE_FEED` points elsewhere (a `file://` folder) to try a
-/// release before it's published; the manifest still has to carry a valid signature.
 fn feed() -> String {
     std::env::var("MROW_UPDATE_FEED").unwrap_or_else(|_| format!("{RELEASES}/latest/download"))
 }
@@ -217,7 +191,6 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
-/// Checks `latest.json` against the signature the release workflow made of it.
 fn verify(manifest: &[u8], signature: &[u8]) -> Result<(), String> {
     use ed25519_dalek::{Signature, VerifyingKey};
     let bad = || "the release’s signature didn’t check out".to_string();
@@ -227,7 +200,6 @@ fn verify(manifest: &[u8], signature: &[u8]) -> Result<(), String> {
     key.verify_strict(manifest, &Signature::from_bytes(&signature)).map_err(|_| bad())
 }
 
-/// Unpacks the archive into the cache folder and returns what goes in place.
 fn unpack(version: &str, archive: &[u8]) -> Result<PathBuf, String> {
     let dir = staging_root().join(version);
     let _ = std::fs::remove_dir_all(&dir);
@@ -250,12 +222,10 @@ fn staging_root() -> PathBuf {
     super::paths::cache_dir().join("updates")
 }
 
-/// The manifest's name for this build: "macos-aarch64", "linux-x86_64"…
 fn platform() -> String {
     format!("{}-{}", if cfg!(target_os = "macos") { "macos" } else { "linux" }, std::env::consts::ARCH)
 }
 
-/// Whether `candidate` is a later "major.minor.patch" than `current`.
 pub fn newer(candidate: &str, current: &str) -> bool {
     fn parts(v: &str) -> Option<(u64, u64, u64)> {
         let mut it = v.trim().trim_start_matches('v').split('.').map(|p| p.parse::<u64>().ok());
@@ -272,7 +242,6 @@ fn unhex(s: &str) -> Option<Vec<u8>> {
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
 }
 
-/// `mrow --update`: checks, downloads and puts a newer version in place, from a terminal.
 pub fn run_cli() -> i32 {
     if !ENABLED {
         println!("This copy of Mrow was built from source, so it updates from git.");
@@ -306,18 +275,14 @@ pub fn run_cli() -> i32 {
     }
 }
 
-// MARK: Putting it in place
-
 /// The running binary, found at launch: once it has been replaced, Linux reports its path
 /// with " (deleted)" on the end.
 static EXE: LazyLock<Option<PathBuf>> = LazyLock::new(|| std::env::current_exe().ok().and_then(|p| p.canonicalize().ok()));
 
-/// Notes where the running binary is, before anything can replace it.
 pub fn remember_exe() {
     LazyLock::force(&EXE);
 }
 
-/// Puts the update in place of the running app. The caller restarts it.
 pub fn install(ready: &Ready) -> Result<(), String> {
     let exe = EXE.as_ref().ok_or("couldn’t tell where Mrow is running from")?;
     #[cfg(target_os = "macos")]
@@ -334,8 +299,6 @@ pub fn install(ready: &Ready) -> Result<(), String> {
     })
 }
 
-/// Copies `new` beside `target`, then swaps it in with renames, so a failure part-way leaves
-/// the old copy where it was.
 fn replace(new: &Path, target: &Path) -> std::io::Result<()> {
     let parent = target.parent().ok_or_else(|| std::io::Error::other("no parent folder"))?;
     let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -420,7 +383,6 @@ mod tests {
         assert!(verify(b"{}", b"not hex").is_err());
     }
 
-    /// `MROW_SIGNED=<file>` with `<file>.sig` beside it, signed as the release workflow signs.
     #[test]
     #[ignore]
     fn a_signed_file_verifies() {
@@ -440,8 +402,6 @@ mod tests {
         assert_eq!(unhex("abc"), None);
     }
 
-    /// The archive's checksum is the SHA-256 every other tool prints: the FIPS 180-4 vectors,
-    /// one of them long enough to cross a block.
     #[test]
     fn checksums_match_the_standard_vectors() {
         let vectors: [(&[u8], &str); 4] = [
@@ -456,7 +416,6 @@ mod tests {
         for (input, want) in vectors {
             assert_eq!(hex_lower(&sha256(input)), want);
         }
-        // A million 'a's: many blocks through one call, as an archive is.
         assert_eq!(hex_lower(&sha256(&vec![b'a'; 1_000_000])), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
     }
 }

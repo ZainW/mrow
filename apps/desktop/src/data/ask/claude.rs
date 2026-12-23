@@ -1,22 +1,8 @@
-//! Claude, through the user's own Claude Code, ported from Mdow: a Rust take on the part of
-//! Anthropic's Agent SDK a chat needs (`claude-agent-sdk-python`, `subprocess_cli.py` and
-//! `query.py`). No Node and no ACP adapter, and nothing touches the user's credentials: the CLI
-//! signs in as it always does.
-//!
 //! Each chat is one `claude` process in stream-json mode: one JSON message per line on its stdin
 //! and stdout. Mrow writes user messages and control requests (initialize, interrupt, set_model,
 //! apply_flag_settings); Claude Code writes its messages, partial ones included, and asks
 //! permission for any tool call outside its read-only defaults (`can_use_tool`, through
 //! `--permission-prompt-tool stdio`).
-//!
-//! The session is small and hermetic, which also keeps it fast: only the tools of the kinds its
-//! `agents::Reach` allows, no MCP servers, and none of the user's settings files, whose allow
-//! rules (or a tool that posts a comment) would get around the list. Files it reads or changes
-//! stay inside its folder; a session that edits may also run commands and fetch pages.
-//!
-//! It answers the ACP calls a chat makes (`session/new`, `session/load`, `session/prompt`,
-//! `session/set_config_option`, `session/cancel`, `session/close`) and reports in ACP's shapes,
-//! so the rest of Ask treats Claude like the other agents.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -33,7 +19,6 @@ use super::acp::{Agent, Update, deliver, explain, log};
 use super::agents::{self, AgentKind, Reach};
 use crate::data::cli;
 
-/// What Mrow tells Claude when it declines a tool call.
 fn declined(reach: Reach) -> &'static str {
     match reach {
         Reach::Read => "Mrow doesn't allow this here: only reading and searching this folder.",
@@ -41,8 +26,6 @@ fn declined(reach: Reach) -> &'static str {
     }
 }
 
-/// How long a request other than a prompt may take, so a hung process (at a login prompt, say)
-/// can't hold a worker forever.
 const PATIENCE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
@@ -56,24 +39,18 @@ struct State {
     stdin: Option<ChildStdin>,
     child: Option<Child>,
     next: u64,
-    /// Control requests waiting on their reply, by request id.
     waiting: HashMap<String, Sender<Result<Value, String>>>,
-    /// The prompt waiting on its result.
     turn: Option<Sender<Result<Value, String>>>,
     cancelled: bool,
     /// Stopped turns whose result hasn't come yet. Claude Code answers messages in order, so the
     /// next results, and what streams before them, belong to those turns, not the new one.
     stale: u32,
-    /// The models from `initialize`.
     models: Vec<Value>,
     model: String,
     effort: String,
-    /// The message streaming now, and those whose text arrived in parts.
     message: String,
     streamed: HashSet<String>,
-    /// The end of stderr, for errors.
     errors: String,
-    /// Set once the process has exited, so a turn begun after can't wait forever.
     gone: bool,
 }
 
@@ -112,13 +89,11 @@ impl Agent for Claude {
                     other => Err(format!("Claude has no {other} setting.")),
                 }
             }
-            // Claude has no modes here; its tools are limited when it starts.
             "session/set_mode" => Ok(json!({})),
             _ => Err(format!("Claude doesn’t offer {method}.")),
         }
     }
 
-    /// `session/cancel` interrupts the turn; `session/close` ends the chat's process.
     fn notify(&self, method: &str, params: Value) {
         let id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
         match method {
@@ -163,8 +138,6 @@ impl Claude {
         Ok(s)
     }
 
-    /// Starts a chat in `directory`, or picks up an earlier one: the process, then the SDK's
-    /// `initialize`.
     fn start(self: &Arc<Self>, directory: &str, resume: Option<&str>, reach: Reach) -> Result<Value, String> {
         let program = AgentKind::Claude.command()?;
         let id = resume.map(str::to_string).unwrap_or_else(uuid);
@@ -232,7 +205,6 @@ impl Claude {
             }
             me.exited();
         });
-        // A chat picked up again replaces its old process, if one is still there.
         let old = self.lock().insert(id.clone(), s.clone());
         if let Some(old) = old {
             old.stop();
@@ -265,7 +237,6 @@ fn permission_mode(reach: Reach, auto: impl FnOnce() -> bool) -> &'static str {
     }
 }
 
-/// Each Claude Code program's answer to whether it takes `--permission-mode auto`.
 static AUTO: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
 
 /// Whether `program` takes auto mode: an older Claude Code rejects the choice and exits.
@@ -281,19 +252,16 @@ fn takes_auto(program: &[String]) -> bool {
     takes
 }
 
-/// Whether the last Claude chat that edits started in auto mode.
 static EDITS_IN_AUTO: AtomicBool = AtomicBool::new(false);
 
 pub fn edits_in_auto_mode() -> bool {
     EDITS_IN_AUTO.load(Ordering::Relaxed)
 }
 
-/// Claude Code's tools of the allowed kinds, for `--tools`.
 fn claude_tools(reach: Reach) -> String {
     agents::claude_allowed(reach).join(",")
 }
 
-/// A random version 4 UUID, for `--session-id`.
 fn uuid() -> String {
     let mut b = [0u8; 16];
     if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
@@ -306,7 +274,6 @@ fn uuid() -> String {
     format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
 }
 
-/// Adds to the end of stderr kept for error messages: the last couple of kilobytes is enough.
 fn keep_errors(errors: &mut String, part: &str) {
     errors.push_str(part);
     if errors.len() > 2000 {
@@ -318,7 +285,6 @@ fn keep_errors(errors: &mut String, part: &str) {
     }
 }
 
-/// The session's settings in ACP's shape: its model, and the model's effort where it has one.
 fn options(st: &State) -> Vec<Value> {
     let models: Vec<Value> = st
         .models
@@ -338,7 +304,6 @@ fn options(st: &State) -> Vec<Value> {
     out
 }
 
-/// The effort levels the current model takes.
 fn efforts(st: &State) -> Vec<String> {
     st.models
         .iter()
@@ -349,7 +314,6 @@ fn efforts(st: &State) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// An effort level's name: "high" → "High", "xhigh" → "Extra High".
 fn effort_name(level: &str) -> String {
     match level {
         "xhigh" => "Extra High".into(),
@@ -395,7 +359,6 @@ impl Session {
         format!("mrow_{}", st.next)
     }
 
-    /// Sends a control request and waits for its reply.
     fn control(&self, request: Value) -> Result<Value, String> {
         let (tx, rx) = channel();
         let id = self.next_request();
@@ -408,12 +371,10 @@ impl Session {
         }
         self.write(&json!({"type": "control_request", "request_id": id, "request": request}));
         let reply = wait(&rx, false);
-        // A reply that never came: its waiter goes, so a late one isn't sent nowhere.
         self.state().waiting.remove(&id);
         reply
     }
 
-    /// Sends the user's message and waits for the turn's result.
     fn prompt(&self, text: &str) -> Result<Value, String> {
         let (tx, rx) = channel();
         self.begin(tx)?;
@@ -426,7 +387,6 @@ impl Session {
         wait(&rx, true)
     }
 
-    /// Makes `tx` the turn's waiter. A stopped turn still running: its result isn't this one's.
     fn begin(&self, tx: Sender<Result<Value, String>>) -> Result<(), String> {
         let mut st = self.state();
         if st.gone {
@@ -447,7 +407,6 @@ impl Session {
             }
             st.cancelled = true;
         }
-        // Its reply isn't waited on: the turn's result ends the prompt.
         let id = self.next_request();
         self.write(&json!({"type": "control_request", "request_id": id, "request": {"subtype": "interrupt"}}));
     }
@@ -456,7 +415,6 @@ impl Session {
         self.control(json!({"subtype": "set_model", "model": model}))?;
         let mut st = self.state();
         st.model = model.to_string();
-        // The effort carries over where the new model takes it.
         if !efforts(&st).contains(&st.effort) {
             st.effort.clear();
         }
@@ -510,7 +468,6 @@ impl Session {
         deliver(Update { session: self.id.clone(), update });
     }
 
-    /// Handles one message from Claude Code; returns 1 when it declined a tool call.
     fn handle(&self, message: Value) -> Option<usize> {
         let kind = message.get("type").and_then(Value::as_str).unwrap_or("");
         // Subagents' messages carry their parent call; Mrow gives Claude no subagents. A stopped
@@ -537,7 +494,6 @@ impl Session {
         None
     }
 
-    /// Text and thinking as they arrive.
     fn stream(&self, event: &Value) {
         match event.get("type").and_then(Value::as_str) {
             Some("message_start") => {
@@ -563,7 +519,6 @@ impl Session {
         }
     }
 
-    /// A finished message: its tool calls, and its text where none of it streamed.
     fn assistant(&self, message: &Value) {
         let id = message.get("id").and_then(Value::as_str).unwrap_or("");
         let streamed = self.state().streamed.contains(id);
@@ -572,7 +527,6 @@ impl Session {
         }
     }
 
-    /// Tool results come back as a user message.
     fn tool_results(&self, message: &Value) {
         for update in result_updates(message) {
             self.update(update);
@@ -639,13 +593,10 @@ impl Session {
         let response = json!({"behavior": "deny", "message": declined(self.reach)});
         self.write(&json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}}));
         let call = json!({"toolCallId": s("tool_use_id"), "title": title, "kind": kind, "rawInput": input});
-        // Shown in the chat, so it's clear what the agent wanted and didn't get.
         self.update(json!({"sessionUpdate": "mrow_declined", "toolCall": call}));
         Some(1)
     }
 
-    /// Whether a tool's file or folder is in the session's folder.
-    /// Every path the tool names must be inside; a read that names none Mrow knows is not.
     fn inside(&self, kind: &str, input: &Value) -> bool {
         let mut paths: Vec<&str> = ["file_path", "path", "notebook_path"].iter().filter_map(|k| input.get(*k).and_then(Value::as_str)).collect();
         // Glob takes an absolute pattern too: "/etc/*".
@@ -659,8 +610,6 @@ impl Session {
     }
 }
 
-/// An assistant message's content as session updates: its tool calls, and its text and thinking
-/// unless they already streamed.
 fn assistant_updates(message: &Value, streamed: bool, status: &str) -> Vec<Value> {
     let mut out = Vec::new();
     let chunk = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
@@ -670,7 +619,6 @@ fn assistant_updates(message: &Value, streamed: bool, status: &str) -> Vec<Value
             "tool_use" => {
                 let input = block.get("input").cloned().unwrap_or(json!({}));
                 let (kind, title) = describe(s("name"), &input);
-                // Checking on or stopping a command already counted isn't running another.
                 let kind = if matches!(s("name"), "BashOutput" | "KillShell") { "other" } else { kind };
                 out.push(json!({"sessionUpdate": "tool_call", "toolCallId": s("id"), "title": title, "kind": kind, "status": status, "rawInput": input}));
             }
@@ -682,7 +630,6 @@ fn assistant_updates(message: &Value, streamed: bool, status: &str) -> Vec<Value
     out
 }
 
-/// A user message's tool results as updates to their calls.
 fn result_updates(message: &Value) -> Vec<Value> {
     let Some(blocks) = message.get("content").and_then(Value::as_array) else { return Vec::new() };
     blocks
@@ -703,7 +650,6 @@ fn result_updates(message: &Value) -> Vec<Value> {
 /// How Claude Code's auto mode words a call its classifier held back.
 const AUTO_DENIED: &str = "denied by the Claude Code auto mode classifier";
 
-/// A tool result's text, which comes as a string or as text blocks.
 fn result_text(block: &Value) -> String {
     match block.get("content") {
         Some(Value::String(s)) => s.clone(),
@@ -712,7 +658,6 @@ fn result_text(block: &Value) -> String {
     }
 }
 
-/// A tool's ACP kind and title.
 fn describe(tool: &str, input: &Value) -> (&'static str, String) {
     let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
     match tool {
@@ -743,7 +688,6 @@ fn transcript(id: &str) -> Option<Vec<Value>> {
     Some(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
 }
 
-/// An earlier chat's record as the updates that would have built it.
 fn replay(session: &str, records: &[Value]) {
     let send = |update: Value| deliver(Update { session: session.to_string(), update });
     for record in records {
@@ -797,7 +741,6 @@ mod tests {
         std::os::unix::fs::symlink("/etc/ssl", dir.join("docs")).unwrap();
         assert!(!session.inside("read", &json!({"file_path": dir.join("docs/../hostname").to_string_lossy()})));
         assert!(!session.inside("read", &json!({"file_path": dir.join("docs/x").to_string_lossy()})));
-        // Reading declines changes and commands; editing allows them, but only inside the folder.
         let asks = |s: &Session, tool: &str, input: Value| {
             s.permission(&json!({"request_id": "r", "request": {"subtype": "can_use_tool", "tool_name": tool, "input": input}})).is_none()
         };
@@ -847,7 +790,6 @@ mod tests {
         let (old, old_rx) = channel();
         s.begin(old).unwrap();
         s.interrupt();
-        // Sent again before the stopped turn's result came.
         let (new, new_rx) = channel();
         s.begin(new).unwrap();
         assert!(old_rx.recv().is_err(), "the stopped turn's waiter is let go");

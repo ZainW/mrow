@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Sets the app's version in Cargo.toml and Cargo.lock: scripts/set-version.sh 1.2.3
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

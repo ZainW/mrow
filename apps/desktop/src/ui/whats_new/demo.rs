@@ -1,7 +1,3 @@
-//! The demos the sheet plays, each a pose per beat drawn with the app's own views. Review commit
-//! by commit is a small Changes tab over a made-up change to a cat feeder: the hunk in each diff
-//! view, then the same work commit by commit. Coming back to a review is `returning`'s.
-
 mod returning;
 
 use std::sync::LazyLock;
@@ -17,9 +13,6 @@ use crate::ui::diff;
 use crate::ui::icons as I;
 use crate::ui::theme::{CARD_RADIUS, GUTTER, MEDIUM, Pal, SEMIBOLD, mono, ui};
 
-/// The beat a chapter picked by hand starts on, where its view has arrived. Review commit by
-/// commit flips a switch first, so its chapters start on the beat after; a return visit's
-/// chapters each open on a view of their own.
 pub fn entry(demo: Demo) -> usize {
     match demo {
         Demo::CommitByCommit => 1,
@@ -27,13 +20,10 @@ pub fn entry(demo: Demo) -> usize {
     }
 }
 
-/// When each beat of a chapter starts, in seconds from the chapter's start.
 pub fn beats(demo: Demo, chapter: usize) -> &'static [f64] {
     match demo {
         Demo::CommitByCommit => match chapter {
-            // The switch flips, then the commits come; the first is read, folds, and ] opens the next.
             3 => &[0.0, 0.45, 1.6, 2.3, 3.7],
-            // The switch flips, then the rows follow it.
             _ => &[0.0, 0.35],
         },
         Demo::ReturnVisit => returning::beats(chapter),
@@ -53,7 +43,6 @@ pub fn length(demo: Demo, chapter: usize) -> f64 {
     }
 }
 
-/// The beat that stands for a chapter when it doesn't play (Reduce Motion).
 pub fn still(demo: Demo, chapter: usize) -> usize {
     match demo {
         Demo::CommitByCommit => {
@@ -67,9 +56,6 @@ pub fn still(demo: Demo, chapter: usize) -> usize {
     }
 }
 
-/// Whether the pose at `beat` arrives with motion. Review commit by commit moves at every beat.
-/// On a return visit only a chapter's arrival does: what its keys do (a file marked viewed, a
-/// thread folding, a list filling) lands at once, as it does in the app.
 pub fn moves(demo: Demo, beat: usize) -> bool {
     match demo {
         Demo::CommitByCommit => true,
@@ -77,64 +63,46 @@ pub fn moves(demo: Demo, beat: usize) -> bool {
     }
 }
 
-/// The moment that stands for a demo where it can't play (the site's poster): the end of a
-/// beat, as a chapter and a beat of it.
 fn poster(demo: Demo) -> (usize, usize) {
     match demo {
-        // Inline, just before Split takes over.
         Demo::CommitByCommit => (1, 1),
-        // The files to read again, before V marks the first.
         Demo::ReturnVisit => (0, 0),
     }
 }
 
-/// One loop of a demo as a recording of the sheet runs: how long it is, and when the poster's
-/// moment comes, in seconds from the recording's start.
 pub struct Timing {
     pub seconds: f64,
     pub poster: f64,
 }
 
+const JUST_BEFORE: f64 = 0.05;
+
 pub fn timing(demo: Demo) -> Timing {
     let lengths = |chapters: std::ops::Range<usize>| chapters.map(|c| length(demo, c)).sum::<f64>();
-    // The sheet opens on its first chapter's entry beat, so a recording runs that far ahead of
-    // the chapters' clock.
     let lead = beats(demo, 0)[entry(demo)];
     let (chapter, beat) = poster(demo);
     let ends = beats(demo, chapter).get(beat + 1).copied().unwrap_or_else(|| length(demo, chapter));
-    // A frame short of the beat's end, so the poster never shows the next one.
-    Timing { seconds: lengths(0..demo.chapters().len()), poster: lengths(0..chapter) + ends - lead - 0.05 }
+    Timing { seconds: lengths(0..demo.chapters().len()), poster: lengths(0..chapter) + ends - lead - JUST_BEFORE }
 }
 
-/// What the stage shows at one beat.
 pub enum Pose {
     Diffs(Diffs),
     Returning(returning::Pose),
 }
 
-/// A pose of review commit by commit.
 pub struct Diffs {
-    /// The Files | Commits switch.
     commits: bool,
-    /// The diff view switch.
     mode: DiffMode,
     view: View,
-    /// The ] keycap, as it's pressed.
     key: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum View {
     File(DiffMode),
-    /// The commits, `open` showing its diff and the first `viewed` marked viewed.
-    Commits {
-        open: usize,
-        viewed: usize,
-    },
+    Commits { open: usize, viewed: usize },
 }
 
-/// Where the demo was at the end of the chapter before, which a chapter's first beat still
-/// shows while its switch flips.
 const LAST: View = View::Commits { open: 1, viewed: 1 };
 
 pub fn pose(demo: Demo, chapter: usize, beat: usize) -> Pose {
@@ -161,11 +129,8 @@ pub fn pose(demo: Demo, chapter: usize, beat: usize) -> Pose {
     }
 }
 
-// MARK: The change
-
 const PATH: &str = "src/feeder.rs";
 
-/// The whole change, as the Files view shows it.
 const CHANGE: &str = "@@ -9,3 +9,4 @@ pub fn serve(cat: &Cat) -> Portion {
 -    let grams = bowl.size / 2;
 +    let grams = cat.kg * PER_KG;
@@ -175,7 +140,6 @@ const CHANGE: &str = "@@ -9,3 +9,4 @@ pub fn serve(cat: &Cat) -> Portion {
 +    Portion::wet(grams)
 ";
 
-/// The same change as its three commits, oldest first: sha, title, diff.
 const COMMITS: [(&str, &str, &str); 3] = [
     (
         "a41c09e",
@@ -190,7 +154,6 @@ const COMMITS: [(&str, &str, &str); 3] = [
     ),
 ];
 
-/// A made-up changed file, its lines parsed as a loaded one's are.
 fn file(path: &str, diff: &str, new_file: bool) -> FileDiff {
     FileDiff {
         old_path: path.into(),
@@ -213,16 +176,10 @@ fn file(path: &str, diff: &str, new_file: bool) -> FileDiff {
 static CHANGE_FILE: LazyLock<FileDiff> = LazyLock::new(|| file(PATH, CHANGE, false));
 static COMMIT_FILES: LazyLock<Vec<FileDiff>> = LazyLock::new(|| COMMITS.iter().map(|(_, _, d)| file(PATH, d, false)).collect());
 
-// MARK: Stage
-
-/// Folds and rows coming and going: a quick fade, the space they took closing behind them.
 const ROWS: SpringPair = SpringPair::new(Spring::new(0.3, 0.0), Spring::new(0.2, 0.0));
 
-/// A row's content changing shape: the old gone quickly, so the two are barely seen together.
 const SWAP: SpringPair = SpringPair::new(Spring::new(0.25, 0.0), Spring::new(0.1, 0.0));
 
-/// The stage: a window's worth of chrome around the app in the pose's state. It's a picture:
-/// nothing on it takes the pointer.
 pub fn stage(p: &Pal, k: &Kit, pose: &Pose) -> El {
     match pose {
         Pose::Diffs(pose) => diffs(p, k, pose),
@@ -230,17 +187,14 @@ pub fn stage(p: &Pal, k: &Kit, pose: &Pose) -> El {
     }
 }
 
-/// The window's gutter around what a stage shows: 8 points of chrome, the corners 12 + 8.
 fn frame(p: &Pal, height: f32, inside: El) -> El {
     col().w_full().h(height).padding(GUTTER).radius(CARD_RADIUS + GUTTER).fill(p.chrome).child(inside.inert().a11y_hidden())
 }
 
-/// The card a review sits on, as the window draws it.
 fn card(p: &Pal) -> El {
     col().w_full().h_full().padding(14.0).radius(CARD_RADIUS).clip_rounded(CARD_RADIUS).fill(p.paper).border(1.0, p.line)
 }
 
-/// The Changes tab on a card, in the pose's state.
 fn diffs(p: &Pal, k: &Kit, pose: &Diffs) -> El {
     let bar = row()
         .w_full()
@@ -269,13 +223,10 @@ fn diffs(p: &Pal, k: &Kit, pose: &Diffs) -> El {
     frame(p, 284.0, card)
 }
 
-/// The app's segmented switch, drawn at a pose rather than picked from.
 fn switch(k: &Kit, labels: &[&str], at: usize, label: &str) -> El {
     SegmentedControl::new(labels, Some(at)).label(label).fit().build(k)
 }
 
-/// The file's header and its rows in `mode`, each row keyed by the line it's anchored on, so a
-/// line that stays from one view to the next moves rather than being redrawn.
 fn file_view(p: &Pal, k: &Kit, mode: DiffMode) -> El {
     let f = &*CHANGE_FILE;
     let digits = diff::file_digits(f);
@@ -295,8 +246,6 @@ fn file_view(p: &Pal, k: &Kit, mode: DiffMode) -> El {
         .child(rows)
 }
 
-/// One row of a diff, as the Changes tab draws it in `mode`. Its content is keyed by the mode,
-/// so a row that changes shape fades from one to the other while its height moves.
 fn row_view(p: &Pal, k: &Kit, f: &FileDiff, item: Item, mode: DiffMode, digits: usize) -> El {
     let line = |l: usize| diff::line_view(p, &f.lines[l], diff::line_spans(p, k, f, l), digits, None);
     let content = match item {
@@ -344,8 +293,6 @@ fn counts(p: &Pal, added: usize, removed: usize) -> El {
     r
 }
 
-/// The commits, oldest first: each a header card, the open one with its diff under it. A
-/// commit marked viewed folds, as it does in the app.
 fn commits_view(p: &Pal, k: &Kit, mode: DiffMode, open: usize, viewed: usize) -> El {
     let mut list = col().w_full().gap(6.0);
     for (c, (sha, title, _)) in COMMITS.iter().enumerate() {
@@ -402,8 +349,6 @@ fn commit_header(p: &Pal, sha: &str, title: &str, read: bool) -> El {
         .child(viewed)
 }
 
-/// The key a beat pressed, held up in the corner of the card as it's pressed: its caps, then
-/// what it did. `caps` is none for a command whose keys were taken off it.
 fn key_tag(p: &Pal, key: String, caps: Option<El>, says: &str) -> El {
     let tag = row()
         .h(32.0)
@@ -446,16 +391,12 @@ mod tests {
         }
     }
 
-    /// What `scripts/whats-new-demo.sh` had written into it before it asked: three chapters of
-    /// 3.4 s and Commits at 4.8 s, and a poster 0.4 s before Split takes over.
     #[test]
     fn a_recording_of_commit_by_commit_is_timed_as_it_was() {
         let timing = timing(Demo::CommitByCommit);
         assert!((timing.seconds - 15.0).abs() < 1e-9 && (timing.poster - 6.4).abs() < 1e-9, "{} {}", timing.seconds, timing.poster);
     }
 
-    /// A recording loops cleanly only when it's as long as the loop, and it's made in whole
-    /// seconds. The poster is the list of files to read again, before V marks the first.
     #[test]
     fn a_return_visit_loops_in_whole_seconds_with_its_poster_in_the_first_chapter() {
         let timing = timing(Demo::ReturnVisit);

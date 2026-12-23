@@ -1,5 +1,3 @@
-//! The header's tabs: the requests kept open, then the one being previewed.
-
 use rune::{Color, Cx, El, PointerPress, ScrollFade, Transition, Tx, el, icon, row, text};
 use rune_kit::Kit;
 use rune_kit::headless::tab_strip::{aria_tab, aria_tab_list};
@@ -13,19 +11,13 @@ use crate::ui::theme::{LineHeight as _, MEDIUM, Pal, mono, ui};
 use crate::ui::tips::{Tip, Tipped};
 use crate::ui::{actions, menus};
 
-/// Squeezed by a narrow window, a tab gives up its title down to this: the glyph and the reference.
 const TAB_MIN: f32 = 88.0;
 const TAB_GAP: f32 = 3.0;
-/// How far the strip fades at an edge it has scrolled past.
 const TAB_FADE: f32 = 24.0;
-/// What the strip keeps clear before the Search field.
 const STRIP_END: f32 = 12.0;
-/// The widest tab: a title of 200 points between the glyph and the tab's end.
 const TAB_MAX: f32 = 238.0;
-/// How long a dropped tab takes to settle into its place: Rune's reflow spring.
 const TAB_SETTLE: f64 = 0.35;
 
-/// One tab of the strip: a kept request, or the previewed one.
 struct Tab<'a> {
     item: &'a MergeRequest,
     active: bool,
@@ -33,14 +25,6 @@ struct Tab<'a> {
     unread: bool,
 }
 
-/// The kept tabs, then the previewed merge request (selected, not kept) in a dashed outline.
-///
-/// The row is a tab list: each tab says which it is of how many and whether it's the open one,
-/// and the arrows, Home and End move among them. Showing a request marks it read and loads it,
-/// so a tab the keys pass isn't opened: Return or Space opens the one in focus.
-///
-/// Experimental (Settings → Experimental → Reorder tabs by dragging): the same tabs on Rune's
-/// tab strip, which moves them by a drag (`movable`).
 pub fn strip(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {
     let store = &s.store;
     let selected = store.selected_id.as_deref();
@@ -53,11 +37,8 @@ pub fn strip(s: &App, p: &Pal, k: &Kit, cx: &Cx<App>) -> El {
     if prefs::read(|p| p.experimental_tab_reorder) { movable(s, p, k, &tabs, cx) } else { drawn(p, &tabs, selected, cx) }
 }
 
-/// The strip as Mrow draws it: a row of tabs that squeezes, then scrolls.
 fn drawn(p: &Pal, tabs: &[Tab], selected: Option<&str>, cx: &Cx<App>) -> El {
     let count = tabs.len();
-    // Squeezed, tabs give up their titles instead of running under the Search field. Once every
-    // one of them is down to its glyph and reference and they still don't fit, the strip scrolls.
     let room = cx.layout_size("header/tabs").map(|size| size[0] - STRIP_END);
     let least = count as f32 * TAB_MIN + count.saturating_sub(1) as f32 * TAB_GAP;
     let scrolls = room.is_some_and(|room| least > room);
@@ -86,12 +67,9 @@ fn drawn(p: &Pal, tabs: &[Tab], selected: Option<&str>, cx: &Cx<App>) -> El {
     strip.child(view).children(selected.map(|id| reveal("tab-scroll", format!("tab-{id}"))))
 }
 
-/// Brings the open request's tab into view in a strip that scrolls, however the request came to be
-/// shown (the queue, the keys that step through tabs, a notification): it mounts anew for each.
 fn reveal(scroll: &'static str, tab: String) -> El {
     el().key(format!("reveal-{tab}")).a11y_hidden().transition(Transition::none()).on_mount(move |_: &mut App, tx: &mut Tx| {
         tx.scroll_into_view_in(scroll, tab.clone());
-        // Nothing the view draws changed: the strip scrolls without the window being rebuilt.
         tx.live_only();
     })
 }
@@ -137,27 +115,21 @@ fn movable(s: &App, p: &Pal, k: &Kit, tabs: &[Tab], cx: &Cx<App>) -> El {
         })
         .tabs(tabs.iter().map(|tab| movable_tab(p, tab)));
     if kept > 0 && kept < tabs.len() {
-        // The preview isn't a kept tab: it stays last, and no drag or key moves a tab past it.
         strip = strip.breaks([TabBreak::new("preview", kept, el(), 0.0)]);
     }
     let mut strip = row().key("tabs").pr(STRIP_END).child(strip.build(k));
     if let Some(id) = selected {
         strip = strip.child(reveal("tab-strip-scroll", format!("t-{id}")));
     }
-    // Tabs open, close and switch all day, so they land at once; only a tab being dragged, and
-    // the ones stepping aside for it, move.
     let moving = s.tab_drag.phase() != TabDragPhase::Idle || s.now < s.tabs_settle_until;
     if moving { strip } else { strip.instant_changes() }
 }
 
-/// One tab of Rune's strip, drawn as `chip` draws it: Rune's own title, dot and close button
-/// stand down (`kit`, and a tab that says it can't be closed), and Mrow's are laid over the tab.
 fn movable_tab<'a>(p: &Pal, tab: &Tab) -> TabItem<'a, App> {
     let &Tab { item, active, preview, unread } = tab;
     let p = *p;
     let dot = unread && !active;
     let glyph = icon(&I::PULL, 12.0).color(if active { p.secondary } else { p.tertiary }).group_opacity(1.0, 0.0);
-    // Past the glyph, up to the tab's padding, or the dot before it.
     let text = row().key("words").pin(Some(28.0), Some(0.0), Some(if dot { 21.0 } else { 10.0 }), Some(0.0)).center_y().a11y_hidden().child(label(
         &p,
         item,
@@ -176,8 +148,6 @@ fn movable_tab<'a>(p: &Pal, tab: &Tab) -> TabItem<'a, App> {
             // Rune gives a tab cut short its title as a tip; the tab's is Mrow's own, over it.
             let mut tab = hint
                 .said_on(tab.help("").label(name))
-                // The arrows move among the tabs without opening each one they pass, and a press
-                // leaves the keyboard where it was, as in `drawn`.
                 .no_focus_follows()
                 .keyboard_focus_only()
                 .on_middle_press(move |s: &mut App, tx: &mut Tx| close_tab(s, &id, tx))
@@ -189,7 +159,6 @@ fn movable_tab<'a>(p: &Pal, tab: &Tab) -> TabItem<'a, App> {
                 tab = tab.child(el().key("dot").size(5.0, 5.0).radius(2.5).fill(p.accent).pin(None, Some(11.5), Some(10.0), None).a11y_hidden());
             }
             if active {
-                // The open tab is a card on the header; the preview's edge is dashed until it's kept.
                 let mut edge = el()
                     .key("edge")
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -205,19 +174,13 @@ fn movable_tab<'a>(p: &Pal, tab: &Tab) -> TabItem<'a, App> {
         })
 }
 
-/// How a tab's label ends when the tab is short of room.
 #[derive(Clone, Copy, PartialEq)]
 enum Title {
-    /// No title: a strip that scrolls has every tab down to its glyph and reference.
     Dropped,
-    /// Cut with "…", as the squeezing row cuts it.
     Cut,
-    /// Faded at its end, on Rune's strip, which sizes a tab itself and fades its own titles.
     Faded,
 }
 
-/// A tab's label: its reference, then its title a step quieter. The reference is never cut:
-/// a tab short of room gives up its title's end, and then the title.
 fn label(p: &Pal, item: &MergeRequest, active: bool, title: Title) -> El {
     let reference = format!("{}{}", item.kind().reference_mark(), item.iid);
     let font = mono(12.0, MEDIUM).lines(LABEL_LINE / 12.0);
@@ -229,14 +192,11 @@ fn label(p: &Pal, item: &MergeRequest, active: bool, title: Title) -> El {
     }
     let words = text(item.title.clone()).font(ui(13.0, 400.0).lines(LABEL_LINE / 13.0)).color(if active { p.secondary } else { p.tertiary }).single_line();
     let words = if title == Title::Faded { words.truncate_fade() } else { words.truncate() };
-    // The label never shrinks past its reference, so nothing after it runs under it.
     label.shrink().min_w(reference_width).child(words.shrink().min_w(0.0))
 }
 
-/// A label's line, which its two faces share so they stand on one baseline.
 const LABEL_LINE: f32 = 17.0;
 
-/// The button that takes the glyph's place while the pointer is on its tab.
 fn close_button(p: &Pal, id: &str, preview: bool) -> El {
     let id = id.to_string();
     el().key("close")
@@ -252,15 +212,11 @@ fn close_button(p: &Pal, id: &str, preview: bool) -> El {
         .on_press(move |s: &mut App, tx: &mut Tx| close_tab(s, &id, tx))
 }
 
-/// A tab's tip: where its request lives, and under a preview how to keep it. The arrows move
-/// among the tabs, so it's laid over the tab for the pointer (`Tip::cover`), under the close
-/// button, whose own tip is the one over that.
 fn tip(item: &MergeRequest, preview: bool) -> Tip {
     let tip = Tip::new(item.full_reference());
     if preview { tip.row("Double-click to keep it open").command("keep") } else { tip }
 }
 
-/// What assistive technology calls a tab: where the request lives, then what it is.
 fn name(item: &MergeRequest) -> String {
     format!("{}, {}", item.full_reference(), item.title)
 }
@@ -275,7 +231,6 @@ fn close_tab(s: &mut App, id: &str, tx: &mut Tx) {
     s.store.close_tab(id);
 }
 
-/// A double press keeps the preview in a tab; on a kept tab it's two presses.
 fn keep(s: &mut App, id: &str, tx: &mut Tx) {
     if !s.store.tabs.iter().any(|t| t == id) {
         tx.instant();
@@ -291,8 +246,6 @@ fn chip(p: &Pal, tab: &Tab, squeezed: bool) -> El {
         .child(icon(&I::PULL, 12.0).color(if active { p.secondary } else { p.tertiary }).group_opacity(1.0, 0.0))
         .child(close_button(p, &item.id, preview).absolute(0.0, 0.0));
     let mut chip = tip(item, preview).said_on(row().key(format!("tab-{}", item.id)).label(name(item)));
-    // In a strip that scrolls every tab is down to its glyph and reference; otherwise the row
-    // squeezes them toward that as it runs out of room.
     chip = if squeezed { chip.w(TAB_MIN) } else { chip.shrink().min_w(TAB_MIN) };
     chip = chip
         .h(28.0)
@@ -303,9 +256,7 @@ fn chip(p: &Pal, tab: &Tab, squeezed: bool) -> El {
         .radius(8.0)
         .hover_group()
         .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
-        // A press on a tab leaves the keyboard where it was, so J and K still walk the queue.
         .keyboard_focus_only()
-        // Inside the tab: the strip clips what is drawn past its edges.
         .focus_ring(2.0, -2.0, p.accent)
         .child(tip(item, preview).cover())
         .child(glyph)
@@ -340,8 +291,6 @@ mod tests {
 
     const WINDOW: (f32, f32) = (1240.0, 820.0);
 
-    /// Which strip a test looks at: the one Mrow draws, or Rune's with the experiment on. Most of
-    /// what a tab does is the same on both, and is tested on both.
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Strip {
         Drawn,
@@ -355,7 +304,6 @@ mod tests {
             Prefs { experimental_tab_reorder: self == Strip::Movable, ..Prefs::default() }
         }
 
-        /// The key of the tab for the request `id`.
         fn key(self, id: &str) -> String {
             match self {
                 Strip::Drawn => format!("tab-{id}"),
@@ -384,7 +332,6 @@ mod tests {
         }
     }
 
-    /// The window as `main` builds it, on a made-up scene and settings that are never saved.
     fn window(size: (f32, f32), strip: Strip, scene: fn(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, Ordering::Relaxed);
         prefs::set_ephemeral(Some(strip.prefs()));
@@ -394,14 +341,12 @@ mod tests {
         rt
     }
 
-    /// Three kept tabs, the first of them shown.
     fn three_tabs(s: &mut App) {
         crate::scene_tabs(s);
         let third = s.store.visible_items()[2].id.clone();
         s.store.open_tab(&third, false);
     }
 
-    /// Two kept tabs and a third request previewed after them.
     fn two_tabs_and_a_preview(s: &mut App) {
         crate::scene_tabs(s);
         let third = s.store.visible_items()[2].id.clone();
@@ -412,7 +357,6 @@ mod tests {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && !e.exiting).unwrap_or_else(|| panic!("no element {key}"))
     }
 
-    /// The key of the element the keyboard is on.
     fn focused(rt: &Runtime<App>) -> Option<String> {
         rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
     }
@@ -435,7 +379,6 @@ mod tests {
         Mods { alt: true, ..Mods::default() }
     }
 
-    /// Presses on the tab keyed `from` and lets go just inside the far edge of the tab `onto`.
     fn drag(rt: &mut Runtime<App>, from: &str, onto: &str) {
         let (x, y) = rt.find(from).expect("the tab to drag");
         let target = element(rt, onto).rect;
@@ -461,8 +404,6 @@ mod tests {
             let rt = window(WINDOW, strip, three_tabs);
             let tabs = rt.state.store.tabs.clone();
             assert_eq!(element(&rt, strip.list()).role, "tablist", "{strip:?}");
-            // What assistive technology is told of each tab: whether it's the open one, and its
-            // place among how many.
             let said = rt.a11y_json().to_string();
             for (index, id) in tabs.iter().enumerate() {
                 let tab = element(&rt, &strip.key(id));
@@ -509,8 +450,6 @@ mod tests {
             rt.pointer_up(x, y);
             frames(&mut rt);
             assert_eq!(shown(&rt), Some(tabs[1].as_str()), "{strip:?}");
-            // As before the tabs took the keyboard at all: a press leaves it off them, so the
-            // window's own keys (J and K through the queue) go on working.
             assert_eq!(focused(&rt), None, "{strip:?}: the pointer opens a tab without putting the keyboard on it");
         }
     }
@@ -545,7 +484,6 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("{strip:?}: the tab's close button"))
                 .rect;
-            // Where the glyph is: 16 points square, 6 in from the tab's start, centred.
             assert_eq!([close[0] - tab[0], close[1] - tab[1], close[2], close[3]], [6.0, 6.0, 16.0, 16.0], "{strip:?}");
             let (x, y) = (close[0] + close[2] / 2.0, close[1] + close[3] / 2.0);
             rt.pointer_move(x, y);
@@ -595,7 +533,6 @@ mod tests {
             };
             let last = tabs.last().unwrap().clone();
             assert!(!inside(&rt, &last), "{strip:?}: the last tab starts out of sight");
-            // Shown from elsewhere (⌃Tab, the queue, a notification), not by a press on the strip.
             rt.update({
                 let last = last.clone();
                 move |s, _| s.store.select(Some(last.clone()))
@@ -629,7 +566,6 @@ mod tests {
         focus(&mut rt, strip.key(&tabs[0]));
         press(&mut rt, Key::Right, alt());
         assert_eq!(rt.state.store.tabs, tabs);
-        // A press on the header beside the tabs still moves the window.
         let list = element(&rt, strip.list()).rect;
         let (x, y) = (list[0] + list[2] + 40.0, list[1] + list[3] / 2.0);
         assert!(x < element(&rt, "search").rect[0], "there is bare header after the last tab");
@@ -652,7 +588,6 @@ mod tests {
         assert_eq!(shown(&rt), Some(tabs[0].as_str()), "the tab that was open still is");
         assert_eq!(rt.state.tab_drag.phase(), TabDragPhase::Idle);
         assert_eq!(rt.take_titlebar_action(), None, "the window stayed where it was");
-        // In its new place, and the others closed up around it.
         let order: Vec<f32> = rt.state.store.tabs.iter().map(|id| element(&rt, &strip.key(id)).rect[0]).collect();
         assert!(order[0] < order[1] && order[1] < order[2], "{order:?}");
     }
@@ -693,9 +628,6 @@ mod tests {
         assert!(tabs.iter().all(|id| element(&rt, &strip.key(id)).rect[0] < last), "it's still the last tab");
     }
 
-    /// The strips are drawn alike where they can be: the glyph, the words and the dot of a tab
-    /// stand where they do in the row Mrow draws, and a tab is the same height and as wide within
-    /// a few points (Rune measures the title in its own face).
     #[test]
     fn rune_s_strip_draws_a_tab_as_the_drawn_row_does() {
         let _serial = crate::test_support::serial();
@@ -708,7 +640,6 @@ mod tests {
             assert!((a[2] - b[2]).abs() <= 12.0, "about as wide: {} and {}", a[2], b[2]);
         }
         assert_eq!(element(&drawn, &Strip::Drawn.key(&tabs[0])).rect[0], element(&movable, &Strip::Movable.key(&tabs[0])).rect[0], "from the same place");
-        // The unread tab's dot: 5 points, 10 in from the tab's end, on both.
         let dot = |rt: &Runtime<App>, tab: [f32; 4]| {
             let dot = rt
                 .elements()
@@ -730,19 +661,16 @@ mod tests {
         let mut app = App::default();
         three_tabs(&mut app);
         let tabs = app.store.tabs.clone();
-        // A fixture's store saves nothing; this one does, into settings that never reach the disk.
         app.store.offline = false;
         app.store.move_tab(&tabs[0], 2);
         assert_eq!(app.store.tabs, [tabs[1].clone(), tabs[2].clone(), tabs[0].clone()]);
         assert_eq!(prefs::read(|p| p.tabs.clone()), app.store.tabs);
 
-        // A tab whose request hasn't loaded isn't in the strip: it keeps its place in the order.
         app.store.tabs.insert(1, "not-loaded".into());
         app.store.move_tab(&tabs[0], 0);
         assert_eq!(app.store.tabs, [tabs[0].clone(), "not-loaded".into(), tabs[1].clone(), tabs[2].clone()]);
         assert_eq!(prefs::read(|p| p.tabs.clone()), app.store.tabs);
 
-        // Past the end is the end; a tab that isn't there moves nothing.
         app.store.move_tab(&tabs[0], 99);
         assert_eq!(app.store.tabs, [tabs[1].clone(), "not-loaded".into(), tabs[2].clone(), tabs[0].clone()]);
         let before = app.store.tabs.clone();
@@ -759,7 +687,6 @@ mod tests {
         assert_eq!(p.tabs, ["a", "b"]);
     }
 
-    /// The other row of tabs, the ones over a review: its parts.
     #[test]
     fn the_arrow_keys_switch_the_parts_of_a_request() {
         let _serial = crate::test_support::serial();
@@ -767,7 +694,6 @@ mod tests {
         let id = shown(&rt).expect("a request").to_string();
         let list = rt.elements().into_iter().find(|e| e.path.ends_with("bar/tabs")).expect("the bar's tabs");
         assert_eq!(list.role, "tablist");
-        // What assistive technology is told: each tab's place, and which one is open.
         let said = rt.a11y_json().to_string();
         for (index, tab) in ["tab-0", "tab-1", "tab-2"].into_iter().enumerate() {
             assert_eq!(element(&rt, tab).role, "tab");
@@ -786,7 +712,6 @@ mod tests {
         assert_eq!(rt.state.tab(&id), Part::Conversation);
         press(&mut rt, Key::Home, plain());
         assert_eq!(rt.state.tab(&id), Part::Overview);
-        // A press still does, and the keys that switch tabs from anywhere.
         let (x, y) = rt.find("tab-1").expect("Changes");
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);

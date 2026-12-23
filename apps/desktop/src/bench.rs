@@ -1,14 +1,3 @@
-//! `mrow --bench <folder> [label]`: times this app against a recording made by the Swift app's
-//! `Mrow --bench-record <folder>`, measuring what the Swift app's `--bench` measures so the two
-//! can be put side by side.
-//!
-//! The pure work (decoding, parsing, highlighting, word diffs, markdown, list filtering) runs in
-//! this process. The window work runs in a headless child (`--scene bench`, which needs the
-//! `profile` feature): a driver applies one change per frame (switching merge requests, opening
-//! the biggest diff cold, scrolling it 240 pt a frame, opening the busiest discussion, typing in
-//! the filter) and Rune's frame log times each of those frames. Results go to
-//! `<folder>/results-<label>.json` in the Swift harness's format.
-
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -27,7 +16,6 @@ use crate::ui::detail;
 
 /// Swift's `Date` counts from 2001-01-01; Unix time from 1970.
 const SWIFT_EPOCH: f64 = 978_307_200.0;
-/// The frame clock's rate in headless runs.
 const FPS: f64 = 60.0;
 const FILTER: &str = "shray";
 
@@ -70,7 +58,6 @@ impl Recording {
         self.raw_diffs.iter().map(|(id, raw)| (id.clone(), gitlab::file_diffs_from_json(raw).unwrap_or_default())).collect()
     }
 
-    /// Loads the recording into a store the way the app holds a refreshed queue.
     pub fn fill(&self, store: &mut Store) {
         let account = Account {
             setting: String::new(),
@@ -107,8 +94,6 @@ fn key(item: &MergeRequest) -> String {
     item.id.rsplit('/').next().unwrap_or(&item.iid).to_string()
 }
 
-/// A Swift-encoded `MergeRequest` as the Rust model reads it: snake_case keys, Unix dates,
-/// PascalCase enums and a forge.
 fn swift_item(v: Value) -> Value {
     let mut v = swift_keys(v);
     let Some(map) = v.as_object_mut() else { return v };
@@ -160,7 +145,6 @@ fn snake(key: &str) -> String {
     out
 }
 
-/// "REVIEW_STARTED" as "ReviewStarted".
 fn pascal(raw: &str) -> String {
     raw.split('_')
         .map(|w| {
@@ -170,8 +154,6 @@ fn pascal(raw: &str) -> String {
         })
         .collect()
 }
-
-// MARK: Results
 
 #[derive(Serialize, Deserialize)]
 struct Stat {
@@ -200,7 +182,7 @@ impl Stat {
 }
 
 fn measure(name: impl Into<String>, runs: usize, mut body: impl FnMut()) -> Stat {
-    body(); // Warm up.
+    body();
     let samples = (0..runs)
         .map(|_| {
             let start = Instant::now();
@@ -210,8 +192,6 @@ fn measure(name: impl Into<String>, runs: usize, mut body: impl FnMut()) -> Stat
         .collect();
     Stat { name: name.into(), unit: "ms".into(), samples }
 }
-
-// MARK: Running
 
 pub fn run(folder: &Path, label: &str) -> i32 {
     crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
@@ -224,7 +204,6 @@ pub fn run(folder: &Path, label: &str) -> i32 {
     };
     let mut stats = Vec::new();
 
-    // Pure work.
     let mut diffs = HashMap::new();
     stats.push(measure("decode + parse every diff", 7, || diffs = recording.diffs()));
     let files: Vec<&FileDiff> = diffs.values().flatten().collect();
@@ -284,7 +263,6 @@ pub fn run(folder: &Path, label: &str) -> i32 {
         store.filter.clear();
     }));
 
-    // The window, in a headless child that logs every frame.
     match frames(folder, label, &recording, &diffs) {
         Ok(more) => stats.extend(more),
         Err(e) => println!("frames skipped: {e}"),
@@ -294,36 +272,18 @@ pub fn run(folder: &Path, label: &str) -> i32 {
     0
 }
 
-/// What the driver does on one frame, and the stat the frame counts toward.
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Step {
     Idle,
-    /// Something in the app changed (a toast, the Ask panel's working glyph), so the view is
-    /// built again over whatever is open.
     Touch,
-    Show {
-        id: String,
-        tab: Tab,
-        cold: bool,
-    },
-    Scroll {
-        id: String,
-        y: f32,
-    },
+    Show { id: String, tab: Tab, cold: bool },
+    Scroll { id: String, y: f32 },
     Filter(String),
-    /// The Ask chat: the agent starts on this question, or (with none) ends its turn.
     Turn(Option<String>),
-    /// The answer under way grows by this much.
     Stream(String),
-    /// What's typed in the Ask composer.
     Compose(String),
-    /// The chat scrolled to its top.
     ChatTop,
-    /// The chat scrolled `by` points on from its top, or `up` from its end.
-    Chat {
-        by: f32,
-        up: bool,
-    },
+    Chat { by: f32, up: bool },
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -341,13 +301,11 @@ fn plan(recording: &Recording, diffs: &HashMap<String, Vec<FileDiff>>) -> Plan {
     let first = recording.open.first().or(recording.done.first()).map(|m| m.id.clone()).unwrap_or_default();
     p.extend((0..30).map(|_| (None, Step::Idle)));
 
-    // Switching merge requests on the overview.
     let switch = "switch merge request (overview), per frame".to_string();
     for item in recording.all().take(24) {
         p.push((Some(switch.clone()), show(&item.id, Tab::Overview, false)));
     }
 
-    // The biggest merge request's changes, from cold: nothing lexed yet.
     let biggest = recording.biggest(diffs);
     let files = diffs.get(&biggest.id).map_or(&[][..], Vec::as_slice);
     let shown: usize = files.iter().filter(|f| f.lines.len() <= 400).map(|f| f.lines.len()).sum();
@@ -357,18 +315,15 @@ fn plan(recording: &Recording, diffs: &HashMap<String, Vec<FileDiff>>) -> Plan {
         p.push((Some(open.clone()), show(&biggest.id, Tab::Changes, true)));
     }
 
-    // Scrolling those changes, 240 pt a frame, until the page's scroll watcher says it's at the end.
     p.push((None, Step::Idle));
     for i in 1..=400 {
         p.push((Some("scroll the changes, per frame".into()), Step::Scroll { id: biggest.id.clone(), y: 240.0 * i as f32 }));
     }
 
-    // Something else changing while those changes are open (where the scrolling stopped).
     for _ in 0..60 {
         p.push((Some("redraw the open changes after a state change, per frame".into()), Step::Touch));
     }
 
-    // The discussion with the most threads.
     if let Some(chatty) = recording.chattiest() {
         let n = recording.threads.get(&chatty.id).map_or(0, Vec::len);
         let name = format!("open discussion of the busiest ({n} threads), first frame");
@@ -378,7 +333,6 @@ fn plan(recording: &Recording, diffs: &HashMap<String, Vec<FileDiff>>) -> Plan {
         }
     }
 
-    // Typing in the filter.
     p.push((None, show(&first, Tab::Overview, false)));
     for _ in 0..3 {
         for count in 1..=FILTER.len() {
@@ -391,31 +345,25 @@ fn plan(recording: &Recording, diffs: &HashMap<String, Vec<FileDiff>>) -> Plan {
 }
 
 thread_local! {
-    /// Where the open tab's page is scrolled to, and how far it goes.
     static SCROLLED: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
 }
 
-/// The open tab's scroll watcher, while the bench runs.
 pub fn note_scroll(at: rune::ScrollPos) {
     SCROLLED.with(|c| c.set((at.offset[1], at.max[1])));
 }
 
 thread_local! {
-    /// Where the Ask chat is scrolled to, and how far it goes.
     static CHAT: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
 }
 
-/// The Ask chat's scroll watcher, while the bench runs.
 pub fn note_chat_scroll(at: rune::ScrollPos) {
     CHAT.with(|c| c.set((at.offset[1], at.max[1])));
 }
 
-/// Runs the plan in the window, one step a frame, noting each step's frame clock.
 pub struct Driver {
     plan: Plan,
     at: usize,
     scrolled: bool,
-    /// How far the Ask chat went when its end was reached, to scroll back up from.
     chat_end: f32,
     marks: Vec<(String, f64)>,
     out: PathBuf,
@@ -431,7 +379,6 @@ impl Driver {
             return false;
         };
         if let Step::Scroll { .. } = step {
-            // The page reached its end on the last frame: go on to what comes after scrolling.
             let (offset, max) = SCROLLED.with(|c| c.get());
             if max > 0.0 && offset >= max - 0.5 {
                 if !self.scrolled {
@@ -446,7 +393,6 @@ impl Driver {
             }
         }
         if let Step::Chat { up, .. } = step {
-            // The chat reached its end (or, going up, its top) on the last frame.
             let (offset, max) = CHAT.with(|c| c.get());
             if if up { offset <= 0.5 } else { max > 0.0 && offset >= max - 0.5 } {
                 if !up {
@@ -484,7 +430,6 @@ impl Driver {
             }
             Step::Compose(text) => s.ask.chat_mut(&chat).draft = TextEdit::new(&text),
             Step::ChatTop | Step::Chat { .. } => {
-                // Like a person scrolling: the chat moves, nothing in the app's state changes.
                 let y = match step {
                     Step::Chat { by, up: false } => by,
                     Step::Chat { by, up: true } => (self.chat_end - by).max(0.0),
@@ -511,7 +456,6 @@ impl Driver {
                 }
             }
             Step::Scroll { id, y } => {
-                // Like a person scrolling: the page moves, nothing in the app's state changes.
                 tx.scroll_to_instant(detail::scroll_key(&id, s.tab(&id)), 0.0, y);
                 tx.wake_after(Duration::from_millis(16));
                 return false;
@@ -526,8 +470,6 @@ impl Driver {
     }
 }
 
-/// `--scene bench`: the recording in `MROW_BENCH_DIR`, with the driver that `MROW_BENCH_MARKS`
-/// asks for.
 pub fn scene(s: &mut App) {
     let Some(folder) = std::env::var_os("MROW_BENCH_DIR").map(PathBuf::from) else { return };
     let recording = match Recording::load(&folder) {
@@ -545,12 +487,8 @@ pub fn scene(s: &mut App) {
     }
 }
 
-// MARK: The Ask chat
-
-/// The clone the bench's chat reads: fictional, like the rest of it.
 const CLONE: &str = "/Users/robin/code/ledger";
 
-/// An answer as an agent would stream it: prose, a list, two fences and a table.
 fn streamed_answer() -> String {
     let mut parts = vec![
         "Yes, with one gap. The job writes its cursor after each batch, so a restart picks up at the batch that was under way, and that batch is read again from its first row. **Nothing is skipped**, but the rows of a half-written batch are written twice unless the writer is told where it stopped.".to_string(),
@@ -580,7 +518,6 @@ fn streamed_answer() -> String {
     parts.join("\n\n")
 }
 
-/// `text` a few words at a time, as it arrives.
 fn chunks(text: &str) -> Vec<String> {
     let words: Vec<&str> = text.split_inclusive(' ').collect();
     words.chunks(3).map(|c| c.concat()).collect()
@@ -593,7 +530,6 @@ fn ask_plan() -> Plan {
     let streamed = chunks(&streamed_answer());
     idle(&mut p, 40);
 
-    // A turn at the end of the chat: the agent thinks (the glyph turns), then answers.
     p.push((None, Step::Turn(Some(question.clone()))));
     for _ in 0..60 {
         p.push((Some("redraw while the agent thinks, per frame".into()), Step::Touch));
@@ -604,7 +540,6 @@ fn ask_plan() -> Plan {
     p.push((None, Step::Turn(None)));
     idle(&mut p, 10);
 
-    // Typing the next question under it.
     let typed = "Would the test catch that?";
     for _ in 0..3 {
         for count in 1..=typed.len() {
@@ -614,7 +549,6 @@ fn ask_plan() -> Plan {
     }
     idle(&mut p, 10);
 
-    // Reading back: from the top to the end, 240 pt a frame, and up again.
     p.push((None, Step::ChatTop));
     idle(&mut p, 30);
     for i in 1..=600 {
@@ -626,7 +560,6 @@ fn ask_plan() -> Plan {
     }
     idle(&mut p, 10);
 
-    // Another turn while the reader is at the top, far from where the answer arrives.
     p.push((None, Step::Turn(Some(question))));
     for chunk in streamed.iter().take(120) {
         p.push((Some("stream a chunk while reading the top of the chat, per frame".into()), Step::Stream(chunk.clone())));
@@ -636,11 +569,8 @@ fn ask_plan() -> Plan {
     p
 }
 
-/// How long the bench's chat is, in questions asked, unless told otherwise.
 pub const ASK_TURNS: usize = 60;
 
-/// `--scene ask-bench`: a long chat (of `MROW_BENCH_TURNS` questions, for a short one to compare
-/// with), with the driver that `MROW_BENCH_MARKS` asks for.
 pub fn ask_scene(s: &mut App) {
     let turns = std::env::var("MROW_BENCH_TURNS").ok().and_then(|t| t.parse().ok()).unwrap_or(ASK_TURNS);
     crate::ask_long(s, turns);
@@ -662,10 +592,6 @@ const COSTS: [(&str, &str); 8] = [
     ("apply_cpu", "apply"),
 ];
 
-/// `mrow --bench-ask <folder> [label] [turns]`: times the Ask chat on a long fictional
-/// conversation (an answer streaming in at its end, typing under it, scrolling through it) in a
-/// headless child, and writes `<folder>/results-ask-<label>.json`. A run with a turn or two is
-/// what the rest of the window costs a frame. Needs the `profile` feature.
 pub fn run_ask(folder: &Path, label: &str, turns: usize) -> i32 {
     if !cfg!(feature = "profile") {
         println!("build with `--profile perf --features profile` to time frames");
@@ -800,8 +726,6 @@ fn report(stats: &[Stat], label: &str, to: &Path) {
     }
 }
 
-/// The Swift harness's long TypeScript diff: mostly context, with edits, comments and template
-/// strings spread through.
 fn synthetic_file(lines: usize) -> FileDiff {
     let mut diff = format!("@@ -1,{lines} +1,{lines} @@\n");
     for i in 0..lines {

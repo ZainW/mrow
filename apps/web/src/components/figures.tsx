@@ -26,7 +26,6 @@ import {
 import { accounts, inbox, reviews, shortRef } from './mockData'
 import type { Review, Standing } from './mockData'
 
-// The figures show the GitHub account, the one most people will use.
 const github = reviews.github
 const find = (id: string) => github.find((r) => r.id === id)
 const need = (id: string) => {
@@ -35,10 +34,8 @@ const need = (id: string) => {
   return r
 }
 
-/** `reason` is the line a row gets only when why it's here is news: asked again, new commits. */
 type MiniRow = { title: string; ref: string; author: string; reason?: string; note: string; fresh?: boolean; old?: boolean }
 
-/** The same queue twice: before and after someone asks again. */
 export function QueueFigure() {
   const api = need('gh-1207')
   const docs = need('gh-58')
@@ -118,7 +115,6 @@ function MiniQueue({ when, groups }: { when: string; groups: { name: string; row
   )
 }
 
-/** A review on its Changes tab: the file list, then two diffs, one thread open under its line and one folded. */
 export function ReviewFigure() {
   const r = need('gh-482')
   const threads = threadsOf(r)
@@ -154,7 +150,6 @@ export function ReviewFigure() {
   )
 }
 
-/** Back at a review after a push: the card on Overview, and the reasons on the files' rows in Changes. */
 export function SinceFigure() {
   const r = need('gh-482')
   const [list, hook, test] = r.files
@@ -187,7 +182,6 @@ export function SinceFigure() {
   )
 }
 
-/** A walkthrough as its author writes it in the description. The paths and notes are made up. */
 const GUIDE = `## Review guide
 - \`src/lib/useSearchParam.ts\` — Start with the hook
 - \`src/issues/IssueList.tsx\` — Then where the filter reads it`
@@ -206,10 +200,8 @@ export function GuideFigure() {
   )
 }
 
-/** The Changes tab with comments held in a review, and the panel that lists them before they go. */
 export function FinishFigure() {
   const r = need('gh-482')
-  // A second comment held on a line, so the panel has a list to show.
   const threads = [
     ...threadsOf(r).filter((t) => t.file),
     {
@@ -283,7 +275,6 @@ export function AccountsFigure() {
   )
 }
 
-/** The Mine list: your move first, with a stack folded to what's on you. */
 export function MineFigure() {
   const [selected, setSelected] = useState('gh-490')
   const [open, setOpen] = useState(false)
@@ -334,7 +325,6 @@ export function MineFigure() {
   )
 }
 
-/** The top of one of your requests and the checklist at the bottom of its page. */
 export function MergeFigure() {
   const r = need('gh-1210')
   return (
@@ -363,7 +353,6 @@ export function MergeFigure() {
   )
 }
 
-/** The bottom of a stack, ready to merge, with Merge the Stack. */
 export function StackFigure() {
   const r = need('gh-500')
   const stack = github.filter((p) => p.stack === r.stack)
@@ -419,12 +408,10 @@ export function InboxFigure() {
   )
 }
 
-/** A chat in which the agent has drafted a comment you haven't posted. */
 export function DraftFigure() {
   return <AskChat review={need('gh-482')} account={accounts.github} />
 }
 
-/** What Mrow talks to. */
 export function FlowFigure() {
   const paths: { via: string; to: string; when?: string }[] = [
     { via: 'gh', to: 'GitHub' },
@@ -459,15 +446,13 @@ export function FlowFigure() {
   )
 }
 
-/** Memory in use as measured on `MEASURED_ON` (the figure's note says how), in whole megabytes. */
 const MEMORY: { who: string; what: string; mb: number; upTo?: number; ours?: boolean }[] = [
-  { who: 'Mrow', what: 'The whole app, a 40-file, 12,000-line diff open', mb: MEASURED_MB.mrow, upTo: MEASURED_MB.mrowUpTo, ours: true },
+  { who: 'Mrow', what: 'The whole app, a 40-file, 12,000-line diff open', mb: MEASURED_MB.mrow, upTo: MEASURED_MB.mrowPeak, ours: true },
   { who: 'One GitHub tab', what: 'A pull request’s changes, in Chrome', mb: MEASURED_MB.tab },
   { who: 'Five GitHub tabs', what: 'Five pull requests, a tab each', mb: MEASURED_MB.fiveTabs },
-  { who: 'Chrome, with those five', what: 'The tabs and the browser around them', mb: MEASURED_MB.chrome },
+  { who: 'Chrome, with those five', what: 'The tabs and the browser around them', mb: MEASURED_MB.chromeWithFiveTabs },
 ]
 
-/** Mrow's memory beside GitHub's in Chrome. A table, so it reads without the bars. */
 export function MemoryFigure() {
   const max = Math.max(...MEMORY.map((m) => m.upTo ?? m.mb))
   return (
@@ -502,7 +487,7 @@ export function MemoryFigure() {
       </table>
       <figcaption className="memory-how">
         Memory in use (proportional set size), measured on {MEASURED_ON} on Linux, with an AMD Ryzen AI Max+ 395 and
-        Radeon 8060S graphics. Mrow is a release build in a window, showing a made-up review; it reached {MEASURED_MB.mrowUpTo} MB on runs
+        Radeon 8060S graphics. Mrow is a release build in a window, showing a made-up review; it reached {MEASURED_MB.mrowPeak} MB on runs
         where the graphics stack also loaded NVIDIA’s driver. Chrome is Chrome for Testing 158 with a fresh profile,
         signed out of GitHub, each tab scrolled until every file’s diff had loaded. The pull requests were
         facebook/react #38278, #38135 and #38172, which measured 151 to 158 MB, then #38209 and #38215 for five. A tab
@@ -512,7 +497,6 @@ export function MemoryFigure() {
   )
 }
 
-/** Says when a memory figure was measured, and leads to how. */
 function MeasuredIn() {
   return (
     <Link to="/" hash="memory">
@@ -540,7 +524,6 @@ const COMPARE: { row: string; mrow: ReactNode; github: ReactNode; hosted: string
   { row: 'Price', mrow: 'Free, MIT-licensed', github: 'Comes with GitHub', hosted: 'Usually a monthly seat' },
 ]
 
-/** Mrow beside GitHub in a browser and a hosted review service. */
 export function CompareFigure() {
   return (
     <table className="compare">

@@ -15,29 +15,24 @@ type Confirm = { id: string; kind: 'merge' | 'stack' }
 type Line = { kind: 'row'; review: Review; inStack?: boolean } | { kind: 'stack'; name: string; parts: Review[] }
 
 const EVERY_REVIEW = [...reviews.github, ...reviews.gitlab]
-/** The account a made-up request belongs to, read off its id. */
 export const providerOf = (r: Review): Provider => (r.id.startsWith('gl-') ? 'gitlab' : 'github')
 
-/** Whether a request shows in its list: not held, and not waiting on its author. */
 function shown(r: Review) {
   return !r.snooze && r.turn !== 'waiting'
 }
 
-/** Minutes in an age like "25m", "3h" or "1d", for ordering rows by recency. */
 function ageMinutes(age: string) {
   const n = parseInt(age, 10)
   if (Number.isNaN(n)) return 0
   return age.endsWith('d') ? n * 1440 : age.endsWith('h') ? n * 60 : n
 }
 
-/** What a held row says: when it comes back, or that it was muted. */
 function holdLine(r: Review, noun: string) {
   if (r.snooze === 'mute') return `Muted this ${noun}`
   if (r.snooze === 'change') return 'Snoozed until it changes'
   return `Snoozed until ${r.snooze?.until ?? ''}`
 }
 
-/** Which filter mark a standing falls under: quiet and held requests count as waiting. */
 function filterOf(s: Standing | undefined): Filter {
   if (s === 'ready' || s === 'merged') return 'ready'
   if (s === 'needs') return 'needs'
@@ -56,10 +51,6 @@ const word: Record<Standing, string> = {
   draft: 'draft',
 }
 
-/**
- * The interactive window on the home page. Everything in it is made up. The page owns the account, and
- * whether both are in one list, so the headline can follow them.
- */
 export function AppMock({
   provider,
   onProvider,
@@ -68,7 +59,6 @@ export function AppMock({
 }: {
   provider: Provider
   onProvider: (p: Provider) => void
-  /** All accounts is chosen: both accounts' requests in every list, over the account the page is on. */
   combined: boolean
   onCombined: (all: boolean) => void
 }) {
@@ -86,11 +76,8 @@ export function AppMock({
   const [confirm, setConfirm] = useState<Confirm>()
   const [walking, setWalking] = useState<Set<string>>(() => new Set())
   const [folds, setFolds] = useState<Set<FoldId>>(() => new Set())
-  // What's been done to each request (files viewed, comments, a summary, the tab it was left on) stays
-  // with the request while another is on show, and while the inbox sends you to the one you're on.
   const [states, setStates] = useState<Record<string, ReviewState>>({})
   const [asks, setAsks] = useState<Record<string, AskState>>({})
-  // Set when a press sent you to a request (the inbox, a stack, "Go to"): its tab bar takes the keyboard.
   const [arrived, setArrived] = useState(false)
   const queueRef = useRef<HTMLDivElement>(null)
   const refocus = useRef<string | undefined>(undefined)
@@ -98,15 +85,12 @@ export function AppMock({
   const askRef = useRef<HTMLButtonElement>(null)
   const chatRef = useRef<HTMLDivElement>(null)
   const stripRef = useRef<HTMLDivElement>(null)
-  // Where the keyboard goes once a tab has gone from the strip: the one at this place, or the one on show.
   const stripFocus = useRef<{ at: number } | 'shown' | undefined>(undefined)
   const keyLabel = useKeyLabel()
-  // ⌃1, ⌃2 and ⌃0 switch account while the window has the keyboard, on a Mac. Elsewhere the browser keeps the
-  // combination (Chromium and Firefox take Alt+1 to 9 for tabs on Linux and Ctrl+1 to 9 on Windows, and a page
-  // can't stop them), so the menu doesn't show a key it couldn't take.
+  // Only on a Mac: elsewhere the browser keeps these keys and a page can't stop it (Chromium and Firefox take Alt+1
+  // to 9 for tabs on Linux and Ctrl+1 to 9 on Windows), so the menu doesn't show a key it couldn't take.
   const mac = !!useLocalBuild()?.startsWith('macos')
-  // Bumped when a key picks an account, so the menu it was pressed over closes as a press on an item does.
-  const [shut, setShut] = useState(0)
+  const [menuCloseSignal, setMenuCloseSignal] = useState(0)
 
   const all = useMemo(
     () => (combined ? EVERY_REVIEW : reviews[provider]).map((r) => ({ ...r, ...changes[r.id] })),
@@ -142,7 +126,6 @@ export function AppMock({
     if (r.stack) setUnfolded((prev) => new Set(prev).add(r.stack ?? ''))
     select(r)
   }
-  /** Opens a request that a press elsewhere named, with the keyboard on its tab bar and, if given, on that tab. */
   function arrive(r: Review, tab?: ReviewTab) {
     open(r)
     if (tab) patchState(r, { tab })
@@ -154,11 +137,9 @@ export function AppMock({
   }
   function switchAccount(next: Provider) {
     setInboxOpen(false)
-    // The account already on show: nothing moves, least of all what's open.
     if (next === provider && !combined) return
     onCombined(false)
     onProvider(next)
-    // Leaving All Accounts keeps the request on show when it's from the account chosen.
     const stays = selected && providerOf(selected) === next ? selected : undefined
     const first = reviews[next].map((r) => ({ ...r, ...changes[r.id] })).find((r) => r.list === list && shown(r))
     const target = stays ?? first
@@ -203,7 +184,6 @@ export function AppMock({
     refocus.current = undefined
   })
 
-  // A tab that's gone from the strip takes the keyboard with it: it goes on to the next one.
   useEffect(() => {
     const to = stripFocus.current
     if (!to) return
@@ -213,7 +193,6 @@ export function AppMock({
     ;(el ?? queueRef.current?.querySelector<HTMLElement>('.row.active'))?.focus()
   })
 
-  // Opening Ask puts the keyboard in it, as the app does; closing it gives the keyboard back to the button.
   const asked = useRef(false)
   useEffect(() => {
     if (chatOpen) chatRef.current?.querySelector<HTMLElement>('select')?.focus()
@@ -230,7 +209,6 @@ export function AppMock({
   const initial = useMemo(() => (selected ? freshState(selected) : undefined), [selected?.id])
   const stateOf = selected ? (states[selected.id] ?? initial) : undefined
 
-  // The rows in the order they're drawn, for j and k.
   const lines = useMemo(() => {
     if (list !== 'mine') return [] as Line[]
     const mine = all.filter((r) => r.list === 'mine')
@@ -311,10 +289,9 @@ export function AppMock({
         const at = ['Digit1', 'Digit2'].indexOf(e.code)
         if (at < 0 && e.code !== 'Digit0') return
         e.preventDefault()
-        setShut((n) => n + 1)
+        setMenuCloseSignal((n) => n + 1)
         if (at >= 0) switchAccount(accountOrder[at] ?? provider)
         else showAll()
-        // The row or button that had the keyboard may be gone with the old account's list.
         e.currentTarget.querySelector<HTMLElement>('.picker-btn')?.focus()
       }}
     >
@@ -376,7 +353,7 @@ export function AppMock({
       <div className={chatOpen ? 'window-body with-chat' : 'window-body'}>
         <aside className="sidebar">
           <div className="sidebar-head">
-            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} keys={mac} shut={shut} />
+            <AccountPicker account={accounts[provider]} all={combined} onChange={switchAccount} onAll={showAll} keys={mac} menuCloseSignal={menuCloseSignal} />
             <button
               ref={bellRef}
               className={inboxOpen ? 'bell on' : 'bell'}
@@ -536,7 +513,6 @@ export function AppMock({
               const seen = (rows: InboxEvent[]) => rows.map((x) => (x.id === e.id ? { ...x, fresh: false } : x))
               setEvents((prev) => ({ github: seen(prev.github), gitlab: seen(prev.gitlab) }))
               setInboxOpen(false)
-              // The row opens the thing that changed, on the request that's open or the one it names.
               if (r) arrive(r, e.opens)
               else bellRef.current?.focus()
             }}
@@ -625,7 +601,6 @@ export function QueueRow({
   onKeep,
 }: {
   review: Review
-  /** The account it's from, marked on the row while both accounts share the list. */
   forge?: Provider
   inStack?: boolean
   active: boolean
@@ -634,7 +609,6 @@ export function QueueRow({
   onKeep: () => void
 }) {
   const mine = review.list === 'mine'
-  // A review's row says why it's here only when that's news: asked again, new commits, moved back.
   const newsy = review.again || review.turn === 'came' || review.movedBack
   const line = mine ? review.step : newsy ? review.reason : undefined
   const tone = mine ? `step-${review.standing}` : newsy ? 'step-again' : ''
@@ -666,7 +640,6 @@ export function QueueRow({
   )
 }
 
-/** A section set like the list's headings that opens on a press: the requests held back from To review. */
 function Fold({ id, label, open, onToggle, children }: { id: string; label: string; open: boolean; onToggle: () => void; children: ReactNode }) {
   const panel = useId()
   return (
@@ -682,7 +655,6 @@ function Fold({ id, label, open, onToggle, children }: { id: string; label: stri
   )
 }
 
-/** A request in an open fold: quieter than a list row, with what happened since and the button that moves it back. */
 function HeldRow({
   review,
   active,
@@ -767,7 +739,6 @@ export function StackGroup({
             className="stack-more"
             onClick={() => {
               onToggle()
-              // It's gone once the rest are showing.
               head.current?.focus()
             }}
           >
@@ -793,7 +764,6 @@ function Inbox({
   forges?: boolean
   onOpen: (e: InboxEvent) => void
   onDoneAll: () => void
-  /** Closes it, putting focus back on the bell unless the click went somewhere else. */
   onClose: (refocus: boolean) => void
   bell: RefObject<HTMLButtonElement | null>
 }) {
@@ -828,7 +798,6 @@ function Inbox({
           <button
             className="quiet-btn"
             onClick={() => {
-              // It's gone once there's nothing left to mark.
               closer.current?.focus()
               onDoneAll()
             }}
@@ -849,7 +818,6 @@ function Inbox({
   )
 }
 
-/** The inbox's rows: one per request, leading with the change that matters most and naming the rest. */
 export function InboxList({
   events,
   find,
@@ -858,7 +826,6 @@ export function InboxList({
 }: {
   events: InboxEvent[]
   find: (id: string) => Review | undefined
-  /** Mark each row with its account, as the app does once both are in one list. */
   forges?: boolean
   onOpen?: (e: InboxEvent) => void
 }) {
@@ -912,8 +879,7 @@ export function InboxList({
 
 export type ReviewTab = 'overview' | 'changes' | 'conversation'
 export type Verdict = 'Comment' | 'Request Changes' | 'Approve'
-/** A thread on a line of a file, or a comment on the whole request. */
-export type Thread = { id: string; file?: string; fileIndex?: number; /** Where the line stands in its file's lines. */ at?: number; line?: number; comments: Comment[]; resolvable: boolean; resolved: boolean }
+export type Thread = { id: string; file?: string; fileIndex?: number; at?: number; line?: number; comments: Comment[]; resolvable: boolean; resolved: boolean }
 
 const TABS: [ReviewTab, string][] = [
   ['overview', 'Overview'],
@@ -922,29 +888,20 @@ const TABS: [ReviewTab, string][] = [
 ]
 const VERDICTS: Verdict[] = ['Comment', 'Request Changes', 'Approve']
 
-/** What a visitor has done to one request. It outlasts the request being on show. */
 type ReviewState = {
   tab: ReviewTab
   viewed: Set<string>
   threads: Thread[]
-  /** The Finish Review summary, and the comment box's text, not yet sent. */
   summary: string
   composing: string
   askedChanges: boolean
-  /** Numbers the threads added, so one never takes the id of another that was deleted. */
-  serial: number
+  nextThreadNumber: number
 }
-const freshState = (r: Review): ReviewState => ({ tab: 'overview', viewed: new Set(), threads: threadsOf(r), summary: '', composing: '', askedChanges: false, serial: 0 })
+const freshState = (r: Review): ReviewState => ({ tab: 'overview', viewed: new Set(), threads: threadsOf(r), summary: '', composing: '', askedChanges: false, nextThreadNumber: 0 })
 
-/**
- * A comment Ask drafted, put in the request as the app puts it: on the line it was written for, or
- * on the request when that line isn't in the diff. Held, it waits for Finish Review.
- */
 function addAsked(r: Review, s: ReviewState, line: number, body: string, held: boolean): Partial<ReviewState> {
   const comment: Comment = { author: 'You', when: held ? '' : 'just now', body, pending: held, asked: true }
   const fi = r.files.length > 0 ? 0 : -1
-  // The line a draft was written for is a line of the new code: on the new side, where a deleted line and the
-  // one that replaced it share a number, it's the added one (or a line left as it was), never the deletion.
   const li = r.files[0]?.lines.findIndex((l) => l.kind !== 'del' && l.new === line) ?? -1
   const id = fi >= 0 && li >= 0 ? `${fi}-${li}` : undefined
   const there = s.threads.find((t) => t.id === id)
@@ -952,22 +909,16 @@ function addAsked(r: Review, s: ReviewState, line: number, body: string, held: b
   const thread: Thread =
     id && r.files[0]
       ? { id, file: r.files[0].path, fileIndex: fi, at: li, line, comments: [comment], resolvable: false, resolved: false }
-      : { id: `n${s.serial}`, comments: [comment], resolvable: false, resolved: false }
-  return { threads: [...s.threads, thread], serial: s.serial + (id ? 0 : 1) }
+      : { id: `n${s.nextThreadNumber}`, comments: [comment], resolvable: false, resolved: false }
+  return { threads: [...s.threads, thread], nextThreadNumber: s.nextThreadNumber + (id ? 0 : 1) }
 }
 
-/**
- * What became of the comment Ask drafted and held, as the review says: still held, sent with the
- * review (its pending mark gone), or deleted from it.
- */
 function landedOf(threads: Thread[]): Landed {
   const c = threads.flatMap((t) => t.comments).find((x) => x.asked)
   return { state: !c ? 'gone' : c.pending ? 'held' : 'posted', body: c?.body }
 }
-/** `body` is the comment's words now, which Finish Review may have edited. */
 type Landed = { state: 'held' | 'posted' | 'gone'; body?: string }
 
-/** A review's threads, those on lines first, as the Conversation tab lists them. */
 export function threadsOf(r: Review): Thread[] {
   const out: Thread[] = []
   r.files.forEach((f, fi) =>
@@ -1002,10 +953,8 @@ function Detail({
 }: {
   review: Review
   all: Review[]
-  /** What's been done here, kept by the window so it outlasts this being on show. */
   state: ReviewState
   patch: (p: Partial<ReviewState> | ((s: ReviewState) => Partial<ReviewState>)) => void
-  /** A press elsewhere sent you here: the tab bar takes the keyboard, once. */
   arrived: boolean
   onArrived: () => void
   account: Account
@@ -1024,10 +973,8 @@ function Detail({
   const id = useId()
   const { tab, viewed, threads, summary, askedChanges } = state
   const [panel, setPanel] = useState(false)
-  // The file J and K are on, and a jump to make once the Changes tab is showing.
   const [file, setFile] = useState<number>()
   const [jump, setJump] = useState<{ file: number }>()
-  // A held comment whose editor is to open, once it's on screen (see `editHeld`).
   const [editing, setEditing] = useState<{ thread: string; index: number; n: number }>()
   const [reveal, setReveal] = useState<{ file: number; line: number; n: number }>()
   const changesRef = useRef<HTMLDivElement>(null)
@@ -1035,8 +982,6 @@ function Detail({
   const rootRef = useRef<HTMLDivElement>(null)
   const edits = useRef(0)
 
-  // Where the keyboard goes once the screen has changed under it: a press that moves to another tab
-  // or closes the panel it was in leaves focus on nothing, so it's put on what came of it.
   const [, render] = useReducer((n: number) => n + 1, 0)
   const next = useRef<'tab' | 'pane' | 'review' | { file: number } | undefined>(undefined)
   const focusAfter = (to: 'tab' | 'pane' | 'review' | { file: number }) => {
@@ -1072,7 +1017,6 @@ function Detail({
   const approves = open && !mine
 
   const setTab = (t: ReviewTab) => patch({ tab: t })
-  /** Shows a tab from something that was pressed on another one, which is hidden now, and so can't keep the keyboard. */
   const showTab = (t: ReviewTab) => {
     setTab(t)
     focusAfter('pane')
@@ -1103,8 +1047,8 @@ function Detail({
   }
   function add(body: string, held: boolean) {
     patch((s) => ({
-      threads: [...s.threads, { id: `n${s.serial}`, comments: [{ author: 'You', when: held ? '' : 'just now', body, pending: held }], resolvable: false, resolved: false }],
-      serial: s.serial + 1,
+      threads: [...s.threads, { id: `n${s.nextThreadNumber}`, comments: [{ author: 'You', when: held ? '' : 'just now', body, pending: held }], resolvable: false, resolved: false }],
+      nextThreadNumber: s.nextThreadNumber + 1,
       composing: '',
     }))
   }
@@ -1113,8 +1057,8 @@ function Detail({
     patch((s) => {
       const sent = s.threads.map((t) => ({ ...t, comments: t.comments.map((c) => (c.pending ? { ...c, pending: false, when: 'just now' } : c)) }))
       return {
-        threads: said ? [...sent, { id: `n${s.serial}`, comments: [{ author: 'You', when: 'just now', body: said }], resolvable: false, resolved: false }] : sent,
-        serial: said ? s.serial + 1 : s.serial,
+        threads: said ? [...sent, { id: `n${s.nextThreadNumber}`, comments: [{ author: 'You', when: 'just now', body: said }], resolvable: false, resolved: false }] : sent,
+        nextThreadNumber: said ? s.nextThreadNumber + 1 : s.nextThreadNumber,
         summary: '',
         askedChanges: s.askedChanges || verdict === 'Request Changes',
       }
@@ -1122,10 +1066,6 @@ function Detail({
     if (verdict === 'Approve' && !approved) onApprove()
     closePanel(true)
   }
-  /**
-   * Goes to a held comment where it stands and opens its editor with the caret in it: on its line in
-   * Changes, or in Conversation when it's on the request.
-   */
   function editHeld(h: Held) {
     const t = threads.find((x) => x.id === h.thread)
     edits.current += 1
@@ -1133,7 +1073,6 @@ function Detail({
     setEditing({ thread: h.thread, index: h.index, n: edits.current })
     if (t?.fileIndex !== undefined && t.at !== undefined) {
       const path = review.files[t.fileIndex]?.path
-      // A viewed file keeps its lines folded away; the comment's in them.
       if (path) patch((s) => ({ viewed: new Set([...s.viewed].filter((v) => v !== path)) }))
       setReveal({ file: t.fileIndex, line: t.at, n: edits.current })
       setFile(t.fileIndex)
@@ -1147,7 +1086,6 @@ function Detail({
     if (e.altKey && (e.metaKey || e.ctrlKey) && digit >= 0) {
       e.preventDefault()
       setTab(TABS[digit]?.[0] ?? 'overview')
-      // From a tab of the bar the keyboard stays there; from inside the page it follows the page.
       if (!(e.target as HTMLElement).closest('[role="tab"]')) focusAfter('pane')
       return
     }
@@ -1176,7 +1114,6 @@ function Detail({
       else next.add(path)
       return { viewed: next }
     })
-  // Under its line a thread stays as it is when it's resolved, as in the app: the press that resolves it is on it.
   const threadProps = (t: Thread, fold?: ThreadFold, shows?: boolean) => ({
     thread: t,
     live: open,
@@ -1326,7 +1263,6 @@ function Detail({
               viewed={viewed.size}
               next={review.files[unviewed]?.path}
               openThreads={openThreads}
-              // Its author pushed after you asked for changes: the card leads with what to read again.
               status={review.turn === 'came' && !review.movedBack && left > 0 ? `${left === 1 ? '1 file' : `${left} files`} to revisit since your review.` : undefined}
               onGo={() => (unviewed >= 0 ? goFile(unviewed) : showTab('changes'))}
             />
@@ -1404,10 +1340,6 @@ function Detail({
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
-/**
- * The one card that opens a review from its Overview: on a first visit how many files there are
- * and where they start, then how far you've got and what's next.
- */
 export function ReadingCard({
   files,
   viewed,
@@ -1419,10 +1351,8 @@ export function ReadingCard({
 }: {
   files: number
   viewed: number
-  /** The first file not viewed yet; none once they all are. */
   next?: string
   openThreads: number
-  /** Said instead of the card's own words: what Since your review found, after a push. */
   status?: string
   progress?: string
   onGo?: () => void
@@ -1449,7 +1379,6 @@ export function ReadingCard({
   )
 }
 
-/** The bar over a review: its three tabs, then Open in the forge, Review and Approve. */
 export function ReviewBar({
   id,
   tab,
@@ -1513,7 +1442,6 @@ export function ReviewBar({
         {reviews && (
           <button
             ref={reviewRef}
-            // Once comments are held, Review is the bar's filled button and Approve steps back.
             className={`act review-btn${pending > 0 ? ' primary' : ''}${panelOpen ? ' on' : ''}`}
             aria-label={reviewLabel}
             aria-expanded={panelOpen}
@@ -1541,19 +1469,13 @@ export function ReviewBar({
   )
 }
 
-/** A comment pending in the review, as the panel lists it: where it is, and what it says. */
 export type Held = { thread: string; index: number; where?: string; body: string }
-/** The comments held in a review, in the order Changes shows their files, then those on the request. */
 export function heldIn(threads: Thread[]): Held[] {
   return threads.flatMap((t) =>
     t.comments.flatMap((c, index) => (c.pending ? [{ thread: t.id, index, where: t.file && `${t.file}:${t.line}`, body: c.body }] : [])),
   )
 }
 
-/**
- * "Finish your review": the comments held in it to reread, how many files were viewed, a summary,
- * then Comment, Request Changes or Approve.
- */
 export function ReviewPanel({
   held,
   viewed,
@@ -1576,7 +1498,6 @@ export function ReviewPanel({
   summary: string
   onSummary?: (s: string) => void
   onSubmit?: (v: Verdict) => void
-  /** Goes to the comment where it stands, to change it there. */
   onEdit?: (h: Held) => void
   onDelete?: (h: Held) => void
   onClose?: (refocus: boolean) => void
@@ -1585,7 +1506,6 @@ export function ReviewPanel({
   const keyLabel = useKeyLabel()
   const ref = useRef<HTMLDivElement>(null)
   const close = useRef(onClose)
-  // After a comment is deleted its row is gone: the keyboard goes to the one that took its place, or the summary.
   const deleted = useRef<number | undefined>(undefined)
   useEffect(() => {
     close.current = onClose
@@ -1607,14 +1527,12 @@ export function ReviewPanel({
     }
     document.addEventListener('pointerdown', away)
     return () => document.removeEventListener('pointerdown', away)
-    // Only on opening: the panel focuses its summary once.
   }, [])
   const pending = held.length
   const said = pending > 0 || summary.trim() !== ''
   const note = pending === 0 ? 'Nothing held yet. Your summary and verdict post on their own.' : pending === 1 ? '1 pending comment posts with it.' : `${pending} pending comments post with it.`
   const can = (v: Verdict) => (v === 'Approve' ? !mine : v === 'Request Changes' ? said && !mine : said)
   const keys: Record<Verdict, string> = { Comment: '⌘↩', 'Request Changes': '⌥⌘↩', Approve: '⇧⌘↩' }
-  // With comments to send, Comment is the filled button, as in the app's panel.
   const lead: Verdict = pending > 0 ? 'Comment' : 'Approve'
   return (
     <div className="review-panel" role="dialog" aria-label="Finish your review" ref={ref}>
@@ -1694,11 +1612,6 @@ export function ReviewPanel({
   )
 }
 
-/**
- * The top of the Changes tab: every file, how many are viewed, and a way to each. After a push,
- * `notes` says on a file's row why it wants another look, and `changed` marks the ones whose
- * diff isn't the one that was viewed.
- */
 export function FileList({
   files,
   viewed,
@@ -1745,7 +1658,6 @@ export function FileList({
   )
 }
 
-/** The comment box at the end of the conversation. Once a review is started, ⌘↩ adds to it. */
 function Composer({
   text,
   onText,
@@ -1754,7 +1666,6 @@ function Composer({
   onPost,
   onHold,
 }: {
-  /** What's typed and not sent, kept by the review: it's still there on coming back to it. */
   text: string
   onText: (t: string) => void
   holds: boolean
@@ -1769,7 +1680,6 @@ function Composer({
     if (!ready) return
     if (held) onHold(text.trim())
     else onPost(text.trim())
-    // The buttons under the box change with what was sent: the keyboard stays in the box, ready for the next.
     box.current?.focus()
   }
   return (
@@ -1816,7 +1726,6 @@ function Composer({
   )
 }
 
-/** A thread: its comments, then Reply and Resolve. In Conversation it starts with its file and line. */
 export function ThreadView({
   thread,
   live,
@@ -1830,14 +1739,10 @@ export function ThreadView({
   onSave,
 }: {
   thread: Thread
-  /** The request is open, so the thread can be resolved and drafts edited. */
   live?: boolean
   flat?: boolean
-  /** Under its line in Changes a thread folds to one row; Conversation's cards never do. */
   fold?: ThreadFold
-  /** A comment of this thread whose editor is to open, once. */
   editing?: { index: number; n: number }
-  /** The editor has opened: the request is done with. */
   onEditing?: () => void
   onWhere?: () => void
   onResolve?: () => void
@@ -1896,7 +1801,7 @@ export function ThreadView({
         <CommentView
           key={j}
           comment={c}
-          edit={editing?.index === j ? editing.n : undefined}
+          editRequest={editing?.index === j ? editing.n : undefined}
           onEditing={onEditing}
           onDelete={live && onDelete ? () => onDelete(j) : undefined}
           onSave={live && onSave ? (body) => onSave(j, body) : undefined}
@@ -1962,8 +1867,6 @@ export function NextStep({
 }) {
   const s = review.standing ?? 'waiting'
   const auto = review.step?.startsWith('Auto-merge on')
-  // A press here swaps the buttons it was on for others, or for none: the keyboard goes to the first
-  // of what's there now, or to the card when it has none (a merge, once it's done).
   const card = useRef<HTMLDivElement>(null)
   const acted = useRef(false)
   useEffect(() => {
@@ -2095,27 +1998,23 @@ export function AccountPicker({
   onAll,
   forceOpen,
   keys = forceOpen,
-  shut,
+  menuCloseSignal,
 }: {
   account: Account
-  /** All accounts is chosen: both accounts' requests in every list. */
   all?: boolean
   onChange?: (p: Provider) => void
   onAll?: () => void
   forceOpen?: boolean
-  /** Show each account's key. The figure of the menu does; the window's does where it can take them. */
   keys?: boolean
-  /** Closes the menu whenever it changes. */
-  shut?: number
+  menuCloseSignal?: number
 }) {
   const [open, setOpen] = useState(false)
-  useEffect(() => setOpen(false), [shut])
+  useEffect(() => setOpen(false), [menuCloseSignal])
   const isOpen = forceOpen || open
   const list = accountOrder.map((p) => accounts[p])
   const keyLabel = useKeyLabel()
   const root = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
-  // Opening the menu puts the keyboard on the account that's chosen; choosing, or Escape, gives it back to the button.
   useEffect(() => {
     if (!open) return
     const items = root.current?.querySelectorAll<HTMLElement>('[role="menuitemradio"]')
@@ -2151,7 +2050,6 @@ export function AccountPicker({
       className="picker"
       ref={root}
       onBlur={(e) => {
-        // Tabbing out of the menu closes it.
         if (open && !root.current?.contains(e.relatedTarget as Node | null)) setOpen(false)
       }}
     >
@@ -2218,16 +2116,11 @@ export function DiffView({
   lines: Line2[]
   viewed?: boolean
   onToggleViewed?: () => void
-  /** A line whose thread is to be open, once, however it was left. */
   reveal?: { line: number; n: number }
-  /** The thread under a line, drawn by the review it's in; without it, the line's own, as a still. */
   threadAt?: (line: number, fold: ThreadFold) => ReactNode
 }) {
-  // Which threads are open, by line, once a mark or a folded row has been pressed. Until then a
-  // thread is open unless it's resolved with nothing new in it, as in the app.
   const [opened, setOpened] = useState<Record<number, boolean>>({})
   const root = useRef<HTMLDivElement>(null)
-  // A thread folded to a row is gone once it's opened: the keyboard goes to its mark, which stays.
   const toMark = useRef<number | undefined>(undefined)
   useEffect(() => {
     if (reveal) setOpened((prev) => ({ ...prev, [reveal.line]: true }))
@@ -2288,7 +2181,6 @@ export function DiffView({
                   <span className="sign" aria-hidden="true">
                     {l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}
                   </span>
-                  {/* The line's own mark that a thread hangs from it: in the accent while there's something new in it. */}
                   <span className="tmark">
                     {thread && (
                       <button
@@ -2314,19 +2206,17 @@ export function DiffView({
   )
 }
 type Line2 = Review['files'][number]['lines'][number]
-/** Whether a thread under a line is open, and the press that folds or opens it. */
-type ThreadFold = { open: boolean; onToggle: () => void; /** Keeps it open, as pressing Resolve on it does. */ onPin: () => void }
+type ThreadFold = { open: boolean; onToggle: () => void; onPin: () => void }
 
 function CommentView({
   comment,
-  edit,
+  editRequest,
   onEditing,
   onDelete,
   onSave,
 }: {
   comment: Comment
-  /** Changes when something asks for the editor to open on this comment. */
-  edit?: number
+  editRequest?: number
   onEditing?: () => void
   onDelete?: () => void
   onSave?: (body: string) => void
@@ -2337,11 +2227,10 @@ function CommentView({
   const done = useRef(false)
   const tools = comment.pending && (onDelete || onSave)
   useEffect(() => {
-    if (edit === undefined || !onSave) return
+    if (editRequest === undefined || !onSave) return
     setEditing(comment.body)
     onEditing?.()
-  }, [edit])
-  // The editor takes the caret, at the end of what's there; when it closes the pencil takes it back.
+  }, [editRequest])
   const open = editing !== undefined
   useEffect(() => {
     if (open) {
@@ -2440,10 +2329,8 @@ function Avatar({ name }: { name: string }) {
   )
 }
 
-/** What's become of Ask's draft on a request: kept by the window so it's there on coming back to the request. */
 type AskState = { agent: (typeof AGENTS)[number]; sent?: 'posted' | 'held'; draft: string; editing: boolean }
 
-/** The chat beside a review, with a comment the agent drafted and you haven't posted. */
 export function AskChat({
   review,
   account,
@@ -2458,18 +2345,14 @@ export function AskChat({
   account: Account
   compact?: boolean
   saved?: AskState
-  /** What the review has done with the comment this held, so the card can say so. */
   landed?: Landed
   onKeep?: (a: AskState) => void
-  /** The draft went into the request: on its line, posted or held. */
   onSend?: (line: number, body: string, held: boolean) => void
   onClose?: () => void
 }) {
   const [agent, setAgent] = useState<(typeof AGENTS)[number]>(saved?.agent ?? 'Claude')
-  // What became of the draft: posted at once, or held in the pending review until it's finished.
-  const [held, setSent] = useState<'posted' | 'held' | undefined>(saved?.sent)
-  // A held draft is in the review until the review is sent (then it's posted) or the comment is deleted from it.
-  const sent = held === 'held' && landed?.state === 'posted' ? 'posted' : held === 'held' && landed?.state === 'gone' ? undefined : held
+  const [sentAs, setSentAs] = useState<'posted' | 'held' | undefined>(saved?.sent)
+  const sent = sentAs === 'held' && landed?.state === 'posted' ? 'posted' : sentAs === 'held' && landed?.state === 'gone' ? undefined : sentAs
   const posted = sent !== undefined
   const [editing, setEditing] = useState(saved?.editing ?? false)
   const file = review.files[0]
@@ -2479,12 +2362,11 @@ export function AskChat({
     saved?.draft ?? review.draftComment ?? `Is anything else in the project still calling this the old way? If so, it needs the same change before this merges.`,
   )
   useEffect(() => {
-    if (sent !== held) setSent(sent)
-  }, [sent, held])
+    if (sent !== sentAs) setSentAs(sent)
+  }, [sent, sentAs])
   useEffect(() => {
     onKeep?.({ agent, sent, draft, editing })
   }, [agent, sent, draft, editing])
-  // A press that swaps the buttons it was on leaves the keyboard on nothing: it goes to what's there now.
   const card = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
   const edit = useRef<HTMLButtonElement>(null)
@@ -2500,7 +2382,7 @@ export function AskChat({
   const send = (how: 'posted' | 'held') => {
     moved.current = 'sent'
     setEditing(false)
-    setSent(how)
+    setSentAs(how)
     onSend?.(line, draft.trim(), how === 'held')
   }
   const threads = review.files.flatMap((f) => f.lines.filter((l) => l.thread)).length + review.conversation.length
@@ -2645,7 +2527,6 @@ export function ProviderMark({ provider }: { provider: Provider }) {
   )
 }
 
-/** The account's monogram on a row of a list that mixes accounts: an outlined tile, quieter than the switcher's. */
 function ForgeTag({ provider }: { provider: Provider }) {
   return (
     <span className="forge-tag" role="img" aria-label={provider === 'gitlab' ? 'GitLab' : 'GitHub'}>
@@ -2654,7 +2535,6 @@ function ForgeTag({ provider }: { provider: Provider }) {
   )
 }
 
-/** Both accounts' marks overlapped in one square: the head of All accounts. */
 function BothMarks() {
   return (
     <span className="mark-both" aria-hidden="true">

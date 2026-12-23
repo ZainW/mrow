@@ -1,7 +1,5 @@
 import type { ReactNode } from 'react'
 
-// A deliberately tiny highlighter for the illustrative diffs: enough to show
-// keywords, strings, numbers and comments in the app's soft code colours.
 const KEYWORDS = new Set([
   'const', 'let', 'var', 'function', 'return', 'if', 'else', 'for', 'while', 'await', 'async',
   'export', 'import', 'from', 'new', 'throw', 'try', 'catch', 'type', 'interface', 'true',

@@ -1,10 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 
-/**
- * A release's recording (public/whats-new/<version>/). It waits on its poster for a press, never
- * autoplays, and afterwards keeps a pause button, as WCAG 2.2.2 asks of anything that moves.
- * The browser picks a poster for the current colour scheme before any script runs.
- */
 export function DemoVideo({ version, size, label }: { version: string; size: { width: number; height: number }; label: string }) {
   const ref = useRef<HTMLVideoElement>(null)
   const [playing, setPlaying] = useState(false)
@@ -78,7 +73,6 @@ export function DemoVideo({ version, size, label }: { version: string; size: { w
 }
 
 function PlayGlyph({ size }: { size: number }) {
-  // Nudged right: a triangle centred on its box reads as left of centre.
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" aria-hidden="true" style={{ marginLeft: size / 8 }}>
       <path d="M4 2.5v11l9-5.5z" fill="currentColor" />

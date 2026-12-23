@@ -4,7 +4,6 @@ export const REPO = 'https://github.com/ZainW/mrow'
 export const RELEASES = `${REPO}/releases`
 export const INSTALL = 'curl -fsSL https://mrow.wania.app/install | bash'
 export const BUILD_STEPS = ['git clone https://github.com/ZainW/mrow.git', 'cd mrow/apps/desktop', 'scripts/install.sh']
-/** apps/desktop/Cargo.toml's version, read at build time; it always equals the latest release. */
 export const VERSION = __MROW_VERSION__
 
 export type Build = 'macos-aarch64' | 'linux-x86_64' | 'linux-aarch64'
@@ -14,7 +13,6 @@ export const DOWNLOADS: { build: Build; system: string; arch: string; file: stri
     build: 'macos-aarch64',
     system: 'macOS',
     arch: 'Apple silicon',
-    // The disk image, zipped under a name that carries the version.
     file: `mrow-${VERSION}-macos-aarch64.zip`,
     how: 'Unzip it, open the disk image and drag Mrow into Applications.',
   },
@@ -34,13 +32,10 @@ export const DOWNLOADS: { build: Build; system: string; arch: string; file: stri
   },
 ]
 
-/** A file in the release this site was built for (VERSION), which is the latest. */
 export const downloadUrl = (file: string) => `${RELEASES}/download/v${VERSION}/${file}`
 
-/** The card every page shares when it is linked: public/og.png, drawn at 1200×630 from the home page's own tokens and fonts. */
 export const OG_IMAGE = { url: `${SITE}/og.png`, width: 1200, height: 630 }
 
-/** A page's title, description and canonical address, and the card a link to it unfurls into. */
 export function seo({ path, title, description }: { path: string; title: string; description: string }) {
   const url = `${SITE}${path}`
   return {

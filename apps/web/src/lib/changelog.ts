@@ -1,7 +1,6 @@
 export type ChangeItem = { text: string; pr?: number; breaking?: boolean }
 export type Release = { version: string; date: string; anchor: string; sections: { title: string; items: ChangeItem[] }[] }
 
-/** One release's "What's New" entry, as apps/desktop/src/data/releases.json writes it. */
 export type Visual = 'agent-edits' | 'themes' | 'reviewers' | 'shape' | 'panes' | 'hunk-keys' | 'hunk-ask' | 'inbox' | 'kept-comment' | 'search'
 export type WhatsNew = {
   version: string
@@ -15,7 +14,6 @@ const HEADING = /^##\s+v?(\d+\.\d+\.\d+\S*)\s+\((\d{4}-\d{2}-\d{2})\)\s*$/
 const PR_SUFFIX = /\s*\(#(\d+)\)\s*$/
 const BREAKING = /\s*\(\*\*breaking\*\*\)\s*$/
 
-/** The repo's CHANGELOG.md (git-cliff output), newest release first. Pure, so vite.config.ts can use it too. */
 export function parseChangelog(md: string): Release[] {
   const releases: Release[] = []
   let release: Release | undefined
@@ -37,7 +35,6 @@ export function parseChangelog(md: string): Release[] {
   return releases
 }
 
-/** One changelog line, as cliff.toml writes it: `Message (#12) (**breaking**)`, inline code in backticks. */
 function changeItem(line: string): ChangeItem {
   const breaking = BREAKING.exec(line)
   let text = breaking ? line.slice(0, breaking.index) : line

@@ -1,9 +1,3 @@
-//! Settings and small bits of state, kept in one JSON file. The CLIs run off the main thread
-//! and read settings too, so everything sits behind one lock.
-//!
-//! On first launch the Swift app's defaults (`com.zain.mrow`) are imported, so hosts, paths,
-//! tabs, read state and viewed files carry over.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, RwLock};
@@ -42,161 +36,88 @@ impl Appearance {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Prefs {
-    /// Blank means "find glab on its own".
     pub glab_path: String,
-    /// Blank means glab's default host.
     pub hostname: String,
     pub gh_path: String,
-    /// Blank means github.com; set for GitHub Enterprise.
     pub github_host: String,
     pub gitlab_enabled: bool,
     pub github_enabled: bool,
     pub active_forge: Forge,
-    /// Both accounts' requests in one list (the switcher's All accounts), over `active_forge`.
     pub all_accounts: bool,
-    /// How far back the Done list looks.
     pub done_days: i64,
     pub refresh_minutes: i64,
     pub show_drafts: bool,
-    /// Experimental: what Guided review still gates, the clone-based checkpoints, comparing two
-    /// revisions and function analysis. The key keeps its name so nobody's setting is lost.
     pub experimental_guided_review: bool,
-    /// Changes lists the files in reading order, where the request has one (changed again first,
-    /// then the author's walkthrough); off, the forge's order.
     pub reading_order: bool,
-    /// Experimental: the header's tabs are Rune's tab strip and reorder by dragging (Settings →
-    /// Experimental). Off, they're the hand-drawn row, in the order they were kept in.
     pub experimental_tab_reorder: bool,
-    /// The experimental Insights sheet: the queue already loaded, counted and charted.
     pub experimental_insights: bool,
-    /// Experimental: resting the pointer on a request's reference or someone's picture in a
-    /// review shows a card of what Mrow already has on them (`ui::hover`).
     pub experimental_hover_cards: bool,
-    /// Experimental: a request opens in a window of its own (Open in New Window).
     pub experimental_windows: bool,
-    /// Experimental: one comment on several lines of a diff, picked by their numbers.
     pub experimental_line_ranges: bool,
-    /// Experimental: the Changes tab's diffs drawn by rune-kit's `DiffView` (`ui::detail::kit_diff`).
     pub experimental_kit_diff: bool,
-    /// Local comparison anchors. Older settings don't say which action saved these, so they
-    /// remain usable in Guided review without being treated as submitted verdicts.
     pub review_checkpoints: BTreeMap<String, String>,
     pub reviewed_revisions: BTreeMap<String, super::since::ReviewedRevision>,
-    /// How the Changes tab lays out a diff.
     pub diff_mode: DiffMode,
     pub oldest_first: bool,
-    /// Banners at all: the master switch over `inbox_levels`.
     pub notify: bool,
-    /// Per kind of event: a banner and the inbox, the inbox only, or off. Missing kinds take
-    /// their default.
     pub inbox_levels: BTreeMap<inbox::Kind, inbox::Level>,
-    /// The inbox, newest first.
     pub inbox: Vec<inbox::Event>,
-    /// What the last refresh saw, to tell what changed since. None before the first.
     pub inbox_snapshot: Option<inbox::Snapshot>,
-    /// Starred reviewers and the default one, by forge and host (see `reviewers::scope`).
     pub favourite_reviewers: BTreeMap<String, Favourites>,
-    /// Requests snoozed or muted out of To review and Mine, by global ID (unique across forges).
     pub snoozed: BTreeMap<String, snooze::Snooze>,
-    /// Requests I asked changes on and moved back to To review by hand, by global ID.
     pub moved_back: BTreeMap<String, turn::MovedBack>,
-    /// Check for, download and stage new versions in the background (release builds only).
     pub auto_update: bool,
     pub sidebar_width: f64,
     pub ask_width: f64,
     pub ask_visible: bool,
     pub sidebar_visible: bool,
     pub appearance: Appearance,
-    /// The theme id used in light appearance and in dark; unknown ids fall back to Mrow's own.
     pub light_theme: String,
     pub dark_theme: String,
-    /// The agent CLI for Ask; blank finds `cursor-agent`/`agent` on its own.
     pub agent_path: String,
-    /// Ask: the command for each other agent ("claude", "opencode", "pi"), with its arguments,
-    /// when it isn't found on its own. Claude's is the `claude` CLI.
     pub agent_commands: BTreeMap<String, String>,
-    /// Ask: comments the agent drafted that the user posted, by `Proposal::key`, so a reopened
-    /// chat doesn't offer them again.
     pub ask_posted: BTreeSet<String>,
-    /// Ask: the agent new chats use.
     pub ask_agent: String,
-    /// Ask: on my own merge requests, the agent may edit files and run commands in a checkout of
-    /// the branch.
     pub ask_can_edit: bool,
-    /// Ask: each agent's models, picks and effort settings, by agent ("cursor", "claude"…).
-    /// Cursor's moved here from the `ask_model…` fields below, which are only read once.
     pub ask_rosters: BTreeMap<String, Value>,
-    /// When each merge request was last opened here (seconds since 1970), by global ID.
     pub last_seen: BTreeMap<String, f64>,
-    /// Merge requests open in tabs, in order, by global ID.
     pub tabs: Vec<String>,
-    /// Files marked viewed: merge request → file → the diff's digest when marked.
     pub viewed_files: BTreeMap<String, BTreeMap<String, i64>>,
-    /// The Changes tab lists the request's commits instead of its files.
     pub commits_mode: bool,
-    /// The categories that filter hides, for every request (`file_category::Category::key`).
     pub quick_filter_hidden: Vec<String>,
-    /// Experimental: the snooze menus offer a calendar, to snooze until the morning of a picked
-    /// day (Settings → Experimental).
     pub experimental_snooze_date: bool,
-    /// Experimental: Find in an open job log (Settings → Experimental → Find in job logs).
     pub experimental_log_search: bool,
-    /// Experimental: my own keys for commands (Settings → Experimental, then Settings →
-    /// Shortcuts). Off, every command answers to its own keys, whatever `shortcuts` holds.
     pub experimental_shortcuts: bool,
-    /// My keys by command id (`actions::COMMANDS`), as `rune::Shortcut` writes them
-    /// ("ctrl+shift+a"); blank for a command I took the keys from.
     pub shortcuts: BTreeMap<String, String>,
-    /// Experimental: ⌘F with a review open finds in the review instead of going to the queue's
-    /// filter (Settings → Experimental).
     pub experimental_find: bool,
-    /// Experimental: a field over the Changes tab's file list narrows it to the paths typed
-    /// (Settings → Experimental). Off, the list is as it always was.
     pub experimental_file_filter: bool,
-    /// Commits viewed or skipped: merge request, then commit sha, then which. A sha never
-    /// changes, so there is nothing to notice changing.
     pub commit_marks: BTreeMap<String, BTreeMap<String, CommitMark>>,
-    /// "id@seconds" for each review request already notified about, from before the inbox: read
-    /// once to seed `inbox_snapshot`.
     pub known_requests: BTreeSet<String>,
     pub known_requests_initialized: bool,
-    /// Ask: project path → local clone.
     pub checkouts: BTreeMap<String, String>,
-    /// Ask: merge request ID → agent session ID, as "agent\tsession" (a bare ID is Cursor's).
     pub ask_sessions: BTreeMap<String, String>,
     pub ask_model: String,
     pub ask_recent_models: Vec<String>,
     pub ask_efforts: BTreeMap<String, String>,
-    /// Ask: models the agent offered last time, so the picker opens filled.
     pub ask_models: Vec<Value>,
     pub ask_models_fetched: f64,
-    /// Ask: each model's effort setting as Cursor offers it, learned from sessions on it.
     pub ask_effort_options: BTreeMap<String, Value>,
-    /// The version whose "What's new" notes were last seen, blank before any (see `releases`).
     pub whats_new_seen: String,
     /// The window's frame when it last moved, to open it there again. None before the first, and
     /// on Wayland, which keeps a window's place to itself.
     #[serde(deserialize_with = "super::window_frame::lenient")]
     pub window_frame: Option<super::window_frame::WindowFrame>,
-    /// Experimental: spelling is checked where comments, summaries and descriptions are written.
     pub experimental_spellcheck: bool,
-    /// Experimental: a changed picture's two versions are compared in the Changes tab (Settings →
-    /// Experimental). Off, a picture says "No changes to show" and nothing is fetched for it.
     pub experimental_image_diff: bool,
-    /// How those two versions are set against each other, for every picture.
     pub picture_mode: PictureMode,
 }
 
-/// The ways a changed picture's two versions are compared.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PictureMode {
-    /// The old beside the new, at one scale.
     #[default]
     Side,
-    /// One frame, the old left of a divider and the new right of it.
     Swipe,
-    /// The new over the old, as see-through as its slider says.
     Onion,
 }
 
@@ -212,9 +133,8 @@ impl PictureMode {
     }
 }
 
-/// The queue's width until someone drags it: about a quarter of the default window.
 pub const SIDEBAR_WIDTH: f64 = 300.0;
-/// The Ask pane's, until someone drags it.
+const FORMER_SIDEBAR_WIDTH: f64 = 340.0;
 pub const ASK_WIDTH: f64 = 400.0;
 
 impl Default for Prefs {
@@ -307,13 +227,10 @@ impl Prefs {
         Forge::ALL.into_iter().filter(|f| self.is_enabled(*f)).collect()
     }
 
-    /// What the Changes tab's quick filter hides.
     pub fn quick_hide(&self) -> Hide {
         Hide::from_keys(&self.quick_filter_hidden)
     }
 
-    /// Favourites were once kept under the host exactly as typed, so a request on the CLI's own
-    /// default host had a scope of its own. It's the blank scope's now. True if anything moved.
     fn fold_default_hosts(&mut self) -> bool {
         let mut folded = false;
         for forge in Forge::ALL {
@@ -329,20 +246,16 @@ impl Prefs {
 
 struct Shared {
     prefs: Prefs,
-    /// Snapshots and benchmarks never write.
     persist: bool,
 }
 
-/// Set when this launch found no settings to load or import: a fresh install.
 static FRESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether this launch started with no settings of its own: a fresh install, not an update.
 pub fn fresh_install() -> bool {
     LazyLock::force(&SHARED);
     FRESH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Set before the first read for runs that must not read or write the person's settings.
 static EPHEMERAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static SHARED: LazyLock<RwLock<Shared>> = LazyLock::new(|| {
@@ -351,17 +264,14 @@ static SHARED: LazyLock<RwLock<Shared>> = LazyLock::new(|| {
     RwLock::new(Shared { prefs, persist: !ephemeral })
 });
 
-/// A copy of the settings (cheap enough: they're read per refresh, not per frame).
 pub fn get() -> Prefs {
     SHARED.read().unwrap().prefs.clone()
 }
 
-/// Reads one value without copying the rest.
 pub fn read<T>(f: impl FnOnce(&Prefs) -> T) -> T {
     f(&SHARED.read().unwrap().prefs)
 }
 
-/// Changes settings and saves them.
 pub fn update(f: impl FnOnce(&mut Prefs)) {
     let mut shared = SHARED.write().unwrap();
     f(&mut shared.prefs);
@@ -370,7 +280,6 @@ pub fn update(f: impl FnOnce(&mut Prefs)) {
     }
 }
 
-/// Stops saving: snapshots, benchmarks and tests look without touching the user's state.
 pub fn set_ephemeral(prefs: Option<Prefs>) {
     EPHEMERAL.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut shared = SHARED.write().unwrap();
@@ -390,16 +299,12 @@ fn file() -> PathBuf {
 
 fn load() -> Prefs {
     let read = std::fs::read(file());
-    // A file that's there but unreadable is still someone's: only a missing one is a fresh install.
     let missing = matches!(&read, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
     if let Ok(bytes) = read {
         if let Ok(mut prefs) = serde_json::from_slice::<Prefs>(&bytes) {
-            // 340 was the width before; a file still holding exactly that was never dragged.
-            if prefs.sidebar_width == 340.0 {
+            if prefs.sidebar_width == FORMER_SIDEBAR_WIDTH {
                 prefs.sidebar_width = SIDEBAR_WIDTH;
             }
-            // Favourites were once kept under the host exactly as typed, so a request on the
-            // CLI's own default host had a scope of its own. It's the blank scope's now.
             if prefs.fold_default_hosts() {
                 save(&prefs);
             }
@@ -414,7 +319,6 @@ fn load() -> Prefs {
     prefs
 }
 
-/// How many times this process wrote the settings file, for the tests that say it never does.
 #[cfg(test)]
 pub(crate) static SAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -423,20 +327,17 @@ fn save(prefs: &Prefs) {
     SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = std::fs::create_dir_all(folder());
     let Ok(json) = serde_json::to_vec_pretty(prefs) else { return };
-    // Write beside and rename, so a crash mid-write never leaves half a file.
     let tmp = file().with_extension("json.tmp");
     if std::fs::write(&tmp, json).is_ok() {
         let _ = std::fs::rename(tmp, file());
     }
 }
 
-/// Only macOS had the Swift app, so elsewhere there's nothing to import.
 #[cfg(not(target_os = "macos"))]
 fn import_swift_defaults() -> Option<Prefs> {
     None
 }
 
-/// The Swift app's UserDefaults, as JSON through `defaults export` and `plutil`.
 #[cfg(target_os = "macos")]
 fn import_swift_defaults() -> Option<Prefs> {
     let plist = std::process::Command::new("/usr/bin/defaults").args(["export", "com.zain.mrow", "-"]).output().ok()?;
@@ -457,7 +358,6 @@ fn import_swift_defaults() -> Option<Prefs> {
     Some(from_swift(&v))
 }
 
-/// Maps the Swift app's keys (mostly the same names) onto `Prefs`.
 #[cfg(any(target_os = "macos", test))]
 pub fn from_swift(v: &Value) -> Prefs {
     let mut p = Prefs::default();
@@ -649,7 +549,6 @@ mod tests {
         assert!(json.contains("\"windowFrame\""), "named as the file's other keys are");
         let back: Prefs = serde_json::from_str(&json).unwrap();
         assert_eq!(back.window_frame, Some(frame));
-        // A frame written some other way loses the frame, not the settings around it.
         for odd in [r#"null"#, r#""left""#, r#"{"position":[1,2]}"#, r#"{"position":"here","size":[9,9],"scale":1}"#] {
             let p: Prefs = serde_json::from_str(&format!(r#"{{"hostname":"h","windowFrame":{odd}}}"#)).unwrap_or_else(|e| panic!("{odd}: {e}"));
             assert_eq!((p.window_frame, p.hostname.as_str()), (None, "h"), "{odd}");

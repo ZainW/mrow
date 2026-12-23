@@ -18,17 +18,12 @@ use rune_kit::diff::{self as kit, FileStatus, LineRef, Side};
 use super::diff::{DiffLine, LineKind, hunk_range};
 use super::models::FileDiff;
 
-/// The stand-in path the patch is parsed under; the real ones are set on the result.
 const HEADER: &str = "diff --git a/f b/f\n";
 
-/// Whether the Changes tab draws `file`'s lines at all: not for one too large to show, or with
-/// none (a rename, a binary file, a mode change).
 pub fn has_lines(file: &FileDiff) -> bool {
     !(file.too_large || (file.diff.is_empty() && file.collapsed) || file.lines.is_empty())
 }
 
-/// `file`'s hunks as a patch's, from its parsed lines. Each header keeps where its hunk starts
-/// and what follows the second `@@`, with the counts of the lines Mrow read under it.
 pub fn hunks(file: &FileDiff) -> String {
     let mut out = String::with_capacity(file.diff.len() + 64);
     let lines = &file.lines;
@@ -68,10 +63,8 @@ fn push(out: &mut String, sign: char, text: &str) {
     out.push('\n');
 }
 
-/// `file` as the kit's: its hunks parsed and its changed words paired, under Mrow's paths.
 pub fn file(file: &FileDiff) -> kit::FileDiff {
     let mut patch = String::from(HEADER);
-    // Lines before a first hunk have no numbers to stand on: the kit would read them as prose.
     if has_lines(file) && file.lines.first().is_some_and(|l| l.kind == LineKind::Hunk) {
         patch.push_str("--- a/f\n+++ b/f\n");
         patch.push_str(&hunks(file));
@@ -92,14 +85,10 @@ pub fn file(file: &FileDiff) -> kit::FileDiff {
     out
 }
 
-/// A request's files as the kit's, one for one and in the same order: the kit's index of a file
-/// is Mrow's.
 pub fn files(files: &[FileDiff]) -> Vec<kit::FileDiff> {
     files.iter().map(file).collect()
 }
 
-/// Where the kit has a line of Mrow's: an added or unchanged one by its number on the new side,
-/// a removed one by its number on the old. None for a hunk's header or git's note.
 pub fn at(line: &DiffLine) -> Option<LineRef> {
     let (side, number) = match line.kind {
         LineKind::Added | LineKind::Context => (Side::New, line.new_number?),
@@ -109,8 +98,6 @@ pub fn at(line: &DiffLine) -> Option<LineRef> {
     Some(LineRef::new(side, u32::try_from(number).ok()?))
 }
 
-/// The line of `file`'s diff the kit has at `at`, by its index in `file.lines`. None for a line
-/// the diff leaves out (one shown from the unchanged lines around a hunk).
 pub fn index(file: &FileDiff, at: LineRef) -> Option<usize> {
     let number = Some(i64::from(at.line));
     file.lines.iter().position(|l| match (l.kind, at.side) {
@@ -144,14 +131,12 @@ mod tests {
         .prepared()
     }
 
-    /// Every file of every fictional request.
     fn changes() -> Vec<FileDiff> {
         let mut all: Vec<FileDiff> = fixtures::load().1.into_values().flatten().collect();
         all.sort_by_key(|f| f.id());
         all
     }
 
-    /// Every line of the diff, as (kind, old number, new number, text): what both models agree on.
     fn mrow_lines(file: &FileDiff) -> Vec<(kit::LineKind, Option<u32>, Option<u32>, String)> {
         file.lines
             .iter()
@@ -190,7 +175,6 @@ mod tests {
 
     #[test]
     fn a_header_with_the_wrong_counts_numbers_lines_as_mrow_does() {
-        // The header says two lines a side; five follow. Mrow reads the lines, so the kit must.
         let file = made("a.rs", "a.rs", "@@ -10,2 +10,2 @@ fn main() {\n one\n-two\n+TWO\n three\n four\n+five\n");
         let kit = super::file(&file);
         assert_eq!(kit_lines(&kit), mrow_lines(&file));
@@ -206,7 +190,6 @@ mod tests {
         assert_eq!(kit_lines(&kit), mrow_lines(&file));
         let last = kit.hunks[1].lines.last().unwrap();
         assert_eq!((last.kind, last.new), (kit::LineKind::Added, Some(22)));
-        // The removed line and the one that replaced it are a pair, with the word that changed.
         assert!(!last.changes.is_empty());
     }
 
@@ -238,17 +221,14 @@ mod tests {
 
     #[test]
     fn a_file_with_no_lines_has_no_hunks() {
-        // A binary file, or a mode change: the forge gives no patch.
         let binary = made("logo.png", "logo.png", "");
         assert!(!has_lines(&binary));
         assert!(super::file(&binary).hunks.is_empty());
-        // A rename with nothing changed.
         let mut moved = made("a.rs", "b.rs", "");
         moved.renamed_file = true;
         let kit = super::file(&moved);
         assert!(kit.hunks.is_empty());
         assert_eq!(kit.status, FileStatus::Renamed);
-        // Too large to show: its lines aren't drawn even when the forge sent some.
         let mut large = made("big.rs", "big.rs", "@@ -1 +1 @@\n-a\n+b\n");
         large.too_large = true;
         assert!(super::file(&large).hunks.is_empty());
@@ -265,8 +245,6 @@ mod tests {
 
     #[test]
     fn lines_that_look_like_a_patchs_own_headers_stay_lines() {
-        // A removed "-- a/x" reads "--- a/x", an added "++ b/y" reads "+++ b/y", and a context
-        // line can start with "@@ ": inside a hunk they are its lines.
         let file = made("a.patch", "a.patch", "@@ -1,3 +1,3 @@\n--- a/x\n+++ b/y\n @@ -1 +1 @@\n diff --git a/z b/z\n");
         let kit = super::file(&file);
         assert_eq!(kit.hunks.len(), 1);
@@ -283,7 +261,6 @@ mod tests {
                 };
                 assert_eq!(index(&file, at), Some(l), "{} line {l}", file.path());
             }
-            // A line the diff leaves out is none of its lines.
             assert_eq!(index(&file, LineRef::new(Side::New, 9_999)), None);
         }
     }
@@ -295,7 +272,6 @@ mod tests {
         assert_eq!(index(&file, LineRef::new(Side::New, 7)), Some(1));
         assert_eq!(index(&file, LineRef::new(Side::Old, 6)), Some(2));
         assert_eq!(index(&file, LineRef::new(Side::New, 8)), Some(3));
-        // The removed line has no number on the new side, nor the added one on the old.
         assert_eq!(index(&file, LineRef::new(Side::New, 6)), None);
         assert_eq!(at(&file.lines[1]), Some(LineRef::new(Side::New, 7)));
         assert_eq!(at(&file.lines[2]), Some(LineRef::new(Side::Old, 6)));

@@ -1,5 +1,3 @@
-# Deploys mrow.wania.app from main: when the site changes on main, after every release (which
-# bumps the version the download links name), or by hand (Actions → Deploy web → Run workflow).
 name: Deploy web
 
 on:
@@ -27,7 +25,6 @@ jobs:
     runs-on: boat
     timeout-minutes: 10
     steps:
-      # main rather than the commit that triggered this: after a release that's the version bump.
       - uses: actions/checkout@v7
         with:
           ref: main

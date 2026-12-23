@@ -9,15 +9,12 @@ use serde_json::Value;
 pub struct AgentModel {
     pub id: String,
     pub name: String,
-    /// The agent's own line on when it suits (Claude Code sends one), if any.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
 }
 
 pub const MAKERS: [&str; 6] = ["Cursor", "Anthropic", "OpenAI", "Google", "xAI", "Other"];
 
-/// The short list the picker leads with: the newest of a few families, each with a line on when
-/// it suits. Everything else is under "More Models".
 pub const FEATURED: [(&str, &str); 5] = [
     ("auto", "Cursor picks a model for each question"),
     ("claude-opus", "Most capable, for the hardest questions"),
@@ -51,12 +48,10 @@ impl AgentModel {
         id.split('[').next().unwrap_or(id)
     }
 
-    /// Cursor's own name ("Claude Sonnet 5.5"), or one made from the id when it sends none.
     pub fn title(&self) -> String {
         if self.name.is_empty() || self.name == self.id { pretty(&self.id) } else { self.name.clone() }
     }
 
-    /// The title without the maker or provider, for the narrow composer button: "Sonnet 5.5".
     pub fn short_title(&self) -> String {
         let title = self.title();
         let title = title.rsplit_once('/').map(|(_, t)| t.to_string()).unwrap_or(title);
@@ -64,7 +59,6 @@ impl AgentModel {
         title.strip_prefix("Claude ").map(str::to_string).unwrap_or(title)
     }
 
-    /// The id without a provider: "anthropic/claude-opus-4-8" → "claude-opus-4-8".
     fn bare(&self) -> &str {
         self.id.rsplit_once('/').map_or(self.id.as_str(), |(_, id)| id)
     }
@@ -82,7 +76,6 @@ impl AgentModel {
         }
     }
 
-    /// The id without its version: "claude-opus-4-8" → "claude-opus", "gemini-3.1-pro" → "gemini-pro".
     pub fn family(&self) -> String {
         if self.id.starts_with("auto") {
             return "auto".into();
@@ -90,7 +83,6 @@ impl AgentModel {
         self.bare().split('-').filter(|p| !is_version(p)).collect::<Vec<_>>().join("-")
     }
 
-    /// "claude-opus-4-8" → [4, 8], "gpt-5.4-mini" → [5, 4]: compared to find a family's newest.
     pub fn version(&self) -> Vec<i64> {
         self.bare().split('-').filter(|p| is_version(p)).flat_map(|p| p.split('.')).filter_map(|n| n.parse().ok()).collect()
     }
@@ -106,19 +98,16 @@ impl AgentModel {
         false
     }
 
-    /// This model's line in the short list, if its family has one.
     pub fn blurb(&self) -> Option<&'static str> {
         let family = self.family();
         FEATURED.iter().find(|(f, _)| *f == family).map(|(_, b)| *b)
     }
 }
 
-/// Claude Code's short list: its aliases, in its order.
 pub fn aliases(models: &[AgentModel]) -> Vec<AgentModel> {
     models.iter().filter(|m| m.is_alias()).cloned().collect()
 }
 
-/// The newest model of each featured family, in the list's order.
 pub fn featured(models: &[AgentModel]) -> Vec<AgentModel> {
     FEATURED
         .iter()
@@ -132,7 +121,6 @@ pub fn featured(models: &[AgentModel]) -> Vec<AgentModel> {
         .collect()
 }
 
-/// "claude-opus-4-8" → "Claude Opus 4.8", "gpt-5.3-codex" → "GPT-5.3 Codex".
 pub fn pretty(id: &str) -> String {
     let parts: Vec<&str> = id.split('-').collect();
     let word = |p: &str| -> String {

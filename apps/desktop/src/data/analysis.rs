@@ -1,4 +1,3 @@
-//! Explicit, read-only comparisons of two pinned commits. All Git and parser work runs on a worker.
 use super::models::FileDiff;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -165,7 +164,6 @@ fn parse_sources(dir: &Path, report: &mut Report, sources: Vec<Source<'_>>, patc
     let mut response_bytes = 0;
     for source in sources {
         let len = sizes.next().and_then(|s| s.parse::<usize>().ok()).ok_or(UNREADABLE)?;
-        // Charge each patch before its two blobs, in the same order as the review.
         if len > 1_000_000 || len + bytes + source.patch_end > BUDGET {
             report.skipped += 1;
             continue;
@@ -239,7 +237,6 @@ impl Report {
     fn parse_blobs(&mut self, blobs: &[(Source<'_>, &str)], started: Instant) -> Result<(), String> {
         let workers = std::thread::available_parallelism().map_or(1, usize::from).min(6);
         let mut serial = workers == 1;
-        // Bound the number of partial reports in memory. Merge in Git order, not completion order.
         for batch in blobs.chunks(12) {
             if started.elapsed() > Duration::from_secs(45) {
                 return Err("Local comparison took too long. Choose a closer checkpoint.".into());
@@ -257,7 +254,6 @@ impl Report {
             });
             for ((source, text), mut part) in batch.iter().zip(parts) {
                 let side = source.side;
-                // At either global limit, traversal order decides which declarations and calls fit.
                 serial |= self.functions[side].len() + part.functions[side].len() >= FUNCTIONS || self.calls.len() + part.calls.len() >= CALLS;
                 if serial {
                     self.parse(side, source.path, text, &source.lang);
@@ -364,7 +360,6 @@ impl Report {
             by_name.entry((&f.source.file, &f.name)).or_insert_with(Vec::new).push(i);
             by_body.entry(&f.body).or_insert_with(Vec::new).push(i);
         }
-        // Reserve same-name declarations before pairing a unique body across files.
         let mut pairs = vec![None; new.len()];
         for (i, f) in new.iter().enumerate() {
             if let Some(indices) = by_name.get(&(&f.source.file, &f.name))
@@ -436,7 +431,6 @@ impl Report {
     }
 }
 
-/// Fictional comparison for Rune's offline scenes.
 pub fn sample() -> Comparison {
     let mut report = Report::default();
     for (path, start, patch) in [
@@ -450,7 +444,6 @@ pub fn sample() -> Comparison {
     ] {
         report.patch(path, patch).unwrap();
         let lang = language(path).unwrap();
-        // Derive both blobs from the hunk so source links use the displayed line numbers.
         for (side, omit) in ['+', '-'].into_iter().enumerate() {
             let mut blob = "\n".repeat(start - 1);
             for line in patch.lines().skip(1).filter(|line| !line.starts_with(omit)) {

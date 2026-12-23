@@ -1,5 +1,3 @@
-//! The places jumps left behind in each review. Kept only in this session.
-
 use std::collections::VecDeque;
 
 use super::*;

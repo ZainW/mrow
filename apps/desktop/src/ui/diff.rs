@@ -1,6 +1,3 @@
-//! A diff line: old and new numbers, the sign, and the code coloured by rune-kit's lexers with
-//! the words that changed marked. Each file is styled once per content (its digest) and kept.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -23,10 +20,8 @@ use crate::ui::theme::{MEDIUM, Pal, mono};
 
 type Styles = Rc<Vec<LineStyle<Paint>>>;
 
-/// Values by key, and the keys from the oldest used.
 type Lru<T> = (HashMap<String, T>, Vec<String>);
 
-/// Keeps `value` under `key`, letting the oldest go past `LIMIT`.
 fn keep<T>(cache: &RefCell<Lru<T>>, key: String, value: T) {
     let mut c = cache.borrow_mut();
     c.0.insert(key.clone(), value);
@@ -38,28 +33,21 @@ fn keep<T>(cache: &RefCell<Lru<T>>, key: String, value: T) {
 }
 
 thread_local! {
-    /// Styled files by "id|digest", most recent last; the oldest go past `LIMIT`.
     static STYLED: RefCell<Lru<Styles>> = RefCell::new((HashMap::new(), Vec::new()));
-    /// Per appearance, the syntax theme and the colours it was derived from, so a theme switch rebuilds it.
     static THEMES: RefCell<[Option<(ThemeKey, Rc<DiffTheme>)>; 2]> = const { RefCell::new([None, None]) };
-    /// Files' texts styled whole, by "commit|path": the lines a diff's gaps show.
     static TEXTS: RefCell<HashMap<String, Styles>> = RefCell::new(HashMap::new());
-    /// Files' rows in Inline and Split, by "id|digest|mode", laid out once; most recent last.
     static LAYOUTS: RefCell<Lru<Rc<Vec<Item>>>> = RefCell::new((HashMap::new(), Vec::new()));
 }
 
-/// How many styled texts are kept before they're all let go.
 const TEXT_LIMIT: usize = 40;
 
 const LIMIT: usize = 400;
 const WORD_WASH: f32 = 0.30;
 
-/// What a file's styles and layouts are kept under: the file and its content.
 pub fn file_key(file: &FileDiff) -> String {
     format!("{}|{}", file.id(), file.digest)
 }
 
-/// Lets go of the entries `keep` doesn't take, and of the room they had. How many went.
 fn retain<T>(cache: &RefCell<Lru<T>>, keep: impl Fn(&str) -> bool) -> usize {
     let mut c = cache.borrow_mut();
     let (kept, order) = &mut *c;
@@ -71,12 +59,8 @@ fn retain<T>(cache: &RefCell<Lru<T>>, keep: impl Fn(&str) -> bool) -> usize {
     before - kept.len()
 }
 
-/// Lets go of what's kept for every file but those in `keep` (by `file_key`), and of every whole
-/// text but those at the commits `heads`. What's let go is styled again the next time it's drawn,
-/// in that frame, so nothing on screen changes for it. How many entries went.
 pub fn forget_all_but(keep: &std::collections::HashSet<String>, heads: &[&str]) -> usize {
     let styled = STYLED.with(|s| retain(s, |key| keep.contains(key)));
-    // A layout's key ends in its mode.
     let layouts = LAYOUTS.with(|l| retain(l, |key| key.rsplit_once('|').is_some_and(|(file, _)| keep.contains(file))));
     let texts = TEXTS.with(|t| {
         let mut t = t.borrow_mut();
@@ -88,20 +72,17 @@ pub fn forget_all_but(keep: &std::collections::HashSet<String>, heads: &[&str]) 
     styled + layouts + texts
 }
 
-/// Whether `file`'s styles are kept, for the tests of what rests.
 #[cfg(test)]
 pub fn is_kept(file: &FileDiff) -> bool {
     let key = file_key(file);
     STYLED.with(|s| s.borrow().0.contains_key(&key))
 }
 
-/// How many files' styles, files' layouts and whole texts are kept, for the tests of what rests.
 #[cfg(test)]
 pub fn kept() -> (usize, usize, usize) {
     (STYLED.with(|s| s.borrow().0.len()), LAYOUTS.with(|l| l.borrow().0.len()), TEXTS.with(|t| t.borrow().len()))
 }
 
-/// The file's line styles, lexing it the first time it's drawn.
 pub fn styles(file: &FileDiff) -> Styles {
     let key = file_key(file);
     if let Some(found) = STYLED.with(|s| s.borrow().0.get(&key).cloned()) {
@@ -112,8 +93,6 @@ pub fn styles(file: &FileDiff) -> Styles {
     styled
 }
 
-/// The rows of `file` in `mode`, laid out the first time and kept. Laying out needs only which
-/// lines have changed words, so it doesn't lex the file: that waits for its lines to show.
 pub fn items(file: &FileDiff, mode: DiffMode) -> Rc<Vec<Item>> {
     if mode == DiffMode::Unified {
         return Rc::new((0..file.lines.len()).map(Item::Line).collect());
@@ -137,7 +116,6 @@ pub fn items(file: &FileDiff, mode: DiffMode) -> Rc<Vec<Item>> {
     items
 }
 
-/// Lexes a file and marks its changed words, without the cache.
 pub fn style_file(file: &FileDiff) -> Vec<LineStyle<Paint>> {
     let lang = syntax::lang_for_path(&file.new_path);
     let lex = |code: &str| -> Vec<(Range<usize>, Paint)> {
@@ -149,7 +127,6 @@ pub fn style_file(file: &FileDiff) -> Vec<LineStyle<Paint>> {
     styler::styles(&file.lines, lex)
 }
 
-/// Drops every styled file, so the benchmark can time a cold open.
 pub fn forget_styles() {
     STYLED.with(|s| *s.borrow_mut() = (HashMap::new(), Vec::new()));
     LAYOUTS.with(|l| *l.borrow_mut() = (HashMap::new(), Vec::new()));
@@ -169,7 +146,6 @@ impl DiffTheme {
         *self.word_ink.borrow_mut().entry(key).or_insert_with(|| rune_kit::legible_on_all(ink, &self.word_fills, 4.5))
     }
 
-    /// Keep the hue of syntax on a changed word. The wash still covers only the changed bytes.
     fn mark(&self, spans: &mut Vec<Span>, words: impl Iterator<Item = Range<usize>>, tint: Color) {
         let first_mark = spans.len();
         spans.extend(words.map(|r| Span::new(r.start, r.end).bg(tint.alpha(WORD_WASH), 0.0)));
@@ -211,7 +187,6 @@ fn theme(p: &Pal, k: &Kit) -> Rc<DiffTheme> {
     })
 }
 
-/// The spans for line `l` of `file`: syntax colours, then changed-word backgrounds.
 pub fn line_spans(p: &Pal, k: &Kit, file: &FileDiff, l: usize) -> Vec<Span> {
     let line = &file.lines[l];
     if matches!(line.kind, LineKind::Hunk | LineKind::Note) || line.text.is_empty() {
@@ -231,30 +206,21 @@ pub fn number_digits(number: i64) -> usize {
 }
 
 pub fn file_digits(file: &FileDiff) -> usize {
-    // Each side counts upwards. Look back from the end for each side's largest number.
     let old = file.lines.iter().rev().find_map(|l| l.old_number).unwrap_or(0);
     let new = file.lines.iter().rev().find_map(|l| l.new_number).unwrap_or(0);
     number_digits(old.max(new))
 }
 
-/// The room at a gutter's right end for a thread's mark, between its sign and the code.
 pub const MARK_ROOM: f32 = 20.0;
 
-/// The side of the square a thread's mark is pressed in, centred in `MARK_ROOM`: its glyph
-/// stands 4 points clear of the sign before it and of the code after.
 pub const MARK_TARGET: f32 = 18.0;
 
-/// Between a gutter's two line numbers: more than a digit, so they read as two.
 const NUMBER_GAP: f32 = 12.0;
 
-/// How far a gutter reaches, which is where its line's code starts: the gutter holds `columns`
-/// line numbers of `digits` each, then the sign and the room for a thread's mark.
 pub fn gutter_width(columns: usize, digits: usize) -> f32 {
     8.0 + (7.0 * digits as f32) * columns as f32 + NUMBER_GAP * columns.saturating_sub(1) as f32 + 8.0 + 8.0 + MARK_ROOM
 }
 
-/// A gutter: its numbers and sign, the comment button over it on a line that takes one, and the
-/// mark of a thread on the line (`mark`, drawn by the thread's own code) at its right end.
 fn gutter(p: &Pal, numbers: &[Option<i64>], digits: usize, sign: Option<(&str, Color)>, comment: Option<DraftKey>, mark: Option<El>) -> El {
     let color = if sign.is_some() { p.secondary } else { p.tertiary };
     let columns = row().gap(NUMBER_GAP).children(numbers.iter().map(|n| {
@@ -287,7 +253,6 @@ fn gutter(p: &Pal, numbers: &[Option<i64>], digits: usize, sign: Option<(&str, C
                 .child(icon(&I::PLUS, 11.0).color(p.paper))
                 .on_press(move |s: &mut App, tx: &mut Tx| crate::ui::detail::comment_on_line(s, tx, key.clone())),
         );
-        // Experimental: a drag down the numbers, or from the button, picks several lines.
         gutter = ranges::presses(gutter);
     }
     if let Some(mark) = mark {
@@ -296,8 +261,6 @@ fn gutter(p: &Pal, numbers: &[Option<i64>], digits: usize, sign: Option<(&str, C
     gutter
 }
 
-/// The keys of a line's text, by which copying knows which of a row's lines an end of the
-/// selection is in: the only line, the old or new one where a row has two, or a header.
 const CODE: &str = "diff-code";
 const OLD: &str = "diff-old";
 const NEW: &str = "diff-new";
@@ -328,14 +291,11 @@ fn operators(code: &str) -> Vec<std::ops::Range<usize>> {
     runs
 }
 
-/// A line of `code` that wraps without cutting an operator in two. The scan is a pass over the
-/// line's bytes as its row is built, and a line with no such operator allocates nothing.
 fn whole_operators(line: El, code: &str) -> El {
     let runs = operators(code);
     if runs.is_empty() { line } else { line.no_wrap_ranges(runs) }
 }
 
-/// A line's text, which selects with the lines around it.
 fn selectable_code(p: &Pal, code: El, key: &'static str) -> El {
     let code = code_cell(code).key(key).selectable(true);
     if key == ASIDE { code.selection_style(p.quiet_selection()) } else { code.selection_color(p.selection()) }
@@ -357,27 +317,19 @@ fn continuations(row: El, p: &Pal, code: &'static str) -> El {
     }))
 }
 
-/// An empty line's code: a space to give the row its height, which copying leaves out.
 fn blank(p: &Pal) -> El {
     text(" ").color(p.text).uncopied(0..1)
 }
 
-/// What a row of the diff has to copy.
 pub enum Code {
-    /// Nothing of a file: the file list, a file's header, hidden lines.
     None,
-    /// A hunk's header or git's note: copied only when the selection stays inside it.
     Aside(String),
     One(String),
-    /// Inline's changed line, the old one's struck words among the new.
     Merged(Merge),
-    /// Inline's old line over its new one.
     Apart(String, String),
-    /// Split's two columns, either missing.
     Split(Option<String>, Option<String>),
 }
 
-/// What `item` of `file` has to copy.
 pub fn code(file: &FileDiff, item: Item) -> Code {
     let line = |l: usize| file.lines[l].text.clone();
     match item {
@@ -394,8 +346,6 @@ pub fn code(file: &FileDiff, item: Item) -> Code {
 }
 
 impl Code {
-    /// Its lines of code, top to bottom or left to right: each one's place among the row's, its
-    /// text, and the parts of that which don't copy.
     fn lines(&self) -> impl Iterator<Item = (usize, &str, &[Range<usize>])> {
         let none: &[Range<usize>] = &[];
         let (first, second) = match self {
@@ -408,13 +358,11 @@ impl Code {
         [first, second].into_iter().enumerate().filter_map(|(place, line)| line.map(|(text, skip)| (place, text, skip)))
     }
 
-    /// The place among the row's lines of the text keyed `cell`.
     fn place(&self, cell: &str) -> usize {
         usize::from(cell == NEW && matches!(self, Code::Apart(..) | Code::Split(..)))
     }
 }
 
-/// An end of a selection in the diff: its row, the key of its text, and the byte there.
 #[derive(Clone, Copy)]
 struct End<'a> {
     row: usize,
@@ -423,14 +371,12 @@ struct End<'a> {
 }
 
 impl<'a> End<'a> {
-    /// `None` for an end in something else a row holds, as a comment's words are.
     fn of(end: &'a VirtualDocumentEndpoint) -> Option<End<'a>> {
         let cell = end.child_path().rsplit('/').next()?;
         [CODE, OLD, NEW, ASIDE].contains(&cell).then_some(End { row: end.row_index(), cell, at: end.byte_offset() })
     }
 }
 
-/// Whether `start` to `end` takes all the code there is, as Select All does.
 fn all_of(start: End, end: End, rows: usize, code: &dyn Fn(usize) -> Code) -> bool {
     let bare = |row: usize| code(row).lines().next().is_none();
     if start.at != 0 || !(0..start.row).all(bare) || !(end.row + 1..rows).all(bare) {
@@ -441,13 +387,9 @@ fn all_of(start: End, end: End, rows: usize, code: &dyn Fn(usize) -> Code) -> bo
         && last.lines().last().is_none_or(|(place, text, _)| place == last.place(end.cell) && end.at >= text.len())
 }
 
-/// The split column a selection is in, `true` for the old: where it began. `None` when it has no
-/// column of its own (Select All of both, or only headers), which leaves the one last selected in.
-/// A drag over everything reads as Select All does, and the press that began it has said which.
 fn column(range: &VirtualDocumentCopyRange, rows: usize, code: &dyn Fn(usize) -> Code) -> Option<bool> {
     let (start, end) = (End::of(range.start())?, End::of(range.end())?);
     if !range.backward() && all_of(start, end, rows, code) {
-        // A diff that only adds, or only removes, has the one column to take.
         let has = |column: usize| (0..rows).any(|row| code(row).lines().any(|(place, ..)| place == column));
         let (old, new) = (has(0), has(1));
         return (old != new).then_some(old);
@@ -460,7 +402,6 @@ fn column(range: &VirtualDocumentCopyRange, rows: usize, code: &dyn Fn(usize) ->
     side(range.anchor()).or_else(|| side(range.focus()))
 }
 
-/// Bytes `from..to` of `text`, without the `skip` ranges.
 fn part(text: &str, from: usize, to: usize, skip: &[Range<usize>]) -> String {
     let to = to.min(text.len());
     let from = from.min(to);
@@ -474,10 +415,6 @@ fn part(text: &str, from: usize, to: usize, skip: &[Range<usize>]) -> String {
     out
 }
 
-/// What copying `range` takes: the code from one end to the other, a line each, read from the
-/// diff itself so rows never built copy too. In a split diff it's one column's, `old` saying
-/// which when the selection doesn't. `None` leaves a selection of anything else to Rune, which
-/// would copy the drawn text: the diff's own selection of no code is empty instead.
 fn copied(range: &VirtualDocumentCopyRange, rows: usize, code: &dyn Fn(usize) -> Code, old: bool) -> Option<String> {
     let (start, end) = (End::of(range.start())?, End::of(range.end())?);
     if start.row == end.row {
@@ -498,7 +435,6 @@ fn copied(range: &VirtualDocumentCopyRange, rows: usize, code: &dyn Fn(usize) ->
             }
             let from = match first {
                 Some((p, at)) if p == place => at,
-                // An end in the other column falls just before or after this one's line.
                 Some((p, _)) if p > place && split => text.len(),
                 Some((p, _)) if p > place => continue,
                 _ => 0,
@@ -515,10 +451,6 @@ fn copied(range: &VirtualDocumentCopyRange, rows: usize, code: &dyn Fn(usize) ->
     Some(lines.join("\n"))
 }
 
-/// Makes the code in `list`, a virtual list of `rows` rows each reading as `code` says, one
-/// selection, as a page's paragraphs are: a drag takes the lines it crosses, and copies their
-/// code. `old_column` is set for a split diff, whose selections keep to one column: whether the
-/// old one was last selected in. `revision` changes whenever the rows do.
 pub fn selects(list: El, rows: usize, revision: u64, old_column: Option<bool>, code: impl Fn(usize) -> Code + 'static) -> El {
     let code = Rc::new(code);
     let read = code.clone();
@@ -526,22 +458,16 @@ pub fn selects(list: El, rows: usize, revision: u64, old_column: Option<bool>, c
     if old_column.is_none() {
         return list;
     }
-    // Only the column's own lines are highlighted, so say which that is as soon as one begins.
     list.on_selection_change(move |s: &mut App, change, tx: &mut Tx| match change.virtual_document_selection().and_then(|range| column(range, rows, &*code)) {
         Some(old) if s.selecting_old_side != old => s.selecting_old_side = old,
         _ => tx.live_only(),
     })
 }
 
-/// Whether a press at `at` is a primary one inside the element observing it.
 fn pressed_in(button: PointerButton, at: PointerEvent) -> bool {
     button == PointerButton::Primary && (0.0..at.w).contains(&at.x) && (0.0..at.h).contains(&at.y)
 }
 
-/// Makes a click on a split diff's code in `pane`, its scroll view, pick that column, as a
-/// selection there does: a bare click selects nothing, but Select All follows it. The code
-/// says which column was under the press and the pane, which hears it after, that it was in
-/// view. Both only watch, so no line becomes something to press.
 pub fn clicks_pick_a_column(pane: El) -> El {
     pane.on_any_press(|s: &mut App, button, at, tx: &mut Tx| match s.pressed_column.take() {
         Some(old) if pressed_in(button, at) && s.selecting_old_side != old => s.selecting_old_side = old,
@@ -549,20 +475,16 @@ pub fn clicks_pick_a_column(pane: El) -> El {
     })
 }
 
-/// The comment button follows the pointer down the gutter line by line: it shows and hides at
-/// once, as a cursor does, so sweeping across the code doesn't leave a trail of fading buttons.
 fn hovering(r: El, commentable: bool) -> El {
     if commentable { r.hover_group().hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT) } else { r }
 }
 
 pub const HUNK_HEIGHT: f32 = 27.0;
 
-/// A hunk's header with the hairline over it.
 pub(super) fn hunk(p: &Pal, header: &str) -> El {
     hunk_text(p, header).border_sides([1.0, 0.0, 0.0, 0.0], p.line)
 }
 
-/// A hunk's header alone, for a row that draws the hairline over it edge to edge.
 pub(super) fn hunk_text(p: &Pal, header: &str) -> El {
     let context = header.strip_prefix("@@").and_then(|rest| rest.find("@@")).map_or(header.len(), |close| 2 + close + 2);
     let spans = vec![Span::new(context, header.len()).color(p.secondary).weight(MEDIUM)];
@@ -574,12 +496,10 @@ pub(super) fn hunk_text(p: &Pal, header: &str) -> El {
         .child(selectable_code(p, rich(header.to_owned(), spans).color(p.tertiary), ASIDE).single_line().help_when_truncated(header))
 }
 
-/// A diff line's row; `comment` is where its comment button's box writes, on a line that takes one.
 pub fn line_view(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize, comment: Option<DraftKey>) -> El {
     line_view_with(p, line, spans, digits, comment, None)
 }
 
-/// `line_view` with the mark of a thread on the line in its gutter.
 pub fn line_view_with(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize, comment: Option<DraftKey>, mark: Option<El>) -> El {
     if line.kind == LineKind::Hunk {
         return hunk(p, &line.text);
@@ -618,14 +538,10 @@ fn line_wash(row: El, wash: Option<(Color, Color)>) -> El {
     }
 }
 
-/// Inline: the new line with the words the old one had struck in front of those that replaced
-/// them, the new words marked, on a row that's both the removed and the added colour.
 pub fn merged_view(p: &Pal, k: &Kit, file: &FileDiff, old: usize, new: usize, digits: usize, comment: Option<DraftKey>) -> El {
     merged_view_with(p, k, file, old, new, digits, comment, (None, None))
 }
 
-/// `merged_view` with the marks of the threads on its old and new lines; a row that shows both
-/// as one line has one gutter, and the new line's mark is the one it draws.
 #[allow(clippy::too_many_arguments)]
 pub fn merged_view_with(
     p: &Pal,
@@ -652,7 +568,6 @@ pub fn merged_view_with(
             new_mark,
         ));
     }
-    // The new line's colours, split where words went back in and moved past them.
     let mut tokens = Vec::new();
     for (range, paint) in &styled[new].tokens {
         let mut from = range.start;
@@ -676,7 +591,6 @@ pub fn merged_view_with(
     } else {
         let code =
             whole_operators(rich(merge.text.clone(), spans).color(p.text), &merge.text).strikes(merge.removed.iter().map(|r| (r.start, r.end, Some(p.red))));
-        // The struck words are drawn but not copied: what copies is the new line.
         merge.removed.iter().fold(code, |code, r| code.uncopied(r.clone()))
     };
     let r = row()
@@ -690,9 +604,6 @@ pub fn merged_view_with(
     hovering(continuations(r, p, CODE), comment.is_some())
 }
 
-/// One side of a split row: its number and sign, and its code. `None` is the recessed cell where
-/// the other side has a line this one doesn't. A selection keeps to one column, so with `unlit`
-/// the highlight of one that runs through this side isn't drawn.
 fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>)>, digits: usize, old_side: bool, unlit: bool, comment: Option<DraftKey>, mark: Option<El>) -> El {
     let cell = row().grow(1.0).flex_basis(0.0).min_w(0.0).pr(12.0);
     let Some((line, spans)) = line else {
@@ -713,7 +624,6 @@ fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>)>, digits: usize, old_side: 
     }
     let r = cell.items_start().py(1.0).child(gutter(p, &[number], digits, sign, comment, mark)).child(code.on_any_press(
         move |s: &mut App, button, at, tx: &mut Tx| {
-            // Shift goes on from where the selection began, in that column.
             if pressed_in(button, at) && !tx.mods().shift {
                 s.pressed_column = Some(old_side);
             }
@@ -723,9 +633,6 @@ fn half(p: &Pal, line: Option<(&DiffLine, Vec<Span>)>, digits: usize, old_side: 
     hovering(continuations(line_wash(r, wash), p, key), commentable)
 }
 
-/// Split: the old line on the left, the new on the right, on one row as tall as the taller
-/// side. `left` and `right` are line indices, each with the box its comment button writes in.
-/// `old_column` is `selects`'.
 pub fn split_view(
     p: &Pal,
     k: &Kit,
@@ -738,7 +645,6 @@ pub fn split_view(
     split_view_with(p, k, file, left, right, digits, old_column, (None, None))
 }
 
-/// `split_view` with the marks of the threads on its left and right lines.
 #[allow(clippy::too_many_arguments)]
 pub fn split_view_with(
     p: &Pal,
@@ -757,21 +663,17 @@ pub fn split_view_with(
     row().w_full().items_stretch().child(side(left, true, left_mark).key(OLD)).child(el().w(1.0).fill(p.line)).child(side(right, false, right_mark).key(NEW))
 }
 
-/// Split, for a line both sides share (context, or a line shown from a gap).
 pub fn split_context(p: &Pal, line: &DiffLine, spans: Vec<Span>, digits: usize, comment: Option<DraftKey>, old_column: Option<bool>) -> El {
     let left = half(p, Some((line, spans.clone())), digits, true, old_column == Some(false), comment.clone(), None);
     let right = half(p, Some((line, spans)), digits, false, old_column == Some(true), comment, None);
     row().w_full().items_stretch().child(left.key(OLD)).child(el().w(1.0).fill(p.line)).child(right.key(NEW))
 }
 
-/// The spans for line `i` of a file's text (`lines`, by "commit|path" in `key`), lexed whole
-/// the first time, so a string or comment that spans lines colours right.
 pub fn text_spans(p: &Pal, k: &Kit, key: &str, path: &str, lines: &[String], i: usize) -> Vec<Span> {
     if lines.get(i).is_none_or(|l| l.is_empty()) {
         return Vec::new();
     }
     let styled = TEXTS.with(|t| t.borrow().get(key).cloned()).unwrap_or_else(|| {
-        // As added lines, so the text is lexed once, as the new side.
         let as_diff: Vec<DiffLine> = lines.iter().map(|l| DiffLine { kind: LineKind::Added, text: l.clone(), old_number: None, new_number: None }).collect();
         let lang = syntax::lang_for_path(path);
         let lex = |code: &str| -> Vec<(Range<usize>, Paint)> {
@@ -802,12 +704,9 @@ mod tests {
     use super::*;
 
     thread_local! {
-        /// What a middle click last read of the primary selection.
         static PRIMARY: RefCell<Option<String>> = const { RefCell::new(None) };
     }
 
-    /// The fictional export job's rows, in a list as the Changes tab has them (virtualized, in a
-    /// window too short for most of them), under a bar.
     fn view(s: &App, split: bool, mode: DiffMode) -> El {
         view_of(s, job(), split, mode)
     }
@@ -842,16 +741,13 @@ mod tests {
         let keep = std::collections::HashSet::from([file_key(&kept_file)]);
         assert_eq!(forget_all_but(&keep, &["abc123"]), 1 + 2 + 1, "the other file's styles, its two layouts and the other commit's text");
         assert_eq!(kept(), (1, 2, 1));
-        // What's left is the kept file's: asking for it again makes nothing new.
         let again = styles(&kept_file);
         assert!(Rc::ptr_eq(&again, &styles(&kept_file)));
         items(&kept_file, DiffMode::Split);
         items(&kept_file, DiffMode::Inline);
         assert_eq!(kept(), (1, 2, 1));
-        // And what went comes back when it's next drawn, as it was.
         assert_eq!(styles(&other).len(), other.lines.len());
         assert_eq!(kept().0, 2);
-        // The oldest still go first once the limit is passed.
         assert_eq!(forget_all_but(&Default::default(), &[]), 2 + 2 + 1);
         assert_eq!(kept(), (0, 0, 0));
     }
@@ -922,7 +818,6 @@ mod tests {
         }
     }
 
-    /// The highest code cell reading `line` in each column, left to right.
     fn cells(rt: &Runtime<App>, line: &str) -> Vec<[f32; 4]> {
         let mut found: Vec<_> = rt
             .elements()
@@ -936,7 +831,6 @@ mod tests {
         found
     }
 
-    /// Where the first text that starts with `start` is.
     fn at(rt: &Runtime<App>, start: &str) -> ([f32; 4], String) {
         rt.elements()
             .into_iter()
@@ -956,7 +850,6 @@ mod tests {
         clipboard.text().expect("copying wrote the clipboard").to_string()
     }
 
-    /// Drags from one point to another, a frame between moves as a hand's drag has, and copies.
     fn drag(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) -> String {
         rt.pointer_move(from.0, from.1);
         rt.pointer_down(from.0, from.1);
@@ -990,11 +883,9 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = open(inline);
         let (first, last) = (cells(&rt, FIRST)[0], cells(&rt, LAST)[0]);
-        // The struck words stay behind, and the blank line stays.
         assert_eq!(drag(&mut rt, start(first), end(last)), AFTER);
         assert_eq!(drag(&mut rt, end(last), start(first)), AFTER, "dragged up");
 
-        // All of it, rows not built included: the code, without hunk headers.
         command(&mut rt, 'a');
         let all = copied(&mut rt);
         assert!(all.starts_with(AFTER), "{all}");
@@ -1011,7 +902,6 @@ mod tests {
         assert_eq!(drag(&mut rt, end(first), end(second)), format!("\n{SECOND}"));
         assert_eq!(drag(&mut rt, end(second), end(first)), format!("\n{SECOND}"), "dragged up");
         assert_eq!(drag(&mut rt, end(first), start(second)), "\n", "the break alone");
-        // Over the blank line.
         let (brace, last) = (cells(&rt, "}")[0], cells(&rt, LAST)[0]);
         assert_eq!(drag(&mut rt, end(brace), start(last)), "\n\n");
     }
@@ -1034,7 +924,6 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let p = Pal::new(true);
         let (header, _) = at(&rt, "@@");
-        // Its letters in each ink.
         let drawn = |rt: &Runtime<App>| {
             let letters = |ink: Color| {
                 let ink = ink.premul(1.0);
@@ -1064,7 +953,6 @@ mod tests {
         assert_eq!(PRIMARY.take(), Some(want));
     }
 
-    /// A press, a move and a release that all land before the next frame.
     fn flick(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) -> String {
         rt.pointer_move(from.0, from.1);
         rt.pointer_down(from.0, from.1);
@@ -1077,19 +965,16 @@ mod tests {
     #[test]
     fn a_split_selection_takes_the_column_it_began_in() {
         let _serial = crate::test_support::serial();
-        // Select All with nothing selected yet takes the new column.
         let mut rt = open(split);
         command(&mut rt, 'a');
         assert!(copied(&mut rt).starts_with(AFTER));
 
-        // The old column, which isn't the one a selection was last in, in a single frame.
         let mut rt = open(split);
         let (first, last) = (cells(&rt, FIRST)[0], cells(&rt, LAST)[0]);
         assert_eq!(flick(&mut rt, start(first), end(last)), BEFORE);
         command(&mut rt, 'a');
         assert!(copied(&mut rt).starts_with(BEFORE), "and then Select All takes it");
 
-        // Shift-click in the other column goes on down the one it began in.
         let mut rt = open(split);
         let (old, new) = (cells(&rt, FIRST)[0], cells(&rt, SECOND)[1]);
         drag(&mut rt, start(old), end(old));
@@ -1119,7 +1004,6 @@ mod tests {
         }
     }
 
-    /// Split, with only what the job's diff takes out.
     fn removals(s: &App, _: &mut Cx<App>) -> El {
         let mut file = job();
         file.lines.retain(|l| matches!(l.kind, LineKind::Hunk | LineKind::Removed));
@@ -1141,7 +1025,6 @@ mod tests {
     fn a_press_outside_the_pane_leaves_the_column() {
         let _serial = crate::test_support::serial();
         let mut rt = open(split);
-        // Rows scrolled up under the bar.
         rt.wheel(500.0, 150.0, -80.0);
         settle(&mut rt);
         rt.pointer_move(100.0, 10.0);
@@ -1154,7 +1037,6 @@ mod tests {
         assert!(all.contains("cursor: Cursor,") && !all.contains("cursor: Option<RowId>,"), "{all}");
     }
 
-    /// Split, down to the first hunk's `LAST`, so every row fits on screen.
     fn short(s: &App, _: &mut Cx<App>) -> El {
         let mut file = job();
         let last = file.lines.iter().position(|l| l.text == LAST).expect("the job has its impl");
@@ -1170,7 +1052,6 @@ mod tests {
         let (first, last) = (cells(&rt, FIRST)[0], cells(&rt, LAST)[1]);
         assert_eq!(flick(&mut rt, start(first), end(last)), BEFORE);
 
-        // A click, then Shift-click at the far end of the other column, each in a single frame.
         let mut rt = open(short);
         let (first, last) = (cells(&rt, FIRST)[0], cells(&rt, LAST)[1]);
         click(&mut rt, start(first), PointerButton::Primary);
@@ -1178,7 +1059,6 @@ mod tests {
         assert_eq!(flick(&mut rt, end(last), end(last)), BEFORE);
     }
 
-    /// Copies over a clipboard already holding something, which stays if nothing is written.
     fn copy_over(rt: &mut Runtime<App>) -> String {
         let clipboard = rune::clipboard::memory();
         clipboard.set_text("before");
@@ -1192,13 +1072,11 @@ mod tests {
         let _serial = crate::test_support::serial();
         let nothing = |copied: String| assert!(copied.is_empty() || copied == "before", "copied {copied:?}");
 
-        // From the end of an old line into a row only the new side has.
         let mut rt = open(split);
         let (old, new) = (cells(&rt, "    cursor: Option<RowId>,")[0], cells(&rt, "    batch: Batch,")[0]);
         drag(&mut rt, end(old), end(new));
         nothing(copy_over(&mut rt));
 
-        // From a hunk header to the start of the first line.
         let mut rt = open(inline);
         let (header, _) = at(&rt, "@@");
         let first = cells(&rt, FIRST)[0];
@@ -1228,7 +1106,6 @@ mod tests {
         settle(&mut rt);
         assert!(copied(&mut rt).starts_with(AFTER));
 
-        // A right click, as before Copy in a menu, leaves it.
         click(&mut rt, start(old), PointerButton::Secondary);
         assert!(!rt.state.selecting_old_side);
     }

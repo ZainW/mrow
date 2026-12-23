@@ -1,16 +1,8 @@
-//! Tab through a review's page, past the rows that are built, and focus that outlives its row.
-//!
 //! A page is one virtual list: only the rows near the screen exist, and Rune's Tab walks the
 //! controls that exist. So Tab from the last control built would go round to the window's header
 //! (and ⇧Tab from the first, back up into the card's bar) though the page has more to stop at
 //! further on: the next file's head, a long diff away. `watch` hears a Tab that left the page that
 //! way and sends it on instead, to the next row with something to stop at, scrolled into view.
-//! Which rows those are it reads from the rows the page was last drawn from, as the file list's
-//! keys do; it names only rows sure to hold a stop, and one it leaves out costs an early trip
-//! round the window, never a lost key.
-//!
-//! `fold_takes_focus` is for a row that goes from under the keyboard: a file folded while a
-//! control among its lines had focus hands focus to its head.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -23,16 +15,12 @@ use crate::app::{App, DraftKey};
 use crate::data::models::{Discussion, FileDiff};
 use crate::data::store::Loadable;
 
-/// A Tab pressed with focus in a page: the path of what had focus, which way it goes, and the
-/// input it is (`stamp`), so that only focus leaving as that very key is handled reads it.
 struct Leaving {
     from: String,
     back: bool,
     at: Stamp,
 }
 
-/// One piece of input, as a handler sees it: when it arrived (none in a headless run) and the
-/// frame it's handled in. A later key, press or command has another.
 type Stamp = (Option<rune::time::Instant>, u64);
 
 fn stamp(tx: &Tx) -> Stamp {
@@ -43,24 +31,18 @@ thread_local! {
     static LEAVING: RefCell<Option<Leaving>> = const { RefCell::new(None) };
 }
 
-/// The rows of a tab as the page last drew them, and what says which of them hold a stop.
 struct Drawn {
     rows: Rc<Vec<Row>>,
     keys: Rc<Vec<String>>,
-    /// The threads under the changes' lines; none in commit mode or a comparison, which show none.
     placed: Option<Rc<Placed>>,
     files: Rc<Vec<FileDiff>>,
     threads: Rc<Vec<Discussion>>,
-    /// The line a comment is being written on: its file's id and its index.
     writing: Option<(String, usize)>,
-    /// The threads (by id) folded to their row on the changes, which has one stop of its own.
     folded: HashSet<String>,
-    /// What changed since my review, which puts a thread to go to on some rows of the file list.
     since: Option<Rc<crate::data::since::Since>>,
 }
 
 impl Drawn {
-    /// None on the overview, whose few rows Rune's own Tab reaches, and before a page is drawn.
     fn now(s: &App, id: &str, tab: Tab) -> Option<Drawn> {
         let files = s.store.review_files(id).and_then(Loadable::value).cloned().unwrap_or_default();
         let threads = s.store.discussions.get(id).and_then(Loadable::value).cloned().unwrap_or_default();
@@ -83,7 +65,6 @@ impl Drawn {
         })
     }
 
-    /// The lines a row of the changes shows, with its file.
     fn lines(&self, i: usize) -> Option<(usize, Vec<usize>)> {
         match &self.rows[i] {
             Row::Line(f, l) => Some((*f, vec![*l])),
@@ -93,7 +74,6 @@ impl Drawn {
         }
     }
 
-    /// The threads under row `i` of the changes, in the order they're drawn.
     fn under(&self, i: usize) -> Vec<&Discussion> {
         let (Some(placed), Some((f, lines))) = (&self.placed, self.lines(i)) else { return Vec::new() };
         let mut lines = lines;
@@ -101,17 +81,11 @@ impl Drawn {
         lines.iter().flat_map(|&l| placed.on(f, l)).filter_map(|&t| self.threads.get(t)).collect()
     }
 
-    /// Whether a comment is being written under row `i`.
     fn written(&self, i: usize) -> bool {
         let Some((f, lines)) = self.lines(i) else { return false };
         self.writing.as_ref().is_some_and(|(file, line)| lines.contains(line) && self.files.get(f).is_some_and(|d| d.id() == *file))
     }
 
-    /// Whether Tab is sure of somewhere to stop in row `i`: a file's head (its fold and Viewed), a
-    /// long file's "Show the diff", a thread (its Reply, or its comment box; a thread folded to
-    /// its row is one stop whatever it takes), a comment being
-    /// written, the end's comment box, the head of the file list or of a commit, a failed load's
-    /// Try again.
     fn stops(&self, i: usize) -> bool {
         match &self.rows[i] {
             Row::SinceHead
@@ -123,7 +97,6 @@ impl Drawn {
             | Row::Exports(_)
             | Row::Export(..)
             | Row::Composer => true,
-            // A file's row in the list whose reason since my review is a thread to go to.
             Row::Entry(f) => self.files.get(*f).and_then(|file| since::of(self.since.as_deref(), file.path())).is_some_and(since::stops),
             Row::Notice(_, _, expands) => *expands,
             Row::Thread(t) => self.threads.get(*t).is_some_and(takes_replies),
@@ -134,20 +107,16 @@ impl Drawn {
         }
     }
 
-    /// The row with a stop next after row `from`, or with `back` the last before it.
     fn onward(&self, from: usize, back: bool) -> Option<usize> {
         if back { (0..from).rev().find(|&i| self.stops(i)) } else { (from + 1..self.rows.len()).find(|&i| self.stops(i)) }
     }
 
-    /// Where ⇧Tab comes into row `i`: its last stop, as (what it's in, its key), where that's
-    /// known for sure. Elsewhere the row is entered at its first.
     fn last_stop(&self, s: &App, id: &str, i: usize) -> Option<(String, &'static str)> {
         let open = s.store.item(id).is_some_and(|item| item.is_open());
         let foot = |thread: &Discussion| {
             if self.folded.contains(&thread.id) {
                 return Some((format!("thread-{}", thread.id), "fold"));
             }
-            // A thread being replied to ends in its comment box's buttons, which come and go.
             let replying = s.replying.contains(&format!("{id}|{}", thread.id));
             let key = if resolved(thread).is_some() && open { "resolve" } else { "reply" };
             (takes_replies(thread) && !replying).then(|| (format!("thread-{}", thread.id), key))
@@ -168,14 +137,12 @@ fn in_path(key: &str) -> String {
     if key.contains(['/', '%']) || key.starts_with('#') { format!("#!{}", key.replace('%', "%25").replace('/', "%2F")) } else { key.to_string() }
 }
 
-/// The row of `tab`'s list the element at `path` is in: its index among `keys`.
 fn row_of(path: &str, tab: Tab, keys: &[String]) -> Option<usize> {
     let mut parts = path.split('/').skip_while(|part| *part != tab.list_key());
     let row = parts.nth(1)?;
     keys.iter().position(|key| in_path(key) == row)
 }
 
-/// Makes `view`, request `id`'s open `tab`, send a Tab on to rows that aren't built yet.
 pub(super) fn watch(view: El, id: &str, tab: Tab) -> El {
     let id = id.to_string();
     view.on_key_preview(|_: &mut App, ev: &KeyEvent, tx: &mut Tx| {
@@ -185,25 +152,18 @@ pub(super) fn watch(view: El, id: &str, tab: Tab) -> El {
         false
     })
     .on_focus_within_change(move |s: &mut App, within: bool, tx: &mut Tx| {
-        // Focus that leaves by a click, a command or a later key isn't this Tab's doing.
         let Some(leaving) = LEAVING.with(|l| l.borrow_mut().take()).filter(|leaving| !within && leaving.at == stamp(tx)) else { return };
         let Some(drawn) = Drawn::now(s, &id, tab) else { return };
         let Some(to) = row_of(&leaving.from, tab, &drawn.keys).and_then(|from| drawn.onward(from, leaving.back)) else { return };
-        // At once, as Tab moves: the row comes up the page with the lines before it, and the
-        // ring is on it once it's built.
         tx.instant();
         land(tx, tab, drawn.keys[to].clone(), LINE_ROOM);
         match drawn.last_stop(s, &id, to).filter(|_| leaving.back) {
             Some((within, key)) => tx.focus_when_shown_in(within, key, true),
-            // The row's first control.
             None => tx.focus_when_shown_in(tab.list_key(), drawn.keys[to].clone(), true),
         }
     })
 }
 
-/// Before file `f` of request `id` folds, or its notice gives way to its lines: if the keyboard
-/// is on a control among its rows (a thread's Reply, a comment being written, the notice itself),
-/// it goes to the file's fold head, which stays. With the keyboard anywhere else, nothing.
 pub(super) fn fold_takes_focus(s: &App, tx: &mut Tx, id: &str, f: usize) {
     let Some(path) = tx.focused_path().map(str::to_string) else { return };
     let Some(drawn) = Drawn::now(s, id, Tab::Changes) else { return };
@@ -222,7 +182,6 @@ mod tests {
     use crate::data::store::Viewed;
     use crate::ui::actions;
 
-    /// The whole window on a made-up scene, with settings that are never saved.
     fn app(scene: fn(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
@@ -259,31 +218,26 @@ mod tests {
         key(rt, Key::Text(" ".into()), false);
     }
 
-    /// Puts the keyboard on `key` inside `within`, as Tab would.
     fn focus(rt: &mut Runtime<App>, within: &str, key: &str) {
         let (within, key) = (within.to_string(), key.to_string());
         rt.update(move |_, tx| tx.focus_in(within, key, true));
         frames(rt, 3);
     }
 
-    /// What has the keyboard.
     fn at(rt: &Runtime<App>) -> ElementInfo {
         rt.elements().into_iter().find(|e| e.focused && !e.exiting).expect("something has focus")
     }
 
-    /// The key of what has the keyboard, and whether `inside` is in its path.
     fn on(rt: &Runtime<App>, inside: &str) -> Option<String> {
         let e = at(rt);
         e.path.contains(inside).then(|| e.key.unwrap_or_default())
     }
 
-    /// The element keyed `key` whose path has `inside` in it.
     fn find(rt: &Runtime<App>, inside: &str, key: &str) -> ElementInfo {
         let found = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key) && e.path.contains(inside) && e.rect[2] > 0.0);
         found.unwrap_or_else(|| panic!("no {key} in {inside}"))
     }
 
-    /// Tab after Tab until it comes round: every stop, in order.
     fn walk(rt: &mut Runtime<App>) -> Vec<ElementInfo> {
         let mut stops: Vec<ElementInfo> = Vec::new();
         for _ in 0..120 {
@@ -297,12 +251,10 @@ mod tests {
         stops
     }
 
-    /// The keys of `stops` from the first keyed `from` on.
     fn keys_from(stops: &[ElementInfo], from: &str) -> Vec<String> {
         stops.iter().map(|e| e.key.clone().unwrap_or_default()).skip_while(|key| key != from).collect()
     }
 
-    /// Every stop says what it is and has a name: nothing Tab lands on is a mute box.
     fn all_named(stops: &[ElementInfo]) {
         for stop in stops {
             assert!(!stop.role.is_empty() && stop.role != "group", "{} has no role", stop.path);
@@ -316,13 +268,9 @@ mod tests {
         let mut rt = app(crate::scene_changes);
         let stops = walk(&mut rt);
         all_named(&stops);
-        // The header and the sidebar come first, as on every tab (`components`' own walk).
         let keys: Vec<String> = stops.iter().map(|e| e.key.clone().unwrap_or_default()).collect();
         let place = |key: &str| keys.iter().position(|k| k == key).unwrap_or_else(|| panic!("Tab never reaches {key}: {keys:?}"));
         assert!(place("toggle-sidebar") < place("queue") && place("queue") < place("tab-1") && place("tab-1") < place("approve"), "{keys:?}");
-        // Then the page: the file list is one stop, and under it each file's fold, Viewed and any
-        // export disclosure. Threads on its lines follow: a comment's own buttons, Reply, Resolve,
-        // and for a resolved thread, folded to its row, that row alone.
         let page = keys_from(&stops, "approve");
         let list: Vec<&String> = page.iter().filter(|k| k.starts_with("file-entry-") || k.starts_with("folder-")).collect();
         assert_eq!(list.len(), 1, "{page:?}");
@@ -333,7 +281,6 @@ mod tests {
             "fold", "viewed", "fold",
             "fold", "viewed",
         ]);
-        // No line of a diff is a stop, nor the comment button on one.
         assert!(stops.iter().all(|e| e.key.as_deref() != Some("comment") && e.key.as_deref() != Some("thread-mark") && !e.path.ends_with("/line")), "{keys:?}");
         let fold = stops.iter().find(|e| e.key.as_deref() == Some("fold")).unwrap();
         assert_eq!((fold.role, fold.expanded, fold.accessible_name.as_deref()), ("button", Some(true), Some("src/export/job.rs")));
@@ -345,11 +292,9 @@ mod tests {
     fn a_return_visits_reasons_are_on_the_files_rows_and_a_threads_goes_to_the_thread() {
         let _serial = crate::test_support::serial();
         let mut rt = app(crate::scene_since_review);
-        // The card is its one line: the files are named once, in the list under it.
         let said = |rt: &Runtime<App>, text: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(text));
         assert!(said(&rt, "3 files to revisit, 1 no longer in the diff; 1 viewed patch is unchanged."));
         assert!(rt.elements().iter().all(|e| !e.path.contains("since:") && !e.path.contains("since-more")));
-        // A row says every reason its file has, the most pressing first, after its path.
         let rows: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "treeitem").filter_map(|e| e.accessible_name).collect();
         assert_eq!(
             rows,
@@ -360,12 +305,10 @@ mod tests {
                 "web/src/exports.ts",
             ]
         );
-        // It writes two and counts the rest; that a file was never marked is the mark's to say.
         for written in ["Unseen reply", "Changed again", "1 more", "New in the diff"] {
             assert!(said(&rt, written), "{written} is on a row");
         }
         assert!(!said(&rt, "Thread on older lines") && !said(&rt, "Not marked viewed") && !said(&rt, "Changed"));
-        // Tab stops once in the list, then at the one reason that goes somewhere: the reply.
         focus(&mut rt, "since-review", "since-all");
         let mut stops = Vec::new();
         for _ in 0..12 {
@@ -379,7 +322,6 @@ mod tests {
         let (key, role, name) = stops.last().unwrap();
         assert_eq!((key.as_str(), *role, name.as_str()), ("since-reply", "button", "Show thread: Unseen reply, src/export/job.rs"), "{stops:?}");
         assert_eq!(stops.iter().filter(|(key, ..)| key.starts_with("file-entry-")).count(), 1, "{stops:?}");
-        // Return on it is its own, not the row's: the thread, where the row goes to the file.
         back_tab(&mut rt);
         assert_eq!(at(&rt).key.as_deref(), Some("since-reply"));
         enter(&mut rt);
@@ -391,7 +333,6 @@ mod tests {
     #[test]
     fn the_hidden_files_line_counts_those_that_want_another_look() {
         let _serial = crate::test_support::serial();
-        // Both tests are hidden, and both are new since my review.
         let rt = app(crate::scene_changes_stacked);
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("2 hidden · 2 new")));
         assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("4 files to revisit, 1 no longer in the diff; 1 viewed patch is unchanged.")));
@@ -469,7 +410,6 @@ mod tests {
         assert_eq!(on(&rt, "file-1").as_deref(), Some("viewed"));
     }
 
-    /// Marks thread `id` of the selected request resolved or not, as the forge's answer would.
     fn settle(rt: &mut Runtime<App>, id: &str, done: bool) {
         rt.update(|s, _| {
             let item = s.store.selected_id.clone().unwrap();
@@ -494,7 +434,6 @@ mod tests {
         assert_eq!((on(&rt, "thread-t1").as_deref(), at(&rt).accessible_name.as_deref()), (Some("resolve"), Some("Unresolve Thread")));
         space(&mut rt);
         assert_eq!(rt.state.store.asked_resolved.last(), Some(&("t1".to_string(), false)));
-        // Reply is the stop before it, and Return there opens the reply with the caret in it.
         back_tab(&mut rt);
         assert_eq!(on(&rt, "thread-t1").as_deref(), Some("reply"));
         enter(&mut rt);
@@ -523,7 +462,6 @@ mod tests {
         assert_eq!(on(&rt, "overview-rows").as_deref(), Some("branch"));
     }
 
-    /// The changes, of two files too long to show until asked.
     fn long_files(s: &mut App) {
         crate::scene_changes(s);
         let id = s.store.selected_id.clone().unwrap();
@@ -548,12 +486,10 @@ mod tests {
     fn a_file_folded_from_under_the_keyboard_hands_it_to_its_head() {
         let _serial = crate::test_support::serial();
         let mut rt = app(crate::scene_changes);
-        // The reader is in the first file, with the keyboard on a thread under one of its lines.
         rt.update(|s, tx| go(s, tx, Jump::File(Some(0))));
         frames(&mut rt, 6);
         focus(&mut rt, "thread-t1", "reply");
         assert_eq!(on(&rt, "changes-rows/line:0:23").as_deref(), Some("reply"));
-        // V marks the file viewed, which folds it: the thread goes, and its head has the keyboard.
         rt.key(KeyEvent::from(Key::Text("v".into())));
         frames(&mut rt, 6);
         let item = rt.state.store.selected().cloned().unwrap();
@@ -581,13 +517,11 @@ mod tests {
         let offered = |rt: &Runtime<App>| actions::listed(&rt.state).into_iter().find(|c| c.id == "resolve-thread").map(|c| c.title);
         let refused = |rt: &Runtime<App>| actions::unavailable(&rt.state).into_iter().find(|(title, _)| title.ends_with("Resolve Thread")).map(|(_, why)| why);
 
-        // No thread picked: the palette leaves it out and says why, and the key says the same.
         assert_eq!((offered(&rt), refused(&rt).as_deref()), (None, Some("Press N to pick a thread to resolve.")));
         e(&mut rt);
         assert_eq!(rt.state.store.toast.take().as_deref(), Some("Press N to pick a thread to resolve."));
         assert!(rt.state.store.asked_resolved.is_empty());
 
-        // An open thread resolves; a resolved one reopens, and the command says which.
         pick(&mut rt, "t1");
         assert_eq!((offered(&rt).as_deref(), refused(&rt)), (Some("Resolve Thread"), None));
         assert_eq!(actions::keys_for("resolve-thread").map(|keys| keys.to_string()).as_deref(), Some("e"));
@@ -597,11 +531,9 @@ mod tests {
         e(&mut rt);
         assert_eq!(rt.state.store.asked_resolved, [("t1".to_string(), true), ("t4".to_string(), false)]);
         assert_eq!(rt.state.store.toast, None);
-        // Its button's tip is for the key, while the keys are on its thread.
         assert_eq!(find(&rt, "thread-t4", "resolve").help.as_deref(), Some("Unresolve Thread E"));
         assert_eq!(find(&rt, "thread-t1", "resolve").help, None);
 
-        // A thread of my pending comment alone has nothing to resolve yet.
         pick(&mut rt, "draft-22");
         assert_eq!((offered(&rt), refused(&rt).as_deref()), (None, Some("This thread can’t be resolved.")));
         e(&mut rt);
@@ -612,7 +544,6 @@ mod tests {
     #[test]
     fn tab_goes_on_to_rows_a_long_diff_hasnt_built_and_shift_tab_back() {
         let _serial = crate::test_support::serial();
-        // Forty files of three hundred lines: the next file's head is never built with this one's.
         let mut rt = app(crate::scene_big_diff);
         focus(&mut rt, "file-0", "viewed");
         assert!(rt.elements().iter().all(|e| !e.path.contains("/file-1/")), "the second file isn't built yet");
@@ -626,7 +557,6 @@ mod tests {
         back_tab(&mut rt);
         assert_eq!(on(&rt, "/file-0/").as_deref(), Some("viewed"), "⇧Tab comes back in at the row's last stop");
 
-        // A Tab that stayed in the page leaves nothing behind for focus that moves by other means.
         tab(&mut rt);
         tab(&mut rt);
         assert_eq!(on(&rt, "/file-1/").as_deref(), Some("viewed"));
@@ -634,7 +564,6 @@ mod tests {
         frames(&mut rt, 3);
         assert_eq!(at(&rt).key.as_deref(), Some("refresh"));
 
-        // A thread under a line far down is a stop on the way, entered backwards at its last.
         rt.update(|s, tx| go(s, tx, Jump::File(Some(0))));
         frames(&mut rt, 6);
         focus(&mut rt, "file-0", "viewed");
@@ -644,14 +573,12 @@ mod tests {
                 break;
             }
         }
-        // It's resolved, so it starts folded: its one row is the stop.
         assert_eq!(on(&rt, "thread-t3").as_deref(), Some("fold"));
         tab(&mut rt);
         assert_eq!(on(&rt, "/file-12/").as_deref(), Some("fold"));
         back_tab(&mut rt);
         assert_eq!(on(&rt, "thread-t3").as_deref(), Some("fold"));
 
-        // Past the last file there is nothing more to stop at: Tab leaves the page.
         rt.update(|s, tx| go(s, tx, Jump::File(Some(39))));
         frames(&mut rt, 6);
         focus(&mut rt, "file-39", "viewed");
@@ -667,7 +594,6 @@ mod tests {
         assert_eq!((again.role, again.focusable, again.accessible_name.as_deref()), ("button", true, Some("Try loading the conversation again")));
         focus(&mut rt, "conversation-rows", "load-again");
         enter(&mut rt);
-        // Offline, as a headless run is, nothing is asked; the keyboard stays on the button.
         assert_eq!(on(&rt, "conversation-rows").as_deref(), Some("load-again"));
 
         let id = rt.state.store.selected_id.clone().unwrap();
@@ -691,11 +617,9 @@ mod tests {
             ("hover-person-reviewer-tomas.v", "Tomás Varga, Approved"),
         ];
         assert_eq!(people, expected.map(|(key, name)| (key.to_string(), "img", name.to_string())));
-        // The keyboard resting on one opens their card.
         focus(&mut rt, "overview-rows", "hover-person-reviewer-robin");
         assert!(matches!(rt.state.hover.shown().map(|t| &t.subject), Some(crate::ui::hover::Subject::Person { person, .. }) if person.username == "robin"));
 
-        // The faces down the threads stay the pointer's.
         let mut rt = app(|s| {
             crate::scene_hover_person(s);
             s.pending_jump = Some(Jump::Tab(Tab::Conversation));
@@ -704,7 +628,6 @@ mod tests {
         assert!(!faces.is_empty() && faces.iter().all(|e| !e.focusable));
         assert!(walk(&mut rt).iter().all(|e| !e.key.as_deref().is_some_and(|k| k.starts_with("hover-person-"))));
 
-        // With the experiment off nobody's picture is a stop: there's no card to open.
         let mut rt = app(crate::scene_to_review);
         assert!(walk(&mut rt).iter().all(|e| e.role != "img"));
     }
@@ -726,20 +649,17 @@ mod tests {
     #[test]
     fn a_comment_box_opened_from_the_keyboard_has_the_caret_on_either_tab() {
         let _serial = crate::test_support::serial();
-        // The first thread is on a line, so both tabs draw it: only the open one builds its box.
         for scene in [crate::scene_discussion as fn(&mut App), crate::scene_changes] {
             for (button, starts) in [("reply", "reply-"), ("edit-7", "revise-"), ("edit-21", "edit-")] {
                 let mut rt = app(scene);
                 focus(&mut rt, "thread-t1", button);
                 enter(&mut rt);
                 let field = at(&rt);
-                // The box's key is its kind and the request's id; the buttons' own keys have no id in them.
                 let boxes = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&format!("{starts}gitlab:")))).count();
                 assert_eq!((field.role, boxes), ("textbox", 1), "{button}");
                 assert!(field.path.contains("thread-t1") && field.path.contains(starts), "{button}: {}", field.path);
             }
         }
-        // C and R, the keys for the same.
         let mut rt = app(crate::scene_talk_keys);
         rt.key(KeyEvent::from(Key::Text("r".into())));
         frames(&mut rt, 4);
@@ -767,7 +687,6 @@ mod tests {
         assert_eq!(on(&rt, "conversation-rows").as_deref(), Some("delete-7"));
     }
 
-    /// The words of the tip on screen, its keycaps after them.
     fn tip(rt: &Runtime<App>) -> Option<String> {
         rt.help_tooltip().map(|(words, _)| words.to_string())
     }
@@ -777,7 +696,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = app(crate::scene_big_diff);
         focus(&mut rt, "file-0", "fold");
-        // Head after head, some of them rows this module sent Tab on to: a ring, never a card.
         let mut heads = Vec::new();
         for _ in 0..9 {
             tab(&mut rt);
@@ -791,8 +709,6 @@ mod tests {
             frames(&mut rt, 40);
             assert_eq!(tip(&rt), None);
         }
-        // The pointer resting on Viewed is told what it does and the key for it, and a screen
-        // reader the key, wherever the keyboard is.
         let viewed = at(&rt);
         assert_eq!(viewed.key.as_deref(), Some("viewed"));
         rt.pointer_move(viewed.rect[0] + viewed.rect[2] / 2.0, viewed.rect[1] + viewed.rect[3] / 2.0);
@@ -801,7 +717,6 @@ mod tests {
         let tree = rt.accessibility_tree();
         let heard = tree.nodes.iter().map(|(_, n)| n).find(|n| n.author_id() == Some("viewed")).expect("Viewed is in the tree");
         assert_eq!(heard.keyboard_shortcut(), Some("V"));
-        // A press still lands on the checkbox under the tip's layer.
         rt.pointer_down(viewed.rect[0] + 10.0, viewed.rect[1] + 10.0);
         rt.pointer_up(viewed.rect[0] + 10.0, viewed.rect[1] + 10.0);
         frames(&mut rt, 4);
@@ -812,7 +727,6 @@ mod tests {
     fn a_threads_place_keeps_its_tip_for_the_pointer_and_resolve_names_e_on_the_picked_thread() {
         let _serial = crate::test_support::serial();
         let mut rt = app(crate::scene_discussion);
-        // Thread after thread has a place: Tab to one opens nothing.
         focus(&mut rt, "thread-t1", "show-line");
         frames(&mut rt, 40);
         assert_eq!(tip(&rt), None);
@@ -821,7 +735,6 @@ mod tests {
         frames(&mut rt, 45);
         assert_eq!(tip(&rt).as_deref(), Some("Show this line in the changes"));
         rt.pointer_move(700.0, 816.0);
-        // Resolve says its word on its face; only the thread the keys are on has a key to add.
         focus(&mut rt, "thread-t1", "resolve");
         frames(&mut rt, 40);
         assert_eq!(tip(&rt), None);

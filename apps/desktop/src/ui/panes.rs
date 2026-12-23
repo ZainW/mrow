@@ -1,9 +1,3 @@
-//! The window's two dividers: the sidebar's edge and the Ask pane's. Each is a separator the
-//! pointer drags, the keyboard steps and a screen reader sets, made of what rune-kit's own split
-//! view is made of: `PaneState` for a width in its range, the headless split drag for the pointer
-//! and the keys, and `Grip` for a drag whose release never comes. The shell around them, and how a
-//! pane opens and closes, stay Mrow's (`motion::dock`).
-
 use rune::{Cursor, Direction, Drag, El, Key, KeyEvent, Orientation, Phase, PointerEvent, PointerHandler, Transition, Tx, el};
 use rune_kit::Grip;
 use rune_kit::headless::split_drag::{
@@ -16,11 +10,8 @@ use crate::data::prefs;
 use crate::ui::theme::{GUTTER, Pal};
 use crate::ui::tips::{self, Tip};
 
-/// Points an arrow key moves a divider, and Shift with it.
 const STEP: f32 = 8.0;
 const COARSE: f32 = 32.0;
-/// How far the pointer travels before a press on a divider is a drag: a click, or the two of a
-/// double-click, leaves the width alone.
 const SLOP: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +22,6 @@ pub enum Pane {
 
 const PANES: [Pane; 2] = [Pane::Sidebar, Pane::Ask];
 
-/// The drags on the two dividers, each from the width it started at.
 #[derive(Default)]
 pub struct Grips {
     sidebar: Grip<SplitDragState>,
@@ -45,31 +35,23 @@ impl Grips {
 }
 
 impl Pane {
-    /// The pane at `width`: its range, and the width a fresh install starts at, which a
-    /// double-click on the divider goes back to. A drag stops at the narrowest: closing a pane
-    /// stays with its button and its shortcut.
     fn state(self, s: &App, width: f32) -> PaneState {
         let (default, min, max) = match self {
             Pane::Sidebar if s.sidebar_capped() => (prefs::SIDEBAR_WIDTH, 240.0, crate::ui::COMPACT_SIDEBAR),
-            // Beside Ask, no wider than leaves the review's card its floor with Ask at its
-            // narrowest: a drag never takes the window to where the sidebar would be held.
             Pane::Sidebar if s.asking() && s.window_width.get() > 0.0 => {
                 let room = s.window_width.get() - 2.0 * GUTTER - crate::app::CARD_FLOOR - crate::app::ASK_NARROWEST;
                 (prefs::SIDEBAR_WIDTH, 240.0, room.floor().clamp(crate::ui::COMPACT_SIDEBAR, 520.0))
             }
             Pane::Sidebar => (prefs::SIDEBAR_WIDTH, 240.0, 520.0),
-            // No wider than leaves the review's card its floor.
             Pane::Ask => (prefs::ASK_WIDTH, crate::app::ASK_NARROWEST, s.fit().ask.map_or(680.0, |room| room.min(680.0))),
         };
         PaneState::new(default as f32).range(min, max).with_width(width)
     }
 
-    /// `width` within the pane's range, on a whole point.
     fn fit(self, s: &App, width: f32) -> f32 {
         self.state(s, width).width()
     }
 
-    /// The width the pane is drawn at, which is where a drag or a step starts from.
     fn width(self, s: &App) -> f32 {
         match self {
             Pane::Sidebar => s.sidebar_shown(),
@@ -77,9 +59,6 @@ impl Pane {
         }
     }
 
-    /// Whether the pane is drawn narrower than the width chosen for it, in a window with no room
-    /// for that: its divider then moves the drawn width, and the chosen one is neither changed
-    /// nor saved.
     fn held(self, s: &App) -> bool {
         match self {
             Pane::Sidebar => s.sidebar_capped(),
@@ -87,7 +66,6 @@ impl Pane {
         }
     }
 
-    /// True when the width changed.
     fn set(self, s: &mut App, width: f32) -> bool {
         if self.held(s) {
             if self.width(s) == width {
@@ -113,9 +91,7 @@ impl Pane {
         }
     }
 
-    /// Keeps the width for the next launch, where it has always been kept.
     fn save(self, s: &App) {
-        // A drag on a pane held narrower than chosen is its own; the chosen width stays.
         if self.held(s) {
             return;
         }
@@ -139,13 +115,10 @@ impl Pane {
         }
     }
 
-    /// Which way widens the pane: toward the card, so a divider goes where the pointer or the
-    /// arrow does.
     fn direction(self, flow: Direction) -> DragDirection {
         DragDirection::from_reversed((self == Pane::Ask) ^ (flow == Direction::Rtl))
     }
 
-    /// A width from the keyboard or a screen reader: there at once, and saved.
     fn resize(self, s: &mut App, width: f32, tx: &mut Tx) {
         let width = self.fit(s, width);
         if self.set(s, width) {
@@ -156,8 +129,6 @@ impl Pane {
         }
     }
 
-    /// Back to the width it came with. From a double-click the edge travels there on the panes'
-    /// spring, the card's contents with it; from the keyboard it's there at once.
     fn reset(self, s: &mut App, tx: &mut Tx, glide: bool) {
         let default = self.state(s, self.width(s)).default_width();
         if !self.set(s, default) {
@@ -173,12 +144,10 @@ impl Pane {
 
     fn drag(self, s: &mut App, d: &mut Drag, tx: &mut Tx) {
         match d.phase {
-            // The view runs after this one, which is what puts `watch` on the root.
             Phase::Down => {
                 let at = self.state(s, self.width(s));
                 let mut held = SplitDragState::Idle;
                 held.step(SplitDragEvent::press(0.0, self.width(s), at.min_width(), at.max_width()), &SplitDragConfig::points());
-                // A drag still held never heard its release: the width it left is the pane's.
                 if self.grip(s).press(held, Some(d.window_point())).is_some() {
                     self.save(s);
                 }
@@ -186,7 +155,6 @@ impl Pane {
             Phase::Move => {
                 let cfg = SplitDragConfig::points().threshold(SLOP).direction(self.direction(d.direction()));
                 let live = self.grip(s).moved(d.window_point()).and_then(|held| held.step(SplitDragEvent::Moved { position: d.dx }, &cfg).live());
-                // Against a stop, or within a point, nothing on the page moves.
                 if !live.is_some_and(|width| {
                     let width = self.fit(s, width);
                     self.set(s, width)
@@ -200,8 +168,6 @@ impl Pane {
                     held.step(event, &SplitDragConfig::points()).effect
                 });
                 match ended {
-                    // Escape, or the pointer taken away: the width the drag started from, which
-                    // is the one that was saved. The edge goes back on the panes' spring.
                     Some(SplitDragEffect::Cancel { restore, .. }) => {
                         if self.set(s, restore) {
                             s.panes_move();
@@ -221,7 +187,6 @@ impl Pane {
             .end(at.max_width());
         match step_key(self.width(s), ev, &cfg) {
             SplitKeyOutcome::Set { value, .. } => self.resize(s, value, tx),
-            // Return and Space are the keyboard's double-click. Held, they're still one.
             SplitKeyOutcome::Unhandled if plain(ev) && (ev.key == Key::Enter || matches!(&ev.key, Key::Text(t) if t == " ")) => {
                 if tx.key_repeat() {
                     tx.live_only();
@@ -229,7 +194,6 @@ impl Pane {
                     self.reset(s, tx, false);
                 }
             }
-            // The app's shortcuts, and Tab.
             SplitKeyOutcome::Unhandled => return false,
         }
         true
@@ -241,10 +205,6 @@ fn plain(ev: &KeyEvent) -> bool {
     !(m.cmd || m.ctrl || m.alt || m.logo || m.shift)
 }
 
-/// A pane's divider, a child of the card's wrap: the sidebar's astride its edge, Ask's the
-/// gutter before it. The keyboard comes to each between the two panes it parts and shows where it
-/// is as a line down the edge; a press on one leaves the keyboard where it was, so a comment
-/// being written keeps its caret through a resize.
 pub fn grip(s: &App, p: &Pal, pane: Pane) -> El {
     let at = pane.state(s, pane.width(s));
     let (key, label, of) = match pane {
@@ -257,7 +217,6 @@ pub fn grip(s: &App, p: &Pal, pane: Pane) -> El {
         .orientation(Orientation::Vertical)
         .label(label)
         .controls(of)
-        // Its value is the pane's width, which a reader's increment and decrement step.
         .range_value(f64::from(pane.width(s)), f64::from(at.min_width()), f64::from(at.max_width()))
         .range_step(f64::from(STEP))
         .w(GUTTER)
@@ -272,24 +231,15 @@ pub fn grip(s: &App, p: &Pal, pane: Pane) -> El {
         .keyboard_focus_only()
         .preserve_focus_on_press(true)
         .tab_always(true)
-        // A ring drawn in to the strip's middle is a line: two points wide, down the edge.
         .focus_ring(1.0, -GUTTER / 2.0, p.accent);
-    // Two tips: the keyboard arriving is told its own keys, and the pointer its gestures, on a
-    // layer over the divider that takes no focus.
     let e = Tip::new("Resize with the arrow keys").row("Default width").keys(tips::keys("enter")).on(e);
     let e = e.child(Tip::new("Drag to resize").row("Double-click for the default width").cover());
-    // A gutter wide, and as tall as the card: the card's wrap has a gutter under it too.
     match pane {
-        // Before the card in the tree, which is where Tab finds it, and over the card's edge on
-        // the page, which is where the pointer does.
         Pane::Sidebar => e.pin(Some(-GUTTER / 2.0), Some(0.0), None, Some(GUTTER)).paint_order(1),
         Pane::Ask => e.pin(None, Some(0.0), Some(0.0), Some(GUTTER)),
     }
 }
 
-/// While a divider is held the root hears the pointer too. A second move the drag never heard
-/// means its release was lost (the divider left the window mid-drag, with its pane), and the
-/// pane keeps the width the drag left it at.
 pub fn watch(s: &App, root: El) -> El {
     if !s.grips.held() {
         return root;
@@ -321,7 +271,6 @@ mod tests {
     const SIDEBAR: &str = "sidebar-resize";
     const ASK: &str = "ask-resize";
 
-    /// The window on a review with both panes open, on settings that are never saved.
     fn window_with(prefs: Prefs) -> Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         prefs::set_ephemeral(Some(prefs));
@@ -350,7 +299,6 @@ mod tests {
         rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no element {key}"))
     }
 
-    /// How wide the review's card is drawn.
     fn card(rt: &Runtime<App>) -> f32 {
         rt.elements().into_iter().find(|e| e.path.ends_with("card-wrap/card")).expect("the card").rect[2]
     }
@@ -359,12 +307,10 @@ mod tests {
         rt.elements().iter().any(|e| e.key.as_deref() == Some(key) && !e.exiting)
     }
 
-    /// The widths of the sidebar and of Ask.
     fn widths(rt: &Runtime<App>) -> (f32, f32) {
         (rt.state.sidebar_width, rt.state.ask_width)
     }
 
-    /// The widths the next launch would open with.
     fn saved() -> (f64, f64) {
         prefs::read(|p| (p.sidebar_width, p.ask_width))
     }
@@ -380,7 +326,6 @@ mod tests {
         assert!(named(rt, key).focused);
     }
 
-    /// Presses the middle of `key` and leaves the button down.
     fn grab(rt: &mut Runtime<App>, key: &str) -> (f32, f32) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
         rt.pointer_move(x, y);
@@ -420,7 +365,6 @@ mod tests {
         key(&mut rt, Key::Enter, false);
         assert_eq!((widths(&rt).0, saved().0), (300.0, 300.0), "Return goes back to the default width");
 
-        // Ask's divider is on its left: the arrows move the divider, so Left widens the pane.
         focus(&mut rt, ASK);
         key(&mut rt, Key::Left, false);
         assert_eq!(widths(&rt).1, 408.0);
@@ -457,7 +401,6 @@ mod tests {
         assert!(stops[sidebar + 1].contains("card-wrap/card"), "before the page: {}", stops[sidebar + 1]);
         assert!(stops[ask - 1].contains("card-wrap/card"), "after the page: {}", stops[ask - 1]);
         assert!(stops[ask + 1].contains("ask-column"), "before Ask: {}", stops[ask + 1]);
-        // Where the keyboard is shows; a press on a divider leaves the keyboard where it was.
         focus(&mut rt, SIDEBAR);
         key(&mut rt, Key::Right, false);
         assert!(named(&rt, SIDEBAR).focus_visible);
@@ -493,7 +436,6 @@ mod tests {
         assert_eq!((widths(&rt).0, saved().0), (280.0, 280.0), "the release keeps it");
         assert!(!rt.state.grips.held());
 
-        // Ask's divider widens it to the left.
         let (x, y) = grab(&mut rt, ASK);
         rt.pointer_move(x - 50.0, y);
         rt.frame(1.0 / 60.0);
@@ -510,11 +452,8 @@ mod tests {
     #[test]
     fn a_click_leaves_the_width_and_a_double_click_goes_back_to_the_default() {
         let _serial = crate::test_support::serial();
-        // Widths the window has room for beside the review's card: wider, Ask would be drawn
-        // narrower than chosen, and its divider would move that and not the width chosen.
         let mut rt = window_with(Prefs { sidebar_width: 420.0, ask_width: 440.0, ..Prefs::default() });
         assert_eq!(widths(&rt), (420.0, 440.0), "the widths it opens with are the ones kept");
-        // A press that wobbles a point is still a click.
         let (x, y) = grab(&mut rt, SIDEBAR);
         rt.pointer_move(x + 1.0, y);
         rt.pointer_up(x + 1.0, y);
@@ -564,8 +503,6 @@ mod tests {
         rt.pointer_move(x + 60.0, y);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.grips.held() && widths(&rt).0 == 360.0);
-        // The sidebar closes under the drag (its shortcut) and takes the divider with it: Rune
-        // ends the drag as cancelled, so the width is the one it started from.
         rt.update(|s, tx| crate::ui::actions::toggle_sidebar(s, tx));
         frames(&mut rt, 60);
         assert!(!on_screen(&rt, SIDEBAR) && !rt.state.grips.held());
@@ -573,7 +510,6 @@ mod tests {
         rt.pointer_up(x + 60.0, y);
         frames(&mut rt, 4);
 
-        // A grip left held with nothing to hear its release: two moves it never heard let go.
         rt.update(|s, tx| crate::ui::actions::toggle_sidebar(s, tx));
         frames(&mut rt, 60);
         rt.update(|s, _| {
@@ -588,7 +524,6 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(!rt.state.grips.held());
         assert_eq!((widths(&rt).0, saved().0), (372.0, 372.0), "the pane stays where the drag left it");
-        // And the divider drags again.
         let (x, y) = grab(&mut rt, SIDEBAR);
         rt.pointer_move(x + 20.0, y);
         rt.pointer_up(x + 20.0, y);
@@ -632,8 +567,6 @@ mod tests {
     fn a_closed_pane_has_no_divider_and_the_header_above_one_still_moves_the_window() {
         let _serial = crate::test_support::serial();
         let mut rt = window();
-        // The dividers start under the header, so a press in the header at a divider's x is the
-        // header's: it moves the window and no width.
         for key in [SIDEBAR, ASK] {
             let grip = named(&rt, key).rect;
             assert!(grip[1] >= HEADER_HEIGHT, "{key} starts under the header: {grip:?}");
@@ -647,7 +580,6 @@ mod tests {
             frames(&mut rt, 2);
         }
         assert_eq!(widths(&rt), (300.0, 400.0));
-        // Closing a pane takes its divider at once, and the pane still leaves on its spring.
         rt.update(|s, tx| {
             crate::ui::actions::toggle_sidebar(s, tx);
             crate::ui::actions::toggle_ask(s, tx);
@@ -664,16 +596,11 @@ mod tests {
     #[test]
     fn the_panes_fit_a_window_by_what_the_reviews_card_needs() {
         use crate::app::Fit;
-        // No Ask, or a window not yet measured: nothing is held.
         assert_eq!(Fit::of(900.0, Some(300.0), None), Fit::default());
         assert_eq!(Fit::of(0.0, Some(300.0), Some(400.0)), Fit::default());
-        // Room for everything: Ask may be as wide as leaves the card 360.
         assert_eq!(Fit::of(1240.0, Some(300.0), Some(400.0)), Fit { ask: Some(564.0), sidebar_capped: false });
-        // Less: Ask gives way first, down to its narrowest.
         assert_eq!(Fit::of(1000.0, Some(300.0), Some(400.0)), Fit { ask: Some(324.0), sidebar_capped: false });
-        // Then the sidebar is held to its compact width.
         assert_eq!(Fit::of(900.0, Some(300.0), Some(400.0)), Fit { ask: Some(320.0), sidebar_capped: true });
-        // A sidebar already that narrow, or closed, isn't held.
         assert_eq!(Fit::of(900.0, Some(240.0), Some(400.0)), Fit { ask: Some(320.0), sidebar_capped: false });
         assert_eq!(Fit::of(700.0, None, Some(400.0)), Fit { ask: Some(320.0), sidebar_capped: false });
     }
@@ -691,7 +618,6 @@ mod tests {
         let said: Vec<f64> = node(&tree, ASK).expect("Ask's divider")["range"].as_array().expect("a range").iter().filter_map(Value::as_f64).collect();
         assert_eq!(said, vec![324.0, 320.0, 324.0, 8.0], "a screen reader hears the width drawn, and how far it goes");
 
-        // A drag starts from the drawn edge, goes no wider, and leaves the chosen width alone.
         let (x, y) = grab(&mut rt, ASK);
         rt.pointer_move(x + 3.0, y);
         rt.frame(1.0 / 60.0);
@@ -705,7 +631,6 @@ mod tests {
         assert_eq!(rt.state.ask_shown(), 322.0);
         assert_eq!((widths(&rt).1, saved().1), (400.0, 400.0), "the drag neither changes nor saves the width chosen");
 
-        // Smaller still, Ask is at its narrowest and the sidebar is held to its compact width.
         resize(&mut rt, (900.0, 820.0));
         assert!(!rt.state.compact.get() && rt.state.sidebar_capped());
         assert_eq!(drawn(&rt), (250.0, 314.0, 320.0));
@@ -715,7 +640,6 @@ mod tests {
         frames(&mut rt, 4);
         assert_eq!((rt.state.sidebar_shown(), widths(&rt).0, saved().0), (244.0, 300.0, 300.0), "its divider moves the drawn width, as in a compact window");
 
-        // Ask closed, the window has room for the sidebar chosen; wide again, for both.
         rt.update(|s, tx| crate::ui::actions::toggle_ask(s, tx));
         frames(&mut rt, 60);
         assert_eq!(named(&rt, "sidebar-slot").rect[2], 300.0);
@@ -774,7 +698,6 @@ mod tests {
         key(&mut rt, Key::Enter, false);
         assert_eq!(rt.state.sidebar_shown(), 250.0, "Return goes back to the default, held to the compact maximum");
         assert_eq!((rt.state.sidebar_width, saved().0), (420.0, 420.0));
-        // A double-click on the divider follows the same rule.
         key(&mut rt, Key::Home, false);
         assert_eq!(rt.state.sidebar_shown(), 240.0);
         let (x, y) = rt.find(SIDEBAR).expect(SIDEBAR);

@@ -1,8 +1,3 @@
-//! Settings → Shortcuts (experimental; Settings → Experimental → Custom shortcuts): every
-//! command with the keys it answers to, each in a recorder that takes new ones. A change is
-//! kept in settings and works at once: `actions::rebind` hands the menu bar its new keys, and
-//! `on_key` reads them on the next press.
-
 use std::collections::HashMap;
 
 use rune::{El, Shortcut, Tx, col, el, row, text};
@@ -15,35 +10,24 @@ use crate::ui::icons as I;
 use crate::ui::theme::{LineHeight, MEDIUM, Pal, SEMIBOLD, ui};
 use crate::ui::tips;
 
-/// The recorder's field, wide enough for four keys' caps.
 const RECORDER_WIDTH: f32 = 190.0;
-/// A row's Reset button, and the room kept for it on rows with nothing to reset.
 const RESET_WIDTH: f32 = 28.0;
 const ROW_HEIGHT: f32 = 32.0;
-/// The room a recorder's focus ring has above and below the field, inside the box that clips it.
 const RING_ROOM: f32 = 3.0;
-/// The room under every command's row, and a line of what its recorder refused.
 const NOTE_HEIGHT: f32 = 16.0;
-/// Between a recorder and what it refused.
 const NOTE_GAP: f32 = 4.0;
 
-/// The recorders that have been pressed, by command, and whether Reset All waits on a second
-/// press.
 #[derive(Default)]
 pub struct State {
     recorders: HashMap<&'static str, ShortcutRecorderState>,
-    pub resetting: bool,
+    pub reset_all_armed: bool,
 }
 
 impl State {
-    /// Whether what `recorder` holds is out of date: its command's keys changed some other
-    /// way (Reset, Reset All) while it wasn't recording.
     fn stale(recorder: &ShortcutRecorderState, keys: Option<&Shortcut>) -> bool {
         !recorder.is_recording() && recorder.shortcut() != keys
     }
 
-    /// The recorder for the command `id` as the view draws it: the one a press started, or a
-    /// still one showing `keys`.
     fn shown(&self, id: &str, keys: Option<&Shortcut>) -> ShortcutRecorderState {
         match self.recorders.get(id) {
             Some(recorder) if !Self::stale(recorder, keys) => recorder.clone(),
@@ -51,7 +35,6 @@ impl State {
         }
     }
 
-    /// The recorder a press or a key goes to.
     fn recorder(&mut self, id: &'static str) -> &mut ShortcutRecorderState {
         let keys = actions::keys_for(id);
         let recorder = self.recorders.entry(id).or_insert_with(|| ShortcutRecorderState::new(keys.clone()));
@@ -61,8 +44,6 @@ impl State {
         recorder
     }
 
-    /// The recorder for `id` showing `keys` as refused, as recording keys something else
-    /// answers to leaves it: for scenes.
     pub fn refuse(&mut self, id: &'static str, keys: Shortcut) {
         let recorder = self.recorder(id);
         recorder.begin();
@@ -74,7 +55,6 @@ fn recorder_key(id: &str) -> String {
     format!("shortcut-{id}")
 }
 
-/// Under a recorder that refused keys: what already answers to them, in a sentence.
 fn refusal(holder: Option<&str>, error: &rune::ShortcutError, keys: Option<&Shortcut>) -> String {
     match (holder, keys) {
         (Some(holder), Some(keys)) => format!("{} already runs {holder}.", tips::menu_written(keys)),
@@ -82,7 +62,6 @@ fn refusal(holder: Option<&str>, error: &rune::ShortcutError, keys: Option<&Shor
     }
 }
 
-/// One command: its title, the recorder for its keys, and Reset once they aren't its own.
 fn binding_row(s: &App, p: &Pal, b: &Binding) -> El {
     let id = b.id;
     let title = el()
@@ -102,30 +81,24 @@ fn binding_row(s: &App, p: &Pal, b: &Binding) -> El {
         .label(b.title.clone())
         .width(RECORDER_WIDTH)
         .on_change(move |s: &mut App, keys: Option<&Shortcut>, _: &mut Tx| {
-            s.shortcuts.resetting = false;
+            s.shortcuts.reset_all_armed = false;
             actions::rebind(s, id, keys)
         })
         .error_message(move |error, keys| refusal(holder.as_deref(), error, keys))
-        // Edged as the sheet's other fields are (`settings::edged`), and in the red of the
-        // words under it once it refuses keys: the kit's own tint is a shade off a field's edge.
         .build(&refusing(p));
     let recorder = kept(id, recorder);
     let reset = if b.changed() {
         let to = b.own.as_ref().map_or_else(|| "no shortcut".to_string(), tips::menu_written);
-        ChromeButton::new(format!("shortcut-reset-{id}"), format!("Reset {} to {to}", b.title))
-            .icon(&I::UNDO, 13.0)
-            .build(p)
-            // In the Tab order on every system, as the sheet's other controls are.
-            .tab_always(true)
-            .on_press(move |s: &mut App, tx: &mut Tx| {
+        ChromeButton::new(format!("shortcut-reset-{id}"), format!("Reset {} to {to}", b.title)).icon(&I::UNDO, 13.0).build(p).tab_always(true).on_press(
+            move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
-                s.shortcuts.resetting = false;
+                s.shortcuts.reset_all_armed = false;
                 let own = actions::bindings(s).into_iter().find(|b| b.id == id).and_then(|b| b.own);
-                // Its own keys, unless I've since given them to another command: then it has none.
                 if actions::rebind(s, id, own.as_ref()).is_err() {
                     s.store.show("Those keys run another command now. Reset that one first.");
                 }
-            })
+            },
+        )
     } else {
         el().w(RESET_WIDTH).h(RESET_WIDTH).a11y_hidden()
     };
@@ -133,17 +106,12 @@ fn binding_row(s: &App, p: &Pal, b: &Binding) -> El {
     col().key(format!("shortcut-row-{id}")).w_full().child(controls).child(note(p, id, said))
 }
 
-/// The sheet's kit with a refusal's edge in the palette's red at full strength.
 fn refusing(p: &Pal) -> Kit {
     let mut k = (*crate::ui::look(p.dark).sheet).clone();
     k.c.danger.border = p.red;
     k
 }
 
-/// Under a command's row: the room between it and the next, and over that what its recorder
-/// refused, starting where the field does with `NOTE_GAP` between them. A refusal is the one
-/// thing that makes a row taller: it's the answer to the keys just pressed, in the row they
-/// were pressed in, and it had no room of its own between two fields.
 fn note(p: &Pal, id: &str, said: Option<String>) -> El {
     let room = el().w_full().h(NOTE_HEIGHT);
     let Some(said) = said else { return room };
@@ -158,12 +126,10 @@ fn note(p: &Pal, id: &str, said: Option<String>) -> El {
 /// were still being tried. That line is still there for a screen reader, which hears it as the
 /// alert it is; the eye gets `note`, in the line the row keeps for it.
 fn kept(id: &str, recorder: El) -> El {
-    // A little taller than the field each way, for its focus ring.
     let kept = el().w(RECORDER_WIDTH).h(ROW_HEIGHT + 2.0 * RING_ROOM).my(-RING_ROOM).py(RING_ROOM).clip_y().child(recorder);
     el().key(format!("shortcut-cell-{id}")).w(RECORDER_WIDTH).h(ROW_HEIGHT).child(kept)
 }
 
-/// A review letter: its title and its key, which isn't mine to change.
 fn fixed_row(p: &Pal, k: &Kit, b: &Binding) -> El {
     let caps = b.keys.as_ref().map(tips::menu_caps).unwrap_or_default();
     row()
@@ -176,7 +142,6 @@ fn fixed_row(p: &Pal, k: &Kit, b: &Binding) -> El {
         .child(el().w(RECORDER_WIDTH + 8.0 + RESET_WIDTH).child(Keybind::new(&caps).build(k)))
 }
 
-/// From a section's heading to its first row, whatever the gap between its rows.
 const HEAD_GAP: f32 = 8.0;
 
 fn section(p: &Pal, heading: &str, note: Option<&str>, gap: f32, rows: Vec<El>) -> El {
@@ -191,12 +156,11 @@ fn section(p: &Pal, heading: &str, note: Option<&str>, gap: f32, rows: Vec<El>) 
     c
 }
 
-/// Reset All, which takes a second press: every key I chose goes at once.
 fn reset_all(p: &Pal, armed: bool, any: bool) -> El {
     if !armed {
         return action_button(p, "shortcuts-reset-all", None, "Reset All", false, any).on_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
-            s.shortcuts.resetting = true;
+            s.shortcuts.reset_all_armed = true;
             tx.focus("shortcuts-reset-all-confirm", false);
         });
     }
@@ -216,16 +180,14 @@ fn reset_all(p: &Pal, armed: bool, any: bool) -> El {
         .press_on_return()
         .focus_ring(2.0, 1.0, p.accent)
         .child(text("Reset All?").font(ui(13.0, MEDIUM)).color(p.red).single_line())
-        .on_focus_lost(|s: &mut App, _: &mut Tx| s.shortcuts.resetting = false)
+        .on_focus_lost(|s: &mut App, _: &mut Tx| s.shortcuts.reset_all_armed = false)
         .on_press(|s: &mut App, tx: &mut Tx| {
             tx.instant();
-            s.shortcuts.resetting = false;
+            s.shortcuts.reset_all_armed = false;
             actions::reset_shortcuts();
         })
 }
 
-/// The pane: how it works and Reset All, then the commands as the menu bar groups them, then
-/// the review letters.
 pub(super) fn pane(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     let bindings = actions::bindings(s);
     let any = bindings.iter().any(Binding::changed);
@@ -240,13 +202,11 @@ pub(super) fn pane(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         .gap(16.0)
         .center_y()
         .child(text(how).font(ui(12.0, 400.0)).color(p.secondary.mix(p.text, 0.08)).wrap().grow(1.0).shrink().min_w(0.0))
-        .child(reset_all(p, s.shortcuts.resetting, any))
-        // Leaving the pane takes back a Reset All that was waiting on its second press.
-        .on_unmount(|s: &mut App, _: &mut Tx| s.shortcuts.resetting = false);
+        .child(reset_all(p, s.shortcuts.reset_all_armed, any))
+        .on_unmount(|s: &mut App, _: &mut Tx| s.shortcuts.reset_all_armed = false);
     let mut out = vec![head];
     for (menu, heading) in [(None, "Mrow"), (Some("File"), "File"), (Some("View"), "View"), (Some("Review"), "Review"), (Some("Window"), "Window")] {
         let rows: Vec<El> = bindings.iter().filter(|b| b.menu == menu && !b.fixed).map(|b| binding_row(s, p, b)).collect();
-        // A command's row ends in the line kept for its refusal, which is the room between rows.
         out.push(section(p, heading, None, 0.0, rows));
     }
     let letters: Vec<El> = bindings.iter().filter(|b| b.fixed).map(|b| fixed_row(p, k, b)).collect();
@@ -315,7 +275,6 @@ mod tests {
         rt.elements().iter().any(|e| e.text.as_deref() == Some(line))
     }
 
-    /// The window as `main` builds it, on the Shortcuts pane, with settings that are never saved.
     fn window(prefs: Prefs) -> Runtime<App> {
         crate::HEADLESS.store(true, Ordering::Relaxed);
         prefs::set_ephemeral(Some(prefs));
@@ -372,8 +331,6 @@ mod tests {
         click(&mut rt, &recorder_key("find"));
         key(&mut rt, Code::KeyK, 'k', CTRL, false);
         assert!(shows(&rt, "Ctrl+K already runs Filter the List."));
-        // The refusal makes its own row taller by its line and the gap over it, and no other:
-        // it starts where the field does, clear of it and of the next row's field.
         let after = rows(&rt);
         let grown: Vec<usize> = (0..before.len()).filter(|&i| (after[i][3] - before[i][3]).abs() > 0.5).collect();
         assert_eq!(grown.len(), 1, "one row is taller: {grown:?}");
@@ -439,19 +396,18 @@ mod tests {
         let mine = [("settings", "ctrl+alt+g"), ("find", "")].map(|(id, keys)| (id.to_string(), keys.to_string()));
         let mut rt = window(Prefs { shortcuts: mine.into(), ..on() });
         click(&mut rt, "shortcuts-reset-all");
-        assert!(rt.state.shortcuts.resetting);
+        assert!(rt.state.shortcuts.reset_all_armed);
         assert_eq!(prefs::read(|p| p.shortcuts.len()), 2, "the first press only asks");
-        // Leaving the pane takes the question back.
         rt.update(|s, _| s.settings_tab = Tab::Experimental);
         frames(&mut rt);
-        assert!(!rt.state.shortcuts.resetting);
+        assert!(!rt.state.shortcuts.reset_all_armed);
         rt.update(|s, _| s.settings_tab = Tab::Shortcuts);
         frames(&mut rt);
 
         click(&mut rt, "shortcuts-reset-all");
         click(&mut rt, "shortcuts-reset-all-confirm");
         assert!(prefs::read(|p| p.shortcuts.is_empty()));
-        assert!(!rt.state.shortcuts.resetting);
+        assert!(!rt.state.shortcuts.reset_all_armed);
         assert_eq!(actions::keys_for("settings"), Some(keys("ctrl+comma")));
         assert_eq!(actions::keys_for("find"), Some(keys("ctrl+f")));
     }
@@ -460,7 +416,6 @@ mod tests {
     fn the_tab_is_there_only_while_custom_shortcuts_is_on() {
         let _serial = crate::test_support::serial();
         let mine: std::collections::BTreeMap<String, String> = [("settings".to_string(), "ctrl+alt+g".to_string())].into();
-        // Off: no tab, no pane (the sheet falls back to its first), and my keys count for nothing.
         let mut rt = window(Prefs { shortcuts: mine.clone(), ..Default::default() });
         assert!(rt.find(Tab::Shortcuts.key()).is_none());
         assert!(rt.find(&recorder_key("settings")).is_none());
@@ -471,14 +426,12 @@ mod tests {
         key(&mut rt, Code::Comma, ',', CTRL, false);
         assert!(rt.state.settings_open, "the command's own keys still run it");
 
-        // On: the tab, and the keys kept from before.
         let rt = window(Prefs { shortcuts: mine, ..on() });
         assert!(rt.find(Tab::Shortcuts.key()).is_some());
         assert!(rt.find(&recorder_key("settings")).is_some());
         assert_eq!(actions::keys_for("settings"), Some(keys("ctrl+alt+g")));
     }
 
-    /// What Rune said to the menu bar built again, in the test below.
     static REBUILT: std::sync::Mutex<Option<Result<(), String>>> = std::sync::Mutex::new(None);
 
     /// Rune takes a new menu bar only from an app that's running, so this goes through its

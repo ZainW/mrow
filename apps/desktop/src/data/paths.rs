@@ -1,6 +1,3 @@
-//! Where Mrow keeps its files and looks for the tools it runs, per platform: the Apple folders
-//! under `~/Library` on macOS, the XDG folders elsewhere.
-
 use std::path::PathBuf;
 
 fn home() -> PathBuf {
@@ -13,7 +10,6 @@ fn xdg(var: &str, fallback: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home().join(fallback))
 }
 
-/// Settings and the image cache.
 pub fn config_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     return home().join("Library/Application Support/Mrow");
@@ -21,7 +17,6 @@ pub fn config_dir() -> PathBuf {
     return xdg("XDG_CONFIG_HOME", ".config").join("mrow");
 }
 
-/// Scratch space, such as the empty folder an agent chat runs in.
 pub fn cache_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     return home().join("Library/Caches/Mrow");
@@ -29,7 +24,6 @@ pub fn cache_dir() -> PathBuf {
     return xdg("XDG_CACHE_HOME", ".cache").join("mrow");
 }
 
-/// Files Mrow makes for the user and keeps, such as the checkouts an agent chat edits.
 pub fn data_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     return home().join("Library/Application Support/Mrow");
@@ -49,7 +43,6 @@ pub fn tool_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// `PATH` for a child process: ours, then the tool folders.
 pub fn child_path() -> String {
     let extra = tool_dirs().iter().map(|d| d.to_string_lossy().into_owned()).collect::<Vec<_>>().join(":");
     match std::env::var("PATH") {
@@ -58,28 +51,20 @@ pub fn child_path() -> String {
     }
 }
 
-/// The user's login shell, to ask where a command lives as their terminal would.
 pub fn login_shell() -> String {
     std::env::var("SHELL").ok().filter(|s| s.starts_with('/')).unwrap_or_else(|| if cfg!(target_os = "macos") { "/bin/zsh".into() } else { "/bin/sh".into() })
 }
 
-/// How to install a forge CLI, for the error shown when it's missing.
 pub fn install_hint(name: &str) -> String {
     if cfg!(target_os = "macos") { format!("brew install {name}") } else { format!("install {name} with your package manager") }
 }
 
-/// How to get a forge CLI onto this machine, for the first-run view.
 pub struct Install {
-    /// The one line that does it, where there is one: Homebrew on macOS. Linux has a package
-    /// manager for each distribution, so it has none.
     pub command: Option<String>,
-    /// What to do, in a sentence.
     pub how: String,
-    /// The tool's own page of install instructions.
     pub page: &'static str,
 }
 
-/// `name` is the CLI's (`gh`, `glab`).
 pub fn install(name: &str) -> Install {
     let (package, page) = match name {
         // Arch calls GitHub's `github-cli`; Debian, Fedora and Homebrew call it `gh`.

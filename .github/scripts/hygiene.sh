@@ -1,12 +1,5 @@
 #!/usr/bin/env bash
-# Catches what shouldn't land in a public repo, in what changed since <base>, or in every
-# tracked file without one:
 #   .github/scripts/hygiene.sh origin/main
-# - recordings and screenshots of real work queues (confidential)
-# - images outside the places that hold the app's and site's own assets
-# - credentials and private keys
-# - files over 2 MB
-# and checks the update key is still a 32-byte hex key.
 set -euo pipefail
 
 BASE="${1:-}"

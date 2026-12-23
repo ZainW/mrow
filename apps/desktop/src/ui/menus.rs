@@ -1,5 +1,3 @@
-//! Native pop-up menus: the account switcher, More, and the context menus on rows and tabs.
-
 use rune::{PointerPress, PopupAnchor, PopupItem, PopupMenu, Tx};
 
 use crate::app::App;
@@ -9,7 +7,6 @@ use crate::data::prefs;
 use crate::data::snooze::{self, Hold};
 use crate::ui::{actions, popup, snooze_date};
 
-/// The switcher's id for the one list of every account. No forge's raw name is this.
 const ALL_ACCOUNTS: &str = "all-accounts";
 
 pub fn accounts(s: &mut App, tx: &mut Tx) {
@@ -57,7 +54,6 @@ pub fn accounts(s: &mut App, tx: &mut Tx) {
     });
 }
 
-/// Open in New Window, on a row's and a tab's menu while the experiment is on.
 fn window_item() -> PopupItem {
     let item = PopupItem::new("open-window", "Open in New Window");
     match actions::keys_for("open-window") {
@@ -66,7 +62,6 @@ fn window_item() -> PopupItem {
     }
 }
 
-/// Copy items shared by the row, tab and More menus.
 fn copy_items(menu: PopupMenu) -> PopupMenu {
     menu.item(PopupItem::new("copy-link", "Copy Link"))
         .item(PopupItem::new("copy-reference", "Copy Reference"))
@@ -85,9 +80,6 @@ fn run_copy(s: &mut App, tx: &mut Tx, id: &str, picked: &str) -> bool {
     true
 }
 
-/// Snoozing, for the row and the bar's More menus: until tomorrow (Monday, from Friday on) or
-/// until it changes, and with the experiment on, until a day picked off a calendar; Unsnooze on
-/// one that's snoozed. Nothing on a request that can't be.
 pub fn snooze_items(s: &App, menu: PopupMenu, item: &MergeRequest) -> PopupMenu {
     match s.store.hold_of(&item.id).map(|h| h.hold) {
         Some(Hold::Mute) => menu,
@@ -102,7 +94,6 @@ pub fn snooze_items(s: &App, menu: PopupMenu, item: &MergeRequest) -> PopupMenu 
     }
 }
 
-/// Mute or Unmute, kept apart from the snooze items: it's the stronger, rarer one.
 pub fn mute_item(s: &App, menu: PopupMenu, item: &MergeRequest) -> PopupMenu {
     match s.store.hold_of(&item.id).map(|h| h.hold) {
         Some(Hold::Mute) => menu.item(PopupItem::new("unmute", "Unmute")),
@@ -111,23 +102,18 @@ pub fn mute_item(s: &App, menu: PopupMenu, item: &MergeRequest) -> PopupMenu {
     }
 }
 
-/// Whether a request has any of the items above, snoozing's or muting's.
 pub fn snoozes(s: &App, item: &MergeRequest) -> bool {
     s.store.can_snooze(item) || s.store.is_held(item)
 }
 
-/// Whether `snooze_items` adds any: a muted request has only Unmute.
 pub fn snooze_shown(s: &App, item: &MergeRequest) -> bool {
     s.store.hold_of(&item.id).map_or(s.store.can_snooze(item), |h| !h.hold.muted())
 }
 
-/// Runs a pick from `snooze_items` or `mute_item` on the request `id`. False for other picks.
 pub fn run_snooze(s: &mut App, tx: &mut Tx, id: &str, picked: &str) -> bool {
     run_snooze_from(s, tx, id, picked, snooze_date::From::Command)
 }
 
-/// `run_snooze` for a menu on the screen: `from` is where it was, which the calendar of Pick a
-/// Date… hangs from.
 pub fn run_snooze_from(s: &mut App, tx: &mut Tx, id: &str, picked: &str, from: snooze_date::From) -> bool {
     let hold = match picked {
         snooze_date::PICK => {
@@ -148,9 +134,7 @@ pub fn run_snooze_from(s: &mut App, tx: &mut Tx, id: &str, picked: &str, from: s
     true
 }
 
-/// Holds the request `id` out of its list, and says so.
 pub fn hold(s: &mut App, tx: &mut Tx, id: &str, hold: Hold) {
-    // The row leaves the list at once, and the selection moves on with it.
     tx.instant();
     s.store.snooze(id, hold);
     if let Some(next) = &s.store.selected_id {
@@ -259,7 +243,6 @@ pub fn more(s: &mut App, tx: &mut Tx) {
     let p = prefs::get();
     let mut menu = PopupMenu::new();
     let selected = s.store.selected_id.clone();
-    // A sliver of a card has no room for its own More: its items lead this menu instead.
     let overflow = s.store.selected().filter(|item| crate::ui::detail::more_in_overflow(s, item)).cloned();
     if let Some(item) = &overflow {
         let shown = snooze_shown(s, item);

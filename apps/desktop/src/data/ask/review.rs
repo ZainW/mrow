@@ -1,27 +1,16 @@
-//! What Ask is given of my own pending review, and the fixed questions the review's buttons ask.
-//! My held comments are private until I send them, so they travel only as an attachment I can
-//! read in the composer and remove, and only with a question I send.
-
 use super::Attachment;
 
-/// The most held comments one attachment carries, and the most characters of each.
 pub const MAX_COMMENTS: usize = 40;
 pub const MAX_CHARS: usize = 2_000;
 
-/// What the hunk's "Explain this hunk" sends with the hunk attached.
 pub const EXPLAIN_HUNK: &str = "Explain this hunk: what does the change do, and what should I check before approving it?";
 
-/// What "Check my review" puts in the composer with my held comments attached.
 pub const CHECK_REVIEW: &str = "Check my review. The attachment holds the comments pending in my review, not yet sent. For each one, tell me whether it is contradicted by another changed file, an existing test, or the author's reply in its thread. Then tell me whether the change has important behaviour that none of my comments cover. Give at most five findings, each citing the file and lines it rests on. If you find nothing, say \"nothing found\".";
 
-/// One comment held in my review, as the agent reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Held {
-    /// The file it was left on; none for a comment on the whole request.
     pub path: Option<String>,
-    /// Where in the file, as a path reads it: ":28" or ":12–18".
     pub line: Option<String>,
-    /// The author of the thread it replies in, for a reply held in my review.
     pub reply_to: Option<String>,
     pub body: String,
 }
@@ -36,8 +25,6 @@ impl Held {
     }
 }
 
-/// The attachment of my held comments, or none when nothing is held. Comments past
-/// `MAX_COMMENTS` are left out, and each is cut at `MAX_CHARS`; the text says so either way.
 pub fn attachment(held: &[Held]) -> Option<Attachment> {
     if held.is_empty() {
         return None;

@@ -1,9 +1,3 @@
-//! Coming back to a review and finishing it, over a made-up change to a ledger's exports: the
-//! Changes list saying which files to read again, a thread hanging from its line, the Finish
-//! Review panel, then both accounts in one list. Each chapter is a part of the window at its own
-//! size, drawn with the pieces the app draws it with, so the stage holds less of it than a
-//! window does: the panel without its summary box, the queue without its lists.
-
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -26,18 +20,13 @@ use crate::ui::sidebar::both_marks;
 use crate::ui::theme::{self, CARD_RADIUS, GUTTER, LineHeight as _, MEDIUM, Pal, SEMIBOLD, mono, serif, ui};
 use crate::ui::tips;
 
-/// Taller than a diff's stage: the Finish Review panel is the tallest thing here.
 const HEIGHT: f32 = 316.0;
 
 pub fn beats(chapter: usize) -> &'static [f64] {
     match chapter {
-        // The list is read, then V marks the first file viewed, and the next.
         0 => &[0.0, 2.2, 3.4],
-        // The thread is read, then E resolves it.
         1 => &[0.0, 2.6],
-        // The panel is read, then its keys approve.
         2 => &[0.0, 2.8],
-        // One account's list, then both.
         _ => &[0.0, 1.2],
     }
 }
@@ -57,19 +46,14 @@ pub fn still(chapter: usize) -> usize {
 pub struct Pose {
     view: View,
     key: Option<Key>,
-    /// Which press of its key this is, so a second press shows as one.
     press: usize,
 }
 
 #[derive(Clone, Copy)]
 enum View {
-    /// Changes on a return visit, the first `viewed` of the files to read again marked viewed.
     Since { viewed: usize },
-    /// A file's lines with a thread on one of them, open or resolved and folded.
     Thread { resolved: bool },
-    /// The Finish Review panel over Changes, or the page once the review has gone.
     Finish { sent: bool },
-    /// The queue beside a review: one account's requests, or both accounts'.
     Accounts { all: bool },
 }
 
@@ -102,7 +86,6 @@ pub fn stage(p: &Pal, k: &Kit, pose: &Pose) -> El {
         View::Finish { sent } => finish(p, sent).key("finish"),
         View::Accounts { all } => window(p, all).key("accounts"),
     };
-    // A chapter fades in over the one before it; what happens inside one lands as it does in the app.
     let mut held = el().w_full().h_full().child(view.transition(Transition::opacity().springs(ROWS)));
     if let Some(key) = pose.key {
         held = held.child(key_tag(p, format!("keycap-{}", pose.press), key.caps(k), key.says()));
@@ -111,7 +94,6 @@ pub fn stage(p: &Pal, k: &Kit, pose: &Pose) -> El {
 }
 
 impl Key {
-    /// The keys as the app has them now, a person's own shortcuts included.
     fn caps(self, k: &Kit) -> Option<El> {
         let keys = match self {
             Key::Viewed => actions::keys_for("toggle-viewed"),
@@ -132,19 +114,13 @@ impl Key {
     }
 }
 
-// MARK: The change
-
-/// A changed file of the request, as the list and the page know it.
 struct Changed {
     file: FileDiff,
-    /// Why it wants another look since my review; none for one viewed whose patch is as it was.
     why: Option<(Patch, bool)>,
 }
 
 const JOB: usize = 0;
 
-/// The request's files in the order Changes reads them on a return visit: the ones to look at
-/// again, then the rest.
 static FILES: LazyLock<Vec<Changed>> = LazyLock::new(|| {
     let changed = |path, diff, new, why| Changed { file: file(path, diff, new), why };
     vec![
@@ -170,8 +146,6 @@ static FILES: LazyLock<Vec<Changed>> = LazyLock::new(|| {
     ]
 });
 
-/// What the app's comparison says once the first `viewed` files to read again are marked viewed:
-/// a file leaves it as its patch is viewed.
 fn comparison(viewed: usize) -> Since {
     let mut files = BTreeMap::new();
     for (f, changed) in FILES.iter().enumerate().skip(viewed) {
@@ -184,7 +158,6 @@ fn comparison(viewed: usize) -> Since {
     Since::Updated(Update { files, unchanged, ..Update::default() })
 }
 
-/// Whether file `f` is marked viewed, with the first `viewed` of the list read again.
 fn state(f: usize, viewed: usize) -> Viewed {
     match FILES[f].why {
         _ if f < viewed => Viewed::Yes,
@@ -194,9 +167,6 @@ fn state(f: usize, viewed: usize) -> Viewed {
     }
 }
 
-// MARK: Since your review
-
-/// The card over Changes on a return visit, in the app's own sentence.
 fn since_head(p: &Pal, viewed: usize) -> El {
     let all = row().h(24.0).px(8.0).center_y().radius(6.0).child(text("All Changes").font(ui(12.0, MEDIUM)).color(p.text).single_line());
     row()
@@ -214,8 +184,6 @@ fn since_head(p: &Pal, viewed: usize) -> El {
         .child(all)
 }
 
-/// The Changes tab's list of files: each row its kind of change, its path, why it wants another
-/// look, its counts and whether it's viewed.
 fn file_list(p: &Pal, viewed: usize) -> El {
     let comparison = comparison(viewed);
     let Since::Updated(update) = &comparison else { unreachable!("the demo's comparison is an update") };
@@ -251,8 +219,6 @@ fn file_list(p: &Pal, viewed: usize) -> El {
     list
 }
 
-/// Why a file wants another look, the most pressing first: a reply's goes to its thread, so it
-/// has the ink and the bubble.
 fn reasons(p: &Pal, revisit: &Revisit) -> El {
     let quiet = |says: &str| text(says.to_string()).font(ui(11.5, 400.0)).color(p.secondary).single_line();
     let mut marks = row().gap(6.0).center_y();
@@ -277,13 +243,10 @@ fn viewed_mark(p: &Pal, state: Viewed) -> El {
     }
 }
 
-/// The file the page is on: the first not yet read again, its bar over its lines.
 fn next_file(p: &Pal, k: &Kit, viewed: usize) -> El {
     let changed = &FILES[viewed];
-    // A reply not seen yet fills the bubble of its file's count.
     let threads = changed.why.is_some_and(|(_, reply)| reply).then_some(true);
     let mut c = file_box(p).key(format!("page-{viewed}")).child(file_bar(p, &changed.file, state(viewed, viewed), threads)).child(strong_rule(p));
-    // As many of its lines as the stage has room for under the list.
     for l in lines(&changed.file).into_iter().take(3) {
         c = c.child(line(p, k, &changed.file, l, None));
     }
@@ -298,7 +261,6 @@ fn strong_rule(p: &Pal) -> El {
     el().w_full().h(1.0).fill(p.strong_line)
 }
 
-/// A file's lines as Unified shows them, without its hunk's header.
 fn lines(file: &FileDiff) -> Vec<usize> {
     diff::items(file, DiffMode::Unified).iter().map(|item| item.anchor()).filter(|&l| file.lines[l].kind != crate::data::diff::LineKind::Hunk).collect()
 }
@@ -307,8 +269,6 @@ fn line(p: &Pal, k: &Kit, file: &FileDiff, l: usize, mark: Option<El>) -> El {
     diff::line_view_with(p, &file.lines[l], diff::line_spans(p, k, file, l), diff::file_digits(file), None, mark).key(format!("line-{l}"))
 }
 
-/// A file's bar in Changes: its path, its thread (`fresh` with a reply not seen yet) and
-/// counts, and Viewed.
 fn file_bar(p: &Pal, file: &FileDiff, state: Viewed, thread: Option<bool>) -> El {
     let path = &file.new_path;
     let name = Span::new(path.rfind('/').map_or(0, |slash| slash + 1), path.len()).color(p.text).weight(MEDIUM);
@@ -348,22 +308,16 @@ fn file_bar(p: &Pal, file: &FileDiff, state: Viewed, thread: Option<bool>) -> El
     bar.child(counts).child(viewed)
 }
 
-// MARK: Threads
-
-/// The line the thread is on, in `job.rs`.
 const THREAD_LINE: i64 = 28;
 
 const ASKED: &str = "Does this flush after every batch?";
 const ANSWERED: &str = "Yes, so a slow reader never holds the writer for long.";
 
-/// The file's lines with the thread hanging from its line: a mark in the line's gutter, a rule
-/// down from it, and the card starting where the code does. Resolved, it's one row.
 fn thread_file(p: &Pal, k: &Kit, resolved: bool) -> El {
     let file = &FILES[JOB].file;
     let mut c = file_box(p).child(file_bar(p, file, Viewed::Changed, Some(!resolved))).child(strong_rule(p));
     for l in lines(file) {
         let on = file.lines[l].new_number == Some(THREAD_LINE);
-        // A reply I haven't seen fills the mark and takes the accent, as it does the rule.
         let (glyph, ink) = if resolved { (&I::BUBBLE_LINE_12, p.secondary) } else { (&I::BUBBLE_12, p.accent) };
         let mark = on.then(|| el().size(diff::MARK_TARGET, diff::MARK_TARGET).center().child(icon(glyph, 11.0).color(ink)));
         c = c.child(line(p, k, file, l, mark));
@@ -384,7 +338,6 @@ fn thread_file(p: &Pal, k: &Kit, resolved: bool) -> El {
                     .child(rail)
                     .child(col().grow(1.0).shrink().min_w(0.0).pr(14.0).child(hung)),
             );
-            // The open card takes the rest of the stage; folded, the lines under it come up.
             if !resolved {
                 break;
             }
@@ -393,7 +346,6 @@ fn thread_file(p: &Pal, k: &Kit, resolved: bool) -> El {
     c
 }
 
-/// A person's initials on a soft accent disc, as their picture is before it loads.
 fn face(p: &Pal, initials: &str, size: f32) -> El {
     el().size(size, size)
         .radius(size / 2.0)
@@ -451,8 +403,6 @@ fn thread_card(p: &Pal) -> El {
         .child(row().w_full().center_y().child(button(&I::UNDO, "Reply")).child(el().grow(1.0)).child(button(&I::CHECK, "Resolve")))
 }
 
-/// The thread once resolved: its people's faces, its first words, how many replied, and where
-/// it stands.
 fn folded(p: &Pal) -> El {
     row()
         .w_full()
@@ -472,16 +422,11 @@ fn folded(p: &Pal) -> El {
         )
 }
 
-// MARK: Finish Review
-
-/// The comments pending in the review: where each is, and what it says.
 const PENDING: [(&str, &str); 2] = [
     ("src/export/job.rs:29", "Count the rows after the flush, so a failed one isn’t counted."),
     ("web/src/exports.ts:5", "poll could give up after a minute."),
 ];
 
-/// Changes with every file viewed, and the Finish Review panel hanging over it from where the
-/// Review button is; once the verdict has gone, the page and the message that says so.
 fn finish(p: &Pal, sent: bool) -> El {
     let page = col().w_full().h_full().child(file_list(p, FILES.len()));
     let over = if sent {
@@ -492,7 +437,6 @@ fn finish(p: &Pal, sent: bool) -> El {
     card(p).child(el().w_full().h_full().child(page).child(over))
 }
 
-/// The panel's heading, its list of pending comments, how much was viewed, and the verdicts.
 fn panel(p: &Pal) -> El {
     let mut list = col().w_full().radius(8.0).border(1.0, p.line).clip_rounded(8.0);
     for (at, (place, words)) in PENDING.into_iter().enumerate() {
@@ -545,7 +489,6 @@ fn panel(p: &Pal) -> El {
         .child(row().w_full().padding(12.0).child(verdicts))
 }
 
-/// A message at the foot of the window, as the pill the app says one in.
 fn message(p: &Pal, says: &str) -> El {
     row()
         .h(36.0)
@@ -558,9 +501,6 @@ fn message(p: &Pal, says: &str) -> El {
         .child(text(says.to_string()).font(ui(13.0, 400.0)).color(p.text).single_line())
 }
 
-// MARK: All accounts
-
-/// A request in the queue.
 struct Queued {
     forge: Forge,
     project: &'static str,
@@ -591,7 +531,6 @@ const fn queued(
     Queued { forge, project, number, title, author, waited, unread, pipeline }
 }
 
-/// Both accounts' requests, the longest waiting last. The first is the one on the card.
 const QUEUE: [Queued; 4] = [
     queued(Forge::Gitlab, "ledger", 214, "Stream ledger exports in batches on a read replica", "Maya Lindqvist", "3h", false, PipelineStatus::Success),
     queued(Forge::Github, "cli", 47, "Retry flaky registry pulls", "Jo Whitfield", "5h", true, PipelineStatus::Success),
@@ -601,7 +540,6 @@ const QUEUE: [Queued; 4] = [
 
 const SIDEBAR: f32 = 284.0;
 
-/// The window: the queue on its chrome, and the review it has selected on its card.
 fn window(p: &Pal, all: bool) -> El {
     let mut list = col().w_full().pt(6.0);
     for (at, request) in QUEUE.iter().enumerate().filter(|(_, request)| all || request.forge == Forge::Gitlab) {
@@ -611,7 +549,6 @@ fn window(p: &Pal, all: bool) -> El {
     row().w_full().h_full().child(sidebar).child(el().grow(1.0).min_w(0.0).h_full().pl(GUTTER).child(overview(p, &QUEUE[0])))
 }
 
-/// The account switcher: one forge with what waits in the other beside it, or All accounts.
 fn account(p: &Pal, all: bool) -> El {
     let (mark, title, names) = if all {
         (both_marks(p, &[Forge::Gitlab, Forge::Github], 20.0), "All accounts", "@robin · @rokafor")
@@ -650,8 +587,6 @@ fn account(p: &Pal, all: bool) -> El {
     el().w_full().px(8.0).child(head)
 }
 
-/// A request's row in the queue; with both accounts in the list it opens its second line with
-/// its forge's mark.
 fn queue_row(p: &Pal, request: &Queued, selected: bool, mark: bool) -> El {
     let quiet = if selected { p.secondary } else { p.tertiary };
     let title = row()
@@ -683,7 +618,6 @@ fn queue_row(p: &Pal, request: &Queued, selected: bool, mark: bool) -> El {
     el().key(request.reference()).w_full().px(8.0).pb(1.0).child(if selected { row.fill(p.selected) } else { row })
 }
 
-/// The top of a review's Overview: where it is, its title, who asked, and its chips.
 fn overview(p: &Pal, request: &Queued) -> El {
     let place = row()
         .gap(8.0)
@@ -693,7 +627,6 @@ fn overview(p: &Pal, request: &Queued) -> El {
     let asked = format!("{} requested your review 3 hours ago", request.author);
     let asked = rich(asked, vec![Span::new(0, request.author.len()).weight(SEMIBOLD).color(p.text)]).font(ui(13.0, 400.0)).color(p.secondary).single_line();
     let tag = || row().h(22.0).px(8.0).gap(6.0).center_y().radius(6.0).fill(p.hover);
-    // The same totals as the rows of the Changes list come to.
     let (added, removed) = FILES.iter().fold((0, 0), |(added, removed), changed| (added + changed.file.added, removed + changed.file.removed));
     let chips = row()
         .w_full()

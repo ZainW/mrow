@@ -1,6 +1,3 @@
-//! The merge request as text for the agent's first message: what it is, its description, its
-//! diff and its threads, cut to a size a model reads comfortably.
-
 use std::path::Path;
 
 use super::workspace::Workspace;
@@ -15,10 +12,8 @@ pub struct Summary {
     pub threads: usize,
 }
 
-/// Ends the context, so a chat replayed from an earlier launch can show just the question.
 pub const END: &str = "— End of the merge request. My question follows. —";
 
-/// How answers are written: pstack's technical-writing and unslop skills (see `instructions/`).
 const WRITING: [(&str, &str); 2] =
     [("technical-writing", include_str!("instructions/technical-writing.md")), ("unslop", include_str!("instructions/unslop.md"))];
 
@@ -26,8 +21,6 @@ const DIFF_BUDGET: usize = 150_000;
 const THREAD_BUDGET: usize = 40_000;
 const NOTE_BUDGET: usize = 2_000;
 
-/// `workspace` is the checkout of my own request's branch a chat that edits works in; without
-/// one the agent only reads.
 pub fn build(item: &MergeRequest, files: &[FileDiff], threads: &[Discussion], checkout: Option<&Path>, workspace: Option<&Workspace>) -> Summary {
     let kind = item.kind();
     let mut text = format!(
@@ -100,7 +93,6 @@ pub fn build(item: &MergeRequest, files: &[FileDiff], threads: &[Discussion], ch
     text += &super::proposals::instructions(kind.comments_outside_diff());
     text += &format!("\n## Description\n\n{description}\n");
 
-    // The diff, smallest files first so one huge file doesn't crowd out the rest.
     let mut sorted: Vec<&FileDiff> = files.iter().collect();
     sorted.sort_by_key(|f| f.diff.len());
     let mut diff = String::new();
@@ -125,9 +117,6 @@ pub fn build(item: &MergeRequest, files: &[FileDiff], threads: &[Discussion], ch
         text += &format!("\nLeft out for size (read them from the repository if needed): {}\n", names.join(", "));
     }
 
-    // Threads, oldest first, each note cut to a couple of thousand characters. My pending comments
-    // aren't among them: nobody has seen those, and they go to an agent only as the attachment
-    // that shows them (`review::attachment`).
     let said = |n: &Note| !n.system && !n.pending;
     let human: Vec<&Discussion> = threads.iter().filter(|t| t.notes.iter().any(said)).collect();
     let pending = threads.iter().flat_map(|t| &t.notes).filter(|n| n.pending).count();
@@ -167,8 +156,6 @@ pub fn build(item: &MergeRequest, files: &[FileDiff], threads: &[Discussion], ch
     Summary { text, files: files.len() - left_out.len(), files_left_out: left_out.len(), threads: human.len() }
 }
 
-/// A file's diff with each line's old and new numbers in front, so the agent reads a line's
-/// number instead of counting from the hunk header: a miscounted line lands its comment wrong.
 fn numbered(file: &FileDiff) -> String {
     if file.lines.is_empty() {
         return if file.diff.ends_with('\n') { file.diff.clone() } else { format!("{}\n", file.diff) };
@@ -188,7 +175,6 @@ fn numbered(file: &FileDiff) -> String {
     out
 }
 
-/// `text` without its comments. One that never closes stays, with all that's after it.
 pub fn strip_comments(text: &str) -> String {
     let (mut out, open) = markup::without_comments(text);
     if let Some(open) = open {

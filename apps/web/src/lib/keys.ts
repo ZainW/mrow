@@ -2,9 +2,7 @@ import { useLocalBuild } from './platform'
 
 const MODS = new Set(['⌃', '⌥', '⇧', '⌘'])
 
-/** A shortcut written with Mac glyphs, as Linux writes it: "⇧⌘A" is "Ctrl+Shift+A" (`off_mac` in the app). */
 export function offMac(mac: string) {
-  // The account switch is the one key that moves: Ctrl+1 is "To review" off macOS.
   if (mac === '⌃1' || mac === '⌃2' || mac === '⌃0') return `Alt+${mac.slice(1)}`
   if (mac === 'esc') return 'Esc'
   let out = ''
@@ -32,7 +30,6 @@ export function offMac(mac: string) {
   return out
 }
 
-/** Shortcuts for the visitor's computer: Mac glyphs, unless it's Linux. */
 export function useKeyLabel() {
   const linux = useLocalBuild()?.startsWith('linux')
   return (mac: string) => (linux ? offMac(mac) : mac)
@@ -40,7 +37,6 @@ export function useKeyLabel() {
 
 const IN_TEXT = /[⌃⌥⇧⌘]+(?:Tab|.)/gu
 
-/** A sentence that names shortcuts with Mac glyphs (a release's entry says "⌘W"), with them relabelled on Linux. */
 export function useKeyText() {
   const label = useKeyLabel()
   return (text: string) => text.replace(IN_TEXT, (keys) => label(keys))

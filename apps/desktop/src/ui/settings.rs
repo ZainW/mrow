@@ -1,7 +1,3 @@
-//! The settings sheet: tabs for accounts, the queue, notifications, Ask, the appearance, updates and
-//! experiments. Changes apply as they're made;
-//! the queue refreshes when the sheet closes if an account changed.
-
 use rune::{El, Orientation, PopupMenu, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::headless::{RadioGroup, RadioItem, TabItem, Tabs};
 use rune_kit::{Checkbox, CheckboxColors, Dialog, Kit, NumberField, SegmentedControl, TextInput};
@@ -21,7 +17,6 @@ use crate::ui::theme::{self, Pal, SEMIBOLD, SHEET_RADIUS, mono, serif, ui};
 
 pub mod shortcuts;
 
-/// The sheet's tabs, down its left edge.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
@@ -30,17 +25,14 @@ pub enum Tab {
     Notifications,
     Ask,
     Appearance,
-    /// My own keys for commands: there only while Experimental → Custom shortcuts is on.
     Shortcuts,
     Updates,
-    /// Features still being tried: each is off until switched on here.
     Experimental,
 }
 
 impl Tab {
     pub const ALL: [Tab; 8] = [Tab::Accounts, Tab::Queue, Tab::Notifications, Tab::Ask, Tab::Appearance, Tab::Shortcuts, Tab::Updates, Tab::Experimental];
 
-    /// Whether the sheet offers the tab with these settings.
     fn offered(self, prefs: &Prefs) -> bool {
         self != Tab::Shortcuts || prefs.experimental_shortcuts
     }
@@ -90,19 +82,13 @@ const PANE_PADDING: f32 = 28.0;
 const ROW_GAP: f32 = 12.0;
 const GROUP_GAP: f32 = 24.0;
 const LABEL_WIDTH: f32 = 156.0;
-/// The padding each side of the Updates pane's Release Notes button.
 const NOTES_PAD: f32 = 8.0;
-/// How much of a pane's cut edge fades while there's more of it to scroll to.
 const EDGE_FADE: f32 = 16.0;
 
-/// The scrim and the sheet, as layers over the window.
 pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     let prefs = prefs::get();
-    // A tab that's no longer offered (its experiment was switched off) shows the first one.
     let tab = if s.settings_tab.offered(&prefs) { s.settings_tab } else { Tab::default() };
     let nav = nav(p, tab, &prefs);
-    // The sidebar fills the sheet's left side over its hairline, so it has the sheet's corners
-    // and a hairline of its own, whose right edge is the rule between it and the pane.
     let sidebar = col()
         .w(SIDEBAR_WIDTH + 1.0)
         .h_full()
@@ -134,8 +120,6 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         .px(PANE_PADDING)
         .pb(PANE_PADDING)
         .scroll(ScrollSpec { stick_bottom: false })
-        // A long pane fades out at the sheet's edge instead of ending in half a line, and only
-        // on the side with more to scroll to.
         .scroll_edge_fade(EDGE_FADE)
         .scroll_margin(EDGE_FADE);
     for g in groups {
@@ -158,14 +142,10 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
         )
         .child(content);
     let body = row().w_full().grow(1.0).min_h(0.0).child(sidebar).child(pane);
-    // Shrinks to fit the window; the pane scrolls inside.
     overlay::sheet(k, Dialog::new("settings", "Settings").content_key("settings").width(720.0).height(560.0).child(body).on_close_tx(close))
 }
 
-/// The tabs as a tab list: one Tab stop, with the arrows, Home and End moving among them. The
-/// tab they land on shows at once, as a click's does.
 fn nav(p: &Pal, tab: Tab, prefs: &Prefs) -> El {
-    // Only the tabs on offer: an experiment's tab comes and goes with its switch.
     let offered: Vec<Tab> = Tab::ALL.into_iter().filter(|t| t.offered(prefs)).collect();
     Tabs::new("settings-nav")
         .label("Settings sections")
@@ -182,7 +162,6 @@ fn nav(p: &Pal, tab: Tab, prefs: &Prefs) -> El {
         .build_tablist()
 }
 
-/// A tab's face. `nav` gives it its role, name and press.
 fn nav_item(p: &Pal, tab: Tab, active: bool) -> El {
     let tint = if active { p.text } else { p.secondary };
     let item = row()
@@ -198,7 +177,6 @@ fn nav_item(p: &Pal, tab: Tab, active: bool) -> El {
     if active { item.fill(p.selected) } else { item.hover(p.hover) }
 }
 
-/// Closes the sheet, every way it can close: a changed account refreshes the queue.
 pub fn close(s: &mut App, _: &mut Tx) {
     s.settings_open = false;
     if s.settings_dirty {
@@ -207,7 +185,6 @@ pub fn close(s: &mut App, _: &mut Tx) {
     }
 }
 
-/// A group of rows under an optional subheading.
 fn group(p: &Pal, heading: Option<&str>, rows: Vec<El>) -> El {
     let mut c = col().w_full().gap(ROW_GAP);
     if let Some(h) = heading {
@@ -219,7 +196,6 @@ fn group(p: &Pal, heading: Option<&str>, rows: Vec<El>) -> El {
     c
 }
 
-/// A label on the left (with its one-line help under it) and the control on the right.
 fn line(p: &Pal, label: &str, help: Option<&str>, content: El) -> El {
     let mut name = col().w(LABEL_WIDTH).gap(2.0).child(text(label.to_string()).font(ui(13.0, 400.0)).color(p.text).single_line());
     if let Some(help) = help {
@@ -228,9 +204,6 @@ fn line(p: &Pal, label: &str, help: Option<&str>, content: El) -> El {
     row().w_full().gap(ROW_GAP).center_y().child(name).child(content.shrink().min_w(0.0))
 }
 
-/// A checkbox that spans the row, its help under the label. Every on/off setting in the sheet is
-/// one of these: the labels are sentences with help that wraps under them, which a checkbox
-/// carries and a switch's short trailing track doesn't.
 fn check(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: impl Fn(&mut Prefs) + 'static, dirties: bool) -> El {
     check_then(p, k, label, help, on, f, move |s: &mut App| {
         if dirties {
@@ -239,21 +212,15 @@ fn check(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: impl Fn
     })
 }
 
-/// A `check` for a setting the menu bar shows: an experiment whose commands come and go from it,
-/// or the keys commands answer to. The menu is built again once the change is saved.
 fn check_menu(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: impl Fn(&mut Prefs) + 'static) -> El {
     check_then(p, k, label, help, on, f, |_: &mut App| crate::platform::rebuild_menu())
 }
 
-/// A `check` that does `then` once its change is saved. What follows a change goes here and
-/// never inside `f`: `f` runs while `prefs::update` holds the settings, and anything there that
-/// reads them (as building the menu does) would wait on itself.
 fn check_then(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: impl Fn(&mut Prefs) + 'static, then: impl Fn(&mut App) + 'static) -> El {
     let mut c = Checkbox::new(on).label(label.to_string()).on_toggle(move |s: &mut App| {
         prefs::update(&f);
         then(s);
     });
-    // The help is the checkbox's description to a screen reader; the line under it is for the eye.
     if let Some(help) = help {
         c = c.description(help.to_string()).hide_description();
     }
@@ -264,14 +231,8 @@ fn check_then(p: &Pal, k: &Kit, label: &str, help: Option<&str>, on: bool, f: im
     out
 }
 
-/// Where a checkbox's label starts, and so its help under it: the kit's 16-point box and the 12
-/// between it and its words.
 const HELP_INDENT: f32 = 28.0;
 
-/// The kit as a checkbox on a sheet reads it. Ticked is the louder of the two: the box filled
-/// with the accent and its check in `on_accent`, where the kit's own is a pale fill under a thin
-/// grey check. Unticked is an empty box edged in the secondary ink, which the sheet's paper
-/// doesn't lose as it does the kit's weak line.
 pub fn check_kit(p: &Pal, k: &Kit) -> Kit {
     let mut k = k.clone();
     k.metrics.checkbox =
@@ -279,14 +240,11 @@ pub fn check_kit(p: &Pal, k: &Kit) -> Kit {
     k
 }
 
-/// How far apart two colours are, as WCAG counts it: 1 for none, 21 for black on white.
 fn contrast(a: rune::Color, b: rune::Color) -> f32 {
     let (a, b) = (a.luminance(), b.luminance());
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// The ink of a mark drawn on the accent: the paper's colour, unless a theme's accent is so near
-/// its paper that its text reads better there.
 pub fn on_accent(p: &Pal) -> rune::Color {
     if contrast(p.paper, p.accent) >= contrast(p.text, p.accent) { p.paper } else { p.text }
 }
@@ -315,8 +273,6 @@ fn account(s: &App, p: &Pal, k: &Kit, prefs: &Prefs, forge: Forge) -> El {
             Some(a) if a.error.is_some() => (a.error.clone().unwrap(), true),
             _ => (format!("Not yet. Run “{}” in a terminal.", forge.cli().login_command), false),
         };
-        // A CLI's error can run long and ends in what to do about it: three lines, and the whole
-        // of it in a tip when even those cut it short.
         let said = text(signed.clone()).font(ui(13.0, 400.0)).color(if failed { p.red } else { p.secondary }).wrap().max_lines(3).help_when_truncated(signed);
         rows.push(line(p, "Signed in as", None, said));
         let (host, path) = match forge {
@@ -324,7 +280,6 @@ fn account(s: &App, p: &Pal, k: &Kit, prefs: &Prefs, forge: Forge) -> El {
             Forge::Github => (&s.settings.github_host, &s.settings.gh_path),
         };
         rows.push(line(p, "Host", None, field(p, k, forge, true, host, forge.default_host().to_string())));
-        // Headless scenes show a made-up path, never the machine's own.
         let detected = if crate::HEADLESS.load(std::sync::atomic::Ordering::Relaxed) {
             format!("/usr/local/bin/{}", forge.cli().name)
         } else {
@@ -335,7 +290,6 @@ fn account(s: &App, p: &Pal, k: &Kit, prefs: &Prefs, forge: Forge) -> El {
     group(p, Some(forge.name()), rows)
 }
 
-/// The draft behind an account's host or path field.
 fn draft(s: &mut App, forge: Forge, host: bool) -> &mut TextEdit {
     match (forge, host) {
         (Forge::Gitlab, true) => &mut s.settings.hostname,
@@ -345,7 +299,6 @@ fn draft(s: &mut App, forge: Forge, host: bool) -> &mut TextEdit {
     }
 }
 
-/// The setting that field writes.
 fn saved(p: &mut Prefs, forge: Forge, host: bool) -> &mut String {
     match (forge, host) {
         (Forge::Gitlab, true) => &mut p.hostname,
@@ -355,19 +308,10 @@ fn saved(p: &mut Prefs, forge: Forge, host: bool) -> &mut String {
     }
 }
 
-/// The edge of a field on the sheet. One rule for every field in the app: on a sheet's paper a
-/// field is a well with an edge, a point of the strong line, as the pop-up buttons beside it
-/// are; on the chrome (the sidebar's filter, the header's, the palette's) it's a well with no
-/// edge. The chrome is darker than a well, so the fill alone sets a field off there; a sheet is
-/// nearly a well's colour, and the kit's own half point of `line` is lost on it. A field the
-/// kit edges itself and colours by its state (a shortcut's recorder) takes the same edge from
-/// `sheet_kit`.
 fn edged(p: &Pal, field: El) -> El {
     field.border(1.0, p.strong_line)
 }
 
-/// The kit as a field on a sheet reads it where the field draws its own edge: that edge is the
-/// strong line `edged` gives the others.
 pub fn sheet_kit(p: &Pal, k: &Kit) -> Kit {
     let mut k = k.clone();
     k.c.border_base = p.strong_line;
@@ -391,7 +335,6 @@ fn field(p: &Pal, k: &Kit, forge: Forge, host: bool, edit: &TextEdit, placeholde
     edged(p, input).grow(1.0)
 }
 
-/// A pop-up button: the current choice and a chevron, opening a native menu.
 fn picker(p: &Pal, key: &'static str, name: &str, options: &[(&'static str, &'static str)], current: &str, pick: fn(&mut Prefs, &str)) -> El {
     let title = options.iter().find(|(id, _)| *id == current).map_or(current, |(_, t)| t).to_string();
     let selected = current.to_string();
@@ -406,13 +349,11 @@ fn picker(p: &Pal, key: &'static str, name: &str, options: &[(&'static str, &'st
     })
 }
 
-/// A pop-up button's face; the caller opens its menu.
 fn popup_button(p: &Pal, key: impl Into<String>, label: String, title: String) -> El {
     let face = row()
         .key(key.into())
         .role("button")
         .label(label)
-        // As tall as the text fields it shares the sheet with.
         .h(28.0)
         .pl(10.0)
         .pr(8.0)
@@ -425,19 +366,14 @@ fn popup_button(p: &Pal, key: impl Into<String>, label: String, title: String) -
         .press(p.selected)
         .child(text(title).font(ui(13.0, 400.0)).color(p.text).single_line())
         .child(icon(&I::CHEVRON_UP_DOWN, 10.0).color(p.secondary));
-    // In the Tab order on every system: a sheet of settings has little else to stop at.
     reach(p, face).tab_always(true)
 }
 
 const REFRESH: &[(&str, &str)] = &[("0", "Never"), ("1", "Minute"), ("5", "5 minutes"), ("15", "15 minutes"), ("30", "30 minutes")];
 const SORT: &[(&str, &str)] = &[("newest", "Newest request first"), ("oldest", "Waiting longest first")];
 
-/// The fewest and the most days Done looks back.
 const DONE_DAYS: std::ops::RangeInclusive<i64> = 1..=90;
 
-/// How far back Done looks, as a number to type or step: the arrows and the − and + buttons
-/// move it a day, Page Up and Down ten, and Return or leaving the field settles what was typed
-/// inside the range. The setting is the value shown; the field's own state is only the draft.
 fn done_days(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> El {
     let field = NumberField::new(&s.settings.done_days)
         .controlled_value(Some(prefs.done_days as f64))
@@ -463,10 +399,6 @@ fn done_days(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> El {
     edged(p, stepper_buttons(p, field)).key("done-days")
 }
 
-/// The kit's − and + with a face at rest. It draws them as bare glyphs that only show a button
-/// under the pointer, which in a field reads as more of its text; here each is a chip a step
-/// darker than the field, a step more under the pointer and another while held. Everything else
-/// about them (their size, what they do, when they dim) stays the kit's.
 fn stepper_buttons(p: &Pal, mut field: El) -> El {
     field.children = std::mem::take(&mut field.children).into_iter().map(|child| stepper_buttons(p, child)).collect();
     match field.key_ref() {
@@ -504,7 +436,6 @@ fn queue(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     ]
 }
 
-/// The default reviewer for each host with favourites, chosen among them.
 fn default_reviewers(p: &Pal, prefs: &Prefs) -> El {
     let mut rows: Vec<El> = prefs.favourite_reviewers.iter().map(|(scope, favourites)| default_reviewer(p, scope, favourites)).collect();
     let help = if rows.is_empty() {
@@ -516,24 +447,18 @@ fn default_reviewers(p: &Pal, prefs: &Prefs) -> El {
     group(p, Some("Default reviewer"), rows)
 }
 
-/// The menu's id for no default reviewer. Menu items need an id, and no username on either
-/// forge starts with a hyphen.
 const NOBODY: &str = "-none";
 
-/// None, then each favourite, with the current default checked.
 fn default_menu(favourites: &Favourites) -> PopupMenu {
     let people = favourites.people.iter().map(|f| (f.username.as_str(), f.name.as_str()));
     let selected = favourites.default_person().map_or(NOBODY, |c| c.username.as_str());
     PopupMenu::picker(std::iter::once((NOBODY, "None")).chain(people), selected)
 }
 
-/// The default a pick in that menu stands for.
 fn picked_default(id: &str) -> Option<&str> {
     (id != NOBODY).then_some(id)
 }
 
-/// What a favourites scope is called: the forge for its own host, saying so when Settings
-/// names none, else the host.
 fn scope_label(scope: &str) -> String {
     let (forge, host) = scope.split_once(':').unwrap_or((scope, ""));
     match Forge::from_raw(forge) {
@@ -561,8 +486,6 @@ fn default_reviewer(p: &Pal, scope: &str, favourites: &Favourites) -> El {
     line(p, &label, None, button)
 }
 
-/// The master switch for banners, then each kind of event: a banner and the inbox, the inbox
-/// only, or nothing.
 fn notifications(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     let master = group(
         p,
@@ -595,7 +518,6 @@ fn notifications(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     vec![master, group(p, Some("Events"), rows)]
 }
 
-/// Whether the agent in Ask may change my own requests' branches.
 fn ask(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     vec![group(
         p,
@@ -637,7 +559,6 @@ fn appearance(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
         })
         .build(k);
     let mut out = vec![group(p, None, vec![line(p, "Mode", None, control), line(p, "Diff view", Some("Inline marks changed words in place."), diff)])];
-    // The set in use comes first.
     let order = if p.dark { [true, false] } else { [false, true] };
     for dark in order {
         out.push(theme_group(p, prefs, dark, dark == p.dark));
@@ -646,7 +567,6 @@ fn appearance(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
 }
 
 const SWATCH_WIDTH: f32 = 108.0;
-/// Around a swatch's picture and name, inside the card that takes its hover and its ring.
 const SWATCH_PAD: f32 = 4.0;
 
 fn theme_group(p: &Pal, prefs: &Prefs, dark: bool, in_use: bool) -> El {
@@ -654,13 +574,10 @@ fn theme_group(p: &Pal, prefs: &Prefs, dark: bool, in_use: bool) -> El {
     let options = theme::theme_options(dark);
     let chosen = if options.iter().any(|(id, _)| id == chosen) { chosen.as_str() } else { theme::MROW_THEME };
     let title = if dark { "Dark themes" } else { "Light themes" };
-    // A radio group: one Tab stop, and the arrows walk the swatches in reading order, choosing
-    // the one they land on, so the window shows each theme as it's passed.
     let grid = RadioGroup::new(if dark { "theme-grid-dark" } else { "theme-grid-light" })
         .label(title)
         .container(row().w_full().flex_wrap().gaps(8.0, 8.0))
         .items(options.into_iter().map(|(id, name)| RadioItem::new(id, name).checked(id == chosen).visual(swatch(p, dark, id, name, id == chosen))))
-        // A selected card still answers a click: with the other appearance forced, it switches to this one.
         .on_select_tx(move |_: &mut App, _: usize, id: &str, tx: &mut Tx| {
             tx.instant();
             pick_theme(dark, id)
@@ -670,14 +587,9 @@ fn theme_group(p: &Pal, prefs: &Prefs, dark: bool, in_use: bool) -> El {
     if in_use {
         head = head.child(text("In use").font(ui(12.0, 400.0)).color(p.tertiary));
     }
-    // A swatch's picture sits its card's padding in from the card's edge: the grid starts that
-    // much to the left, so the pictures line up under the heading.
     col().key(if dark { "themes-dark" } else { "themes-light" }).w_full().gap(ROW_GAP).child(head).child(grid.ml(-SWATCH_PAD))
 }
 
-/// One theme, drawn in its own colours: the window, a card on it, text bars and the accent
-/// with the status colours. Selecting it rings it in the current accent. `theme_group` makes it
-/// a radio.
 fn swatch(p: &Pal, dark: bool, id: &'static str, name: &'static str, selected: bool) -> El {
     let t = theme::pal_for(dark, id);
     let bar = |w: f32, color| el().w(w).h(4.0).radius(2.0).fill(color);
@@ -711,8 +623,6 @@ fn swatch(p: &Pal, dark: bool, id: &'static str, name: &'static str, selected: b
     if selected { card.outline(2.0, 0.0, p.accent) } else { card.hover(p.hover) }
 }
 
-/// Sets the theme for its appearance. If the other appearance is forced, switches to this one,
-/// so the click shows.
 fn pick_theme(dark: bool, id: &str) {
     let forced_other = match prefs::read(|p| p.appearance) {
         Appearance::Light => dark,
@@ -734,7 +644,6 @@ fn pick_theme(dark: bool, id: &str) {
     }
 }
 
-/// Features still being tried, each off until switched on here.
 fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     vec![group(
         p,
@@ -776,7 +685,6 @@ fn experimental(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
                 "Find in job logs",
                 Some("Puts a Find bar on a job’s open log that marks each match and steps between them."),
                 prefs.experimental_log_search,
-                // Find Next and Find Previous step through a log's find too.
                 |p| p.experimental_log_search = !p.experimental_log_search,
             ),
             check_menu(
@@ -905,8 +813,6 @@ fn updates(s: &App, p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
     } else {
         action_button(p, "check-updates", None, "Check Now", false, update::ENABLED && !u.busy()).on_press(actions::check_for_updates)
     };
-    // A text button's words sit its padding in from its edge: pulled back by that much, they
-    // start where the labels over them do, and its hover fill reaches a little past them.
     let notes = ChromeButton::new("release-notes", "Release Notes")
         .icon(&I::ARROW_UP_RIGHT, 12.0)
         .style(Chrome::Text)
@@ -928,7 +834,6 @@ mod tests {
     use super::*;
     use crate::data::models::Person;
 
-    /// Opens the default reviewer's menu on a press and keeps what was picked.
     #[derive(Default)]
     struct Chooser(Favourites);
 
@@ -959,9 +864,6 @@ mod tests {
         assert_eq!(scope_label("gitlab:gitlab.example.com:8443"), "gitlab.example.com:8443");
     }
 
-    /// Rune checks a menu only as it opens one, so this goes through its headless runner. A
-    /// menu it refuses can't be picked from, which ends the run with an error. Needs a GPU, or
-    /// a software one such as lavapipe, like the scenes.
     #[test]
     fn the_default_reviewer_menu_opens_and_can_set_and_clear_it() {
         let dir = std::env::temp_dir().join(format!("mrow-menu-test-{}", std::process::id()));
@@ -1000,13 +902,11 @@ mod tests {
         frames(rt);
     }
 
-    /// Replaces what the focused field holds, as Select All and typing do.
     fn retype(rt: &mut rune::Runtime<App>, text: &str) {
         rt.key(rune::KeyEvent { key: rune::Key::Command('a'), mods: rune::Mods { cmd: true, ..Default::default() } });
         press(rt, rune::Key::Text(text.into()));
     }
 
-    /// The window as `main` builds it, on a made-up scene and settings that are never saved.
     fn window(scene: fn(&mut App)) -> rune::Runtime<App> {
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         prefs::set_ephemeral(Some(Prefs::default()));
@@ -1028,7 +928,6 @@ mod tests {
         click(&mut rt, Tab::Accounts.key());
         assert!(focused(&rt, "tab", "Accounts"));
 
-        // The tab the arrows land on shows, with no Return needed.
         press(&mut rt, rune::Key::Down);
         assert_eq!(rt.state.settings_tab, Tab::Queue);
         assert!(focused(&rt, "tab", "Queue"), "and focus goes with it");
@@ -1038,7 +937,6 @@ mod tests {
         press(&mut rt, rune::Key::Up);
         assert_eq!(rt.state.settings_tab, Tab::Queue);
 
-        // Home and End reach the ends, and the arrows wrap there.
         press(&mut rt, rune::Key::End);
         assert_eq!(rt.state.settings_tab, Tab::Experimental);
         press(&mut rt, rune::Key::Down);
@@ -1048,7 +946,6 @@ mod tests {
         press(&mut rt, rune::Key::Home);
         assert_eq!(rt.state.settings_tab, Tab::Accounts);
 
-        // A click still picks one.
         click(&mut rt, Tab::Updates.key());
         assert_eq!(rt.state.settings_tab, Tab::Updates);
         assert!(rt.state.settings_open);
@@ -1063,7 +960,6 @@ mod tests {
         click(&mut rt, "done-days");
         assert!(focused(&rt, "spinbutton", "Days Done looks back"));
 
-        // The arrows step a day and the page keys ten.
         press(&mut rt, rune::Key::Up);
         assert_eq!(prefs::get().done_days, 15);
         press(&mut rt, rune::Key::Down);
@@ -1073,13 +969,11 @@ mod tests {
         assert_eq!(prefs::get().done_days, 23);
         assert!(rt.state.settings_dirty, "the queue refreshes when the sheet closes");
 
-        // Typing waits for Return.
         retype(&mut rt, "30");
         assert_eq!(prefs::get().done_days, 23);
         press(&mut rt, rune::Key::Enter);
         assert_eq!(prefs::get().done_days, 30);
 
-        // What's typed outside the range settles on its nearest end.
         retype(&mut rt, "500");
         press(&mut rt, rune::Key::Enter);
         assert_eq!(prefs::get().done_days, 90);
@@ -1091,7 +985,6 @@ mod tests {
         press(&mut rt, rune::Key::Down);
         assert_eq!(prefs::get().done_days, 1);
 
-        // Nothing typed, or no number, leaves the setting as it was.
         retype(&mut rt, "x");
         press(&mut rt, rune::Key::Enter);
         assert_eq!(prefs::get().done_days, 1);
@@ -1100,13 +993,11 @@ mod tests {
         press(&mut rt, rune::Key::Enter);
         assert_eq!(prefs::get().done_days, 1);
 
-        // Leaving the field settles what was typed, as Return does.
         retype(&mut rt, "45");
         assert_eq!(prefs::get().done_days, 1);
         click(&mut rt, Tab::Queue.key());
         assert_eq!(prefs::get().done_days, 45);
 
-        // The − and + buttons step it too, each big enough to hit and clear of the other.
         let button =
             |rt: &rune::Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).rect;
         let (less, more) = (button(&rt, "decrement"), button(&rt, "increment"));
@@ -1120,8 +1011,6 @@ mod tests {
         click(&mut rt, "decrement");
         assert_eq!(prefs::get().done_days, 44);
 
-        // Escape drops a number half typed as it closes the sheet, and the field shows the
-        // setting again when the sheet comes back.
         let shown = |rt: &rune::Runtime<App>| rt.find_by_role("spinbutton", "Days Done looks back").ok().and_then(|field| field.text);
         click(&mut rt, "done-days");
         retype(&mut rt, "7");
@@ -1133,7 +1022,6 @@ mod tests {
         frames(&mut rt);
         assert_eq!(shown(&rt).as_deref(), Some("44"));
 
-        // The Close button takes focus from the field, which settles it first.
         click(&mut rt, "done-days");
         retype(&mut rt, "21");
         click(&mut rt, "close-settings");
@@ -1141,7 +1029,6 @@ mod tests {
         assert_eq!(prefs::get().done_days, 21);
     }
 
-    /// Ticks or unticks the checkbox named `label`, scrolling the pane to it first.
     fn tick(rt: &mut rune::Runtime<App>, label: &str) {
         for _ in 0..60 {
             let at = rt.find_by_role("checkbox", label).unwrap_or_else(|_| panic!("no checkbox {label}")).rect;
@@ -1184,11 +1071,8 @@ mod tests {
             let boxes = check_kit(&p, &p.kit()).metrics.checkbox.expect("its own colours");
             assert_eq!((boxes.fill, boxes.border), (p.accent, p.accent), "ticked is filled with the accent");
             assert_eq!(boxes.unchecked_border, Some(p.secondary), "and unticked is an empty box with an edge that shows");
-            // The check is the better of the theme's two inks on its accent: never under the 3:1
-            // a glyph needs, in any theme.
             assert!(contrast(boxes.mark, p.accent) >= 3.0, "{:?} on {:?}", boxes.mark, p.accent);
         }
-        // In Mrow's own two themes it's the paper's colour, past the 4.5:1 of small text.
         for p in [Pal::new(false), Pal::new(true)] {
             assert_eq!(on_accent(&p), p.paper);
             assert!(contrast(p.paper, p.accent) >= 4.5, "{}", contrast(p.paper, p.accent));
@@ -1213,8 +1097,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_settings_experimental);
         let in_menu = |id: &str| crate::ui::actions::menu_items().iter().any(|item| item.item_id() == id);
-        // Each box saves its setting and then asks for the menu: what's built from the settings
-        // then has the change in it, and the switch never waits on the settings it just wrote.
         for (label, id) in [
             ("Insights", "insights"),
             ("Snooze until a date", crate::ui::snooze_date::PICK),
@@ -1248,7 +1130,6 @@ mod tests {
         press(&mut rt, rune::Key::Left);
         press(&mut rt, rune::Key::Up);
         assert_eq!(prefs::get().dark_theme, theme::MROW_THEME);
-        // The ends wrap.
         press(&mut rt, rune::Key::Left);
         assert_eq!(prefs::get().dark_theme, themes.last().unwrap().0);
         assert_eq!(prefs::get().light_theme, Prefs::default().light_theme, "the other appearance's theme stays");

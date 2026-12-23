@@ -1,6 +1,3 @@
-//! Forge access and the review store. All forge access goes through the CLIs (`glab`, `gh`);
-//! Mrow never handles tokens.
-
 pub mod analysis;
 pub mod ask;
 pub mod bg;

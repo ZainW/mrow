@@ -1,10 +1,3 @@
-//! The inbox: what changed on the requests in the queue, found by comparing each refresh with a
-//! small snapshot of the one before. A review asked of me, and on my own requests an approval,
-//! changes asked for, a failed pipeline, new threads, ready to merge, or leaving the list.
-//!
-//! Detection is a pure function of the snapshot and the queue, so it is tested without a store.
-//! The first look at an account only takes the snapshot: what was already there is no news.
-
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::Duration;
@@ -15,25 +8,17 @@ use super::mine::{self, Standing};
 use super::models::{Date, Discussion, MergeRequest, Note, PipelineStatus, ReviewState};
 use super::turn::Turn;
 
-/// The most events kept.
 pub const CAP: usize = 100;
-/// How long an event is kept.
 pub const KEEP_DAYS: i64 = 14;
-/// How long an event is kept once its request has left every list, unless the event is about
-/// that leaving.
 const GONE_DAYS: i64 = 2;
-/// Banners one refresh may post, one per request.
 const MAX_NOTICES: usize = 5;
-/// A re-request within this many seconds of the last one is the same ask.
 const SAME_ASK_SECONDS: i64 = 60;
 
-/// What happened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     ReviewAsked,
     AskedAgain,
-    /// The author pushed after I asked for changes: it's back in To review.
     Pushed,
     ChangesRequested,
     PipelineFailed,
@@ -42,7 +27,6 @@ pub enum Kind {
     Threads,
     Mention,
     Reply,
-    /// One of mine left the open list: merged or closed.
     Closed,
 }
 
@@ -61,7 +45,6 @@ impl Kind {
         Kind::Closed,
     ];
 
-    /// Its name in Settings.
     pub fn label(self) -> &'static str {
         match self {
             Kind::ReviewAsked => "Review requested",
@@ -78,7 +61,6 @@ impl Kind {
         }
     }
 
-    /// The turn changing is worth a banner; the rest only goes in the inbox.
     pub fn default_level(self) -> Level {
         match self {
             Kind::ReviewAsked | Kind::AskedAgain | Kind::Pushed | Kind::ChangesRequested | Kind::PipelineFailed | Kind::Ready | Kind::Mention | Kind::Reply => {
@@ -88,7 +70,6 @@ impl Kind {
         }
     }
 
-    /// Which of several on one request a banner leads with: lowest first.
     fn weight(self) -> u8 {
         match self {
             Kind::ChangesRequested => 0,
@@ -105,13 +86,11 @@ impl Kind {
         }
     }
 
-    /// An event dealt with when a request leaves To review.
     pub fn review_turn(self) -> bool {
         matches!(self, Kind::ReviewAsked | Kind::AskedAgain | Kind::Pushed)
     }
 }
 
-/// How far an event reaches: a banner and the inbox, the inbox only, or nowhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Level {
@@ -132,12 +111,10 @@ impl Level {
     }
 }
 
-/// The level set for `kind`, or its default.
 pub fn level(levels: &BTreeMap<Kind, Level>, kind: Kind) -> Level {
     levels.get(&kind).copied().unwrap_or(kind.default_level())
 }
 
-/// Where opening an event goes after the request has been selected.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Target {
@@ -149,28 +126,20 @@ pub enum Target {
     NewCommits,
 }
 
-/// One thing that changed on a merge request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
-    /// The request, the kind and the moment: the same change found twice is one event.
     pub id: String,
-    /// The merge request's ID.
     pub request: String,
     pub forge: Forge,
     pub kind: Kind,
-    /// "Maya Lindqvist approved", "Pipeline failed · test:integration".
     pub title: String,
-    /// The request's title.
     pub subject: String,
-    /// Its short reference, "ledger!231".
     pub reference: String,
-    /// Where it is on the forge, for a request that has left every list.
     pub url: String,
     pub at: Date,
     #[serde(default)]
     pub target: Target,
-    /// Dealt with: opened, or marked done.
     pub done: bool,
 }
 
@@ -197,20 +166,13 @@ impl Event {
     }
 }
 
-/// What the last refresh saw, kept between launches.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Snapshot {
-    /// The accounts whose reviews have been looked at once; a first look is no news.
     pub review_forges: BTreeSet<Forge>,
-    /// The same for my own requests, which can fail to load on their own.
     pub mine_forges: BTreeSet<Forge>,
-    /// Each review waiting on me, by ID.
     pub reviews: BTreeMap<String, Asked>,
-    /// Each of my open requests, by ID.
     pub mine: BTreeMap<String, Own>,
-    /// Each review I asked changes on that the author has pushed to since, by ID: when they
-    /// last pushed, in seconds.
     pub pushed: BTreeMap<String, Pushed>,
 }
 
@@ -225,18 +187,15 @@ pub struct Pushed {
 #[serde(rename_all = "camelCase")]
 pub struct Asked {
     pub forge: Forge,
-    /// When I was last asked, in seconds.
     pub at: i64,
 }
 
-/// One of my requests, as much as telling what changed needs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Own {
     pub forge: Forge,
     pub standing: Standing,
     pub approved_by: BTreeSet<String>,
-    /// Who has asked for changes.
     pub changes_by: BTreeSet<String>,
     pub failed: bool,
     pub threads: Option<i64>,
@@ -278,8 +237,6 @@ impl Own {
 }
 
 impl Snapshot {
-    /// The snapshot before there was one: the review requests already notified about
-    /// ("id@seconds", as Mrow kept them before the inbox), for the accounts that loaded.
     pub fn from_known(known: &BTreeSet<String>, waiting: &[&MergeRequest], forges: &[Forge]) -> Snapshot {
         let mut snapshot = Snapshot { review_forges: forges.iter().copied().collect(), ..Snapshot::default() };
         for entry in known {
@@ -293,23 +250,15 @@ impl Snapshot {
     }
 }
 
-/// One account's side of a refresh that loaded.
 pub struct Look<'a> {
     pub forge: Forge,
-    /// My username there.
     pub me: &'a str,
     pub open: &'a [MergeRequest],
-    /// My open requests; None when they couldn't be fetched, which says nothing about them.
     pub mine: Option<&'a [MergeRequest]>,
-    /// My requests filled every page asked for, so there may be more: one missing from the
-    /// list may only have slipped past its end, and says nothing about having merged.
     pub mine_capped: bool,
-    /// Finished requests this refresh saw (the Done list, and any of mine a search still
-    /// listed after it merged), for telling a merge from a close.
     pub ended: &'a [MergeRequest],
 }
 
-/// "Maya Lindqvist", "Maya Lindqvist and Tomás Varga", "Maya Lindqvist and 2 others".
 fn names(people: &[String]) -> String {
     match people {
         [] => String::new(),
@@ -319,16 +268,12 @@ fn names(people: &[String]) -> String {
     }
 }
 
-/// What changed between `prev` and the accounts in `looks`, and the snapshot to keep. An account
-/// missing from `looks` (it failed, or is off) keeps its part of the snapshot. `merged_here` are
-/// requests merged from Mrow: my own doing, so their leaving is no news.
 pub fn detect(prev: &Snapshot, looks: &[Look], merged_here: &HashSet<String>, now: Date) -> (Snapshot, Vec<Event>) {
     let mut next = prev.clone();
     let mut events = Vec::new();
     for look in looks {
         let forge = look.forge;
 
-        // Reviews asked of me.
         let waiting: Vec<&MergeRequest> = look.open.iter().filter(|m| m.my_state.needs_review()).collect();
         let first = !prev.review_forges.contains(&forge);
         for m in &waiting {
@@ -338,7 +283,6 @@ pub fn detect(prev: &Snapshot, looks: &[Look], merged_here: &HashSet<String>, no
                 _ if first => continue,
                 None if m.was_re_requested() && !m.requested_at_is_guess => Kind::AskedAgain,
                 None => Kind::ReviewAsked,
-                // A failed note lookup can swap the request time for the creation time; that's no new ask.
                 Some(asked) if !m.requested_at_is_guess && m.requested_at.timestamp() > asked.at + SAME_ASK_SECONDS => Kind::AskedAgain,
                 Some(_) => continue,
             };
@@ -350,7 +294,6 @@ pub fn detect(prev: &Snapshot, looks: &[Look], merged_here: &HashSet<String>, no
         }
         next.reviews.retain(|_, a| a.forge != forge);
         for m in &waiting {
-            // Kept from before when it's the same ask, so a guessed time never moves it.
             let at = match prev.reviews.get(&m.id) {
                 Some(a) if m.requested_at_is_guess || m.requested_at.timestamp() <= a.at + SAME_ASK_SECONDS => a.at,
                 _ => m.requested_at.timestamp(),
@@ -359,8 +302,6 @@ pub fn detect(prev: &Snapshot, looks: &[Look], merged_here: &HashSet<String>, no
         }
         next.review_forges.insert(forge);
 
-        // Reviews I asked changes on that the author pushed to since. Moving one back by hand
-        // is my own doing, so only the push counts.
         let pushed: Vec<(&MergeRequest, Date)> =
             look.open.iter().filter(|m| Turn::of(m, None) == Turn::CameBack).filter_map(|m| Some((m, m.pushed_since_review?))).collect();
         for (m, at) in &pushed {
@@ -373,7 +314,6 @@ pub fn detect(prev: &Snapshot, looks: &[Look], merged_here: &HashSet<String>, no
         next.pushed.retain(|_, p| p.forge != forge);
         next.pushed.extend(pushed.iter().map(|(m, at)| (m.id.clone(), Pushed { forge, at: at.timestamp() })));
 
-        // My own requests.
         let Some(mine) = look.mine else { continue };
         let first = !prev.mine_forges.contains(&forge);
         let all: Vec<&MergeRequest> = mine.iter().chain(look.open).collect();
@@ -405,7 +345,6 @@ pub fn detect(prev: &Snapshot, looks: &[Look], merged_here: &HashSet<String>, no
     (next, events)
 }
 
-/// What changed on one of my requests since `before`. My own doing (approving my own) isn't news.
 fn changes(item: &MergeRequest, before: &Own, now_own: &Own, me: &str, now: Date) -> Vec<Event> {
     let mut events = Vec::new();
     let name = |username: &String| item.reviewers.iter().find(|r| &r.person.username == username).map_or_else(|| username.clone(), |r| r.person.name.clone());
@@ -426,7 +365,6 @@ fn changes(item: &MergeRequest, before: &Own, now_own: &Own, me: &str, now: Date
     if ready {
         events.push(event(Kind::Ready, "Ready to merge".into()));
     }
-    // An approval that makes it ready is told by "Ready to merge".
     let approvals: Vec<String> = now_own.approved_by.difference(&before.approved_by).filter(|u| *u != me).map(name).collect();
     if !approvals.is_empty() && !ready {
         events.push(event(Kind::Approved, format!("{} approved", names(&approvals))));
@@ -440,7 +378,6 @@ fn changes(item: &MergeRequest, before: &Own, now_own: &Own, me: &str, now: Date
     events
 }
 
-/// A handle ends at punctuation, but not in the middle of a forge username or an email.
 fn mentions(body: &str, me: &str) -> bool {
     let handle_char = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
     body.match_indices('@').any(|(at, _)| {
@@ -455,8 +392,6 @@ fn mentions(body: &str, me: &str) -> bool {
     })
 }
 
-/// Personal updates from a thread load we were already making. A mention wins when the same
-/// note is also a reply. Participation must precede the note, even if lists come back unsorted.
 pub fn from_threads(item: &MergeRequest, me: &str, threads: &[Discussion], fresh: impl Fn(&Note) -> bool) -> Vec<Event> {
     if me.is_empty() {
         return vec![];
@@ -493,7 +428,6 @@ pub struct Group<'a> {
 }
 
 impl Group<'_> {
-    /// One short reason after the lead; keep a count when there is more to say.
     pub fn summary(&self) -> Option<String> {
         match self.others.as_slice() {
             [] => None,
@@ -504,7 +438,6 @@ impl Group<'_> {
     }
 }
 
-/// One row per request, new first. Prior done events show only when all are done.
 pub fn groups(inbox: &[Event]) -> Vec<Group<'_>> {
     let mut requests: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
     for event in inbox {
@@ -524,7 +457,6 @@ pub fn groups(inbox: &[Event]) -> Vec<Group<'_>> {
     groups
 }
 
-/// Adds new events to the inbox, newest first, skipping any it already holds.
 pub fn add(inbox: &mut Vec<Event>, found: Vec<Event>) {
     for e in found {
         if !inbox.iter().any(|old| old.id == e.id) {
@@ -534,8 +466,6 @@ pub fn add(inbox: &mut Vec<Event>, found: Vec<Event>) {
     inbox.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.kind.weight().cmp(&b.kind.weight())));
 }
 
-/// Keeps the inbox small: the newest `CAP`, none older than `KEEP_DAYS`, and none long about a
-/// request that has left every list. `live` is every request in the lists, when all loaded.
 pub fn prune(inbox: &mut Vec<Event>, now: Date, live: Option<&HashSet<String>>) {
     inbox.retain(|e| {
         let age = now - e.at;
@@ -545,17 +475,13 @@ pub fn prune(inbox: &mut Vec<Event>, now: Date, live: Option<&HashSet<String>>) 
     inbox.truncate(CAP);
 }
 
-/// A banner to post.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
-    /// The merge request it opens.
     pub request: String,
     pub title: String,
     pub body: String,
 }
 
-/// One banner per request with an event set to notify among those a refresh found, led by its
-/// most pressing one and counting the rest. `banners` is the master switch.
 pub fn notices(found: &[Event], levels: &BTreeMap<Kind, Level>, banners: bool) -> Vec<Notice> {
     if !banners {
         return vec![];

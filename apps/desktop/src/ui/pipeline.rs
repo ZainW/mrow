@@ -1,12 +1,3 @@
-//! A request's pipeline on its overview (GitHub's checks on a pull request): the jobs by stage,
-//! each with its status, how long it ran, Retry where it failed, and its log under it when its
-//! name is pressed. The jobs load when the overview first shows and again while one runs (see
-//! `Store::tick_jobs`).
-//!
-//! A log is drawn by rune-kit's log viewer, from lines the data layer read once as the log
-//! arrived (`JobLog`): only the rows on screen are built, in the colours the job wrote them in.
-//! With Settings → Experimental → Find in job logs on, an open log has a find bar (`Find`).
-
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -27,25 +18,19 @@ use crate::ui::icons as I;
 use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, serif, ui};
 
-/// How tall an open log gets before it scrolls.
 const LOG_HEIGHT: f32 = 320.0;
-/// The room at a job's end for Retry or Run.
 const ACTION_SLOT: f32 = 84.0;
-/// How tall a job's line is.
 const ROW: f32 = 34.0;
 
-/// Whether the overview has a pipeline to show.
 pub fn shows(s: &App, item: &MergeRequest) -> bool {
     item.pipeline.is_some() || s.store.jobs.contains_key(&item.id)
 }
 
-/// "Pipeline", "Checks".
 fn title(item: &MergeRequest) -> String {
     let noun = item.kind().jobs_noun();
     format!("{}{}", noun[..1].to_uppercase(), &noun[1..])
 }
 
-/// The overview's pipeline section: a heading with the tally, then each stage's jobs.
 pub fn section(s: &App, p: &Pal, k: &Kit, item: &MergeRequest) -> El {
     let noun = item.kind().jobs_noun();
     let jobs = s.store.jobs.get(&item.id);
@@ -79,13 +64,10 @@ fn quiet(p: &Pal, line: String) -> El {
     text(line).font(ui(13.0, 400.0)).color(p.secondary).wrap()
 }
 
-/// Something that didn't load, said where it would have shown. It's read out when it comes,
-/// without interrupting.
 fn failure(k: &Kit, line: String) -> El {
     Callout::danger().description(line).wrap_anywhere().role("status").build(k)
 }
 
-/// "1 failed · 2 running · 9 passed": what needs a look first.
 fn tally(jobs: &[Job]) -> String {
     let count = |f: &dyn Fn(&Job) -> bool| jobs.iter().filter(|j| f(j)).count();
     let parts = [
@@ -98,7 +80,6 @@ fn tally(jobs: &[Job]) -> String {
     parts.iter().filter(|(n, _)| *n > 0).map(|(n, w)| format!("{n} {w}")).collect::<Vec<_>>().join(" · ")
 }
 
-/// Each stage's name over its jobs, in the order they run.
 fn stages(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, jobs: &[Job]) -> El {
     let mut c = col().w_full().gap(18.0);
     let slot = jobs.iter().any(|j| j.offers_retry() || j.offers_run());
@@ -120,7 +101,6 @@ fn stages(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, jobs: &[Job]) -> El {
     c
 }
 
-/// A job's mark: the pipeline's colours, each status its own shape so colour isn't all it says.
 fn mark(p: &Pal, k: &Kit, job: &Job) -> El {
     const SIZE: f32 = 14.0;
     let glyph = match job.status {
@@ -144,7 +124,6 @@ fn status_word(job: &Job) -> &'static str {
     }
 }
 
-/// What goes at the end of a job's line: how long it ran, and a word where the mark needs one.
 fn detail(job: &Job) -> String {
     let time = job.seconds(Utc::now()).map(duration_label);
     let word = match job.status {
@@ -163,8 +142,6 @@ fn detail(job: &Job) -> String {
     }
 }
 
-/// One job: its name opens its log (or its page, where there's no log to read here), and a
-/// failed one has Retry, a manual one Run.
 fn job_row(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, job: &Job, slot: bool) -> El {
     let name_ink = if job.failed_hard() { p.red } else { p.text };
     let title = text(job.name.clone()).font(ui(13.0, MEDIUM)).color(name_ink).single_line().truncate().shrink().min_w(0.0);
@@ -193,7 +170,6 @@ fn job_row(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, job: &Job, slot: bool
     col().key(format!("job-{}", job.id)).w_full().child(row().key("line").w_full().gap(8.0).center_y().child(name).children(ends))
 }
 
-/// What goes after a job's name: how it ended and how long it took, then Retry or Run.
 fn ends(p: &Pal, item: &MergeRequest, job: &Job, slot: bool) -> Vec<El> {
     let mut ends = Vec::new();
     let detail = detail(job);
@@ -217,21 +193,18 @@ fn ends(p: &Pal, item: &MergeRequest, job: &Job, slot: bool) -> Vec<El> {
             });
             row().w(ACTION_SLOT).justify_end().child(b.mr(2.0))
         }
-        // The times line up in a column: where some line has a button, the others keep its room.
         None if slot => el().w(ACTION_SLOT),
         None => el().w(4.0),
     });
     ends
 }
 
-/// A job whose log reads here: its line is the disclosure, and the log opens under it.
 fn log_row(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, job: &Job, title: El, ends: Vec<El>) -> El {
     let key = Store::log_key(&item.id, job.id);
     let open = s.store.open_logs.contains(&key);
     let (it, j) = (item.clone(), job.clone());
     let mut line = Collapsible::new(job.name.clone(), open)
         .key(format!("job-{}", job.id))
-        // The mark is drawn, not read: its word goes in the name.
         .a11y_label(format!("Log of {} ({})", job.name, status_word(job)))
         .control_size(ControlSize::Small)
         .grow_header()
@@ -241,13 +214,11 @@ fn log_row(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, job: &Job, title: El,
         .arrow_color(p.tertiary)
         .radius(7.0)
         .hover_fill(p.hover)
-        // The lines sit a hair apart in their card: a ring outside one would run under the next.
         .focus_ring_inset()
         .leading(el().pl(9.0).pr(3.0).child(mark(p, k, job)))
         .title_with(move |_, _| row().h(ROW).center_y().shrink().min_w(0.0).child(title))
         .trailing(row().pl(2.0).gap(8.0).center_y().children(ends))
         .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
-            // Opened and closed often while reading a failure: no motion.
             tx.instant();
             s.store.toggle_log(&it, &j);
         });
@@ -257,20 +228,15 @@ fn log_row(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, job: &Job, title: El,
     line.build(k)
 }
 
-/// The key of the element a job's open log is in: what a find scrolls and focuses inside.
 fn log_scope(job: i64) -> String {
     format!("job-log-{job}")
 }
 
-/// In a log's scope: the button that opens its search, the search's field.
 const SEARCH: &str = "log-search";
 const QUERY: &str = "log-query";
-/// And the search's bar.
 const FIND: &str = "log-find";
-/// And its lines.
 const LINES: &str = "log-lines";
 
-/// A job's log under it: the last lines, scrolled to the end, where a failure says why.
 fn log_view(s: &App, p: &Pal, k: &Kit, job: &Job, key: &str) -> El {
     let frame = el().key(log_scope(job.id)).w_full().pt(2.0).pb(4.0).px(6.0);
     let body = match s.store.job_logs.get(key) {
@@ -280,24 +246,18 @@ fn log_view(s: &App, p: &Pal, k: &Kit, job: &Job, key: &str) -> El {
         Some(Loadable::Failed(message)) => return frame.child(failure(k, format!("Couldn’t load the log: {message}"))),
         Some(Loadable::Loaded(log)) => log_card(s, p, k, job, key, log),
     };
-    // Clipped, so the find bar and the foot end on the card's corners.
     frame.child(col().w_full().radius(7.0).clip_rounded(7.0).fill(p.well).border(1.0, p.line).child(body))
 }
 
-/// What a log's viewer reads where the log has gone: nothing.
 static NO_LINES: LazyLock<AnsiLog> = LazyLock::new(AnsiLog::new);
 
-/// The sixteen colours a job writes in, as the theme has them, on the well the log sits in.
 fn palette(p: &Pal, k: &Kit) -> AnsiPalette {
     AnsiPalette::from_kit(k).with_default_fg(p.text).with_default_bg(p.well)
 }
 
-/// A loaded log: the find bar when it's being searched, its lines, and a foot that says how much
-/// of it this is and where the rest reads.
 fn log_card(s: &App, p: &Pal, k: &Kit, job: &Job, key: &str, log: &JobLog) -> El {
     let searchable = search_on() && !log.lines.is_empty();
     let find = s.log_finds.get(key).filter(|_| searchable);
-    // Each part keyed: the bar comes and goes above the lines, which keep their place.
     let mut c = col().w_full();
     if let Some(find) = find {
         c = c.child(find_bar(k, find, key, job.id));
@@ -320,7 +280,6 @@ fn log_card(s: &App, p: &Pal, k: &Kit, job: &Job, key: &str, log: &JobLog) -> El
                 .control_size(ControlSize::Small)
                 .icon(&I::SEARCH)
                 .pressed(find.is_some())
-                // Escape hands the keyboard back here: Return opens the search again.
                 .press_on_return(true)
                 .help(if find.is_some() { "Close Find" } else { "Find in this log" })
                 .on_press(move |s: &mut App, tx: &mut Tx| {
@@ -349,8 +308,6 @@ fn log_card(s: &App, p: &Pal, k: &Kit, job: &Job, key: &str, log: &JobLog) -> El
     c.child(foot)
 }
 
-/// The lines themselves: selectable, wrapped to the card, kept at their end as a running job
-/// writes more. Only the rows in view are built, each once until it changes.
 fn log_lines(s: &App, p: &Pal, k: &Kit, job: &Job, key: &str, log: &JobLog, find: Option<&Find>) -> El {
     let (at, marks, colors) = (key.to_string(), key.to_string(), crate::ui::theme::find_colors(k));
     LogView::new(move |s: &App| s.store.job_logs.get(&at).and_then(Loadable::value).map_or(&*NO_LINES, |log| &log.lines))
@@ -364,31 +321,20 @@ fn log_lines(s: &App, p: &Pal, k: &Kit, job: &Job, key: &str, log: &JobLog, find
         .plain()
         .label(format!("Log of {}", job.name))
         .active_match_at(find.and_then(Find::active).map(|m| (m.line, m.range.start)))
-        // A row is drawn once for this reading of the log and this state of its search. Without
-        // the reading, a line of another log with the same number would pass for this one's.
         .highlights_version((log.reading, find.map(|find| find.version)))
         .line_highlights(move |s: &App, line| s.log_finds.get(&marks).map_or_else(Vec::new, |find| find.highlights(line, &colors)))
         .build(s, k)
 }
 
-// MARK: Find (experimental)
-
-/// Whether an open log can be searched: Settings → Experimental → Find in job logs.
 fn search_on() -> bool {
     prefs::read(|p| p.experimental_log_search)
 }
 
-/// A search in one open log: what's typed, and where the log has it. There is one while the
-/// log's find bar shows.
 pub struct Find {
     pub query: TextEdit,
-    /// Where the query is in the log's lines, in reading order.
     matches: Vec<AnsiMatch>,
-    /// The match the reader is on.
     at: Option<usize>,
-    /// The log the matches were found in: a running job's log is searched again as it grows.
     log: Option<Rc<JobLog>>,
-    /// Goes up when the matches or the one the reader is on change: the rows redraw by it.
     version: u64,
 }
 
@@ -397,8 +343,6 @@ impl Find {
         Find { query: TextEdit::new(query), matches: Vec::new(), at: None, log: None, version: 0 }
     }
 
-    /// Finds the query in `log`, without regard to case or accents. The reader stays on the
-    /// match they were on when `stay`, as far as there still is one; otherwise goes to the first.
     fn search(&mut self, log: Option<Rc<JobLog>>, stay: bool) {
         self.matches = log.as_ref().map_or_else(Vec::new, |log| log.lines.find_matches(&self.query.text, false));
         let last = self.matches.len().checked_sub(1);
@@ -407,7 +351,6 @@ impl Find {
         self.version += 1;
     }
 
-    /// To the next match, or the one before: around the ends.
     fn step(&mut self, forward: bool) {
         let count = self.matches.len();
         if count == 0 {
@@ -426,12 +369,10 @@ impl Find {
         self.matches.get(self.at?)
     }
 
-    /// The row of the log's viewer the reader's match is on.
     fn active_row(&self) -> Option<String> {
         self.log.as_ref()?.lines.row_key(self.active()?.line)
     }
 
-    /// The matches on one line of the log, the reader's own marked apart.
     fn highlights(&self, line: usize, colors: &FindHighlightColors) -> Vec<TextHighlight> {
         let from = self.matches.partition_point(|m| m.line < line);
         let on_line = self.matches[from..].iter().take_while(|m| m.line == line);
@@ -439,25 +380,20 @@ impl Find {
     }
 }
 
-/// The searches open in logs, by `Store::log_key`.
 pub type Finds = HashMap<String, Find>;
 
-/// Starts a search in the log `key` with `query` typed.
 pub fn open_find(s: &mut App, key: &str, query: &str) {
     let mut find = Find::new(query);
     find.search(s.store.job_logs.get(key).and_then(Loadable::value).cloned(), false);
     s.log_finds.insert(key.to_string(), find);
 }
 
-/// Moves the search in the log `key` to its next match, or to the one before.
 pub fn step_find(s: &mut App, key: &str, forward: bool) {
     if let Some(find) = s.log_finds.get_mut(key) {
         find.step(forward);
     }
 }
 
-/// Keeps the searches with their logs: one goes with its log when that closes (or the setting
-/// is switched off), and looks again when its log was loaded anew. True when one changed.
 pub fn follow(s: &mut App) -> bool {
     if s.log_finds.is_empty() {
         return false;
@@ -480,8 +416,6 @@ pub fn follow(s: &mut App) -> bool {
     changed
 }
 
-/// The log whose search has the keyboard: its key and its job. The window's own Find commands
-/// (find in a review, when that experiment is on) defer to it.
 fn focused_find(s: &App, tx: &Tx) -> Option<(String, i64)> {
     let path = tx.focused_path()?;
     if !path.split('/').any(|part| part == FIND) {
@@ -493,8 +427,6 @@ fn focused_find(s: &App, tx: &Tx) -> Option<(String, i64)> {
     })
 }
 
-/// Find Next and Find Previous with the caret in a log's search: steps that search. False
-/// when no log's search has the keyboard.
 pub fn step_focused_find(s: &mut App, tx: &mut Tx, forward: bool) -> bool {
     let Some((key, job)) = focused_find(s, tx) else { return false };
     tx.instant();
@@ -503,8 +435,6 @@ pub fn step_focused_find(s: &mut App, tx: &mut Tx, forward: bool) -> bool {
     true
 }
 
-/// Find with the caret in a log's search: selects its query, ready to type over. False when
-/// no log's search has the keyboard.
 pub fn refocus_find(s: &mut App, tx: &mut Tx) -> bool {
     let Some((key, job)) = focused_find(s, tx) else { return false };
     if let Some(find) = s.log_finds.get_mut(&key) {
@@ -515,16 +445,12 @@ pub fn refocus_find(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-/// Scrolls the log to the match the reader is on.
 fn reveal(s: &App, key: &str, job: i64, tx: &mut Tx) {
     if let Some(row) = s.log_finds.get(key).and_then(Find::active_row) {
         tx.scroll_into_view_in(log_scope(job), row);
     }
 }
 
-/// The bar over a log being searched: the query, how many matches and which one, the steps
-/// between them (Return and Shift-Return too), and Close (Escape), which hands the keyboard
-/// back to the button that opened it.
 fn find_bar(k: &Kit, find: &Find, key: &str, job: i64) -> El {
     let (edit, change, step, close) = (key.to_string(), key.to_string(), key.to_string(), key.to_string());
     FindBar::new(&find.query)
@@ -539,7 +465,6 @@ fn find_bar(k: &Kit, find: &Find, key: &str, job: i64) -> El {
         .previous_shortcut("shift+enter")
         .close_shortcut("escape")
         .on_edit_opt(move |s: &mut App| s.log_finds.get_mut(&edit).map(|find| &mut find.query))
-        // Typed into and stepped through a key at a time: the log jumps to each match.
         .on_change(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             let log = s.store.job_logs.get(&change).and_then(Loadable::value).cloned();
@@ -588,7 +513,6 @@ mod tests {
         find.step(true);
         find.step(true);
         assert_eq!(find.at, Some(1));
-        // The reader's match is marked apart from the others on its line.
         let colors = Kit::neutral(true).find_highlight_colors();
         let line = find.matches[1].line;
         let marks = find.highlights(line, &colors);
@@ -596,7 +520,6 @@ mod tests {
         let other = find.highlights(find.matches[0].line, &colors);
         assert_eq!(other, [colors.highlight(find.matches[0].range.clone(), false)]);
         assert!(find.highlights(0, &colors).is_empty(), "a line without the query has no marks");
-        // Typing on starts from the first match again; nothing found is nowhere to be.
         find.query = TextEdit::new("no such words");
         find.search(Some(log()), false);
         assert_eq!((find.matches.len(), find.at), (0, None));
@@ -623,12 +546,9 @@ mod tests {
         }
     }
 
-    /// The window on the fictional pipeline with the failed job's log open, the search setting
-    /// `on` or not.
     fn pipeline(on: bool) -> Runtime<App> {
         crate::HEADLESS.store(true, Ordering::Relaxed);
         prefs::set_ephemeral(Some(Prefs { experimental_log_search: on, ..Default::default() }));
-        // Tall enough for the jobs, which sit under the overview, to be in the window.
         let mut rt = crate::window_app().headless_runtime((1240.0, 2300.0), Env::new(true, 1.0));
         rt.update(|s, _| crate::scene_pipeline(s));
         settle(&mut rt);
@@ -654,7 +574,6 @@ mod tests {
         rt.elements().iter().any(|e| e.text.as_deref() == Some(words))
     }
 
-    /// The log's lines come out of the viewer as the job wrote them, coloured and without codes.
     #[test]
     fn an_open_log_draws_its_lines_in_colour_and_copies_as_plain_text() {
         let _serial = crate::test_support::serial();
@@ -684,7 +603,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = pipeline(true);
         assert!(rt.find(SEARCH).is_some() && rt.find(QUERY).is_none(), "closed until asked for");
-        // One word for it everywhere: the button, its tip and the field say Find, as the commands do.
         let said = |rt: &Runtime<App>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label);
         assert_eq!(said(&rt, SEARCH).as_deref(), Some("Find"));
         press(&mut rt, SEARCH);
@@ -703,7 +621,6 @@ mod tests {
         settle(&mut rt);
         assert_eq!(rt.state.log_finds[&key].at, Some(5), "Shift-Return goes back, around the start");
         assert!(shown(&rt, "6 of 6"));
-        // The first match is above what the log shows of its end: stepping to it brings its line in.
         let in_view = |rt: &Runtime<App>| {
             let elements = rt.elements();
             let lines = elements.iter().find(|e| e.key.as_deref() == Some(LINES)).expect("the log's lines").rect;
@@ -751,7 +668,6 @@ mod tests {
         rt.update(|s, _| open_find(s, &key, "error"));
         settle(&mut rt);
         assert!(rt.find(QUERY).is_some());
-        // A running job's log arrives again, longer: the search is made in the new one.
         let longer = format!("{}one more error\n", crate::fixtures::JOB_LOG);
         let was = rt.state.log_finds[&key].matches.len();
         rt.update(|s, _| {

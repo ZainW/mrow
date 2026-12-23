@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react'
 import { useKeyLabel } from '../lib/keys'
 
-/** A page's heading and opening paragraph, in the reading column. */
 export function PageHead({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <header className="chapter page-head">
@@ -11,7 +10,6 @@ export function PageHead({ title, children }: { title: string; children?: ReactN
   )
 }
 
-/** A reading column with optional margin notes and a wider figure. */
 export function Chapter({
   id,
   title,
@@ -37,7 +35,6 @@ export function Chapter({
   )
 }
 
-/** Shortcuts, written with Mac glyphs and shown the Linux way on Linux. */
 export function Keys({ keys }: { keys: string[] }) {
   const label = useKeyLabel()
   return (
@@ -49,7 +46,6 @@ export function Keys({ keys }: { keys: string[] }) {
   )
 }
 
-/** Keys and what they do, for a margin note. */
 export function KeyList({ items }: { items: [string[], string][] }) {
   return (
     <dl className="note-keylist">

@@ -1,8 +1,3 @@
-//! A checkout of my own merge request's branch for a chat that edits: wherever the branch is
-//! checked out already (the clone itself, or another of its worktrees), else a worktree of
-//! Mrow's under its data folder with HEAD detached at the branch's tip. Mrow's worktree holds no
-//! branch, so it never takes the user's branch from them, and the clone stays as they left it.
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -10,33 +5,21 @@ use std::time::Duration;
 use super::checkouts;
 use crate::data::{cli, paths};
 
-/// How long one git call may take: a fetch stuck on the network is stopped after this.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-/// In the git folder of a worktree of Mrow's: the remote its branch came from.
 const REMOTE_FILE: &str = "mrow-remote";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Workspace {
     pub folder: PathBuf,
-    /// For Mrow's own worktree, with HEAD detached: the remote the branch is pushed to.
     pub detached_from: Option<String>,
-    /// Mrow's worktree was put at the branch's tip as just fetched. One kept as it was (with
-    /// changes, or commits of its own) may be behind it.
     pub at_tip: bool,
 }
 
-/// The folder the agent may change: wherever `branch` is checked out already, else Mrow's
-/// worktree of `clone`, fetched first from the remote that names `source` (a fork's project,
-/// for a request from one) or `project`, then from the others until one has it. A fork's branch
-/// is only ever Mrow's worktree, fetched from the fork: a local branch of the same name is
-/// another one.
 pub fn prepare(clone: &Path, project: &str, source: Option<&str>, branch: &str) -> Result<Workspace, String> {
     prepare_in(&root(), clone, project, source, branch)
 }
 
-/// A chat's saved folder as its workspace, if it still holds `branch`: Mrow's worktree of
-/// `clone` for it, or (for a branch not from a fork) a checkout on it.
 pub fn reopen(folder: &Path, clone: Option<&Path>, project: &str, source: Option<&str>, branch: &str) -> Option<Workspace> {
     fits_in(&root(), folder, clone, project, source, branch).then(|| Workspace {
         folder: folder.to_path_buf(),
@@ -45,7 +28,6 @@ pub fn reopen(folder: &Path, clone: Option<&Path>, project: &str, source: Option
     })
 }
 
-/// Whether a chat's folder still holds `branch`, as `reopen` decides.
 pub fn fits(folder: &Path, clone: Option<&Path>, project: &str, source: Option<&str>, branch: &str) -> bool {
     fits_in(&root(), folder, clone, project, source, branch)
 }
@@ -79,7 +61,7 @@ fn prepare_in(root: &Path, clone: &Path, project: &str, source: Option<&str>, br
     let kept = existing.then(|| remote_of(&folder)).flatten();
     let mut remotes = remotes(&run(&["remote", "-v"])?, project, source);
     if fork {
-        remotes.retain(|(_, rank)| *rank == 0);
+        remotes.retain(|(_, of)| *of == RemoteOf::Source);
     }
     let mut remotes: Vec<String> = remotes.into_iter().map(|(name, _)| name).collect();
     if let Some(at) = kept.as_ref().and_then(|k| remotes.iter().position(|r| r == k)) {
@@ -104,7 +86,6 @@ fn prepare_in(root: &Path, clone: &Path, project: &str, source: Option<&str>, br
     let tip = fetched.as_ref().map(|remote| format!("refs/remotes/{remote}/{branch}"));
     let local = format!("refs/heads/{branch}");
     let has_local = !fork && git(clone, &["rev-parse", "--verify", "--quiet", &local]).is_ok();
-    // The local branch when it holds everything fetched (and maybe commits not pushed yet).
     let base = match (tip, has_local) {
         (Some(tip), true) if git(clone, &["merge-base", "--is-ancestor", &tip, &local]).is_ok() => Some(local),
         (Some(tip), _) => Some(tip),
@@ -113,7 +94,6 @@ fn prepare_in(root: &Path, clone: &Path, project: &str, source: Option<&str>, br
     };
     let detached_from = fetched.or(kept).or_else(|| remotes.first().cloned());
     if existing {
-        // Moved to the tip when that loses nothing: no changes, and no commits of its own.
         let clean = git(&folder, &["status", "--porcelain"]).is_ok_and(|s| s.trim().is_empty());
         let behind = |base: &str| git(&folder, &["merge-base", "--is-ancestor", "HEAD", base]).is_ok();
         let at_tip = base.is_some_and(|base| clean && behind(&base) && git(&folder, &["checkout", "--quiet", "--detach", &base]).is_ok());
@@ -141,7 +121,6 @@ fn prepare_in(root: &Path, clone: &Path, project: &str, source: Option<&str>, br
     Ok(Workspace { folder, detached_from, at_tip: true })
 }
 
-/// The remote a worktree of Mrow's came from, as `keep_remote` noted it.
 fn remote_of(folder: &Path) -> Option<String> {
     let dir = git(folder, &["rev-parse", "--absolute-git-dir"]).ok()?;
     let remote = std::fs::read_to_string(Path::new(dir.trim()).join(REMOTE_FILE)).ok()?;
@@ -160,8 +139,6 @@ fn same(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
-/// Where Mrow puts its worktree of `branch` for `clone`: readable, with a hash of the clone,
-/// project and branch so "fix/rows" and "fix-rows", or two clones of one project, don't share one.
 fn mrow_folder(root: &Path, clone: &Path, project: &str, branch: &str) -> PathBuf {
     let clone = clone.canonicalize().unwrap_or_else(|_| clone.to_path_buf());
     let hash = fnv(&format!("{}\n{project}\n{branch}", clone.display())) as u32;
@@ -200,9 +177,14 @@ fn worktrees(listing: &str) -> Vec<Worktree> {
         .collect()
 }
 
-/// The clone's remotes in the order to fetch from, each with its rank: 0 for the one naming the
-/// branch's own project, 1 for the request's, 2 for the rest.
-fn remotes(listing: &str, project: &str, source: Option<&str>) -> Vec<(String, u8)> {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RemoteOf {
+    Source,
+    Project,
+    Another,
+}
+
+fn remotes(listing: &str, project: &str, source: Option<&str>) -> Vec<(String, RemoteOf)> {
     let mut found: Vec<(String, String)> = Vec::new();
     for line in listing.lines() {
         let mut words = line.split_whitespace();
@@ -212,17 +194,16 @@ fn remotes(listing: &str, project: &str, source: Option<&str>) -> Vec<(String, u
             }
         }
     }
-    let rank = |url: &str| match () {
-        _ if source.is_some_and(|s| checkouts::names(url, s)) => 0,
-        _ if checkouts::names(url, project) => 1,
-        _ => 2,
+    let of = |url: &str| match () {
+        _ if source.is_some_and(|s| checkouts::names(url, s)) => RemoteOf::Source,
+        _ if checkouts::names(url, project) => RemoteOf::Project,
+        _ => RemoteOf::Another,
     };
-    let mut ranked: Vec<(String, u8)> = found.into_iter().map(|(name, url)| (name, rank(&url))).collect();
-    ranked.sort_by_key(|(_, rank)| *rank);
+    let mut ranked: Vec<(String, RemoteOf)> = found.into_iter().map(|(name, url)| (name, of(&url))).collect();
+    ranked.sort_by_key(|(_, of)| *of);
     ranked
 }
 
-/// A branch or project as one folder name: "fix/rows" is "fix-rows".
 fn safe(name: &str) -> String {
     name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect()
 }
@@ -243,8 +224,6 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     run_git(dir, args, None)
 }
 
-/// git's output, or what it said on stderr. It never asks for a password, and a call that runs
-/// past `TIMEOUT` is stopped.
 fn run_git(dir: &Path, args: &[&str], env: Option<(&str, &str)>) -> Result<String, String> {
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args(args).env("PATH", paths::child_path()).env("GIT_TERMINAL_PROMPT", "0");
@@ -264,7 +243,6 @@ fn run_git(dir: &Path, args: &[&str], env: Option<(&str, &str)>) -> Result<Strin
 mod tests {
     use super::*;
 
-    /// git with a throwaway identity and none of the machine's settings.
     fn sh(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
             .arg("-C")
@@ -283,8 +261,6 @@ mod tests {
         path.canonicalize().unwrap()
     }
 
-    /// A bare remote at `base/acme/ledger.git` with `main` and `fix/rows`, and a clone of it on
-    /// `main` at `base/ledger`.
     fn setup(name: &str) -> (PathBuf, PathBuf, PathBuf) {
         let base = std::env::temp_dir().join(format!("mrow-workspace-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
@@ -310,14 +286,11 @@ mod tests {
         let (base, clone, root) = setup("beside");
         let tip = sh(&clone, &["rev-parse", "fix/rows"]);
 
-        // On the branch already: the clone itself.
         sh(&clone, &["checkout", "--quiet", "fix/rows"]);
         let found = prepare_in(&root, &clone, P, None, "fix/rows").unwrap();
         assert_eq!((real(&found.folder), found.detached_from), (real(&clone), None));
         assert!(fits_in(&root, &clone, Some(&clone), P, None, "fix/rows"));
 
-        // Elsewhere, with only the remote's branch: Mrow's worktree, detached at its tip, with
-        // no local branch made, found again next time.
         sh(&clone, &["checkout", "--quiet", "main"]);
         assert!(!fits_in(&root, &clone, Some(&clone), P, None, "fix/rows"), "the clone moved to main");
         sh(&clone, &["branch", "--quiet", "-D", "fix/rows"]);
@@ -332,12 +305,10 @@ mod tests {
         assert!(!fits_in(&root, &made.folder, Some(&clone), P, None, "main"));
         assert_eq!(reopen_in(&root, &made.folder, &clone, "fix/rows").and_then(|w| w.detached_from).as_deref(), Some("origin"));
 
-        // Reused as it is, changes and all.
         std::fs::write(made.folder.join("draft.txt"), "wip").unwrap();
         assert_eq!(prepare_in(&root, &clone, P, None, "fix/rows"), Ok(Workspace { at_tip: false, ..made.clone() }));
         assert!(made.folder.join("draft.txt").exists());
 
-        // A branch only the clone has: no fetch needed, and the branch stays free for the user.
         sh(&clone, &["branch", "local-only"]);
         let local = prepare_in(&root, &clone, P, None, "local-only").unwrap();
         assert_eq!(local.folder, mrow_folder(&root, &clone, P, "local-only"));
@@ -352,7 +323,6 @@ mod tests {
         fits_in(root, folder, Some(clone), P, None, branch).then(|| Workspace { folder: folder.to_path_buf(), detached_from: remote_of(folder), at_tip: false })
     }
 
-    /// Commits "subject" to `branch` of the remote from a second clone, as another machine would.
     fn push_from_elsewhere(base: &Path, branch: &str, subject: &str) -> String {
         let other = base.join("elsewhere");
         if !other.exists() {
@@ -368,13 +338,11 @@ mod tests {
     #[test]
     fn a_stale_local_branch_gives_way_to_the_remotes() {
         let (base, clone, root) = setup("stale");
-        // The local fix/rows is behind: the worktree starts from what was pushed since.
         let pushed = push_from_elsewhere(&base, "fix/rows", "Pushed from elsewhere");
         let made = prepare_in(&root, &clone, P, None, "fix/rows").unwrap();
         assert_eq!(sh(&made.folder, &["rev-parse", "HEAD"]), pushed);
         sh(&clone, &["worktree", "remove", "--force", &made.folder.to_string_lossy()]);
 
-        // A local branch ahead of the remote holds commits not pushed yet: it's the base.
         sh(&clone, &["checkout", "--quiet", "fix/rows"]);
         sh(&clone, &["merge", "--quiet", "--ff-only", "origin/fix/rows"]);
         sh(&clone, &["commit", "--quiet", "--allow-empty", "-m", "Not pushed"]);
@@ -395,7 +363,6 @@ mod tests {
         assert_eq!((again.folder.as_path(), again.at_tip), (made.folder.as_path(), true));
         assert_eq!(sh(&made.folder, &["rev-parse", "HEAD"]), pushed);
 
-        // With changes, or with a commit of its own, it stays where it is.
         std::fs::write(made.folder.join("draft.txt"), "wip").unwrap();
         push_from_elsewhere(&base, "fix/rows", "Pushed again");
         assert!(!prepare_in(&root, &clone, P, None, "fix/rows").unwrap().at_tip);
@@ -432,7 +399,6 @@ mod tests {
         assert_eq!(prepare_in(&root, &clone, P, None, "fix/rows"), Ok(made.clone()));
         assert!(made.folder.join(".git").is_file());
 
-        // A worktree still listed on the branch but gone from disk isn't the place either.
         sh(&clone, &["worktree", "add", "--quiet", &base.join("elsewhere").to_string_lossy(), "fix/rows"]);
         std::fs::remove_dir_all(base.join("elsewhere")).unwrap();
         let listing = format!("worktree {}\nHEAD 0\nbranch refs/heads/fix/rows\n", base.join("elsewhere").display());
@@ -473,13 +439,11 @@ mod tests {
         sh(&work, &["checkout", "--quiet", "-b", "forked"]);
         sh(&work, &["commit", "--quiet", "--allow-empty", "-m", "From the fork"]);
         sh(&work, &["push", "--quiet", "origin", "forked"]);
-        // "upstream" lists first and names the request's project; the fork is tried first all the same.
         sh(&clone, &["remote", "rename", "origin", "upstream"]);
         sh(&clone, &["remote", "add", "robin", &fork.to_string_lossy()]);
         let made = prepare_in(&root, &clone, P, Some("robin/ledger"), "forked").unwrap();
         assert_eq!(made.detached_from.as_deref(), Some("robin"));
         assert_eq!(sh(&made.folder, &["log", "-1", "--format=%s"]), "From the fork");
-        // Not knowing the fork, it tries the other remotes when the first doesn't have the branch.
         let other = prepare_in(&root, &clone, P, None, "forked").unwrap();
         assert_eq!(other.detached_from.as_deref(), Some("robin"));
         sh(&clone, &["worktree", "remove", "--force", &other.folder.to_string_lossy()]);
@@ -501,14 +465,12 @@ mod tests {
         sh(&work, &["commit", "--quiet", "--allow-empty", "-m", "Robin's fix/rows"]);
         sh(&work, &["push", "--quiet", "origin", "fix/rows"]);
         sh(&clone, &["remote", "add", "robin", &fork.to_string_lossy()]);
-        // The user's own fix/rows is checked out in the clone: it's another branch.
         sh(&clone, &["checkout", "--quiet", "fix/rows"]);
         let made = prepare_in(&root, &clone, P, Some("robin/ledger"), "fix/rows").unwrap();
         assert_eq!(made.folder, mrow_folder(&root, &clone, P, "fix/rows"));
         assert_eq!((made.detached_from.as_deref(), sh(&made.folder, &["log", "-1", "--format=%s"]).as_str()), (Some("robin"), "Robin's fix/rows"));
         assert!(!fits_in(&root, &clone, Some(&clone), P, Some("robin/ledger"), "fix/rows"));
         assert!(fits_in(&root, &made.folder, Some(&clone), P, Some("robin/ledger"), "fix/rows"));
-        // Without a remote for the fork, there's nothing to check out.
         let (base2, clone2, root2) = setup("fork-none");
         let none = prepare_in(&root2, &clone2, P, Some("robin/ledger"), "fix/rows").unwrap_err();
         assert!(none.contains("robin/ledger"), "{none}");

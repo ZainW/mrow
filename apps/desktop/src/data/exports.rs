@@ -4,8 +4,6 @@ use std::rc::{Rc, Weak};
 use super::diff::LineKind;
 use super::models::FileDiff;
 
-/// Changed declaration lines, as indices in the diff. An edited declaration counts on both
-/// sides; this reads diff lines, not the language's visibility rules.
 pub fn declarations(file: &FileDiff) -> impl Iterator<Item = usize> + '_ {
     let prefix = match file.path().rsplit_once('.').map(|(_, ext)| ext) {
         Some("rs") => Some("pub "),
@@ -23,7 +21,6 @@ thread_local! {
     static INDEX: RefCell<Option<(Weak<Vec<FileDiff>>, Rc<ByFile>)>> = const { RefCell::new(None) };
 }
 
-/// Read each diff once; the list, the filter, and the disclosure all use the same indices.
 pub fn by_file(files: &Rc<Vec<FileDiff>>) -> Rc<ByFile> {
     INDEX.with(|slot| {
         let mut cached = slot.borrow_mut();

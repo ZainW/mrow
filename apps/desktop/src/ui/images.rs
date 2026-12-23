@@ -1,6 +1,3 @@
-//! Pictures in markdown: asked for while the view is drawn, then fetched a few at a time and
-//! decoded by Rune's image cache, off the UI thread.
-
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -33,21 +30,13 @@ impl Fetched {
     }
 }
 
-/// One side of a changed picture, as its row draws it.
 #[derive(Clone)]
 pub enum Side {
-    /// Fetching, or decoding.
     Loading,
-    /// The picture, its size in its own pixels (an SVG's as it's written), the file's bytes, and
-    /// whether it has text that isn't drawn.
     Ready { image: Image, size: [f32; 2], bytes: Option<usize>, text_lost: bool },
-    /// Longer than `data::images::PICTURE_CAP`.
     TooLarge,
-    /// The forge wouldn't give it, and why.
     Failed(String),
-    /// It was read, and isn't a picture Rune can draw.
     NotPicture,
-    /// Never fetched, and can't be: snapshots and benchmarks stay off the network.
     Offline,
 }
 
@@ -74,23 +63,16 @@ struct Shared {
     /// cache forgets a picture nobody holds, so keeping a failed one here is what stops it
     /// being fetched again.
     loaded: HashMap<String, Image>,
-    /// Asked for and not settled yet, for `poll` to say when they have.
     pending: Vec<Image>,
-    /// What the fetch of each changed picture's side came to, by source key. The fetch threads
-    /// write it, so it's the one part of this they share.
     fetched: Arc<Mutex<HashMap<String, Fetched>>>,
-    /// The checks drawn behind a picture's see-through parts, light and dark.
     checks: [Option<Image>; 2],
 }
 
 #[derive(Default)]
 pub struct Images {
     shared: Rc<RefCell<Shared>>,
-    /// Snapshots and benchmarks never touch the network.
     pub offline: bool,
-    /// Pictures a scene put in before the cache was there to decode them.
     preloaded: Vec<(String, Vec<u8>)>,
-    /// Sides a scene settled before the cache was there, and the fetches it left waiting.
     settled: Vec<(ImageSource, Option<Fetched>)>,
     held: Vec<std::sync::mpsc::Sender<()>>,
 }
@@ -106,7 +88,6 @@ impl Images {
         }
     }
 
-    /// `bytes` as `source`'s picture, as if it had been fetched: scenes stay offline.
     pub fn preload(&mut self, source: &ImageSource, bytes: Vec<u8>) {
         if self.shared.borrow().cache.is_some() {
             self.shared.borrow_mut().land(source.key(), bytes);
@@ -115,8 +96,6 @@ impl Images {
         }
     }
 
-    /// Leaves a changed picture's side as its fetch would have, for scenes and tests: refused or
-    /// too large (`came_to`), or with none still on its way, which it stays.
     pub fn settle(&mut self, source: &ImageSource, came_to: Option<Fetched>) {
         let mut shared = self.shared.borrow_mut();
         shared.forget(&source.key());
@@ -126,7 +105,6 @@ impl Images {
         }
         let key = id(&source.key());
         let image = shared.cache.as_ref().map(|cache| match &came_to {
-            // Waits on a sender this keeps, so it never answers and never outlives the app.
             None => {
                 let (held, wait) = std::sync::mpsc::channel::<()>();
                 self.held.push(held);
@@ -145,14 +123,11 @@ impl Images {
         shared.loaded.insert(source.key(), image);
     }
 
-    /// Whether `source` was ever asked for (or put in), for tests of what is and isn't fetched.
     #[cfg(test)]
     pub fn asked(&self, source: &ImageSource) -> bool {
         self.shared.borrow().loaded.contains_key(&source.key())
     }
 
-    /// True when a picture arrived or was given up on since the last poll, so the view draws it
-    /// (or stops waiting for it).
     pub fn poll(&mut self) -> bool {
         let mut shared = self.shared.borrow_mut();
         let waiting = shared.pending.len();
@@ -161,7 +136,6 @@ impl Images {
     }
 }
 
-/// Decoded, or failed to fetch or decode.
 fn settled(image: &Image) -> bool {
     image.is_ready() || image.error().is_some()
 }
@@ -201,8 +175,6 @@ impl Shared {
         self.ask(source.key(), offline, move || source.fetch())
     }
 
-    /// `ask` for a changed picture's side: `read` runs once on a fetch thread, and what it came
-    /// to is kept for `side_of` to say.
     fn ask_side(&mut self, key: String, offline: bool, read: impl FnOnce() -> Read + Send + 'static) -> Side {
         let (fetched, said) = (self.fetched.clone(), key.clone());
         let image = self.ask(key.clone(), offline, move || {
@@ -217,7 +189,6 @@ impl Shared {
         side_of(image.as_ref(), self.fetched.lock().unwrap_or_else(|e| e.into_inner()).get(&key))
     }
 
-    /// Forgets what `key` came to, so the next ask fetches it again.
     fn forget(&mut self, key: &str) {
         self.fetched.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
         let Some(image) = self.loaded.remove(key) else { return };
@@ -228,15 +199,11 @@ impl Shared {
     }
 }
 
-/// One side of a changed picture, asking for it the first time: `source` is fetched once, a few
-/// at a time with the pictures in comments, and what it came to is remembered until `retry`.
 pub fn side(s: &App, source: &ImageSource) -> Side {
     let read = source.clone();
     s.images.shared.borrow_mut().ask_side(source.key(), s.images.offline, move || read.read())
 }
 
-/// What `side` would say without asking for anything: a side nobody has asked for yet is on its
-/// way as far as its row can tell, and is fetched once the row is seen.
 pub fn peek(s: &App, source: &ImageSource) -> Side {
     let shared = s.images.shared.borrow();
     let key = source.key();
@@ -247,17 +214,14 @@ pub fn peek(s: &App, source: &ImageSource) -> Side {
     }
 }
 
-/// Fetches a side again that failed, was too large or wasn't a picture.
 pub fn retry(s: &mut App, source: &ImageSource) {
     s.images.shared.borrow_mut().forget(&source.key());
 }
 
-/// The picture of `source` once it has arrived and decoded, without asking for it.
 pub fn ready_source(s: &App, source: &ImageSource) -> Option<Image> {
     s.images.shared.borrow().loaded.get(&source.key()).filter(|image| image.is_ready() && image.error().is_none() && image.size().is_some()).cloned()
 }
 
-/// Whether `source` has no picture and won't get one, as `lost` says it for a comment's picture.
 pub fn lost_source(s: &App, source: &ImageSource) -> bool {
     match s.images.shared.borrow().loaded.get(&source.key()) {
         Some(image) => image.error().is_some(),
@@ -265,8 +229,6 @@ pub fn lost_source(s: &App, source: &ImageSource) -> bool {
     }
 }
 
-/// The checks behind a picture's see-through parts: two squares by two, to tile. None before the
-/// cache is there.
 pub fn checks(s: &App, dark: bool) -> Option<Pixels> {
     let mut shared = s.images.shared.borrow_mut();
     if shared.checks[dark as usize].is_none() {
@@ -277,29 +239,22 @@ pub fn checks(s: &App, dark: bool) -> Option<Pixels> {
     shared.checks[dark as usize].as_ref().map(|image| image.pixels().clone())
 }
 
-/// What the markdown view calls for each picture: the image, asking for it the first time. It
-/// draws nothing until it has arrived and decoded, and never does if that failed.
 pub fn lookup(s: &App) -> impl Fn(&str, Option<&str>) -> Option<Image> + 'static {
     let shared = s.images.shared.clone();
     let offline = s.images.offline;
     move |src, base| shared.borrow_mut().ask_source(ImageSource::resolve(src, base)?, offline)
 }
 
-/// Asks for `src` ahead of its markdown being drawn, as the viewer does for a gallery's pictures
-/// in comments not scrolled to yet.
 pub fn want(s: &App, src: &str, base: Option<&str>) {
     let Some(source) = ImageSource::resolve(src, base) else { return };
     s.images.shared.borrow_mut().ask_source(source, s.images.offline);
 }
 
-/// The picture for `src` when it has arrived and decoded, without asking for it.
 pub fn ready(s: &App, src: &str, base: Option<&str>) -> Option<Image> {
     let key = ImageSource::resolve(src, base)?.key();
     s.images.shared.borrow().loaded.get(&key).filter(|image| image.is_ready() && image.error().is_none() && image.size().is_some()).cloned()
 }
 
-/// Whether `src` has no picture to show and won't get one: it failed to fetch or decode, or it was
-/// never fetched and can't be (offline). A picture still on its way isn't lost.
 pub fn lost(s: &App, src: &str, base: Option<&str>) -> bool {
     let Some(source) = ImageSource::resolve(src, base) else { return true };
     match s.images.shared.borrow().loaded.get(&source.key()) {
@@ -323,7 +278,6 @@ mod tests {
         images
     }
 
-    /// Polls until `key`'s picture is decoded or given up on, as the frame loop does on each wake.
     fn settle(images: &mut Images, key: &str) -> Image {
         let image = images.shared.borrow().loaded.get(key).cloned().expect("asked for");
         let started = Instant::now();
@@ -352,7 +306,6 @@ mod tests {
         assert!(image.error().is_none() && image.size().is_some(), "decoded");
         assert!(images.poll(), "the view hears that it arrived");
         assert!(!images.poll(), "once");
-        // Every later draw gets the same picture without another download.
         let again = ask(&images, "web|a", &fetches, Some(PICTURE)).unwrap();
         assert_eq!(again.id(), first.id());
         assert_eq!(fetches.load(Ordering::SeqCst), 1);
@@ -366,7 +319,6 @@ mod tests {
         let image = settle(&mut images, "web|gone");
         assert!(image.error().is_some());
         assert!(images.poll(), "the view hears that it won't come");
-        // The view asks again on every repaint.
         for _ in 0..3 {
             let again = ask(&images, "web|gone", &fetches, Some(PICTURE)).unwrap();
             assert!(again.error().is_some());
@@ -401,14 +353,12 @@ mod tests {
         let image = settle(&mut images, &source.key());
         assert!(image.error().is_none() && image.size().is_some(), "decoded");
         assert!(images.poll());
-        // And it's the one a fetch for the same source would have made.
         assert_eq!(ask(&images, &source.key(), &fetches, None).map(|i| i.id()), Some(image.id()));
         assert_eq!(fetches.load(Ordering::SeqCst), 0);
     }
 
     const KEY: &str = "file|gitlab||fieldnotes/ledger|5e1f0a|assets/logo.svg";
 
-    /// Asks for a changed picture's side whose read answers `read`, counting the reads.
     fn ask_side(images: &Images, reads: &Arc<AtomicUsize>, read: Read) -> Side {
         let reads = reads.clone();
         images.shared.borrow_mut().ask_side(KEY.into(), images.offline, move || {
@@ -417,7 +367,6 @@ mod tests {
         })
     }
 
-    /// What the side is once its fetch has settled, asked again as the next repaint does.
     fn settled_side(images: &mut Images, reads: &Arc<AtomicUsize>) -> Side {
         settle(images, KEY);
         ask_side(images, reads, Read::Failed("asked twice".into()))
@@ -427,8 +376,6 @@ mod tests {
     fn a_side_is_loading_until_its_bytes_arrive_and_decode_and_then_says_its_sizes() {
         let mut images = connected();
         let reads = Arc::new(AtomicUsize::new(0));
-        // The first ask starts the fetch; whatever it finds, the row has nothing to draw yet or
-        // has the picture, never a failure.
         assert!(matches!(ask_side(&images, &reads, Read::Bytes(PICTURE.as_bytes().to_vec())), Side::Loading | Side::Ready { .. }));
         match settled_side(&mut images, &reads) {
             Side::Ready { size, bytes, text_lost, .. } => {
@@ -491,7 +438,6 @@ mod tests {
         assert_eq!(plain, Fetched::Bytes { len: PICTURE.len(), text_lost: false });
         let worded = r##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="6"><text x="1" y="5">hi</text></svg>"##;
         assert_eq!(Fetched::read(worded.as_bytes()), Fetched::Bytes { len: worded.len(), text_lost: true });
-        // A PNG that happens to hold those letters is no SVG.
         let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
         png.extend_from_slice(&[0; 5000]);
         png.extend_from_slice(b"<text");

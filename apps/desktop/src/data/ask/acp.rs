@@ -1,13 +1,4 @@
-//! An agent spoken to over the Agent Client Protocol (Cursor's `agent acp`, `opencode acp`): JSON-RPC, one message per line on its stdin and stdout. One process per agent
-//! serves every chat.
-//!
-//! Mrow offers it no file or terminal access of its own. It allows the agent's permission
-//! requests for the tool kinds in the session's `agents::Reach`, which the session's params
-//! carry, as long as a change names only files inside the session's folder, and declines the
-//! rest.
-//!
-//! Requests block their (worker) thread until the reply; session updates go to the UI thread
-//! through the sink, with a wake.
+//! An agent spoken to over the Agent Client Protocol (Cursor's `agent acp`, `opencode acp`): JSON-RPC, one message per line on its stdin and stdout.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,7 +11,6 @@ use serde_json::{Value, json};
 
 use super::agents::{AgentKind, Reach};
 
-/// A session update (streamed text, a tool call) for the UI thread.
 pub struct Update {
     pub session: String,
     pub update: Value,
@@ -34,21 +24,14 @@ struct State {
     waiting: HashMap<i64, Sender<Result<Value, String>>>,
     errors: String,
     declined: usize,
-    /// Each session's reach and folder, from its `session/new` or `session/load`.
     sessions: HashMap<String, (Reach, String)>,
-    /// Bumped per launch, so a stale reader's exit doesn't end a newer process's requests.
     generation: u64,
 }
 
-/// What a chat needs of an agent, whichever protocol it speaks underneath. Requests block their
-/// (worker) thread until the reply.
 pub trait Agent: Send + Sync {
-    /// Sends a request and waits for its reply. Starts the agent if it isn't running.
     fn request(self: Arc<Self>, method: &str, params: Value) -> Result<Value, String>;
     fn notify(&self, method: &str, params: Value);
-    /// Stops the agent (when quitting); the next request starts a new one.
     fn stop(&self);
-    /// How many permission requests have been declined since the agent started.
     fn declined(&self) -> usize {
         0
     }
@@ -56,7 +39,6 @@ pub trait Agent: Send + Sync {
 
 static SINK: Mutex<Option<(Sender<Update>, Option<Waker>)>> = Mutex::new(None);
 
-/// Where every agent's session updates go.
 pub fn set_sink(tx: Sender<Update>, waker: Option<Waker>) {
     *SINK.lock().unwrap() = Some((tx, waker));
 }
@@ -84,12 +66,10 @@ static CLIENTS: LazyLock<Vec<(AgentKind, Arc<dyn Agent>)>> = LazyLock::new(|| {
         .collect()
 });
 
-/// The one client for this agent.
 pub fn agent(kind: AgentKind) -> Arc<dyn Agent> {
     CLIENTS.iter().find(|(k, _)| *k == kind).map(|(_, a)| a.clone()).expect("every agent has a client")
 }
 
-/// Stops every agent that's running.
 pub fn stop_all() {
     for (_, agent) in CLIENTS.iter() {
         agent.stop();
@@ -99,7 +79,6 @@ pub fn stop_all() {
 pub struct Client {
     kind: AgentKind,
     state: Mutex<State>,
-    /// Held while starting, so concurrent first requests wait for one launch.
     starting: Mutex<bool>,
 }
 
@@ -229,7 +208,6 @@ impl Client {
                 }
                 let mut s = me.state.lock().unwrap();
                 s.errors.push_str(&String::from_utf8_lossy(&buffer[..n]));
-                // Kept for error messages: the last couple of kilobytes is enough.
                 if s.errors.len() > 2000 {
                     let mut cut = s.errors.len() - 2000;
                     while !s.errors.is_char_boundary(cut) {
@@ -283,7 +261,6 @@ impl Client {
         let method = message.get("method").and_then(Value::as_str).map(str::to_string);
         match (message.get("id"), method) {
             (Some(id), None) => {
-                // A reply to one of ours.
                 let Some(id) = id.as_i64() else { return };
                 let tx = self.state.lock().unwrap().waiting.remove(&id);
                 let result = match message.get("error") {
@@ -307,9 +284,6 @@ impl Client {
         }
     }
 
-    /// The agent's own requests. A permission request is allowed when `permits` says so (Read
-    /// for a session Mrow didn't start) and declined otherwise; there's nothing else it may ask
-    /// Mrow for.
     fn answer(&self, id: Value, method: &str, params: Option<&Value>) {
         if method != "session/request_permission" {
             self.write(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("Mrow doesn’t offer {method}.")}}));
@@ -333,16 +307,12 @@ impl Client {
             return;
         }
         self.state.lock().unwrap().declined += 1;
-        // Shown in the chat, so it's clear what the agent wanted and didn't get.
         if let Some(session) = session {
             deliver(Update { session: session.to_string(), update: json!({"sessionUpdate": "mrow_declined", "toolCall": call}) });
         }
     }
 }
 
-/// Whether a tool call may run: its kind is in the session's reach, and a change (an edit, a
-/// delete or a move) names at least one file and only files inside `folder`, in its locations
-/// or its raw input.
 fn permits(reach: Reach, folder: &str, call: &Value) -> bool {
     let Some(kind) = call.get("kind").and_then(Value::as_str).filter(|k| reach.allows(k)) else { return false };
     if !matches!(kind, "edit" | "delete" | "move") {
@@ -364,7 +334,6 @@ pub fn explain(kind: AgentKind, message: &str) -> String {
     message.to_string()
 }
 
-/// `MROW_ACP_LOG=<file>` appends every message, both ways, for debugging.
 pub fn log(direction: &str, line: &str) {
     static FILE: LazyLock<Option<Mutex<std::fs::File>>> =
         LazyLock::new(|| std::env::var_os("MROW_ACP_LOG").and_then(|p| std::fs::File::create(p).ok()).map(Mutex::new));
@@ -394,11 +363,9 @@ mod tests {
         assert!(!permits(Reach::Edit, &folder, &json!({"kind": "move", "rawInput": {"source": "/etc/hosts", "newPath": inner}})));
         assert!(!permits(Reach::Edit, &folder, &json!({"kind": "move", "rawInput": {"oldPath": inner, "target": "/tmp/x.rs"}})));
         assert!(permits(Reach::Edit, &folder, &json!({"kind": "move", "rawInput": {"old_path": inner, "newPath": dir.join("b.rs").to_string_lossy()}})));
-        // A change that names no file at all is declined. Commands aren't confined by path.
         assert!(!permits(Reach::Edit, &folder, &json!({"kind": "edit"})));
         assert!(!permits(Reach::Edit, &folder, &json!({"kind": "delete", "locations": [], "rawInput": {}})));
         assert!(permits(Reach::Edit, &folder, &json!({"kind": "execute", "locations": [{"path": "/"}]})));
-        // Reading declines changes wherever they are; a session with no folder allows none that name a file.
         assert!(!permits(Reach::Read, &folder, &edit(json!([{"path": inner}]), json!({}))));
         assert!(permits(Reach::Read, &folder, &json!({"kind": "read"})));
         assert!(!permits(Reach::Edit, "", &edit(json!([{"path": inner}]), json!({}))));

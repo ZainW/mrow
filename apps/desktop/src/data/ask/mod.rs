@@ -1,13 +1,3 @@
-//! "Ask": chats with a coding agent (Cursor, Claude, opencode or pi) about a merge request, with
-//! only the tools that read and search (`agents::Reach`), reading the user's own clone. On my own
-//! merge requests, when settings allow it, the agent may also edit files and run commands in a
-//! checkout of the branch (`workspace`). One chat per merge request, kept while switching between
-//! them. Each chat stays with the agent it started on, and with what it may do.
-//!
-//! The chats live on the UI thread. Each request to the agent runs on a worker thread that
-//! blocks on the reply and sends back a `Msg`; streamed text arrives as `acp::Update`s. Both
-//! land in `poll`, so a frame's worth of tokens is shown at once.
-
 pub mod acp;
 pub mod agents;
 pub mod checkouts;
@@ -42,16 +32,9 @@ pub enum EntryKind {
     Question,
     Answer,
     Thought,
-    /// A tool the agent ran, by ACP's kind ("read", "search"…). `done` is None while it runs.
-    Tool {
-        kind: String,
-        done: Option<bool>,
-    },
-    /// What the first question carried: "Description, 41 changed files…".
+    Tool { kind: String, done: Option<bool> },
     Context,
-    /// A request of the agent's that Mrow turned down.
     Declined,
-    /// "Stopped", "cut off at the model's limit": a quiet line after an answer.
     Note,
     Failure,
 }
@@ -61,10 +44,8 @@ pub struct Entry {
     pub id: u64,
     pub kind: EntryKind,
     pub text: String,
-    /// For a tool call, the agent's id for it, so later updates find it.
     pub tool_id: Option<String>,
     pub started: f64,
-    /// When it last grew or finished, for "Thought for 12s".
     pub finished: f64,
 }
 
@@ -75,12 +56,10 @@ pub enum Phase {
     Working,
 }
 
-/// A question waiting for the merge request's details before it goes to the agent.
 struct Pending {
     question: String,
     deadline: f64,
     asked_details: bool,
-    /// For a chat that edits: its checkout was checked for this question.
     checked: bool,
 }
 
@@ -92,7 +71,6 @@ pub struct Attachment {
 
 pub struct Chat {
     pub id: String,
-    /// The agent this chat runs on. A chat stays with its agent; picking another starts afresh.
     pub agent: AgentKind,
     pub entries: Vec<Entry>,
     pub phase: Phase,
@@ -100,32 +78,21 @@ pub struct Chat {
     pub attachment: Option<Attachment>,
     sent_attachment: Option<Attachment>,
     steer_attachment: Option<Attachment>,
-    /// The clone the agent reads, or None when there isn't one.
     pub checkout: Option<PathBuf>,
     pub checkout_looked: bool,
     looking: bool,
-    /// The merge request is my own.
     pub mine: bool,
-    /// What the agent may do, fixed when the chat starts.
     pub reach: Reach,
-    /// For a chat that edits, the checkout of the branch it works in, once ready.
     pub workspace: Option<Workspace>,
-    /// The checkout being made for the waiting question, by its number: Stop forgets it, so its
-    /// late result is dropped while the next question makes its own.
     preparing: Option<u64>,
     prepares: u64,
-    /// When the question being answered was asked, for the working line's timer.
     pub turn_started: Option<f64>,
-    /// Reopening a chat from an earlier launch, while the agent replays it.
     pub reopening: bool,
     session: Option<String>,
     shared_context: bool,
-    /// The context line of the question being asked, removed if nothing was shared.
     turn_context: Option<u64>,
     pending: Option<Pending>,
-    /// A message sent while the agent was working: the turn is stopped and this goes next.
     pub steer: Option<String>,
-    /// Bumped by a new chat, so a worker's late reply to the old one is dropped.
     generation: u64,
     next_id: u64,
 }
@@ -169,22 +136,18 @@ impl Chat {
         self.entries.iter().any(|e| e.kind == EntryKind::Question)
     }
 
-    /// Whether Stop applies: the agent is answering, or the question hasn't gone yet.
     pub fn stoppable(&self) -> bool {
         self.phase == Phase::Working || self.pending.is_some()
     }
 
-    /// A chat that edits is checking out the branch before its question goes.
     pub fn preparing(&self) -> bool {
         self.preparing.is_some() && self.pending.is_some()
     }
 
-    /// The folder the agent runs in: the workspace of a chat that edits, else the clone.
     pub fn folder(&self) -> Option<&Path> {
         self.workspace.as_ref().map(|w| w.folder.as_path()).or(self.checkout.as_deref())
     }
 
-    /// Whether the agent may edit: it does in this chat, or will once a fresh one is asked.
     pub fn edits(&self) -> bool {
         match self.is_empty() && self.session.is_none() {
             true => self.would_edit(),
@@ -192,13 +155,10 @@ impl Chat {
         }
     }
 
-    /// A new chat edits on my own merge request with a clone, when settings allow it and its
-    /// agent can.
     fn would_edit(&self) -> bool {
         self.agent.edits() && self.mine_to_edit()
     }
 
-    /// A new chat would edit, but its agent only reads.
     pub fn agent_only_reads(&self) -> bool {
         self.is_empty() && self.session.is_none() && !self.agent.edits() && self.mine_to_edit()
     }
@@ -224,7 +184,6 @@ impl Chat {
         self.entries.retain(|e| e.id != id);
     }
 
-    /// Streamed text joins the entry before it when that's the same kind.
     fn stream(&mut self, kind: EntryKind, text: &str) {
         let joins = matches!(kind, EntryKind::Answer | EntryKind::Thought | EntryKind::Question);
         match self.entries.last_mut() {
@@ -249,11 +208,9 @@ impl Chat {
         if done.is_some() {
             entry.finished = wall();
         }
-        // A declined call stays marked declined, though the agent reports it finished.
         entry.kind = EntryKind::Tool { kind, done: if was == Some(false) { Some(false) } else { done.or(was) } };
     }
 
-    /// The first question of a saved chat carried the merge request; show only the question.
     fn trim_context(&mut self) {
         let Some(index) = self.entries.iter().position(|e| e.kind == EntryKind::Question && e.text.contains(context::END)) else {
             return;
@@ -267,7 +224,6 @@ impl Chat {
         self.entries.insert(index, context);
     }
 
-    /// Puts an unsent message back in the composer, ahead of anything typed since.
     fn restore_draft(&mut self, message: String) {
         let text = if self.draft.text.trim().is_empty() { message } else { format!("{message}\n\n{}", self.draft.text) };
         self.draft = TextEdit::new(text);
@@ -292,58 +248,22 @@ impl Chat {
     }
 }
 
-/// A chat saved from an earlier launch: its agent, its session and, for one that edited, its
-/// checkout.
 type Saved = (AgentKind, String, Option<PathBuf>);
 
-/// What a worker reports.
 enum Msg {
-    /// The clone found, and a chat saved from an earlier launch with its checkout, if that still
-    /// holds the branch.
-    Checkout {
-        chat: String,
-        path: Option<PathBuf>,
-        saved: Option<Saved>,
-        reopened: Option<Workspace>,
-    },
-    Session {
-        chat: String,
-        generation: u64,
-        session: String,
-    },
-    Working {
-        chat: String,
-        generation: u64,
-    },
-    Answered {
-        chat: String,
-        generation: u64,
-        stop: Option<String>,
-    },
-    Failed {
-        chat: String,
-        generation: u64,
-        error: String,
-        starting: bool,
-    },
-    Resumed {
-        chat: String,
-        generation: u64,
-        ok: bool,
-    },
-    Workspace {
-        chat: String,
-        generation: u64,
-        prepare: u64,
-        result: Result<Workspace, String>,
-    },
+    Checkout { chat: String, path: Option<PathBuf>, saved: Option<Saved>, reopened: Option<Workspace> },
+    Session { chat: String, generation: u64, session: String },
+    Working { chat: String, generation: u64 },
+    Answered { chat: String, generation: u64, stop: Option<String> },
+    Failed { chat: String, generation: u64, error: String, starting: bool },
+    Resumed { chat: String, generation: u64, ok: bool },
+    Workspace { chat: String, generation: u64, prepare: u64, result: Result<Workspace, String> },
     Models(AgentKind, Vec<AgentModel>),
     ModelsLoaded(AgentKind, Result<(), String>),
     Absorb(AgentKind, Vec<Value>),
     Catalog(AgentKind, Option<String>),
 }
 
-/// The model, its effort and what the worker needs to put a session on them.
 #[derive(Clone)]
 struct ModelChoice {
     agent: AgentKind,
@@ -353,27 +273,19 @@ struct ModelChoice {
     chosen_effort: Option<String>,
 }
 
-/// One agent's models and the picks among them, kept between launches.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Roster {
-    /// The agent's models, so the picker has them before any chat starts.
     pub models: Vec<AgentModel>,
     pub fetched: f64,
-    /// The chosen model by base id: the last one picked, else the agent's default (blank for
-    /// whatever the agent picks itself).
     pub model: String,
-    /// The last few picked, newest first.
     pub recent: Vec<String>,
-    /// Each model's effort setting as the agent offers it.
     pub efforts: BTreeMap<String, EffortOptions>,
-    /// The effort picked for each model.
     pub chosen_efforts: BTreeMap<String, String>,
     #[serde(skip)]
     pub loading: bool,
     #[serde(skip)]
     pub error: Option<String>,
-    /// A chat in the empty folder, kept to learn models' effort settings.
     #[serde(skip)]
     catalog: Option<String>,
     #[serde(skip)]
@@ -385,7 +297,6 @@ impl Roster {
         let saved = p.ask_rosters.get(kind.raw()).and_then(|v| serde_json::from_value::<Roster>(v.clone()).ok());
         let mut r = match saved {
             Some(r) => r,
-            // Cursor's picks from before there were other agents.
             None if kind == AgentKind::Cursor => Roster {
                 models: p.ask_models.iter().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect(),
                 fetched: p.ask_models_fetched,
@@ -412,12 +323,10 @@ impl Roster {
         r
     }
 
-    /// The chosen model as the agent lists it now, or None before the list has loaded.
     pub fn chosen_model(&self) -> Option<&AgentModel> {
         self.models.iter().find(|m| m.id == self.model)
     }
 
-    /// The effort a model will run at: the one picked for it, else the one the agent last used.
     pub fn effort(&self, model: &str) -> Option<&EffortOption> {
         let options = self.efforts.get(model)?;
         options.option(self.chosen_efforts.get(model).map(String::as_str)).or_else(|| options.option(Some(&options.current)))
@@ -427,14 +336,10 @@ impl Roster {
 pub struct AskStore {
     chats: HashMap<String, Chat>,
     by_session: HashMap<String, String>,
-    /// The agent new chats start on: the last one picked.
     pub agent: AgentKind,
     rosters: HashMap<AgentKind, Roster>,
-    /// Off for headless runs, so a test chat isn't reopened in the app.
     pub remembers_sessions: bool,
-    /// Headless: never start the agent.
     pub offline: bool,
-    /// Settings' `ask_can_edit` as last seen, to notice it turned off.
     can_edit: bool,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
@@ -499,7 +404,6 @@ impl AskStore {
         })
     }
 
-    /// The agent a merge request's chat runs on: its own once started, else the one picked.
     pub fn agent_for(&self, id: &str) -> AgentKind {
         match self.chats.get(id) {
             Some(c) if !c.is_empty() || c.session.is_some() => c.agent,
@@ -523,7 +427,6 @@ impl AskStore {
         }
     }
 
-    /// Picks the agent for new chats, and for this one: a chat that has started starts afresh.
     pub fn choose_agent(&mut self, kind: AgentKind, chat: Option<&str>) {
         self.agent = kind;
         prefs::update(|p| p.ask_agent = kind.raw().to_string());
@@ -535,7 +438,6 @@ impl AskStore {
         self.load_models(kind, false);
     }
 
-    /// Test and snapshot fixtures: a chat with these entries.
     pub fn insert_fixture(&mut self, id: &str, checkout: Option<PathBuf>, entries: Vec<(EntryKind, &str, f64)>, phase: Phase) {
         let chat = self.chat_mut(id);
         chat.checkout = checkout;
@@ -582,8 +484,6 @@ impl AskStore {
         });
     }
 
-    /// Finds the clone (off the UI thread: it reads a few folders), then reopens a saved chat.
-    /// `mine` is whether the merge request is my own.
     pub fn prepare(&mut self, item: &MergeRequest, mine: bool) {
         let offline = self.offline;
         let chat = self.chat_mut(&item.id);
@@ -614,7 +514,6 @@ impl AskStore {
         self.new_chat(&item.id);
     }
 
-    /// A fresh chat on the agent this one was on (the one picked, if it hadn't started).
     pub fn new_chat(&mut self, id: &str) {
         let agent = self.agent_for(id);
         self.restart(id, agent);
@@ -635,12 +534,10 @@ impl AskStore {
 
     pub fn stop(&mut self, id: &str) {
         let Some(chat) = self.chats.get_mut(id) else { return };
-        // A steering message not yet sent goes back to the composer.
         if let Some(steer) = chat.steer.take() {
             chat.attachment = chat.attachment.take().or(chat.steer_attachment.take());
             chat.restore_draft(steer);
         }
-        // A question still waiting for its details or its checkout never goes.
         if chat.pending.take().is_some() {
             if let Some(c) = chat.turn_context.take() {
                 chat.remove(c);
@@ -654,8 +551,6 @@ impl AskStore {
         cancel(chat);
     }
 
-    /// Redirects the agent mid-answer: stops the turn, then sends this once it has ended. Before
-    /// the question has gone, the message joins it instead.
     pub fn steer(&mut self, id: &str, message: &str) {
         let message = message.trim().to_string();
         let Some(chat) = self.chats.get_mut(id) else { return };
@@ -683,7 +578,6 @@ impl AskStore {
         cancel(chat);
     }
 
-    /// Sends a steering message once the turn it interrupted has ended, leaving the draft alone.
     fn send_steer(&mut self, id: &str) {
         let chat = self.chat_mut(id);
         let Some(message) = chat.steer.take() else { return };
@@ -694,8 +588,6 @@ impl AskStore {
         self.chat_mut(id).draft = draft;
     }
 
-    /// Asks a question. The first one in a chat carries the merge request with it, so it waits
-    /// (in `poll`) for the diff and threads.
     pub fn ask(&mut self, id: &str, question: &str) {
         let question = question.trim().to_string();
         let agent = self.agent;
@@ -710,7 +602,6 @@ impl AskStore {
         chat.draft = TextEdit::default();
         chat.sent_attachment = chat.attachment.take();
         chat.append(EntryKind::Question, question.clone(), None);
-        // What the first question carries shows with it at once, its counts filled in once known.
         chat.turn_context = if chat.shared_context { None } else { Some(chat.append(EntryKind::Context, "Description, diff and threads", None)) };
         let now = wall();
         chat.turn_started = Some(now);
@@ -718,7 +609,6 @@ impl AskStore {
         chat.pending = Some(Pending { question, deadline: now + 20.0, asked_details: false, checked: false });
     }
 
-    /// Asks the last question again, after a failure.
     pub fn retry(&mut self, id: &str) {
         let last = self.chats.get(id).and_then(|c| c.entries.iter().rev().find(|e| e.kind == EntryKind::Question)).map(|e| e.text.clone());
         if let Some(q) = last {
@@ -742,7 +632,6 @@ impl AskStore {
         }
     }
 
-    /// Sends questions whose details have arrived. Returns the next time it needs a look.
     fn send_pending(&mut self, store: &mut ReviewStore) -> Option<f64> {
         let now = wall();
         let mut wake: Option<f64> = None;
@@ -770,8 +659,6 @@ impl AskStore {
                 wake = Some(wake.map_or(deadline, |w: f64| w.min(deadline)));
                 continue;
             }
-            // Before each question, a chat that edits checks its checkout still holds the branch,
-            // and makes one if not; the worker's wake brings it back here.
             if chat.reach == Reach::Edit && !self.offline && !chat.pending.as_ref().unwrap().checked {
                 if let Some(item) = &item {
                     if chat.preparing.is_none() {
@@ -815,7 +702,6 @@ impl AskStore {
                     }
                 }
                 if item.is_none() {
-                    // Nothing to share: the merge request is gone from the queue.
                     if let Some(c) = chat.turn_context.take() {
                         chat.remove(c);
                     }
@@ -837,7 +723,6 @@ impl AskStore {
             let choice = self.choice(agent);
             let id = id.clone();
             if self.offline {
-                // Headless runs never start the agent.
                 let error = format!("{} doesn’t run in headless runs.", agent.process());
                 let _ = self.tx.send(Msg::Failed { chat: id, generation, error, starting: true });
                 continue;
@@ -847,8 +732,6 @@ impl AskStore {
         wake
     }
 
-    /// Lands workers' results and streamed updates. Returns whether anything changed and when it
-    /// next needs a look (a question waiting for details).
     pub fn poll(&mut self, store: &mut ReviewStore) -> (bool, Option<f64>) {
         let mut changed = self.stop_editing_if_disallowed();
         for msg in self.rx.try_iter().collect::<Vec<_>>() {
@@ -863,8 +746,6 @@ impl AskStore {
         (changed, wake)
     }
 
-    /// Editing turned off in settings starts every chat that edits afresh, as one that reads:
-    /// what an agent may do is fixed when its session starts.
     fn stop_editing_if_disallowed(&mut self) -> bool {
         let can_edit = prefs::read(|p| p.ask_can_edit);
         let turned_off = std::mem::replace(&mut self.can_edit, can_edit) && !can_edit;
@@ -892,10 +773,6 @@ impl AskStore {
                 if let (true, Some((agent, session, workspace))) = (fresh, saved) {
                     let chat = self.chat_mut(&id);
                     chat.agent = agent;
-                    // A chat that edited reopens in its checkout, and goes on editing while
-                    // settings and its agent still allow it. One whose checkout moved to another
-                    // branch reopens there (its agent's session belongs to that folder), and only
-                    // reads; one whose checkout is gone can't be picked up, and starts over.
                     match (workspace, reopened) {
                         (Some(_), Some(w)) => {
                             chat.reach = if prefs::read(|p| p.ask_can_edit) && agent.edits() { Reach::Edit } else { Reach::Read };
@@ -931,7 +808,6 @@ impl AskStore {
                 let chat = self.chat_mut(&id);
                 if chat.generation == generation {
                     chat.phase = Phase::Working;
-                    // Steered while the chat was starting: stop the turn as soon as it can be.
                     if chat.steer.is_some() {
                         cancel(chat);
                     }
@@ -967,14 +843,12 @@ impl AskStore {
                 if chat.generation != generation {
                     return;
                 }
-                // Nothing was shared if it failed before the prompt went.
                 if starting {
                     if let Some(c) = chat.turn_context.take() {
                         chat.remove(c);
                     }
                 }
                 chat.append(EntryKind::Failure, error.clone(), None);
-                // A chat that never started, or whose agent stopped, starts afresh next time.
                 if starting || error.starts_with(&format!("{} stopped", chat.agent.process())) {
                     if let Some(s) = chat.session.take() {
                         self.by_session.remove(&s);
@@ -985,7 +859,6 @@ impl AskStore {
                 let chat = self.chat_mut(&id);
                 chat.phase = Phase::Idle;
                 chat.turn_started = None;
-                // A message steering a turn that failed goes back to the composer, unsent.
                 if let Some(steer) = chat.steer.take() {
                     chat.attachment = chat.attachment.take().or(chat.steer_attachment.take());
                     chat.restore_draft(steer);
@@ -1002,7 +875,6 @@ impl AskStore {
                     chat.shared_context = true;
                     chat.trim_context();
                 } else {
-                    // Why it reopened as it did still holds.
                     chat.entries.retain(|e| e.kind == EntryKind::Note);
                     chat.workspace = None;
                     if let Some(s) = chat.session.take() {
@@ -1013,7 +885,6 @@ impl AskStore {
             }
             Msg::Workspace { chat: id, generation, prepare, result } => {
                 let chat = self.chat_mut(&id);
-                // Stopped while it was being made: kept for nothing; the next question checks again.
                 if chat.generation != generation || chat.preparing != Some(prepare) {
                     return;
                 }
@@ -1040,7 +911,6 @@ impl AskStore {
                 };
                 if let Some(note) = note {
                     self.chat_mut(&id).append(EntryKind::Note, note, None);
-                    // The agent's session is tied to its folder and what it may do there.
                     if started {
                         self.forget_session(&id);
                     }
@@ -1064,8 +934,6 @@ impl AskStore {
         }
     }
 
-    /// Ends the chat's session with the agent, keeping what's shown: the next question starts a
-    /// new one, with the merge request again.
     fn forget_session(&mut self, id: &str) {
         let chat = self.chat_mut(id);
         chat.shared_context = false;
@@ -1077,7 +945,6 @@ impl AskStore {
         self.save_session(id, None);
     }
 
-    /// Picks up a saved chat with its agent, in `folder` when that's not the chat's own.
     fn resume(&mut self, id: &str, session: String, folder: Option<PathBuf>) {
         let chat = self.chat_mut(id);
         chat.phase = Phase::Starting;
@@ -1105,8 +972,6 @@ impl AskStore {
             let _ = tx.send(Msg::Resumed { chat: id, generation, ok });
         });
     }
-
-    // MARK: Updates
 
     fn received(&mut self, session: &str, update: &Value) {
         let Some(id) = self.by_session.get(session).cloned() else { return };
@@ -1151,9 +1016,6 @@ impl AskStore {
         }
     }
 
-    // MARK: Models
-
-    /// Picks the model for this chat (from its next answer) and for the agent's new ones.
     pub fn choose_model(&mut self, model: &str, chat: Option<&str>) {
         let agent = chat.map_or(self.agent, |c| self.agent_for(c));
         let r = self.roster_mut(agent);
@@ -1172,7 +1034,6 @@ impl AskStore {
         }
     }
 
-    /// Picks the chosen model's effort, for this chat and the model's next ones.
     pub fn choose_effort(&mut self, value: &str, chat: Option<&str>) {
         let agent = chat.map_or(self.agent, |c| self.agent_for(c));
         let r = self.roster_mut(agent);
@@ -1221,7 +1082,6 @@ impl AskStore {
                 })();
                 match attempt {
                     Ok(()) => break,
-                    // The agent may have restarted since; its sessions went with it.
                     Err(_) => catalog = None,
                 }
             }
@@ -1229,8 +1089,6 @@ impl AskStore {
         });
     }
 
-    /// Fetches the list when there's none or it's a day old. Agents only list models for a
-    /// chat, so this opens one in the empty folder.
     pub fn load_models(&mut self, agent: AgentKind, force: bool) {
         let offline = self.offline;
         let r = self.roster_mut(agent);
@@ -1267,8 +1125,6 @@ impl AskStore {
         self.save_roster(agent);
     }
 
-    /// Notes a model's effort options from a session's settings. An agent with no model picked
-    /// yet adopts the one it started on.
     fn absorb(&mut self, agent: AgentKind, options: &[Value]) {
         let Some((model, effort)) = EffortOptions::from(options) else { return };
         let r = self.roster_mut(agent);
@@ -1283,13 +1139,10 @@ impl AskStore {
         self.save_roster(agent);
     }
 
-    /// Stops the agents when quitting.
     pub fn shutdown(&self) {
         acp::stop_all();
     }
 }
-
-// MARK: Workers
 
 /// Asks the agent to stop the turn it's on; the reply to the prompt then says "cancelled".
 fn cancel(chat: &Chat) {
@@ -1300,8 +1153,6 @@ fn cancel(chat: &Chat) {
     }
 }
 
-/// Stops a session that's no longer wanted. pi and Claude run a process per session, which this
-/// ends too.
 fn end_session(agent: AgentKind, session: &str) {
     let a = acp::agent(agent);
     a.notify("session/cancel", json!({"sessionId": session}));
@@ -1310,12 +1161,10 @@ fn end_session(agent: AgentKind, session: &str) {
     }
 }
 
-/// A reply's settings.
 fn options(reply: &Value) -> Vec<Value> {
     reply.get("configOptions").and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
-/// A select setting's choices as (value, name), with grouped choices flattened.
 fn choices(options: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for o in options.as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -1342,11 +1191,9 @@ fn new_session(agent: AgentKind, folder: Option<&Path>, reach: Reach) -> Result<
     acp::agent(agent).request("session/new", session_params(agent, folder, reach))
 }
 
-/// Where a session runs and what it starts with. Most run in the chat's folder (or an empty
-/// one). opencode takes its tool limits only from an `opencode.json` where it runs, so it runs
+/// opencode takes its tool limits only from an `opencode.json` where it runs, so it runs
 /// in a folder of Mrow's with one, and reads the clone as an extra directory; it never edits
-/// (`AgentKind::edits`). Claude and pi limit their own tools when they start, by the reach in
-/// `_meta`.
+/// (`AgentKind::edits`).
 fn session_params(agent: AgentKind, folder: Option<&Path>, reach: Reach) -> Value {
     let mut params = match agent {
         AgentKind::Opencode => {
@@ -1364,7 +1211,6 @@ fn session_params(agent: AgentKind, folder: Option<&Path>, reach: Reach) -> Valu
     params
 }
 
-/// opencode's folder, with the `opencode.json` that allows only the listed tools.
 fn opencode_folder() -> PathBuf {
     let folder = crate::data::paths::cache_dir().join("ask-opencode");
     let _ = std::fs::create_dir_all(&folder);
@@ -1377,17 +1223,14 @@ fn set_option(agent: AgentKind, session: &str, id: &str, value: &str) -> Result<
     acp::agent(agent).request("session/set_config_option", json!({"sessionId": session, "configId": id, "value": value})).map(|r| options(&r))
 }
 
-/// Puts a session on a model through its model setting. `known` is the session's settings, if
-/// at hand; without them the setting is taken to be "model".
 fn set_model(agent: AgentKind, session: &str, known: &[Value], model: &str) -> Result<Vec<Value>, String> {
     let id = known.iter().find(|o| is_model_option(o)).and_then(|o| o.get("id")).and_then(Value::as_str).unwrap_or("model");
     set_option(agent, session, id, model)
 }
 
-/// The chosen model and effort. Cursor also goes into its ask mode to read: it's the one way
-/// known to keep it from running commands, which it may run without asking when its own
-/// settings allow them. To edit it goes into its agent mode, if it will. The other agents have
-/// their tools limited when they start (`session_params`, `claude.rs` and `pi.rs`).
+/// Cursor goes into its ask mode to read: it's the one way known to keep it from running
+/// commands, which it may run without asking when its own settings allow them. To edit it goes
+/// into its agent mode, if it will.
 fn configure(tx: &Sender<Msg>, session: &str, reply: &Value, choice: &ModelChoice, reach: Reach) -> Result<(), String> {
     if choice.agent == AgentKind::Cursor {
         let mode = |id: &str| acp::agent(choice.agent).request("session/set_mode", json!({"sessionId": session, "modeId": id}));
@@ -1404,8 +1247,6 @@ fn configure(tx: &Sender<Msg>, session: &str, reply: &Value, choice: &ModelChoic
     Ok(())
 }
 
-/// Puts a session on the chosen model, then that model's chosen effort. A failure leaves the
-/// session on the agent's choice rather than failing the question.
 fn apply_model(tx: &Sender<Msg>, session: &str, options: Vec<Value>, choice: &ModelChoice) {
     let agent = choice.agent;
     let mut options = options;
@@ -1476,7 +1317,6 @@ fn done(status: Option<&str>) -> Option<bool> {
     }
 }
 
-/// "Read src/x.ts" rather than the absolute path into the clone.
 pub fn tool_title(update: &Value, checkout: Option<&Path>) -> String {
     let mut title = update.get("title").and_then(Value::as_str).unwrap_or("Working").to_string();
     let Some(checkout) = checkout.and_then(|c| c.to_str()) else { return title };
@@ -1489,8 +1329,6 @@ pub fn tool_title(update: &Value, checkout: Option<&Path>) -> String {
     title
 }
 
-/// Where a chat runs when there's no clone: an empty folder, so the agent has nothing to read
-/// but the merge request itself.
 pub fn empty_folder() -> PathBuf {
     let folder = crate::data::paths::cache_dir().join("ask");
     let _ = std::fs::create_dir_all(&folder);

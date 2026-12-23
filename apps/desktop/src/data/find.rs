@@ -6,26 +6,20 @@ use std::ops::Range;
 
 use rune_kit::search::Fold;
 
-/// The most matches kept. A query of one letter over a huge diff would otherwise mark every line;
-/// past this the count reads "5,000+" and the search stops there.
 pub const LIMIT: usize = 5_000;
 
-/// One match: the text it's in, by its place among those searched, and its bytes there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hit {
     pub cell: usize,
     pub range: Range<usize>,
 }
 
-/// What a search found, in the order the texts were given.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hits {
     pub hits: Vec<Hit>,
-    /// There were more than `limit`: the rest were left unread.
     pub more: bool,
 }
 
-/// The matches of `query` in `cells`, at most `limit` of them. An empty query matches nothing.
 pub fn hits<'a>(cells: impl IntoIterator<Item = &'a str>, query: &str, limit: usize) -> Hits {
     let mut found = Hits::default();
     if query.is_empty() {
@@ -44,8 +38,6 @@ pub fn hits<'a>(cells: impl IntoIterator<Item = &'a str>, query: &str, limit: us
     found
 }
 
-/// The match after `current` among `total`, or before it: past either end it goes round to the
-/// other, as every find does. With none current, forward starts at the first and back at the last.
 pub fn step(current: Option<usize>, total: usize, forward: bool) -> Option<usize> {
     if total == 0 {
         return None;
@@ -58,8 +50,6 @@ pub fn step(current: Option<usize>, total: usize, forward: bool) -> Option<usize
     })
 }
 
-/// "3 of 17", "No matches", or nothing for an empty query: what the bar says beside the field.
-/// `more` writes the total as "5,000+".
 pub fn status(query_is_empty: bool, current: Option<usize>, total: usize, more: bool) -> String {
     if query_is_empty {
         return String::new();
@@ -70,7 +60,6 @@ pub fn status(query_is_empty: bool, current: Option<usize>, total: usize, more: 
     format!("{} of {}{}", current.map_or(0, |i| i + 1).min(total), grouped(total), if more { "+" } else { "" })
 }
 
-/// A count with its thousands apart.
 fn grouped(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
@@ -106,7 +95,6 @@ mod tests {
         assert_eq!(found(&lines, "lodz"), vec![(0, 3..10)]);
         assert_eq!(found(&lines, "cafe"), vec![(0, 12..17)]);
         assert_eq!(found(&lines, "naive"), vec![(1, 0..6)]);
-        // With the accent written, only the accented text matches.
         assert!(found(&["cafe"], "café").is_empty());
         for (cell, range) in found(&lines, "o") {
             assert!(lines[cell].is_char_boundary(range.start) && lines[cell].is_char_boundary(range.end));

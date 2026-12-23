@@ -1,5 +1,3 @@
-//! Jumps from the inbox and Mine's checklist, including places that are still loading.
-
 use rune::Tx;
 
 use super::{Jump, Tab, go_untracked, history, is_open, land, scroll_key};
@@ -43,7 +41,6 @@ pub fn pipeline(s: &mut App, tx: &mut Tx, failed: Option<String>) {
     jump(s, tx, Place::Pipeline(failed));
 }
 
-/// Once the selected tab has data, land there. A selection or tab change cancels the jump.
 pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     let Some(Pending { request, place }) = s.detail_destination.take() else { return false };
     let Some(item) = s.store.selected().filter(|m| m.id == request && s.tab(&m.id) == place.tab()).cloned() else { return false };

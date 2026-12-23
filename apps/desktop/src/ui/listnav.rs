@@ -1,7 +1,3 @@
-//! One way through a list from the search field over it, shared by the command palette and the
-//! reviewer picker. The field keeps the caret and every key; rune-kit's headless list navigation
-//! says which of them move the row the keyboard is on, and the list builds only the rows in view.
-
 use std::borrow::Cow;
 
 use rune::{El, GrowthSpec, KeyEvent, TextEdit};
@@ -9,10 +5,6 @@ use rune_kit::list_nav::{NavAction, NavPolicy, NavStep, page_size};
 
 use crate::app::App;
 
-/// The move a key in a search field asks of its list, None when the key is the field's own (or
-/// Return's or Escape's, which the field and its panel answer). ↑ and ↓, ⌃N and ⌃P, Page Up and
-/// Page Down always move; Home and End do while nothing is typed, and go to the text's ends
-/// once something is. `page` is how many rows a Page key crosses.
 pub fn step(ev: &KeyEvent, field: &TextEdit, page: usize) -> Option<NavStep> {
     // An input method composing text has the arrows: they choose among its candidates.
     if field.preedit().is_some() {
@@ -24,25 +16,14 @@ pub fn step(ev: &KeyEvent, field: &TextEdit, page: usize) -> Option<NavStep> {
     }
 }
 
-/// Where `step` lands from row `at` of `len`, None in an empty list. ↑ and ↓ go round the ends
-/// on a press: with the best match first, ↑ from it is the one key to the far end, and a list
-/// that stops dead at its last row leaves the key doing nothing. A key held down stops at the
-/// end it runs into instead, so holding ↓ reaches the last row and doesn't spin past it. Page
-/// and Home/End keys never go round.
 pub fn land(step: NavStep, held: bool, at: usize, len: usize) -> Option<usize> {
     step.target(Some(at), len, !held)
 }
 
-/// The rows a Page key crosses in a list `viewport` tall: a screenful less one, as the kit's
-/// own lists count it.
 pub fn page(viewport: f32, row_height: f32) -> usize {
     page_size(viewport, row_height)
 }
 
-/// `list` as a listbox that builds only the rows in view. `keys` are its rows' keys in order,
-/// `option[i]` is false for a row that's a caption, and `build` makes row `i`. An option says
-/// where it stands among the options alone ("3 of 40"), since the rows around it may not exist.
-/// It goes inside a scroll viewport, and its rows land at once as the search narrows them.
 pub fn rows(list: El, row_height: f32, keys: Vec<String>, option: &[bool], build: impl Fn(&App, usize) -> El + 'static) -> El {
     let total = option.iter().filter(|o| **o).count();
     let mut seen = 0;
@@ -108,7 +89,6 @@ mod tests {
         for ev in [key(Key::Text("n".into())), key(Key::Left), key(Key::Backspace), with(Key::Down, alt), with(Key::Up, cmd)] {
             assert_eq!(step(&ev, &field, 7), None, "{ev:?}");
         }
-        // Return and Escape are answered by the field's submit and the panel's modal.
         assert_eq!(step(&key(Key::Enter), &field, 7), None);
         assert_eq!(step(&key(Key::Escape), &field, 7), None);
     }

@@ -1,6 +1,3 @@
-# Pull requests that touch the app: formatting, then a warning-free compile of every target
-# (tests included) against the locked dependencies. No build artifacts, no tests run, Linux
-# only; a release builds and runs everything.
 name: Check desktop
 
 on:

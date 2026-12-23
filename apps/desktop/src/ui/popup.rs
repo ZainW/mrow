@@ -9,10 +9,8 @@ use crate::app::App;
 use crate::data::forge::Forge;
 use crate::ui::theme::Pal;
 
-/// The menu the window is drawing.
 pub struct Open {
     pub request: PopupMenuRequest,
-    /// The review it opened over.
     over: (Forge, Option<String>),
 }
 
@@ -51,8 +49,6 @@ pub fn problem(menu: &PopupMenu) -> Option<String> {
     walk(menu, &mut Default::default())
 }
 
-/// Picks the item whose shortcut `ev` is, as a native menu does while it's open: the drawn
-/// menu has the keyboard, so the keys it shows must work through it. True when one did.
 pub fn pick_by_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     let Some(open) = &s.popup else { return false };
     let picked = open.request.menu().entries().iter().find_map(|entry| match entry {
@@ -76,8 +72,6 @@ pub fn dismiss(s: &mut App, tx: &mut Tx) {
     }
 }
 
-/// A menu belongs to the review it opened over, and the same button shows for the next one:
-/// takes it down when the review under it changes. True when it did.
 pub fn follow(s: &mut App, tx: &mut Tx) -> bool {
     let stale = s.popup.as_ref().is_some_and(|open| open.over != review(s));
     if stale {
@@ -86,7 +80,6 @@ pub fn follow(s: &mut App, tx: &mut Tx) -> bool {
     stale
 }
 
-/// What a screen reader calls a menu hanging from a button; a context menu keeps Rune's name.
 fn name(s: &App, anchor: &PopupAnchor) -> Option<String> {
     let PopupAnchor::Key(key) = anchor else { return None };
     let name = match key.as_str() {
@@ -104,8 +97,6 @@ fn name(s: &App, anchor: &PopupAnchor) -> Option<String> {
     Some(name.to_string())
 }
 
-/// The open menu's layers over the window. Rune's kit does the arrows, Return, Escape,
-/// type-to-select, submenus, a press outside and handing focus back to the button.
 pub fn layers(s: &App, p: &Pal, k: &Kit) -> Vec<El> {
     let mut layers = Vec::new();
     if let Some(open) = &s.popup {
@@ -131,7 +122,6 @@ mod tests {
     use super::*;
     use crate::data::prefs::{self, Prefs};
 
-    /// The Default reviewer button of the fictional GitLab host, which has a favourite starred.
     const DEFAULT_REVIEWER: &str = "default-reviewer-gitlab:gitlab.example.com";
 
     fn frames(rt: &mut Runtime<App>) {
@@ -156,7 +146,6 @@ mod tests {
         frames(rt);
     }
 
-    /// The window as `main` builds it, on a made-up scene and settings that are never saved.
     fn window(scene: fn(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, Ordering::Relaxed);
         prefs::set_ephemeral(Some(Prefs::default()));
@@ -175,7 +164,6 @@ mod tests {
         let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_settings_queue);
 
-        // Escape closes the menu and nothing else.
         click(&mut rt, "sort-order");
         assert!(rt.find("popup-menu-item-oldest").is_some(), "the menu is drawn");
         press(&mut rt, Key::Escape);
@@ -188,7 +176,6 @@ mod tests {
         assert!(closed(&rt));
         assert!(prefs::get().oldest_first);
 
-        // The arrows start from the checked item.
         click(&mut rt, "sort-order");
         press(&mut rt, Key::Up);
         press(&mut rt, Key::Up);
@@ -196,14 +183,12 @@ mod tests {
         assert!(closed(&rt));
         assert!(!prefs::get().oldest_first);
 
-        // Typing goes to the item it names.
         click(&mut rt, "refresh-every");
         press(&mut rt, Key::Text("n".into()));
         press(&mut rt, Key::Enter);
         assert!(closed(&rt));
         assert_eq!(prefs::get().refresh_minutes, 0);
 
-        // A press outside and leaving the window both close it without a pick.
         click(&mut rt, "sort-order");
         click_at(&mut rt, (5.0, 400.0));
         assert!(closed(&rt));
@@ -263,7 +248,6 @@ mod tests {
         let mut rt = window(crate::scene_to_review);
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
-        // A word in the description's first paragraph, under the review card.
         for _ in 0..2 {
             rt.pointer_down(600.0, 410.0);
             rt.pointer_up(600.0, 410.0);
@@ -434,7 +418,6 @@ mod tests {
         let mut rt = window(crate::scene_to_review);
         let clipboard = rune::clipboard::memory();
         rt.use_clipboard(&clipboard);
-        // Rune's own menu, which no callback of ours hears the end of.
         secondary(&mut rt, "filter");
         assert!(drawn(&rt));
         let mut handled = true;
@@ -474,7 +457,6 @@ mod tests {
         assert!(prefs::get().oldest_first);
         assert!(focused(&rt, "sort-order"), "focus stays on the picker after a pick");
 
-        // The Default reviewer button is the same button, and picks the same way.
         for _ in 0..40 {
             if focused(&rt, DEFAULT_REVIEWER) {
                 break;

@@ -1,20 +1,13 @@
-//! How a diff's lines are coloured: each hunk's new side (context and added lines) and old side
-//! (context and removed lines) are lexed as whole texts, so a string or comment that spans lines
-//! colours right, then sliced back into lines. Paired removed and added lines also get the words
-//! that changed between them marked. A port of the Swift app's `DiffStyler`, in bytes.
-
 use std::ops::Range;
 
 use crate::data::diff::{DiffLine, DiffMode, Item, LineKind};
 
-/// A line's coloured ranges (from the lexer, as `T`) and the byte ranges whose words changed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LineStyle<T> {
     pub tokens: Vec<(Range<usize>, T)>,
     pub marks: Vec<Range<usize>>,
 }
 
-/// Styles every line. `lex` colours a text (or returns nothing for an unknown language).
 pub fn styles<T: Clone>(lines: &[DiffLine], lex: impl Fn(&str) -> Vec<(Range<usize>, T)>) -> Vec<LineStyle<T>> {
     let mut out: Vec<LineStyle<T>> = vec![LineStyle { tokens: Vec::new(), marks: Vec::new() }; lines.len()];
     let mut start = 0;
@@ -35,7 +28,6 @@ pub fn styles<T: Clone>(lines: &[DiffLine], lex: impl Fn(&str) -> Vec<(Range<usi
 fn lex_hunk<T: Clone>(range: Range<usize>, lines: &[DiffLine], lex: &impl Fn(&str) -> Vec<(Range<usize>, T)>, out: &mut [LineStyle<T>]) {
     let mut new_text = String::new();
     let mut old_text = String::new();
-    // (line, on the new side, where it starts in that side's text)
     let mut starts: Vec<(usize, bool, usize)> = Vec::new();
     for index in range {
         let line = &lines[index];
@@ -72,8 +64,6 @@ fn lex_hunk<T: Clone>(range: Range<usize>, lines: &[DiffLine], lex: &impl Fn(&st
     }
 }
 
-/// The tokens over `start..start + length`, shifted to the line's own offsets. `cursor` moves
-/// forward only, since lines are asked for in order.
 fn slice<T: Clone>(tokens: &[(Range<usize>, T)], start: usize, length: usize, cursor: &mut usize) -> Vec<(Range<usize>, T)> {
     let end = start + length;
     while *cursor < tokens.len() && tokens[*cursor].0.end <= start {
@@ -93,7 +83,6 @@ fn slice<T: Clone>(tokens: &[(Range<usize>, T)], start: usize, length: usize, cu
     spans
 }
 
-/// Changed words for each removed line paired with the added line in the same place.
 pub fn word_marks(lines: &[DiffLine]) -> Vec<(usize, Vec<Range<usize>>)> {
     let mut marks = Vec::new();
     let mut index = 0;
@@ -125,9 +114,6 @@ pub fn word_marks(lines: &[DiffLine]) -> Vec<(usize, Vec<Range<usize>>)> {
     marks
 }
 
-/// A file's rows in `mode`. `marked` says a line has changed words (from `word_marks`), which is
-/// what makes a removed and an added line one inline row: pairs are made as `word_marks` makes
-/// them, and pairs sharing too little stay as a removed row and an added one.
 pub fn layout(lines: &[DiffLine], mode: DiffMode, marked: impl Fn(usize) -> bool) -> Vec<Item> {
     let mut items = Vec::with_capacity(lines.len());
     let mut index = 0;
@@ -158,31 +144,21 @@ pub fn layout(lines: &[DiffLine], mode: DiffMode, marked: impl Fn(usize) -> bool
     items
 }
 
-/// An inline row's text: the new line with the old line's removed words put back in, each just
-/// before the words that replaced it.
 #[derive(Debug, Default, PartialEq)]
 pub struct Merge {
     pub text: String,
-    /// Where each run of removed words was put back: its offset in the new line, and its length.
     pub cuts: Vec<(usize, usize)>,
-    /// The removed words, as ranges of `text`.
     pub removed: Vec<Range<usize>>,
-    /// Only whitespace changed: the row is the new line alone, with nothing marked.
     pub whitespace: bool,
-    /// The removed words have no place in the new line: show the two lines as they are.
     pub apart: bool,
 }
 
 impl Merge {
-    /// Where offset `at` of the new line falls in `text`; a range that starts where words were
-    /// put back starts after them, one that ends there ends before them.
     pub fn shift(&self, at: usize, start: bool) -> usize {
         at + self.cuts.iter().filter(|&&(pos, _)| pos < at || (start && pos == at)).map(|&(_, len)| len).sum::<usize>()
     }
 }
 
-/// Merges `old` into `new` given the words that changed on each side (from `changed_ranges`).
-/// Removed whitespace isn't put back: it would read as a struck block of indentation.
 pub fn merge_words(old: &str, new: &str, removed: &[Range<usize>], inserted: &[Range<usize>]) -> Merge {
     let blank = |text: &str, r: &Range<usize>| text[r.clone()].trim().is_empty();
     if removed.iter().all(|r| blank(old, r)) && inserted.iter().all(|r| blank(new, r)) {
@@ -197,7 +173,6 @@ pub fn merge_words(old: &str, new: &str, removed: &[Range<usize>], inserted: &[R
         if blank(old, r) {
             continue;
         }
-        // The new line's offset with `kept` bytes of shared text before it, ahead of any inserted words there.
         let mut added = 0;
         let mut pos = None;
         for i in inserted {
@@ -208,8 +183,6 @@ pub fn merge_words(old: &str, new: &str, removed: &[Range<usize>], inserted: &[R
             added += i.len();
         }
         let pos = pos.unwrap_or(kept + added).min(new.len());
-        // Shared text outside the marks is the same on both sides, so this holds; if it ever
-        // doesn't, the lines stay apart rather than cut a character.
         if pos < last || !new.is_char_boundary(pos) {
             return Merge { text: new.to_string(), apart: true, ..Merge::default() };
         }
@@ -234,7 +207,6 @@ fn words(text: &str) -> Vec<Word<'_>> {
         match u {
             b' ' | b'\t' => 1,
             b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_' => 2,
-            // Every byte of a multi-byte character, so characters stay whole.
             128.. => 2,
             _ => 0,
         }
@@ -256,8 +228,6 @@ fn words(text: &str) -> Vec<Word<'_>> {
     out
 }
 
-/// The byte ranges that differ between two versions of a line, word by word, or `None` when
-/// they share too little for marking to help (then the whole line reads as changed anyway).
 pub fn changed_ranges(a: &str, b: &str) -> Option<(Vec<Range<usize>>, Vec<Range<usize>>)> {
     if a == b || a.is_empty() || b.is_empty() || a.len() > 1000 || b.len() > 1000 {
         return None;
@@ -277,10 +247,8 @@ pub fn changed_ranges(a: &str, b: &str) -> Option<(Vec<Range<usize>>, Vec<Range<
     let mut keep_a = vec![false; mid_a.len()];
     let mut keep_b = vec![false; mid_b.len()];
     let (n, m) = (mid_a.len(), mid_b.len());
-    // The words the two sides share, as (index in `mid_a`, index in `mid_b`).
     let mut pairs = Vec::new();
     if n > 0 && m > 0 && n * m <= 40_000 {
-        // Longest common subsequence of words.
         let mut table = vec![0u32; (n + 1) * (m + 1)];
         for i in (0..n).rev() {
             for j in (0..m).rev() {
@@ -306,8 +274,6 @@ pub fn changed_ranges(a: &str, b: &str) -> Option<(Vec<Range<usize>>, Vec<Range<
             }
         }
     }
-    // A shared single space between changed words on both sides reads as part of the change:
-    // it's marked on both, so the text left unmarked stays the same on each side.
     let changed = |keep: &[bool], i: usize| i > 0 && i + 1 < keep.len() && !keep[i - 1] && !keep[i + 1];
     let joins: Vec<_> = pairs.into_iter().filter(|&(i, j)| mid_a[i].text == b" " && changed(&keep_a, i) && changed(&keep_b, j)).collect();
     for (i, j) in joins {
@@ -321,9 +287,6 @@ pub fn changed_ranges(a: &str, b: &str) -> Option<(Vec<Range<usize>>, Vec<Range<
     if (kept_a.min(kept_b) as f64) < (a.len().min(b.len()) as f64) * 0.4 {
         return None;
     }
-    // Shared text isn't shared words: an indent and a few spaces took `return file.url;` and a
-    // comment a line long past that, and nearly the whole comment was marked. Under half the
-    // shorter line's words kept, spaces aside, the two are different lines.
     let spoken = |word: &&Word<'_>| !word.text.iter().all(u8::is_ascii_whitespace);
     let kept_mid = mid_a.iter().zip(&keep_a).filter(|(_, kept)| **kept).map(|(word, _)| word);
     let kept = wa[..head].iter().chain(&wa[wa.len() - tail..]).chain(kept_mid).filter(spoken).count();
@@ -333,7 +296,6 @@ pub fn changed_ranges(a: &str, b: &str) -> Option<(Vec<Range<usize>>, Vec<Range<
     Some((ranges_a, ranges_b))
 }
 
-/// Joins adjacent changed words into ranges.
 fn merge(words: &[Word<'_>], keep: &[bool]) -> Vec<Range<usize>> {
     let mut ranges: Vec<Range<usize>> = Vec::new();
     for (word, _) in words.iter().zip(keep).filter(|(_, kept)| !**kept) {

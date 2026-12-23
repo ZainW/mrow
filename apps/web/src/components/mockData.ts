@@ -1,13 +1,9 @@
-// Every name, repository and line of code here is made up for the illustration.
-
 export type Provider = 'github' | 'gitlab'
 export type ListId = 'review' | 'reviewed' | 'mine' | 'done'
 export type Group = 'Today' | 'Yesterday' | 'This week' | 'Older'
-/** Where one of your own requests stands, as the Mine list sorts them. */
 export type Standing = 'ready' | 'needs' | 'waiting' | 'quiet' | 'held' | 'draft' | 'merged'
 
-/** `pending`: held in your review, seen by nobody else until you submit it. */
-export type Comment = { author: string; body: string; when: string; unseen?: boolean; pending?: boolean; /** Ask drafted it; its card follows it. */ asked?: boolean }
+export type Comment = { author: string; body: string; when: string; unseen?: boolean; pending?: boolean; asked?: boolean }
 export type Line = {
   kind: 'ctx' | 'add' | 'del'
   old?: number
@@ -22,26 +18,18 @@ export type Check = { label: string; detail: string; state: 'ok' | 'bad' | 'wait
 
 export type Review = {
   id: string
-  /** "plover/web" */
   project: string
-  /** "#482" or "!214" */
   number: string
   title: string
   author: string
   list: ListId
-  /** How long ago: "3h", "1d". */
   age: string
   group?: Group
-  /** Waiting on you for more than two days. */
   stale?: boolean
-  /** The line under a review's title: who asked, or what you said. */
   reason?: string
   again?: boolean
-  /** In To review, a request you asked changes on: `came` once its author pushed, `waiting` until then. */
   turn?: 'came' | 'waiting'
-  /** Moved back to To review by hand, not by a push. */
   movedBack?: boolean
-  /** Held out of the list: until a time, until the request changes, or muted. */
   snooze?: 'change' | 'mute' | { until: string }
   unread?: boolean
   draft?: boolean
@@ -53,13 +41,11 @@ export type Review = {
   files: DiffFile[]
   conversation: Comment[]
   outcome?: 'Approved' | 'Commented' | 'Merged' | 'Closed'
-  // Your own requests
   standing?: Standing
   step?: string
   why?: string
   stack?: string
   checks?: Check[]
-  /** What Ask drafts in the chat, on a line of the first file. */
   draftLine?: number
   draftComment?: string
 }
@@ -73,14 +59,11 @@ export type Account = {
   cli: string
 }
 
-/** One request's row in the inbox: the change it leads with, and what else happened on it. */
 export type InboxEvent = {
   id: string
   review: string
   what: string
-  /** The request's other updates, named after its number: "New commits", "2 new threads". */
   more?: string
-  /** The tab the thing that changed is on, where a click on the row lands. */
   opens?: 'changes' | 'conversation'
   tone: 'ok' | 'bad' | 'ask'
   when: string
@@ -92,7 +75,6 @@ export const accounts: Record<Provider, Account> = {
   gitlab: { provider: 'gitlab', name: 'GitLab', host: 'gitlab.com', handle: '@robin', noun: 'merge request', cli: 'glab' },
 }
 
-/** The switcher's order, as the app's: with both on, account 1 (⌃1) is GitLab and account 2 (⌃2) is GitHub (`Forge::ALL`). */
 export const accountOrder: Provider[] = ['gitlab', 'github']
 
 export const listLabels: Record<ListId, string> = {
@@ -412,7 +394,6 @@ export const reviews: Record<Provider, Review[]> = {
       ],
       conversation: [],
     },
-    // Mine
     {
       id: 'gl-231',
       project: 'fieldnotes/ledger',
@@ -1070,7 +1051,6 @@ export const reviews: Record<Provider, Review[]> = {
       ],
       conversation: [],
     },
-    // Mine
     {
       id: 'gh-490',
       project: 'plover/web',
@@ -1403,7 +1383,6 @@ export const inbox: Record<Provider, InboxEvent[]> = {
   ],
 }
 
-/** "web#482": the short reference the rows show. */
 export function shortRef(r: Review) {
   return `${r.project.split('/').pop()}${r.number}`
 }

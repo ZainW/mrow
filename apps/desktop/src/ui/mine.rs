@@ -1,7 +1,3 @@
-//! The merge requests I opened: the Mine list in the sidebar (status marks, filters, stacks
-//! that fold to what's on me) and what a request of mine adds to its page (the next step and its
-//! stack at the top, what's left before it merges at the end).
-
 use std::rc::Rc;
 
 use rune::{El, FocusGroupAxis, GrowthSpec, PointerPress, Tx, col, el, icon, row, text};
@@ -18,8 +14,6 @@ use crate::ui::theme::LineHeight as _;
 use crate::ui::theme::{MEDIUM, Pal, READING_WIDTH, SEMIBOLD, mono, ui};
 use crate::ui::tips::Tip;
 
-// MARK: Marks
-
 pub fn standing_color(p: &Pal, standing: Standing) -> rune::Color {
     match standing {
         Standing::Ready => p.green,
@@ -29,8 +23,6 @@ pub fn standing_color(p: &Pal, standing: Standing) -> rune::Color {
     }
 }
 
-/// The mark for where a request of mine stands. `ground` is what it's drawn on, for the tick
-/// knocked out of the ready disc.
 pub fn standing_mark(p: &Pal, standing: Standing, size: f32, ground: rune::Color) -> El {
     let c = standing_color(p, standing);
     let mark = match standing {
@@ -43,10 +35,6 @@ pub fn standing_mark(p: &Pal, standing: Standing, size: f32, ground: rune::Color
     mark.help(standing.label())
 }
 
-// MARK: Sidebar
-
-/// The command that shows the Mine list standing one way, or all of it: the palette's and a
-/// shortcut's way to a filter, and where a chip's tip gets its keys.
 pub fn filter_command(standing: Option<Standing>) -> &'static str {
     match standing {
         None => "mine-all",
@@ -57,17 +45,11 @@ pub fn filter_command(standing: Option<Standing>) -> &'static str {
     }
 }
 
-/// The status filters above the Mine list: everything, or only the requests standing one way.
-///
-/// The row is one Tab stop: the arrows, Home and End move among its chips, and Return or Space
-/// presses the one in focus. Each says whether it's the one on, as a pressed button does.
 pub fn filters(store: &Store, p: &Pal) -> El {
     let chip = |key: &str, on: bool, label: &str| {
         let c = row().key(key.to_string()).role("button").label(label.to_string()).h(26.0).gap(5.0).center_y().radius(13.0).press(p.hover);
         if on { c.fill(p.elevated).border(1.0, p.strong_line) } else { c.border(1.0, p.line).hover(p.hover) }
     };
-    // The arrows pass over the chips, so a chip's tip is the pointer's alone; Tab comes to the
-    // one that's on.
     let stop = |c: El, on: bool, standing: Option<Standing>, tip: &str| {
         Tip::new(tip).command(filter_command(standing)).for_pointer(reach(p, c)).checked(on).focus_selected(on)
     };
@@ -99,7 +81,6 @@ pub fn filters(store: &Store, p: &Pal) -> El {
             .child(standing_mark(p, standing, 12.0, if on { p.elevated } else { p.chrome }).a11y_hidden())
             .child(text(count.to_string()).font(ui(12.0, MEDIUM).features("'tnum' 1")).color(ink(on)).single_line().a11y_hidden())
             .on_press(move |s: &mut App, tx: &mut Tx| {
-                // A filter is flipped often while triaging: the list changes at once.
                 tx.instant();
                 s.store.mine_filter = if on { None } else { Some(standing) };
             });
@@ -108,11 +89,8 @@ pub fn filters(store: &Store, p: &Pal) -> El {
     r
 }
 
-/// How tall the Mine list takes a row to be before it's measured: a title, the next step, the
-/// reference. A first load outlines its rows this tall too.
 pub const ROW_HEIGHT: f32 = 72.0;
 
-/// A line's key among the list's rows.
 fn line_key(line: &MineLine) -> String {
     match line {
         MineLine::Header(t) => format!("h-{t}"),
@@ -123,20 +101,16 @@ fn line_key(line: &MineLine) -> String {
     }
 }
 
-/// A line as a row the keys stand on: a request, or what opens and closes a stack. None for a
-/// section's title.
 pub fn stop(line: &MineLine) -> Option<Stop> {
     let head = |open: bool, key: &String| Stop::Head(Head { row: line_key(line), button: HEAD, open, folds: Folds::Stack(key.clone()) });
     match line {
         MineLine::Header(_) => None,
         MineLine::Item { item, .. } => Some(Stop::Request(item.id.clone())),
         MineLine::StackHead { key, open, .. } => Some(head(*open, key)),
-        // Both show a stack that isn't open: a press, or the keys, opens it.
         MineLine::Folded { key, .. } | MineLine::Whole { key, .. } => Some(head(false, key)),
     }
 }
 
-/// The Mine list's rows. The caller wraps them in the queue's scroll view.
 pub fn rows(s: &App, p: &Pal) -> Option<El> {
     let store = &s.store;
     let lines = store.mine_lines();
@@ -156,7 +130,6 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
     let places = crate::ui::sidebar::places(lines.iter().map(|l| matches!(l, MineLine::Item { .. })).chain(folds.iter().map(|f| f.is_request())));
     let lines = Rc::new(lines);
     let pal = *p;
-    // The rows' faces change with the marks, though the requests don't.
     let version: Vec<&str> = keys.iter().map(String::as_str).chain(mark.then_some("forge-marks")).collect();
     let list_keys = keys.clone();
     Some(
@@ -187,8 +160,6 @@ pub fn rows(s: &App, p: &Pal) -> Option<El> {
     )
 }
 
-/// A section's title in Mine ("Your move", "Waiting on reviewers"): set a step above the date
-/// headings of the other lists, since these name whose turn it is.
 fn heading(p: &Pal, title: &str) -> El {
     el().role("group")
         .label(title.to_string())
@@ -199,14 +170,9 @@ fn heading(p: &Pal, title: &str) -> El {
         .child(text(title.to_string()).font(ui(12.0, MEDIUM)).color(p.secondary).single_line().a11y_hidden())
 }
 
-/// Where a stack's rail runs, measured from the row's outer edge: through the centre of the
-/// dot at the left of each card.
 const RAIL_X: f32 = 20.25;
-/// The centre of an item row's dot, from the row's top.
 const NODE_Y: f32 = 17.0;
 
-/// The rail's line through one row, in two pieces that stop short of the node: up from all
-/// but the first row, down from all but the last.
 fn rail_lines(p: &Pal, rail: Rail, node_y: f32) -> Vec<El> {
     const CLEAR: f32 = 6.5;
     let line = || el().w(1.5).fill(p.strong_line).inert();
@@ -233,7 +199,6 @@ fn item_row(
     mark: bool,
 ) -> El {
     let quiet = status.standing == Standing::Quiet;
-    // The row says its title, reference and next step in one name: those texts are for the eye.
     let title_row = row()
         .gap(6.0)
         .items_start()
@@ -263,22 +228,16 @@ fn item_row(
         )
         .a11y_hidden();
     let step_color = match status.standing {
-        // On the selected row's fill the green steps toward the ink, as the quiet text does: on
-        // warm paper it would otherwise sit near 3.6:1.
         Standing::Ready if selected && !p.dark => standing_color(p, status.standing).mix(p.text, 0.3),
         Standing::Ready | Standing::NeedsYou | Standing::Quiet => standing_color(p, status.standing),
         _ => p.secondary,
     };
     let step = text(status.step.clone()).font(ui(12.0, 400.0)).color(step_color).single_line().truncate().a11y_hidden();
-    // The reference keeps its number, as in the queue's rows. What's beside it gives way first:
-    // Ask Again drops to its bell in a narrow sidebar or once the reference wouldn't fit whole,
-    // then the place's words go ("2/4").
     const GAP: f32 = 6.0;
     let reference = item.short_reference();
     let reference_font = mono(12.0, 400.0);
     let whole = rune::text::measure(&reference, &[], reference_font, None).0;
     let asks = !mine::ask_again(item, status).is_empty();
-    // The spring and the standing mark, with the gaps around them.
     let ends = if mark { 12.0 + GAP } else { 0.0 } + GAP + 4.0 + GAP + 12.0;
     let taken = |bell: bool, short: bool| {
         ends + place.map_or(0.0, |(at, of)| GAP + crate::ui::stack::place_chip_width(at, of, short))
@@ -289,12 +248,10 @@ fn item_row(
         [(narrow, false), (true, false), (true, true)].into_iter().find(|&(bell, short)| whole + taken(bell, short) <= line).unwrap_or((true, true));
     let room = (line - taken(bell, short)).max(crate::ui::sidebar::REFERENCE_LEAST);
     let mut meta = row().h(16.0).gap(GAP).center_y();
-    // With both accounts in one list, each row opens its meta line with its forge's mark.
     if mark {
         meta = meta.child(forge_mark_quiet(p, item.kind(), 12.0).help(item.kind().name()));
     }
     let mut meta = meta
-        // Cut from the start, so the number that identifies the request stays.
         .child(
             text(reference)
                 .font(reference_font)
@@ -313,7 +270,6 @@ fn item_row(
     }
     meta = meta.child(standing_mark(p, status.standing, 12.0, p.chrome).a11y_hidden());
     let body = col().gap(3.0).grow(1.0).shrink().min_w(0.0).child(title_row).child(step).child(meta);
-    // On a rail the dot is the stack's node: a ring, filled when there's something unread.
     let dot = match rail {
         Some(_) => el()
             .size(7.0, 7.0)
@@ -361,7 +317,6 @@ fn item_row(
 fn toggle(key: &str) -> impl Fn(&mut App, &mut Tx) + 'static {
     let key = key.to_string();
     move |s: &mut App, tx: &mut Tx| {
-        // Rows in a long list, often opened from the keyboard: they land at once.
         tx.instant();
         s.store.toggle_stack(&key);
     }
@@ -371,8 +326,6 @@ pub fn chevron(p: &Pal, open: bool) -> El {
     icon(&I::CHEVRON_RIGHT, 10.0).key("chevron").color(p.tertiary).group_color(p.text).rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
 }
 
-/// A stack's head, the same wherever a stack starts: its chevron, its name, and how many parts
-/// it has. `more` is what follows the count on the same line (a stack that's merging).
 fn head_line(p: &Pal, name: &str, open: bool, count: String, count_color: rune::Color) -> El {
     row()
         .w_full()
@@ -384,14 +337,12 @@ fn head_line(p: &Pal, name: &str, open: bool, count: String, count_color: rune::
         .child(text(count).font(ui(12.0, 400.0)).color(count_color).single_line())
 }
 
-/// A stack's name above its rows; a press shows every part, or folds them again.
 fn stack_head(p: &Pal, key: &str, name: &str, count: usize, open: bool, merging: bool) -> El {
     let label = if open { "Fold the parts that aren’t on you" } else { "Show every part" };
     let said = if merging { format!("stack of {count} · merging") } else { format!("stack of {count}") };
     let button = head_line(p, name, open, said, if merging { p.accent } else { p.tertiary })
         .key(HEAD)
         .role("button")
-        // Open or not is said as its state: its name is the stack's.
         .label(if merging { format!("{name}, a stack of {count}, merging") } else { format!("{name}, a stack of {count}") })
         .pl(8.0)
         .pr(12.0)
@@ -403,7 +354,6 @@ fn stack_head(p: &Pal, key: &str, name: &str, count: usize, open: bool, merging:
     el().key(format!("stack-{key}")).w_full().px(8.0).pt(4.0).child(crate::ui::sidebar::head(button, p, open, Tip::new(label)))
 }
 
-/// The parts of a stack that aren't on me, as one line on the rail. A press shows them.
 fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
     const NODE: f32 = 13.0;
     let dot = el().size(5.0, 5.0).ml(0.5).radius(2.5).fill(p.tertiary);
@@ -428,18 +378,13 @@ fn folded(p: &Pal, key: &str, summary: &str, rail: Rail) -> El {
     for line in rail_lines(p, rail, NODE) {
         outer = outer.child(line);
     }
-    // The row's margins take the press too, as they did before the button took the keyboard. That
-    // is for the pointer: a screen reader is told of the one button, not a nameless second around it.
     outer
         .child(crate::ui::sidebar::head(card.on_press(toggle(key)), p, false, Tip::new("Show every part")).focus_ring_radius(7.0))
         .on_press(toggle(key))
         .a11y_actions(&[])
 }
 
-/// A stack with nothing on me, folded whole under the head every stack has, with where its
-/// parts stand on the line under it, as a folded run of parts says it. A press unfolds it.
 fn whole(p: &Pal, key: &str, name: &str, summary: &str) -> El {
-    // "Stack of 2 · 1 waiting, 1 draft": the count is the head's, the rest the line under it.
     let (count, standing) = summary.split_once(" · ").unwrap_or((summary, ""));
     let count = count.strip_prefix("Stack").map_or_else(|| count.to_string(), |rest| format!("stack{rest}"));
     let card = col()
@@ -459,13 +404,10 @@ fn whole(p: &Pal, key: &str, name: &str, summary: &str) -> El {
     el().key(format!("whole-{key}")).w_full().px(8.0).pt(4.0).pb(1.0).child(button).on_press(toggle(key)).a11y_actions(&[])
 }
 
-// MARK: The request
-
 fn caption(p: &Pal, label: impl Into<String>) -> El {
     text(label.into()).font(ui(12.0, MEDIUM)).color(p.tertiary).single_line()
 }
 
-/// The next step for one of my merge requests: where it stands, why, and the button that moves it.
 pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let store = &s.store;
     let status = store.status_of(item);
@@ -478,14 +420,12 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
         .center_y()
         .child(standing_mark(p, status.standing, 15.0, p.well))
         .child(text(status.step.clone()).font(ui(14.0, SEMIBOLD)).color(p.text).wrap().grow(1.0).shrink().min_w(0.0));
-    // Who the card offers to ask: now, or with marking a draft ready.
     let default = store.default_reviewer(item);
     let why = text(mine::explain(item, &status, below, above, default.is_some())).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap();
     let card =
         col().key("next-step").w_full().max_w(READING_WIDTH).gap(8.0).padding(14.0).radius(10.0).fill(p.well).border(1.0, p.line).child(headline).child(why);
     let idle = store.busy.is_none();
     let id = item.id.clone();
-    // A button that does something to this merge request, looked up fresh when pressed.
     let act = move |b: El, run: fn(&mut App, &MergeRequest)| {
         let id = id.clone();
         b.on_press(move |s: &mut App, tx: &mut Tx| {
@@ -506,16 +446,13 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
         card = card.child(note(question));
         actions.extend(answers);
     } else if confirm == Some(Confirm::Close) {
-        // Closing is undone only by reopening, so it takes a second press, as merging does.
         let (question, answers) = crate::ui::manage::close_confirm(s, p, item);
         card = card.child(note(question));
         actions.extend(answers);
     } else if store.walk_of(&item.id).is_some() {
-        // Its stack is merging: say so, and offer the way out. Nothing else can be started.
         card = card.child(note("Merging the stack: each part merges as soon as it’s ready. Keep Mrow open until it’s done.".into()));
         actions.push(act(action_button(p, "stop-walk", Some(&I::CLOSE), "Stop", false, true), |s, item| s.store.stop_walk(&item.id)));
     } else if let (Some(kind @ (Confirm::Merge | Confirm::Stack)), Standing::Ready) = (confirm, status.standing) {
-        // Merging can't be taken back, so it takes a second press.
         let (question, title): (String, &str) = match (kind, above) {
             (Confirm::Stack, Some(a)) => (
                 format!(
@@ -580,7 +517,6 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
             }
             Standing::NeedsYou if item.pipeline == Some(PipelineStatus::Failed) => {
                 let url = pipeline_url(item);
-                // With the failed job loaded, retrying it is the step; the pipeline's page is the way to look.
                 let retry = store.failed_job(item).cloned();
                 if let Some(job) = &retry {
                     let (it, j) = (item.clone(), job.clone());
@@ -622,8 +558,6 @@ pub fn next_step(s: &App, p: &Pal, item: &MergeRequest) -> El {
     if actions.is_empty() { card } else { card.child(row().pt(4.0).gap(8.0).center_y().flex_wrap().children(actions)) }
 }
 
-/// The stack a merge request belongs to, in the order it merges: the branch it lands on, then
-/// each part from the bottom up, as the Mine list shows it.
 pub fn stack_section(s: &App, p: &Pal, item: &MergeRequest) -> Option<El> {
     let store = &s.store;
     let (stack, parts) = store.stack_of(item)?;
@@ -654,7 +588,6 @@ pub fn stack_section(s: &App, p: &Pal, item: &MergeRequest) -> Option<El> {
             .radius(7.0)
             .child(mark)
             .child(text(part.reference()).font(mono(12.0, 400.0)).color(p.tertiary).single_line())
-            // One weight for every part, so moving through the stack never reflows a title.
             .child(text(part.title.clone()).font(ui(13.0, 400.0)).color(p.text).single_line().truncate().grow(1.0).shrink().min_w(0.0))
             .child(text(if here { "This one".to_string() } else { note }).font(ui(12.0, 400.0)).color(p.tertiary).single_line());
         if here {
@@ -672,13 +605,11 @@ pub fn stack_section(s: &App, p: &Pal, item: &MergeRequest) -> Option<El> {
     Some(col().w_full().gap(8.0).child(caption(p, format!("Stack · {}", stack.name))).child(list))
 }
 
-/// The page on the forge that lists a merge request's pipelines or checks.
 fn pipeline_url(item: &MergeRequest) -> String {
     let page = if item.kind() == crate::data::forge::Forge::Gitlab { "pipelines" } else { "checks" };
     format!("{}/{page}", item.web_url)
 }
 
-/// Where a line of the checklist goes when pressed.
 enum Go {
     Pipeline(String),
     OpenThread,
@@ -692,8 +623,6 @@ enum Check {
     Wait,
 }
 
-/// What stands between one of my merge requests and its merge. A line that names something to
-/// look at goes there when pressed.
 pub fn checklist(s: &App, p: &Pal, item: &MergeRequest) -> El {
     let store = &s.store;
     let mut lines: Vec<(Check, &str, String, Option<Go>)> = Vec::new();
@@ -721,7 +650,6 @@ pub fn checklist(s: &App, p: &Pal, item: &MergeRequest) -> El {
         lines.push((check, "Pipeline", detail, Some(Go::Pipeline(pipeline_url(item)))));
     }
     if let Some(open) = item.unresolved_threads {
-        // Open threads are worth a look, but they never hold the merge.
         lines.push(if open > 0 {
             (Check::Wait, "Threads", format!("{open} open"), Some(Go::OpenThread))
         } else {

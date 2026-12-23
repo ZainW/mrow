@@ -5,11 +5,6 @@ import { BUILD_STEPS, DOWNLOADS, INSTALL, RELEASES, VERSION, downloadUrl } from 
 import type { Build } from '../lib/site'
 import { CopyButton } from './CopyButton'
 
-/**
- * The download itself, for the visitor's computer once we know it: the disk image on a Mac, the
- * install command on Linux, and a link to every download otherwise. Each takes the same space, so
- * nothing moves when the server's neutral version is swapped after hydration.
- */
 export function GetMrow({ secondary, note = true }: { secondary?: ReactNode; note?: boolean }) {
   const local = useLocalBuild()
   const archive = DOWNLOADS.find((d) => d.build === local)
@@ -62,7 +57,6 @@ export function GetMrow({ secondary, note = true }: { secondary?: ReactNode; not
   )
 }
 
-/** Every build, with the visitor's own marked. */
 export function DownloadList() {
   const local = useLocalBuild()
   return (

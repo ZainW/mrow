@@ -1,6 +1,3 @@
-//! Work off the UI thread: a job runs on its own thread and sends back a message, which `poll`
-//! lands on the next frame. Nothing polls in between; the waker asks for that frame.
-
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use rune::Waker;
@@ -9,7 +6,6 @@ pub struct Bg<M> {
     tx: Sender<M>,
     rx: Receiver<M>,
     waker: Option<Waker>,
-    /// Drops every job, for self-tests that must not reach a forge.
     #[cfg(test)]
     pub inert: bool,
 }
@@ -47,7 +43,6 @@ impl<M: Send + 'static> Bg<M> {
         });
     }
 
-    /// Hands a message straight to the next `drain`, for the self-tests.
     #[cfg(test)]
     pub fn send(&self, msg: M) {
         let _ = self.tx.send(msg);

@@ -5,7 +5,6 @@ import { defineConfig, type Plugin } from 'vite'
 import { changelogRss, parseChangelog, type WhatsNew } from './src/lib/changelog'
 import { SITE } from './src/lib/origin'
 
-// The app's version is always the latest release's: the release workflow bumps it as it tags.
 const cargo = readFileSync(new URL('../desktop/Cargo.toml', import.meta.url), 'utf8')
 const version = /^version\s*=\s*"([^"]+)"/m.exec(cargo)?.[1]
 if (!version) throw new Error('No version in apps/desktop/Cargo.toml')

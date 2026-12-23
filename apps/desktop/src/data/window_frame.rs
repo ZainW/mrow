@@ -1,10 +1,3 @@
-//! Where the window was, so the next launch opens it there.
-//!
-//! Rune reports the window's placement as it moves (`App::on_placement`) and reopens a window at
-//! one (`App::window_placement`), dropping a position no connected display shows any more. What's
-//! kept here is the frame to come back to: the window's own, not the screen it filled while
-//! maximized or full screen, so leaving either state after a relaunch returns to the size it had.
-//!
 //! Wayland doesn't tell a window where it is, so Rune reports nothing there and nothing is saved.
 
 use rune::{Tx, WakeKey, WindowPlacement};
@@ -12,26 +5,18 @@ use serde::{Deserialize, Serialize};
 
 use super::prefs;
 
-/// How long the window has to sit still, in seconds, before its frame is written: a drag reports
-/// a placement every turn, and the settings file is written whole.
 const SETTLE: f64 = 0.5;
 
-/// The timer a moving window keeps pushing back.
 const SETTLED: WakeKey = WakeKey::new(0x6d72_6f77_6672_616d);
 
-/// A frame outside these is a damaged file's, not a display's.
 const SCALES: std::ops::RangeInclusive<f64> = 0.25..=16.0;
 const LONGEST_SIDE: u32 = 32_768;
 
-/// The window's frame in physical pixels, as `WindowPlacement` gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowFrame {
-    /// The frame's top-left on the desktop.
     pub position: (i32, i32),
-    /// The content's size.
     pub size: (u32, u32),
-    /// Pixels per point on the display it was on.
     pub scale: f64,
     #[serde(default)]
     pub maximized: bool,
@@ -40,7 +25,6 @@ pub struct WindowFrame {
 }
 
 impl WindowFrame {
-    /// The frame to keep once the window reports `now`, given the one kept `before`.
     pub fn after(before: Option<WindowFrame>, now: &WindowPlacement) -> Option<WindowFrame> {
         if !SCALES.contains(&now.scale) {
             return before;
@@ -49,9 +33,7 @@ impl WindowFrame {
         let (position, size, scale) = match (now.restore, before) {
             // The system's own record of the frame behind a maximized or minimized window.
             (Some((position, size)), _) => (position, size, now.scale),
-            // Minimized with no such record: wherever it was is still where it comes back to.
             (None, _) if now.minimized => return before,
-            // Filling the screen: the frame it had before is the one to return to.
             (None, Some(before)) if filling => (before.position, before.size, before.scale),
             (None, _) => (now.position, now.content_size, now.scale),
         };
@@ -61,8 +43,6 @@ impl WindowFrame {
         Some(WindowFrame { position, size, scale, maximized: now.maximized, full_screen: now.full_screen })
     }
 
-    /// The placement to open at, no smaller than the window's least size of `min` points. None
-    /// for a frame no display could have given, which opens the window as a first launch does.
     pub fn placement(&self, min: (f32, f32)) -> Option<WindowPlacement> {
         let (w, h) = self.size;
         if !SCALES.contains(&self.scale) || w == 0 || h == 0 || w > LONGEST_SIDE || h > LONGEST_SIDE {
@@ -81,23 +61,18 @@ impl WindowFrame {
     }
 }
 
-/// Reads a saved frame, or none if it isn't one: a frame this version can't read is no reason to
-/// lose the settings it's saved among.
 pub fn lenient<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<WindowFrame>, D::Error> {
     let value = serde_json::Value::deserialize(from)?;
     Ok(serde_json::from_value(value).ok())
 }
 
-/// The frame of a window that's moving, kept until it settles.
 #[derive(Default)]
 pub struct Moving {
     latest: Option<WindowFrame>,
-    /// When it's written, on the frame clock.
     due: Option<f64>,
 }
 
 impl Moving {
-    /// The window moved, resized or changed state: its frame is written once it sits still.
     pub fn moved(&mut self, now: &WindowPlacement, tx: &mut Tx) {
         let saved = prefs::read(|p| p.window_frame);
         let frame = WindowFrame::after(self.latest.or(saved), now);
@@ -110,14 +85,12 @@ impl Moving {
         tx.wake_at_key(SETTLED, due);
     }
 
-    /// Writes the frame if the window has sat still long enough.
     pub fn settle(&mut self, clock: f64) {
         if self.due.is_some_and(|due| clock >= due) {
             self.save();
         }
     }
 
-    /// Writes the frame now: the window is closing, or the app is.
     pub fn save(&mut self) {
         self.due = None;
         if let Some(frame) = self.latest.take() {
@@ -142,7 +115,6 @@ mod tests {
         let frame = WindowFrame::after(None, &now).expect("a frame");
         let back: WindowFrame = serde_json::from_str(&serde_json::to_string(&frame).unwrap()).unwrap();
         assert_eq!(back, frame);
-        // A second display to the left has negative coordinates, which are kept as they are.
         assert_eq!(back.placement(MIN), Some(now));
     }
 
@@ -156,7 +128,6 @@ mod tests {
         let full = WindowPlacement { full_screen: true, ..at((0, 0), (5120, 2880)) };
         let kept = WindowFrame::after(Some(kept), &full).expect("a frame");
         assert_eq!((kept.size, kept.maximized, kept.full_screen), ((2480, 1640), false, true));
-        // Back out of both, it's wherever the window now is.
         let moved = WindowFrame::after(Some(kept), &at((300, 160), (2000, 1400))).expect("a frame");
         assert_eq!((moved.position, moved.size, moved.full_screen), ((300, 160), (2000, 1400), false));
     }
@@ -227,11 +198,9 @@ mod tests {
         frames(&mut rt, 20);
         assert_eq!(prefs::read(|p| p.window_frame).map(|f| f.position), Some((260, 120)), "kept once it sat still");
 
-        // Reported again where it already is, as at the next launch: nothing to keep.
         moved(&mut rt, (260, 120));
         assert!(rt.state.window_frame.due.is_none() && rt.state.window_frame.latest.is_none());
 
-        // Closed a moment after a move: kept at once.
         moved(&mut rt, (300, 160));
         rt.update(|s, _| s.window_frame.save());
         assert_eq!(prefs::read(|p| p.window_frame).map(|f| f.position), Some((300, 160)));

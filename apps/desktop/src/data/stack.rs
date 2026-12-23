@@ -1,5 +1,3 @@
-//! Review stacks inferred from branches in one project. Context parts never enter the queue.
-
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use super::models::MergeRequest;
@@ -146,8 +144,6 @@ fn walk(root: &Part, mut parts: Parts, default: Option<&str>, mut probe: impl Fn
                     break;
                 }
             };
-            // Check the selected review's parent for siblings before the upward walk spends
-            // its budget. On a branch point, stop instead of walking the wrong chain.
             if direction == Direction::Below
                 && at.iid == root.iid
                 && let Some(branch) = direction.reverse().branch(next, default)
@@ -177,7 +173,6 @@ fn walk(root: &Part, mut parts: Parts, default: Option<&str>, mut probe: impl Fn
     for part in &ordered {
         possible.remove(&part.iid);
     }
-    // A cycle may point only to parts we already visited. Keep those as possible too.
     if uncertain && possible.is_empty() {
         possible.extend(ordered.iter().filter(|p| p.iid != root.iid).map(|p| (p.iid.clone(), p.clone())));
         ordered.clear();
@@ -208,8 +203,6 @@ pub fn should_lookup(item: &MergeRequest, loaded: &[Part]) -> bool {
         || Direction::Above.branch(&root, default).is_some_and(|branch| loaded.iter().any(|p| p.iid != root.iid && p.state == "opened" && p.target == branch))
 }
 
-/// Follow each side, spending any remaining lookups on the reverse of the edges found.
-/// Results are used only as branch evidence for this review's version.
 pub fn discover(item: &MergeRequest, loaded: Vec<Part>, read: impl FnMut(Direction, &str) -> Vec<Part>) -> Vec<Part> {
     let root = Part::from(item);
     let default = item.default_branch.as_deref();
@@ -338,8 +331,6 @@ mod tests {
         assert_eq!(ids(&stack.possible), ["1", "3"]);
         assert_eq!(stack.place("2"), None);
 
-        // The other child of the same parent is not a step on a linear stack, even when
-        // starting from a child rather than the parent.
         let found = discover_from(root.clone(), Vec::new(), Some("main"), |d, b| match (d, b) {
             (Direction::Below, "one") => vec![below.clone()],
             (Direction::Above, "one") => vec![root.clone(), other_above.clone()],
