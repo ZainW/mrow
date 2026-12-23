@@ -253,7 +253,7 @@ pub mod tests {
         let pieces = [
             "[a]", "[a]", "[^a]", "[b*]", "[a][x]", "![a][a]", "[a][x|x]", "[a][x\n\nx]", "[x [x] x]", "[$*$]", "[$a$]", "[a\\|b]", "[a|b]", "[a\n> a]", "[a a]", "[>]", "[ ]", "[\\]]", "[A]", "\u{212a}", "![a]", "![", "[", "]", "][", "\\", "x",
             "[a]: zz", "[^a]: zzz", "[ba]: zz", "[$a$]: zzz", "[$*$]: zz", "[a|b]: zz", "[a a]: zz", "[a a]:\n> zzz", "[>]: >zz", "[\\]]: <1z \\>z>", "[a]: zz \"zzz\"", "[a]: zz\n'z\nz'", "[a]: <1zz", "[`a`]:\\)zz", "[a]: \\_zz '_zz'", ":", "]: zz",
-            "$", "$x*y$ z* ", "$x$", "$$", "\\(", "\\)", "\n$$\n", "\n$$\nx\n$$\n", "\n$\nx\n$\n", "\n\\[\nx\n\\]\n",
+            "$", "$x*y$ z* ", "$x$", "$$", "\\(", "\\)", "\n$$\n", "\n$$\nx\n$$\n", "\n$$\n`\n$$\n", "\n- $$\n  `\n  $$\n  ", "\n$\nx\n$\n", "\n\\[\nx\n\\]\n",
             "\n", "\n", "\n", "\n\n", "\n\n", "\n\n", " ", " ", "    ", "\t", "\n> ", "\n>", "\n- ", "\n1. ", "\n# ", "\n```\n", "\n```\n", "\n~~~\n", "`", "`", "``", "[`a`]", "[`a`]: zz", "`x[a]: zzzz`", "`a|[a]: zzzz`", "\n\n|`a|`$`|", "\n```\nx[a]\nif x[a]: zzzzzzzz\n[a]: zzzzz\n```\n", "\n~~~sh\n$x[a]: zzzzzz\n$$\n",
             "\n\n    x[a]\n    [a]: zzzzzz\n\n", "\n> ```\n> [a]: zzzz $\n> ```\n", "<a:$b$>", "<b c=\"$\">", "&#36;", "\n|a|b|\n|-|-|\n|", "\n\n|a|\n|-|\n|[a\\|b]|\n\n", "|", "\n---\n", "\n===\n", "<b ", "<!--", "-->", "\n<div>\n", ">", "*", "_", "~~", "\"", "'", "&amp;",
         ];
@@ -281,7 +281,8 @@ pub mod tests {
             for base in [None, Some("b://c")] {
                 // Any reading of the text as it's written, and the one reading of it with no maths.
                 let reading = read(&source, base);
-                let (keeps, all) = (bytes(&drawn(&source, base, usize::MAX)), counted(tally(&source, &[], |colon| Some(reading.grown(colon)))));
+                let sure = reading.surely_literal(&source);
+                let (keeps, all) = (bytes(&drawn(&source, base, usize::MAX)), counted(tally(&source, sure, |colon| Some(reading.grown(colon)))));
                 assert!(keeps <= all, "rune-kit keeps {keeps} bytes and {all} are counted in {source:?}");
                 shared += usize::from(keeps > 0);
                 let reading = read(&plain, base);

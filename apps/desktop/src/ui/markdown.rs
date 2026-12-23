@@ -248,7 +248,7 @@ fn links_within(source: &str, base: Option<&str>, room: usize) -> Vec<InputEdit>
     // rune-kit takes maths out before it reads the rest, so what's a link or code to it can differ
     // from what's read here. In nearly every text there's room for all that could be a link.
     let reading = read(source, base);
-    if definitions::past_room(source, &[], room, |colon| Some(reading.grown(colon))).is_empty() {
+    if definitions::past_room(source, reading.surely_literal(source), room, |colon| Some(reading.grown(colon))).is_empty() {
         return reading.edits().collect();
     }
     // Where there isn't, maths is written as text. Then the two read the same, so what's code is
@@ -290,6 +290,20 @@ struct Reading {
 impl Reading {
     fn edits(self) -> impl Iterator<Item = InputEdit> {
         self.links.into_iter().chain(self.definitions.into_values().filter_map(|(_, whole)| whole))
+    }
+
+    /// What's `literal` to rune-kit too. An equation on lines of its own is blanked out before it
+    /// reads what's code, so with one of those nothing is sure. Maths in a line changes none of it.
+    fn surely_literal(&self, source: &str) -> &[Range<usize>] {
+        let mut start = 0;
+        let equation = source.split_inclusive(['\n', '\r']).any(|line| {
+            start += line.len();
+            // Its first line is only a mark, after those of the quotes and lists it's in.
+            let mark = line.trim_end().trim_start_matches(|c: char| c.is_whitespace() || c.is_ascii_digit() || ">-+*.)[]xX".contains(c));
+            let at = start - line.len() + (line.trim_end().len() - mark.len());
+            matches!(mark, "$$" | "$" | "\\[") && self.literal.get(self.literal.partition_point(|range| range.end <= at)).is_none_or(|range| at < range.start)
+        });
+        if equation { &[] } else { &self.literal }
     }
 
     /// How much longer the definition with its `:` at `colon` is made.
@@ -614,6 +628,11 @@ mod tests {
             (format!("{}{}", "> ".repeat(400), many("[a] ")), format!("{}[a]: {long}", "> ".repeat(400))),
             // The maths before it ends the paragraph, which makes it a definition.
             (many("[a] "), format!("$$\nx\n$$\n[a]: {long}")),
+            // The "`" in it is blanked out with it, so what's after it is links and not code.
+            (format!("$$\n`\n$$\n{}`", many("[a] ")), format!("[a]: {long}")),
+            (format!("> - $$\n>   `\n>   $$\n>   {}`", many("[a] ")), format!("[a]: {long}")),
+            (format!("\\[\n`\n\\]\n{}`", many("[a] ")), format!("[a]: {long}")),
+            (format!("$\n`\n$\n{}`", many("[a] ")), format!("[a]: {long}")),
             // Maths is read with `a` written over the marks in it.
             (format!("$x*y$ z* {}", many("[$*$] ")), format!("[$a$]: {long}")),
             (format!("|a|\n|-|\n{}", many("|[a\\|b]|\n")), format!("[a|b]: {long}")),
@@ -659,8 +678,8 @@ mod tests {
             (format!("> ```\n{}> ```", each("> ")), &python),
             (format!("- ```\n{}  ```", each("  ")), &python),
             (format!("Run `{line}` first."), &line),
-            // Maths can change what's code, so here it's written as text.
             (format!("It costs $5 to run.\n\n{fence}"), &python),
+            // Such an equation can change what's code, so here it's written as text.
             (format!("$$\nx\n$$\n\n{fence}"), &python),
         ] {
             let source = format!("The [docs][0] say how.\n\n[0]: {DOCS}\n\n{written}\n");
@@ -669,13 +688,17 @@ mod tests {
                 assert_eq!(kept(&blocks), [DOCS], "{:?}…", &written[..24]);
                 assert!(code(&blocks) == [shown.as_str()], "the code of {:?}… is as it was written", &written[..24]);
             }
-            assert!(written.contains('$') || absolute_links(&source, Some(BASE)).is_empty());
+            assert!(written.contains("$$") || absolute_links(&source, Some(BASE)).is_empty());
             // The same with another definition that there's no room for.
             let source = format!("{source}\n{}\n\n[a]: {}\n", "[a] ".repeat(4_000), "b".repeat(16_000));
             let blocks = parsed(&source, Some(BASE));
             assert_eq!(kept(&blocks).iter().filter(|address| !address.is_empty()).collect::<Vec<_>>(), [&DOCS]);
             assert!(code(&blocks) == [shown.as_str()], "the code of {:?}… is as it was written", &written[..24]);
         }
+        // An equation in a line stays one beside it, and so does a prompt alone on a line of code.
+        let source = format!("The [docs][0] say $x^2$.\n\n[0]: {DOCS}\n\n{fence}\n\n```sh\n$\n```\n");
+        assert_eq!(absolute_links(&source, Some(BASE)), []);
+        assert_eq!(code(&parsed(&source, Some(BASE))), ["$x^2$", &python, "$"]);
         // Nothing is written into an ordinary comment, maths or not, with a thousand lines of code.
         let code = "if a[0]: print(b[1], \"$HOME\")\n".repeat(1_000);
         let source = format!("As [the docs][0] and [1] say, $x*y$ is *less*.\n\n```python\n{code}```\n\nSee `a[0]: b`.\n\n[0]: {DOCS}\n[1]: {DOCS}\n");
