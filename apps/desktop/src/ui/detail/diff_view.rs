@@ -1664,30 +1664,26 @@ mod tests {
 
     #[test]
     #[ignore = "a measurement: run it on an optimized build"]
-    fn folding_every_file_lays_the_rows_out_once_per_file() {
+    fn opening_a_request_whose_files_are_all_viewed_lays_out_once() {
+        let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1e3;
         for (count, lines) in [(40, 300), (1000, 20)] {
-            let files = crate::fixtures::big_diff(count, lines);
-            let started = std::time::Instant::now();
+            let files = Rc::new(crate::fixtures::big_diff(count, lines));
+            let entries = Rc::new(Entries((0..count).map(Entry::File).collect()));
+            let mut shown = Shown::default();
+            let mut timed = |folded: bool| {
+                let started = std::time::Instant::now();
+                shown.lay_out(&files, &entries, kit::DiffMode::Unified, &vec![folded; count], &mut Tx::default(), "mr");
+                (ms(started), shown.diff.row_count())
+            };
+            let (open, rows) = timed(false);
+            let (folded, heads) = timed(true);
+            assert_eq!(heads, count);
             let mut st = PreparedDiff::with_options(files.iter().map(patch::file).collect(), kit::DiffMode::Unified, true, None).into_state();
-            let built = started.elapsed();
-            let rows = st.row_count();
             let started = std::time::Instant::now();
-            for f in 0..files.len() {
-                st.set_collapsed(f, true);
-            }
-            let folded = started.elapsed();
-            assert_eq!(st.row_count(), files.len());
-            let started = std::time::Instant::now();
-            for f in 0..files.len() {
-                st.set_collapsed(f, false);
-            }
-            let unfolded = started.elapsed();
-            assert_eq!(st.row_count(), rows);
+            (0..count).for_each(|f| st.set_collapsed(f, true));
             eprintln!(
-                "{count} files, {rows} rows: built in {:.2} ms; every file folded in {:.2} ms, unfolded in {:.2} ms",
-                built.as_secs_f64() * 1e3,
-                folded.as_secs_f64() * 1e3,
-                unfolded.as_secs_f64() * 1e3
+                "{count} files, {rows} rows: built open in {open:.2} ms, folded all at once in {folded:.2} ms, one after another in {:.2} ms",
+                ms(started)
             );
         }
     }
