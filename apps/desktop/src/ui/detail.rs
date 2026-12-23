@@ -54,6 +54,7 @@ pub(crate) mod hunks;
 pub(crate) mod image_diff;
 pub(crate) mod line_rows;
 mod moved;
+mod order;
 pub(crate) mod outbox;
 pub(crate) mod ranges;
 pub(crate) mod since;
@@ -62,6 +63,7 @@ pub(crate) mod unplaced;
 mod walk;
 
 use diff_view::{Entries, Entry};
+use order::{Order, Rank};
 
 pub const LARGE_FILE: usize = 400;
 const PAGE_WIDTH: f32 = 1100.0;
@@ -135,7 +137,9 @@ pub struct Spy {
     file: Option<Picked<usize>>,
     commit: Option<usize>,
     commit_aimed: Option<usize>,
-    first: [(usize, usize); 2],
+    /// How many rows of the file at the top are over the view.
+    row: usize,
+    talk: usize,
     thread: [Option<Picked<String>>; 2],
 }
 
@@ -160,12 +164,16 @@ fn slot(tab: Tab) -> usize {
     if tab == Tab::Changes { 0 } else { 1 }
 }
 
-fn thread_after(order: &[((usize, usize), usize)], on: Option<((usize, usize), usize)>, top: (usize, usize), forward: bool) -> Option<usize> {
-    let found = match (on, forward) {
-        (Some(at), true) => order.iter().find(|&&o| o > at),
-        (Some(at), false) => order.iter().rev().find(|&&o| o < at),
-        (None, true) => order.iter().find(|&&(k, _)| k >= top),
-        (None, false) => order.iter().rev().find(|&&(k, _)| k < top),
+/// The thread after (or before) the one the keys are on, else after the place at the `top` of the
+/// view, else the first (or last).
+fn thread_after<P: Ord + Copy>(order: &[(P, usize)], on: Option<(P, usize)>, top: Option<P>, forward: bool) -> Option<usize> {
+    let found = match (on, top, forward) {
+        (Some(at), _, true) => order.iter().find(|&&o| o > at),
+        (Some(at), _, false) => order.iter().rev().find(|&&o| o < at),
+        (None, Some(top), true) => order.iter().find(|&&(k, _)| k >= top),
+        (None, Some(top), false) => order.iter().rev().find(|&&(k, _)| k < top),
+        (None, None, true) => order.first(),
+        (None, None, false) => order.last(),
     };
     found.map(|&(_, t)| t)
 }
@@ -174,11 +182,11 @@ fn next_unviewed(viewed: &[bool], from: usize) -> Option<usize> {
     (from + 1..viewed.len()).chain(0..from.min(viewed.len())).find(|&f| !viewed[f])
 }
 
-fn talk_place(rows: &[Row], i: usize) -> (usize, usize) {
+fn talk_place(rows: &[Row], i: usize) -> usize {
     match rows.get(i) {
-        Some(Row::Thread(t)) => (*t, 0),
-        Some(Row::Composer) => (usize::MAX, 0),
-        _ => (0, 0),
+        Some(Row::Thread(t)) => *t,
+        Some(Row::Composer) => usize::MAX,
+        _ => 0,
     }
 }
 
@@ -502,7 +510,7 @@ fn tab_page(s: &App, page: &Rc<Page>, tab: Tab, (keys, rows, version): Rows, ope
         let (seen, threads) = (id.clone(), page.threads.clone());
         list = list.on_visible_rows(move |s: &mut App, range: Range<usize>| {
             let spy = s.spies.entry(seen.clone()).or_default();
-            spy.first[slot(tab)] = talk_place(&rows, range.start);
+            spy.talk = talk_place(&rows, range.start);
             let on_screen = |id: &str| rows.get(range.clone()).into_iter().flatten().any(|row| matches!(row, Row::Thread(t) if threads[*t].id == id));
             let gone = spy.thread[slot(tab)].as_mut().is_some_and(|picked| {
                 let here = on_screen(&picked.what);
@@ -1220,48 +1228,64 @@ pub fn step(s: &mut App, tx: &mut Tx, by: i64) -> bool {
 pub fn step_thread(s: &mut App, tx: &mut Tx, forward: bool, open: bool) -> bool {
     let Some(id) = s.store.selected_id.clone() else { return false };
     let tab = if s.tab(&id) == Tab::Changes { Tab::Changes } else { Tab::Conversation };
-    let (threads, places) = thread_places(s, &id, tab);
-    let mut spy = s.spies.get(&id).cloned().unwrap_or_default();
-    if tab == Tab::Changes && (commits::on() || s.store.scoped(&id)) {
-        spy.first[slot(Tab::Changes)] = if forward { (0, 0) } else { (usize::MAX, 0) };
-    }
-    let order: Vec<_> = places.iter().filter(|(_, t)| !open || is_open(&threads[*t])).copied().collect();
-    let on = spy.thread[slot(tab)].as_ref().and_then(|p| order.iter().find(|(_, t)| threads[*t].id == p.what)).copied();
-    let kind = if open { "open threads" } else { "threads" };
-    let Some(t) = thread_after(&order, on, spy.first[slot(tab)], forward) else {
-        tx.instant();
-        let line = match (order.is_empty(), tab) {
-            (true, Tab::Changes) => format!("No {kind} on the changed lines"),
-            (true, _) => format!("No {kind}"),
-            (false, _) => format!("No {kind} further {}", if forward { "down" } else { "up" }),
-        };
-        s.store.show(&line);
-        return true;
+    let threads = s.store.discussions.get(&id).and_then(Loadable::value).cloned().unwrap_or_default();
+    let spy = s.spies.get(&id);
+    let on = spy.and_then(|spy| spy.thread[slot(tab)].as_ref()).map(|picked| picked.what.as_str());
+    let next = if tab == Tab::Changes {
+        let (places, top) = line_places(s, &id, &threads);
+        next_thread(&threads, &places, on, top, forward, open)
+    } else {
+        let places: Vec<_> = (0..threads.len()).map(|t| (t, t)).collect();
+        next_thread(&threads, &places, on, Some(spy.map_or(0, |spy| spy.talk)), forward, open)
+    };
+    let t = match next {
+        Ok(t) => t,
+        Err(none) => {
+            let kind = if open { "open threads" } else { "threads" };
+            let line = match (none, tab) {
+                (true, Tab::Changes) => format!("No {kind} on the changed lines"),
+                (true, _) => format!("No {kind}"),
+                (false, _) => format!("No {kind} further {}", if forward { "down" } else { "up" }),
+            };
+            tx.instant();
+            s.store.show(&line);
+            return true;
+        }
     };
     let jump = pick(s, &id, tab, &threads[t].id);
     go(s, tx, jump);
     true
 }
 
-fn thread_places(s: &App, id: &str, tab: Tab) -> (Rc<Vec<Discussion>>, Vec<((usize, usize), usize)>) {
-    let threads = s.store.discussions.get(id).and_then(Loadable::value).cloned().unwrap_or_default();
-    let places = if tab == Tab::Changes {
-        let files = s.store.diffs.get(id).and_then(Loadable::value).cloned().unwrap_or_default();
-        let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
-        let placed = Placed::new(&threads, head, &files);
-        let order = s.store.item(id).map(|item| guide::in_order(s, item, &files, &filter::current(s, item, &files))).unwrap_or_default();
-        let mut rank = vec![None; files.len()];
-        for (at, f) in order.into_iter().enumerate() {
-            rank[f] = Some(at);
-        }
-        let place = |(f, l): (usize, usize)| Some((rank[f]?, diff_view::row_in_file(s, id, f, l)));
-        let mut places: Vec<_> = placed.at.iter().enumerate().filter_map(|(t, at)| Some((place((*at)?)?, t))).collect();
-        places.sort();
-        places
-    } else {
-        (0..threads.len()).map(|t| ((t, 0), t)).collect()
-    };
-    (threads, places)
+/// The thread to go to from the one the keys are `on`, or whether there's none at all.
+fn next_thread<P: Ord + Copy>(
+    threads: &[Discussion],
+    places: &[(P, usize)],
+    on: Option<&str>,
+    top: Option<P>,
+    forward: bool,
+    open: bool,
+) -> Result<usize, bool> {
+    let order: Vec<_> = places.iter().filter(|(_, t)| !open || is_open(&threads[*t])).copied().collect();
+    let on = on.and_then(|id| order.iter().find(|(_, t)| threads[*t].id == id)).copied();
+    thread_after(&order, on, top, forward).ok_or(order.is_empty())
+}
+
+type LinePlace = (Rank, usize);
+
+/// Where the threads on lines are in All Changes, in the order they're drawn there, and the place at
+/// the top of the view while that's what it shows.
+fn line_places(s: &App, id: &str, threads: &[Discussion]) -> (Vec<(LinePlace, usize)>, Option<LinePlace>) {
+    let Some((item, files)) = s.store.item(id).zip(s.store.diffs.get(id).and_then(Loadable::value)) else { return Default::default() };
+    let order = Order::of(&guide::in_order(s, item, files, &filter::current(s, item, files)));
+    let head = s.store.diff_refs.get(id).map(|r| r.head_sha.as_str());
+    let place = |(f, l): (usize, usize)| Some((order.rank(f)?, diff_view::row_in_file(s, id, files, f, l)));
+    let placed = Placed::new(threads, head, files);
+    let mut places: Vec<_> = placed.at.iter().enumerate().filter_map(|(t, at)| Some((place((*at)?)?, t))).collect();
+    places.sort();
+    let shown = !commits::on() && !s.store.scoped(id);
+    let top = s.spies.get(id).filter(|_| shown).and_then(|spy| Some((order.rank(spy.top?)?, spy.row)));
+    (places, top)
 }
 
 fn pick(s: &mut App, id: &str, tab: Tab, thread: &str) -> Jump {
@@ -1271,8 +1295,11 @@ fn pick(s: &mut App, id: &str, tab: Tab, thread: &str) -> Jump {
 
 pub fn pick_thread(s: &mut App, tab: Tab, thread: &str) -> Option<Jump> {
     let id = s.store.selected_id.clone()?;
-    let (threads, places) = thread_places(s, &id, tab);
-    places.iter().find(|(_, t)| threads[*t].id == thread)?;
+    let threads = s.store.discussions.get(&id).and_then(Loadable::value).cloned().unwrap_or_default();
+    let t = threads.iter().position(|t| t.id == thread)?;
+    if tab == Tab::Changes {
+        line_places(s, &id, &threads).0.iter().find(|(_, on)| *on == t)?;
+    }
     Some(pick(s, &id, tab, thread))
 }
 
@@ -3719,12 +3746,13 @@ mod tests {
         let (mut files_mode, mut hidden_in_files, mut in_commits) = (None, None, None);
         let _rt = changes(quick_files(), |app, item| {
             thread_on(app, item, "src/export.test.ts", None);
+            let on_lines = |app: &App| line_places(app, &item.id, app.store.discussions[&item.id].value().unwrap()).0.len();
             prefs::set_ephemeral(Some(quick_prefs(&["tests"])));
-            hidden_in_files = Some(thread_places(app, &item.id, Tab::Changes).1.len());
+            hidden_in_files = Some(on_lines(app));
             prefs::set_ephemeral(Some(quick_prefs(&[])));
-            files_mode = Some(thread_places(app, &item.id, Tab::Changes).1.len());
+            files_mode = Some(on_lines(app));
             prefs::set_ephemeral(Some(prefs::Prefs { commits_mode: true, ..quick_prefs(&["tests"]) }));
-            in_commits = Some(thread_places(app, &item.id, Tab::Changes).1.len());
+            in_commits = Some(on_lines(app));
             let files = app.store.diffs.get(&item.id).and_then(Loadable::value).cloned().unwrap();
             filter::reveal(app, &item.id, &files, 1);
             assert!(app.revealed.of(&item.id).is_none(), "Commits mode has no filter to reveal a file from");
@@ -3750,29 +3778,29 @@ mod tests {
     #[test]
     fn threads_step_in_the_tabs_order_and_stop_at_the_ends() {
         let order = [((0, 8), 1), ((0, 8), 3), ((1, 2), 0)];
-        assert_eq!(thread_after(&order, Some(((0, 8), 1)), (0, 0), true), Some(3), "the other thread on the same line comes next");
-        assert_eq!(thread_after(&order, Some(((0, 8), 3)), (0, 0), true), Some(0));
-        assert_eq!(thread_after(&order, Some(((1, 2), 0)), (0, 0), true), None, "N on the last thread stays there");
-        assert_eq!(thread_after(&order, Some(((0, 8), 3)), (0, 0), false), Some(1));
-        assert_eq!(thread_after(&order, Some(((0, 8), 1)), (0, 0), false), None, "P on the first thread stays there");
-        assert_eq!(thread_after(&[], None, (0, 0), true), None, "no threads, nowhere to go");
+        assert_eq!(thread_after(&order, Some(((0, 8), 1)), Some((0, 0)), true), Some(3), "the other thread on the same line comes next");
+        assert_eq!(thread_after(&order, Some(((0, 8), 3)), Some((0, 0)), true), Some(0));
+        assert_eq!(thread_after(&order, Some(((1, 2), 0)), Some((0, 0)), true), None, "N on the last thread stays there");
+        assert_eq!(thread_after(&order, Some(((0, 8), 3)), Some((0, 0)), false), Some(1));
+        assert_eq!(thread_after(&order, Some(((0, 8), 1)), Some((0, 0)), false), None, "P on the first thread stays there");
+        assert_eq!(thread_after(&[], None, Some((0, 0)), true), None, "no threads, nowhere to go");
     }
 
     #[test]
     fn with_no_thread_picked_n_and_p_start_from_the_screen() {
         let order = [((0, 8), 1), ((1, 2), 0), ((2, 5), 2)];
-        assert_eq!(thread_after(&order, None, (0, 0), true), Some(1), "from the top of the tab, the first thread");
-        assert_eq!(thread_after(&order, None, (1, 2), true), Some(0), "a thread at the top of the screen is the next one");
-        assert_eq!(thread_after(&order, None, (1, 9), true), Some(2), "the first under the screen's top");
-        assert_eq!(thread_after(&order, None, (1, 9), false), Some(0), "the last above it");
-        assert_eq!(thread_after(&order, None, (0, 0), false), None);
+        assert_eq!(thread_after(&order, None, Some((0, 0)), true), Some(1), "from the top of the tab, the first thread");
+        assert_eq!(thread_after(&order, None, Some((1, 2)), true), Some(0), "a thread at the top of the screen is the next one");
+        assert_eq!(thread_after(&order, None, Some((1, 9)), true), Some(2), "the first under the screen's top");
+        assert_eq!(thread_after(&order, None, Some((1, 9)), false), Some(0), "the last above it");
+        assert_eq!(thread_after(&order, None, Some((0, 0)), false), None);
     }
 
     #[test]
     fn open_threads_step_on_from_a_thread_just_resolved() {
         let open = [((0, 3), 0), ((2, 1), 2)];
-        assert_eq!(thread_after(&open, Some(((1, 4), 1)), (0, 0), true), Some(2));
-        assert_eq!(thread_after(&open, Some(((1, 4), 1)), (0, 0), false), Some(0));
+        assert_eq!(thread_after(&open, Some(((1, 4), 1)), Some((0, 0)), true), Some(2));
+        assert_eq!(thread_after(&open, Some(((1, 4), 1)), Some((0, 0)), false), Some(0));
     }
 
     #[test]
@@ -3812,8 +3840,8 @@ mod tests {
         assert_eq!(listed, (0..threads.len()).collect::<Vec<_>>(), "every thread, in order");
         assert_eq!(rows.last(), Some(&Row::Composer), "it ends with the comment box");
         let talk_rows = [Row::Thread(0), Row::Thread(1), Row::Composer];
-        assert_eq!(talk_place(&talk_rows, 1), (1, 0));
-        assert_eq!(talk_place(&talk_rows, 2), (usize::MAX, 0), "under the last thread, P goes back to it");
+        assert_eq!(talk_place(&talk_rows, 1), 1);
+        assert_eq!(talk_place(&talk_rows, 2), usize::MAX, "under the last thread, P goes back to it");
         assert_eq!(conversation_rows(talk.as_ref(), 0)[0], Row::Empty("No comments yet."));
 
         let placed = Placed::new(threads, None, &files);

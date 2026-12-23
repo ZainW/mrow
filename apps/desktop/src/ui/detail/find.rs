@@ -8,7 +8,7 @@ use rune::{El, TextEdit, TextHighlight, Tx};
 use rune_kit::search::Fold;
 use rune_kit::{FindBar, FindBarAppearance, Highlight, Kit};
 
-use super::{Page, Room, Tab, changed_files, commits, diff_view, guide, page_rows, slot};
+use super::{Page, Room, Tab, changed_files, commits, diff_view, guide, page_rows};
 use crate::app::App;
 use crate::data::file_category::Filtered;
 use crate::data::find::{self, Hits, LIMIT};
@@ -167,7 +167,7 @@ impl Found {
             Found::Nothing => return 0,
             Found::Code(code) => {
                 let Some(f) = spy.top else { return 0 };
-                let place = spy.first[slot(Tab::Changes)].1;
+                let place = spy.row;
                 let cells = &code.hay.cells;
                 let from = cells
                     .iter()
@@ -178,7 +178,7 @@ impl Found {
                 (code.hits.hits.partition_point(|h| h.cell < from), code.hits.hits.len())
             }
             Found::Prose(prose) => {
-                let thread = spy.first[slot(Tab::Conversation)].0;
+                let thread = spy.talk;
                 (prose.hits.partition_point(|(p, _)| prose.pages.parts[*p].thread < thread), prose.hits.len())
             }
         };

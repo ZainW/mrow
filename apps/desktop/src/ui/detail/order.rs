@@ -1,0 +1,231 @@
+/// A file's place among those a view goes through, counted in the order it goes through them. Its
+/// place in the request's own list is a bare `usize`, and the two only compare through an `Order`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Rank(usize);
+
+#[derive(Default)]
+pub(super) struct Order(Vec<Option<Rank>>);
+
+impl Order {
+    pub(super) fn of(order: &[usize]) -> Order {
+        let mut ranks = vec![None; order.iter().max().map_or(0, |last| last + 1)];
+        for (at, &f) in order.iter().enumerate() {
+            ranks[f] = Some(Rank(at));
+        }
+        Order(ranks)
+    }
+
+    pub(super) fn rank(&self, f: usize) -> Option<Rank> {
+        self.0.get(f).copied().flatten()
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use rune::{Key, KeyEvent, Runtime};
+
+    use super::super::diff_view::tests::{diff, frames, id, notes, window};
+    use super::super::*;
+    use crate::data::diff::DiffLine;
+
+    const PATHS: [&str; 5] = ["src/a.rs", "src/b.test.ts", "src/c.rs", "src/d.png", "src/e.rs"];
+
+    /// How far down the page to try from: the top, inside a file, near a file's end and its start.
+    pub const PLACES: [f32; 5] = [10.0, 900.0, 1_900.0, 3_400.0, 5_100.0];
+
+    /// Three hunks to a file, each of thirty lines, and a picture among them that has none.
+    fn files() -> Vec<FileDiff> {
+        let hunk = |from: usize| {
+            let lines = (0..30).map(|at| if at % 5 == 0 { format!("+added {}\n", from + at) } else { format!(" line {}\n", from + at) });
+            format!("@@ -{from},24 +{from},30 @@\n{}", lines.collect::<String>())
+        };
+        let mut files = crate::fixtures::filter_files(&PATHS);
+        for (f, file) in files.iter_mut().enumerate().filter(|(_, file)| !file.path().ends_with(".png")) {
+            file.diff = [1, 101, 201].map(hunk).concat();
+            file.lines = DiffLine::parse(&file.diff);
+            file.digest = f as i64;
+        }
+        (files[3].diff, files[3].lines) = (String::new(), Vec::new());
+        files
+    }
+
+    fn scene(s: &mut App) {
+        crate::scene_changes(s);
+        fill(s);
+    }
+
+    fn fill(s: &mut App) {
+        let id = s.store.selected_id.clone().unwrap();
+        let files = files();
+        let first = s.store.discussions[&id].value().unwrap()[0].clone();
+        let threads = files.iter().filter(|file| !file.lines.is_empty()).flat_map(|file| [6, 116, 226].map(|line| (file.path().to_string(), line)));
+        let threads = threads.enumerate().map(|(t, (path, line))| {
+            let mut thread = first.clone();
+            thread.id = format!("on-{t}");
+            for note in &mut thread.notes {
+                note.id += 1_000 * (t as i64 + 1);
+                if let Some(position) = &mut note.position {
+                    (position.new_path, position.new_line, position.old_line) = (Some(path.clone()), Some(line), None);
+                }
+            }
+            thread
+        });
+        let threads = threads.collect();
+        s.store.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(threads)));
+        s.store.diffs.insert(id, Loadable::Loaded(Rc::new(files)));
+    }
+
+    pub fn reading(s: &mut App) {
+        scene(s);
+        let id = s.store.selected_id.clone().unwrap();
+        let request = s.store.accounts.values_mut().flat_map(|account| account.open.iter_mut()).find(|m| m.id == id).unwrap();
+        request.description = "## Review guide\n- `src/d.png` — The new picture\n- `src/c.rs` — Start here\n- `src/e.rs` — Then this".into();
+    }
+
+    fn filtered(s: &mut App) {
+        scene(s);
+        prefs::update(|p| p.quick_filter_hidden = vec!["tests".into()]);
+    }
+
+    fn both(s: &mut App) {
+        reading(s);
+        prefs::update(|p| p.quick_filter_hidden = vec!["tests".into()]);
+    }
+
+    pub fn settle(rt: &mut Runtime<App>) {
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// Scrolls there as the wheel does, with no thread picked.
+    pub fn scroll(rt: &mut Runtime<App>, y: f32) {
+        let id = id(rt);
+        rt.update(move |s, tx| {
+            s.spies.get_mut(&id).unwrap().thread = Default::default();
+            tx.blur();
+            tx.scroll_to_instant(diff_view::scroll_key(&id), 0.0, y - 2.0);
+        });
+        settle(rt);
+        rt.wheel(800.0, 600.0, -2.0);
+        settle(rt);
+    }
+
+    fn key(rt: &mut Runtime<App>, key: &str) {
+        rt.key(KeyEvent::from(Key::Text(key.into())));
+        settle(rt);
+    }
+
+    #[test]
+    fn n_and_p_go_to_the_nearest_thread_drawn_below_and_above_the_top_of_the_view() {
+        let _serial = crate::test_support::serial();
+        for (scene, mode, count) in [(filtered as fn(&mut App), DiffMode::Unified, 9), (reading, DiffMode::Inline, 12)] {
+            let mut rt = window(scene);
+            rt.update(move |_, _| prefs::update(|p| p.diff_mode = mode));
+            frames(&mut rt);
+            let row = |(e, side, line, note): (usize, _, u32, String)| (diff(&rt).row_of_line(e, side, line).unwrap(), note[1..].to_string());
+            let drawn: Vec<(usize, String)> = notes(&rt).into_iter().map(row).collect();
+            assert_eq!(drawn.len(), count);
+            for y in PLACES {
+                for (letter, down) in [("n", true), ("p", false)] {
+                    scroll(&mut rt, y);
+                    let top = diff(&rt).visible_rows().start;
+                    let want = if down { drawn.iter().filter(|(r, _)| *r >= top).min() } else { drawn.iter().filter(|(r, _)| *r < top).max() };
+                    key(&mut rt, letter);
+                    assert_eq!(picked(&rt).as_ref(), want.map(|(_, thread)| thread), "{mode:?}, {letter} from row {top}, {y} points down");
+                }
+            }
+        }
+    }
+
+    fn picked(rt: &Runtime<App>) -> Option<String> {
+        rt.state.spies[&id(rt)].thread[0].as_ref().map(|picked| picked.what.clone())
+    }
+
+    #[test]
+    fn n_and_p_leave_a_comparison_for_the_first_and_last_thread_of_all_changes() {
+        let _serial = crate::test_support::serial();
+        for down in [true, false] {
+            let mut rt = window(|s| {
+                crate::scene_comparison(s);
+                fill(s);
+                let item = s.store.selected().cloned().unwrap();
+                let head = s.store.diff_refs[&item.id].head_sha.clone();
+                let mut threads = s.store.discussions[&item.id].value().unwrap().as_ref().clone();
+                for position in threads.iter_mut().flat_map(|thread| &mut thread.notes).filter_map(|note| note.position.as_mut()) {
+                    position.head_sha = Some(head.clone());
+                }
+                s.store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(threads)));
+                let all = files();
+                s.store.set_viewed(true, &all[0], &item);
+                let mut again = all[4].clone();
+                again.digest += 100;
+                s.store.set_viewed(true, &again, &item);
+                s.store.scoped_files = Some(Loadable::Loaded(Rc::new(vec![all[2].clone(), all[0].clone()])));
+            });
+            assert!(rt.state.store.scoped(&id(&rt)));
+            key(&mut rt, if down { "n" } else { "p" });
+            frames(&mut rt);
+            assert!(!rt.state.store.scoped(&id(&rt)));
+            let files = diff(&rt).files().iter().map(|file| file.path()).collect::<Vec<_>>();
+            assert_eq!(files, ["src/e.rs", "src/b.test.ts", "src/c.rs", "src/d.png", "src/a.rs"], "changed again first, viewed last");
+            let end = if down { "on-9" } else { "on-2" };
+            assert_eq!(picked(&rt).as_deref(), Some(end));
+        }
+    }
+
+    #[test]
+    fn l_and_h_go_to_the_next_hunk_drawn_and_go_back_returns() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(both);
+        let all = diff_view::tests::files(&rt);
+        // Each hunk's row, the one its header is on, and its place among the request's files.
+        let mut drawn = Vec::new();
+        for (e, file) in diff(&rt).files().iter().enumerate() {
+            let f = all.iter().position(|ours| ours.path() == file.path()).unwrap();
+            let headers = all[f].lines.iter().enumerate().filter(|(_, line)| line.kind == LineKind::Hunk).map(|(l, _)| l);
+            for (h, l) in headers.enumerate() {
+                let at = patch_at(&all[f].lines[l + 1]);
+                let row = diff(&rt).row_of_line(e, at.side, at.line).unwrap();
+                drawn.push((row - usize::from(diff(&rt).hidden(e, h) != Some(0)), e, (f, l)));
+            }
+        }
+        for y in PLACES {
+            for (letter, down) in [("l", true), ("h", false)] {
+                scroll(&mut rt, y);
+                let top = diff(&rt).visible_rows().start;
+                let under = diff(&rt).row_meta(top).unwrap().file;
+                let on = drawn.iter().rfind(|(row, e, _)| *row <= top && *e == under).map_or(top, |(row, ..)| *row);
+                let want = if down { drawn.iter().find(|(row, ..)| *row > on) } else { drawn.iter().rfind(|(row, ..)| *row < on) };
+                let was = (hunks::current(&rt.state).ok(), rt.scroll_offset_f64(&diff_view::scroll_key(&id(&rt))).unwrap().1);
+                key(&mut rt, letter);
+                let Some((.., place)) = want else { continue };
+                assert_eq!(hunks::current(&rt.state), Ok(*place), "{letter} from row {top}, {y} points down");
+                rt.update(history::back);
+                settle(&mut rt);
+                assert_eq!((hunks::current(&rt.state).ok(), rt.scroll_offset_f64(&diff_view::scroll_key(&id(&rt))).unwrap().1), was);
+            }
+        }
+    }
+
+    fn patch_at(line: &DiffLine) -> rune_kit::diff::LineRef {
+        crate::data::patch::at(line).unwrap()
+    }
+
+    #[test]
+    fn j_and_k_go_to_the_next_file_drawn() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(both);
+        let all = diff_view::tests::files(&rt);
+        for y in PLACES {
+            for (letter, by) in [("j", 1), ("k", -1)] {
+                scroll(&mut rt, y);
+                let on = diff(&rt).row_meta(diff(&rt).visible_rows().start).unwrap().file;
+                let Some(want) = on.checked_add_signed(by).and_then(|e| diff(&rt).files().get(e)).map(|file| file.path().to_string()) else { continue };
+                key(&mut rt, letter);
+                let spy = &rt.state.spies[&id(&rt)];
+                assert_eq!(all[spy.aimed.or(spy.top).unwrap()].path(), want, "{letter} from file {on} of the view");
+            }
+        }
+    }
+}

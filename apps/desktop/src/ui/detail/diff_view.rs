@@ -587,8 +587,10 @@ pub(super) fn revision(s: &App, id: &str) -> u64 {
     s.diff_view.shown.get(id).map_or(0, |shown| shown.diff.rev())
 }
 
-pub(super) fn row_in_file(s: &App, id: &str, f: usize, l: usize) -> usize {
-    let row = s.diff_view.shown.get(id).and_then(|shown| {
+/// The row line `l` of file `f` of `files` is on under its file's header, or would be while something
+/// else is shown.
+pub(super) fn row_in_file(s: &App, id: &str, files: &Rc<Vec<FileDiff>>, f: usize, l: usize) -> usize {
+    let row = s.diff_view.shown.get(id).filter(|shown| Rc::ptr_eq(&shown.files, files)).and_then(|shown| {
         let e = shown.entries.of(Entry::File(f))?;
         let at = shown.line(e, l)?;
         Some(shown.diff.row_of_line(e, at.side, at.line)? - shown.first_row(e))
@@ -1171,10 +1173,7 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
     spy.top = on.and_then(|(m, _)| entries.file(m.file));
     let top_hunk = first.and_then(|m| Some((entries.file(m.file)?, *shown.lines(m.file)?.headers.get(ordinal(shown, m)?)?)));
     let mut unmarked = spy.hunks.observe(top_hunk, s.review_history.user_turn(id));
-    spy.first[slot(Tab::Changes)] = match on {
-        Some((m, Entry::File(f))) => (f, rows.start - shown.first_row(m.file)),
-        _ => (0, 0),
-    };
+    spy.row = on.map_or(0, |(m, _)| rows.start - shown.first_row(m.file));
     let header = |entry: Entry| {
         entries.of(entry).is_some_and(|e| rows.clone().filter_map(|r| diff.row_meta(r)).any(|m| m.file == e && m.kind == DiffRowKind::FileHeader))
     };

@@ -147,7 +147,7 @@ pub(super) fn steps(item: &MergeRequest) -> Rc<Steps> {
 pub(super) fn order(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Vec<usize> {
     let plan = plan(s, item, files, filter);
     let mut indices: Vec<_> = plan.order().collect();
-    let scoped = s.store.scoped(&item.id);
+    let scoped = compares(s, item, files);
     indices.extend(filter.shown().into_iter().filter(|&f| viewed_in(s, &files[f], item, scoped) == Viewed::Yes));
     indices
 }
@@ -170,8 +170,13 @@ fn viewed_in(s: &App, file: &FileDiff, item: &MergeRequest, scoped: bool) -> Vie
     }
 }
 
+/// Whether `files` are the ones of the comparison that's on, which keeps marks of its own.
+fn compares(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>) -> bool {
+    s.store.scoped(&item.id) && s.store.scoped_files.as_ref().and_then(Loadable::value).is_some_and(|active| Rc::ptr_eq(active, files))
+}
+
 pub(super) fn plan(s: &App, item: &MergeRequest, files: &Rc<Vec<FileDiff>>, filter: &Filtered) -> Plan {
-    let scoped = s.store.scoped(&item.id) && s.store.scoped_files.as_ref().and_then(Loadable::value).is_some_and(|active| Rc::ptr_eq(active, files));
+    let scoped = compares(s, item, files);
     let mut plan = Plan::default();
     let steps = steps(item);
     for (f, file) in files.iter().enumerate() {
