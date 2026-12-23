@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Builds a release binary on Linux and packs it with its desktop entry and icon into
-# dist/mrow-linux-<arch>.tar.gz. Nothing is uploaded anywhere.
 #   scripts/package-linux.sh             # build and pack
 #   scripts/package-linux.sh --install   # also install into ~/.local (PREFIX=… to change)
-#
 # Needs the Rune build packages (Debian/Ubuntu: libxkbcommon-dev libwayland-dev pkg-config),
 # and at run time libxkbcommon-x11-0 and a Vulkan driver (mesa-vulkan-drivers).
 set -euo pipefail

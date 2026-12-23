@@ -1,7 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import { Page } from './Layout'
 
-/** What an address with no page shows: the root route's not-found view, and the 404 page the host serves. */
 export function NotFound() {
   return (
     <Page>

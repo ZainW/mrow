@@ -1,5 +1,3 @@
-# Every pull request: quick checks that need no build. Workflows and shell scripts lint clean,
-# and nothing that shouldn't be public is added (see .github/scripts/hygiene.sh).
 name: Check repo
 
 on:

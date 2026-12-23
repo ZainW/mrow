@@ -1,6 +1,3 @@
-# git-cliff: the changelog and release notes, from conventional commits.
-# The release workflow runs it; `apps/desktop/scripts/release.sh --preview` shows the next one.
-
 [changelog]
 header = "# Changelog\n\nWhat changed in each release of the Mrow app.\n"
 body = """
@@ -28,7 +25,6 @@ filter_commits = false
 tag_pattern = "v[0-9]+\\.[0-9]+\\.[0-9]+"
 sort_commits = "oldest"
 commit_parsers = [
-  # The website ships separately; the release workflow's own commits aren't news.
   { message = "^[a-z]+\\(web\\)", skip = true },
   { message = "^chore\\(release\\)", skip = true },
   { message = "^feat", group = "<!-- 0 -->New" },

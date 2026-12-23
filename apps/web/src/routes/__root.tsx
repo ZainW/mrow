@@ -4,7 +4,6 @@ import { createRootRoute, HeadContent, Outlet, Scripts } from '@tanstack/react-r
 import { NotFound } from '../components/NotFound'
 import appCss from '../styles.css?url'
 
-// Each page sets its own title, description and canonical address (`seo` in lib/site.ts).
 export const Route = createRootRoute({
   head: () => ({
     meta: [
@@ -20,7 +19,6 @@ export const Route = createRootRoute({
     links: [
       { rel: 'preload', href: '/fonts/InterVariable.woff2', as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' },
       { rel: 'preload', href: '/fonts/MrowReading-Regular.woff2', as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' },
-      // Bold and mono are above the fold too: the window's titles and refs, and the Linux install command.
       { rel: 'preload', href: '/fonts/MrowReading-Bold.woff2', as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' },
       { rel: 'preload', href: '/fonts/GeistMono-Variable.woff2', as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' },
       { rel: 'stylesheet', href: appCss },
@@ -33,10 +31,6 @@ export const Route = createRootRoute({
   notFoundComponent: NotFound,
 })
 
-/**
- * The home page's intro plays once per session. This runs before the first paint, so a load after
- * the home page has played it starts with the intro off; the home page itself records that it played.
- */
 const INTRO = `try{if(sessionStorage.getItem('mrow-intro'))document.documentElement.dataset.intro='seen'}catch(e){}`
 
 function RootComponent() {

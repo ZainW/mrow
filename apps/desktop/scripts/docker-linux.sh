@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Linux tarball from macOS (or anywhere with Docker) in a Debian container, for the
 # container's architecture: arm64 on Apple silicon unless PLATFORM=linux/amd64.
-# The cargo registry and target folder persist in Docker volumes between runs.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

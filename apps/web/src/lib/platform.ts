@@ -1,10 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Build } from './site'
 
-/**
- * The build that fits the visitor's computer, worked out after hydration so the server render stays
- * neutral. Undefined on phones, Windows, or when we can't tell; an Intel Mac reads as Apple silicon.
- */
 export function useLocalBuild() {
   const [build, setBuild] = useState<Build>()
   useEffect(() => {

@@ -1,4 +1,3 @@
-# Pull requests that touch the website: a type check against the locked dependencies.
 name: Check web
 
 on:

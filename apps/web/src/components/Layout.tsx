@@ -12,16 +12,13 @@ const NAV = [
   { to: '/changelog', label: 'Changelog' },
 ] as const
 
-/** Set once the first page has rendered, so later pages know they were navigated to. */
-let landed = false
+let firstPageShown = false
 
-/** Every page: the skip link, the header, the page itself and the footer. */
 export function Page({ children }: { children: ReactNode }) {
   const main = useRef<HTMLElement>(null)
   useEffect(() => {
-    // After a navigation, start keyboard and screen reader users at the new page, not on the link.
-    if (landed) main.current?.focus({ preventScroll: true })
-    landed = true
+    if (firstPageShown) main.current?.focus({ preventScroll: true })
+    firstPageShown = true
   }, [])
   return (
     <>

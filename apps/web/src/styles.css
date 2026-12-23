@@ -30,7 +30,6 @@
   font-display: swap;
 }
 
-/* Mrow's palette (apps/desktop/src/ui/theme.rs). */
 :root {
   color-scheme: light dark;
 
@@ -91,7 +90,6 @@
   }
 }
 
-/* Base */
 *,
 *::before,
 *::after {
@@ -99,7 +97,6 @@
 }
 html {
   -webkit-text-size-adjust: 100%;
-  /* In-page links land below the sticky header. */
   scroll-padding-top: 88px;
 }
 body {
@@ -186,7 +183,6 @@ main:focus {
   font-family: var(--mono);
 }
 
-/* Shared controls */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -255,7 +251,6 @@ kbd {
   vertical-align: middle;
 }
 
-/* Header: sticky over a translucent bar; the hairline appears once the page has scrolled. */
 .site-header {
   position: sticky;
   top: 0;
@@ -330,7 +325,6 @@ kbd {
   fill: var(--chrome);
 }
 
-/* The download, in the same space whichever form it takes. */
 .get {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -384,7 +378,6 @@ kbd {
   flex: none;
 }
 
-/* Chapters: a reading column with margin notes and wider plates */
 main {
   display: block;
   padding-bottom: 40px;
@@ -521,7 +514,6 @@ main {
   }
 }
 
-/* The app window */
 .window {
   position: relative;
   isolation: isolate;
@@ -654,7 +646,6 @@ main {
   grid-template-columns: 272px minmax(0, 1fr) 320px;
 }
 
-/* Sidebar */
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -725,7 +716,6 @@ main {
 .picker-name {
   font-weight: 600;
 }
-/* The account's key, then a slot for the check, so the keys line up whether or not one is shown. */
 .picker-item kbd {
   flex: none;
 }
@@ -1048,7 +1038,6 @@ main {
   cursor: pointer;
 }
 
-/* Folds at the end of To review: waiting on authors, snoozed */
 .fold-head {
   display: flex;
   align-items: center;
@@ -1120,7 +1109,6 @@ main {
   }
 }
 
-/* The inbox behind the bell */
 .inbox-pop {
   position: absolute;
   z-index: 4;
@@ -1222,7 +1210,6 @@ button.inbox-row {
   color: var(--text-2);
 }
 
-/* The review: a bar over one of three tabs */
 .detail {
   min-width: 0;
   min-height: 0;
@@ -1308,8 +1295,6 @@ button.inbox-row {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-/* The bar tightens with the card, as the app's does: the forge button goes to its icon, then
-   leaves, and Review and Approve keep only theirs. */
 @container card (max-width: 620px) {
   .forge-btn .act-label,
   .act-label-more {
@@ -1326,7 +1311,6 @@ button.inbox-row {
     position: relative;
     padding: 0 9px;
   }
-  /* The count sits on the icon's corner, in a ring of the bar's colour, as in the app. */
   .review-btn .pending-count {
     position: absolute;
     top: -6px;
@@ -1686,7 +1670,6 @@ button.check-line {
   color: var(--red);
 }
 
-/* Diffs */
 .diff {
   overflow: hidden;
   border-radius: 8px;
@@ -1795,7 +1778,6 @@ button.check-line {
   color: var(--blue);
 }
 
-/* Threads */
 .thread {
   margin: 6px 12px 8px 84px;
   overflow: hidden;
@@ -1808,7 +1790,6 @@ button.check-line {
 .thread.flat {
   margin: 0 0 14px;
 }
-/* A finished thread keeps its strength; its words step back to the secondary ink, as in the app. */
 .thread.resolved .comment-body {
   color: var(--text-2);
 }
@@ -1993,7 +1974,6 @@ button.thread-where {
   cursor: default;
 }
 
-/* Finish your review */
 .review-panel {
   position: absolute;
   z-index: 5;
@@ -2028,7 +2008,6 @@ button.thread-where {
   border-top: 1px solid var(--line);
 }
 
-/* Ask */
 .window-chat {
   min-width: 0;
   min-height: 0;
@@ -2183,7 +2162,6 @@ button.thread-where {
   padding: 18px;
 }
 
-/* Figures on the pages */
 .figure-label {
   margin-bottom: 8px;
   color: var(--text-3);
@@ -2398,8 +2376,6 @@ button.thread-where {
   line-height: 1.55;
 }
 
-/* Home: memory, Mrow beside GitHub in Chrome. One series, so Mrow carries the accent and the
-   rest stay ink; every bar has its value beside it. */
 .memory table {
   width: 100%;
   border-collapse: collapse;
@@ -2435,7 +2411,6 @@ button.thread-where {
   display: flex;
   align-items: center;
   gap: 12px;
-  /* Holds a row's height when the cell is a flex box inside the table row. */
   min-height: 74px;
 }
 .memory-bar {
@@ -2446,7 +2421,6 @@ button.thread-where {
   border-radius: 0 4px 4px 0;
   background: color-mix(in srgb, var(--text) 34%, transparent);
 }
-/* Mrow's bar: solid to what it used, hatched to how high it went with the other graphics driver. */
 .ours .memory-bar {
   background: repeating-linear-gradient(
     135deg,
@@ -2506,7 +2480,6 @@ button.thread-where {
   }
 }
 
-/* Home: Mrow beside GitHub in Chrome and a hosted service */
 .compare {
   width: 100%;
   border-collapse: collapse;
@@ -2600,7 +2573,6 @@ button.thread-where {
   }
 }
 
-/* Privacy flow */
 .flow {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -2686,7 +2658,6 @@ button.thread-where {
   background: none;
 }
 
-/* Shortcuts */
 .keys-chapter {
   padding-top: 40px;
 }
@@ -2718,7 +2689,6 @@ button.thread-where {
   font-size: 12.5px;
 }
 
-/* Downloads and terminals */
 .downloads {
   display: grid;
   gap: 10px;
@@ -2766,7 +2736,6 @@ button.thread-where {
   font: 600 13px/1.25 var(--sans);
   white-space: nowrap;
 }
-/* The row is one link; this is its button face. Solid on the visitor's own build. */
 .download-go {
   grid-column: 2;
   grid-row: 1 / span 3;
@@ -2873,7 +2842,6 @@ button.thread-where {
   line-height: 1.15;
 }
 
-/* Home */
 .btn-secondary {
   background: var(--elevated);
   color: var(--text);
@@ -2901,7 +2869,6 @@ button.thread-where {
   text-transform: uppercase;
 }
 
-/* Hero, centred over a soft glow and faint ruled lines that fade out downward. */
 .hero {
   position: relative;
   isolation: isolate;
@@ -2959,7 +2926,6 @@ button.thread-where {
   letter-spacing: -0.022em;
   text-wrap: balance;
 }
-/* The headline's last word follows the window's account. */
 .swap {
   display: inline-grid;
   vertical-align: bottom;
@@ -3014,8 +2980,6 @@ button.thread-where {
   max-width: 1180px;
   margin: clamp(48px, 7vw, 80px) auto 0;
 }
-/* The intro: the hero's lines rise in one after another, then the window. Once per session
-   (the script in __root.tsx sets data-intro once it has played). */
 .hero-copy > *,
 .hero-window {
   animation: intro-rise 700ms cubic-bezier(0.23, 1, 0.32, 1) both;
@@ -3071,7 +3035,6 @@ button.thread-where {
   text-wrap: balance;
 }
 
-/* Sections: 112px of air on a desktop, 80px on a phone. */
 .band-section,
 .out {
   padding: clamp(80px, 9vw, 112px) 0 0;
@@ -3106,7 +3069,6 @@ button.thread-where {
   text-wrap: pretty;
 }
 
-/* Feature grid: six columns, two on a tablet, one on a phone. */
 .feat-grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -3190,7 +3152,6 @@ button.thread-where {
   vertical-align: baseline;
 }
 
-/* The illustrations, drawn from the window's own pieces. */
 .art-ask {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -3490,7 +3451,6 @@ button.thread-where {
   font-size: 11px;
 }
 
-/* A row of smaller facts. */
 .extras {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -3515,7 +3475,6 @@ button.thread-where {
   color: var(--accent);
 }
 
-/* Out of the browser: a full-bleed well between two hairlines. */
 .out {
   margin-top: clamp(80px, 9vw, 112px);
   padding: clamp(80px, 9vw, 112px) 0;
@@ -3560,12 +3519,10 @@ button.thread-where {
     0 4px 12px -4px rgb(var(--shadow-ink) / 0.06);
 }
 
-/* Memory */
 .memory-plate {
   margin-top: 40px;
 }
 
-/* The changelog teaser and page */
 .log-grid {
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
@@ -3733,12 +3690,11 @@ button.thread-where {
   text-decoration: none;
 }
 
-/* A release's recorded demo */
 .demo {
   position: relative;
   overflow: hidden;
   border-radius: var(--radius-window);
-  background: var(--well); /* the recording's own backdrop */
+  background: var(--well);
   box-shadow:
     0 0 0 1px var(--line),
     0 1px 2px rgb(var(--shadow-ink) / 0.04),
@@ -3784,7 +3740,6 @@ button.thread-where {
   transition-duration: 150ms;
   transition-timing-function: ease-out;
 }
-/* Before the first play the whole poster is the button; the circle is only its face. */
 .demo-big {
   inset: 0;
 }
@@ -3822,7 +3777,6 @@ button.thread-where {
   }
 }
 
-/* The What's New card pictures on /changelog */
 .rel-steps {
   display: grid;
   gap: 8px;
@@ -3915,7 +3869,6 @@ button.thread-where {
   border-radius: 3px;
 }
 
-/* The reviewer picker: two favourites above the rest, the first marked Default. */
 .rel-picks {
   display: grid;
   gap: 5px;
@@ -3960,7 +3913,6 @@ button.thread-where {
   font-weight: 500;
 }
 
-/* Rows in small: two hunks and their keys, a hunk with Ask, the inbox, a comment being written. */
 .rel-rows {
   display: grid;
   gap: 5px;
@@ -4010,7 +3962,6 @@ button.thread-where {
   background: var(--accent);
   color: var(--on-accent);
 }
-/* A hunk's header: the one the reader is on has the accent's bar before it, as in Changes. */
 .rel-rows li.rel-hunk {
   padding-left: 8px;
   border-left: 3px solid transparent;
@@ -4030,7 +3981,6 @@ button.thread-where {
   font-weight: 500;
   white-space: nowrap;
 }
-/* An added line of a diff, its number before it. */
 .rel-rows li.rel-code {
   padding: 1px 6px;
   border-radius: 3px;
@@ -4039,7 +3989,6 @@ button.thread-where {
 .rel-rows li.rel-code .rel-row-mono.quiet {
   color: var(--text-2);
 }
-/* What happened to a request, as the inbox's glyph for it. */
 .rel-event {
   width: 12px;
   font-size: 10px;
@@ -4056,7 +4005,6 @@ button.thread-where {
 .rel-event.reply {
   color: var(--accent);
 }
-/* The comment box, the caret after its last word. */
 .rel-rows li.rel-draft {
   padding: 2px 6px;
   border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
@@ -4065,7 +4013,6 @@ button.thread-where {
   font-size: 11px;
   line-height: 1.4;
 }
-/* It wraps, as the box does, with the caret after the last word. */
 .rel-draft span {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -4079,7 +4026,6 @@ button.thread-where {
   background: var(--accent);
   vertical-align: text-bottom;
 }
-/* A row that gives its last part a line of its own when they don't fit side by side. */
 .rel-rows li.rel-wrap {
   flex-wrap: wrap;
   row-gap: 3px;
@@ -4090,7 +4036,6 @@ button.thread-where {
 .rel-rows li.rel-end {
   justify-content: flex-end;
 }
-/* The inbox's row: what happened, with the request it's on under it. */
 .rel-rows li:has(.rel-two) {
   align-items: flex-start;
 }
@@ -4111,7 +4056,6 @@ button.thread-where {
   margin-top: 2px;
 }
 
-/* The header's Search field over what the palette found: a request a row, the first one picked. */
 .rel-search {
   display: grid;
   gap: 5px;
@@ -4119,7 +4063,6 @@ button.thread-where {
   max-width: 300px;
   font-size: 12px;
 }
-/* Its keys take a line of their own where the word and they don't fit side by side. */
 .rel-field {
   display: flex;
   flex-wrap: wrap;
@@ -4159,7 +4102,6 @@ button.thread-where {
 .rel-rows.rel-found li.on {
   background: var(--selected);
 }
-/* Under a found request's title: its reference, then the list it's in. */
 .rel-found-where {
   display: flex;
   align-items: baseline;
@@ -4173,7 +4115,6 @@ button.thread-where {
   color: var(--text-2);
 }
 
-/* The Shape tab's ledger: a projection open on a file, another below it. */
 .rel-shape {
   display: grid;
   gap: 4px;
@@ -4227,7 +4168,6 @@ button.thread-where {
 .rel-shape-del {
   color: var(--red);
 }
-/* The window in small: sidebar, card, and the Ask panel caught halfway in from the right. */
 .rel-panes {
   display: flex;
   gap: 6px;
@@ -4283,7 +4223,6 @@ button.thread-where {
   border-radius: 3px;
   box-shadow: inset 0 0 0 1px var(--line);
 }
-/* The reading column narrows to 720px here: too tight for the demo or the lists side by side. */
 @media (max-width: 1060px) {
   .led-hero,
   .led-lists {
@@ -4303,9 +4242,6 @@ button.thread-where {
     gap: 12px;
   }
 }
-/* On a phone the picture is a 120-pixel column: everything in it stays, set a little smaller, with what
-   won't fit on a line (the hunk marker's @@, a second button, a found request's reference) on its own
-   line or left out. */
 @media (max-width: 560px) {
   .led-row {
     grid-template-columns: 120px minmax(0, 1fr);
@@ -4345,7 +4281,6 @@ button.thread-where {
   }
 }
 
-/* The closing card */
 .cta {
   padding: clamp(80px, 9vw, 112px) 16px 0;
 }
@@ -4395,7 +4330,6 @@ button.thread-where {
   font-size: 13px;
 }
 
-/* Footer: the about column, then three columns of links. */
 .site-footer {
   width: min(1180px, 100% - 32px);
   margin: clamp(56px, 7vw, 80px) auto 0;
@@ -4465,8 +4399,6 @@ button.thread-where {
 .get.no-note {
   min-height: 0;
 }
-/* Stacked while Linux's install command and the second button can't share a row, so the row is the
-   same height before and after hydration swaps the command in. */
 @media (max-width: 780px) {
   .get-main {
     flex-direction: column;
@@ -4530,12 +4462,10 @@ button.thread-where {
   }
 }
 
-/* Narrower screens */
 @media (max-width: 960px) {
   html {
     scroll-padding-top: 116px;
   }
-  /* The header wraps to two rows here. */
   .led-gutter {
     top: 124px;
   }
@@ -4577,7 +4507,6 @@ button.thread-where {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-/* All six pages fit on one row from 390px; narrower, the row scrolls. */
 @media (max-width: 480px) {
   .site-header nav {
     gap: 0;
@@ -4701,7 +4630,6 @@ button.thread-where {
 .diff-line:is(.add, .del) .ln {
   color: var(--text-2);
 }
-/* Small green and clay text on a tint or the well does too, so it leans a fifth toward the ink. */
 .plus,
 .tk-string,
 .resolved-chip,
@@ -4809,7 +4737,6 @@ button.thread-where {
   }
 }
 
-/* Fingers: every control in the window at least 40px tall. */
 @media (pointer: coarse) {
   .composer textarea,
   .review-panel textarea,
@@ -4856,9 +4783,6 @@ button.thread-where {
   }
 }
 
-/* 0.7.0: the window on the home page and the pages' figures, as the app that ships draws them. */
-
-/* Keys: the line under a group's heading that says what the group needs. */
 .shortcuts .shortcuts-note td {
   width: auto;
   padding-right: 0;
@@ -4867,7 +4791,6 @@ button.thread-where {
   line-height: 1.5;
 }
 
-/* All accounts: both marks in one square on the switcher, and each row's own account beside its number. */
 .mark-both {
   position: relative;
   flex: none;
@@ -4909,7 +4832,6 @@ button.thread-where {
   letter-spacing: 0.02em;
 }
 
-/* The inbox: a request's row names its other updates after its number. */
 .inbox-sub {
   display: flex;
   align-items: center;
@@ -4934,7 +4856,6 @@ button.thread-where {
   font-size: 11.5px;
 }
 
-/* The one card that opens a review from its Overview. */
 .reading-card {
   display: flex;
   flex-wrap: wrap;
@@ -4965,8 +4886,6 @@ button.thread-where {
   overflow-wrap: anywhere;
 }
 
-/* A thread hangs from its line: the line's own mark in the gutter, a rule down from it, and a
-   card that starts where the code does. A folded one is a row of the same card. */
 .diff-line {
   grid-template-columns: 34px 34px 14px 18px max-content;
 }
@@ -5048,7 +4967,6 @@ button.thread-where {
   font-weight: 500;
 }
 
-/* Changes after a push: why a file wants another look, on its row. */
 .file-note {
   flex: none;
   max-width: 58%;
@@ -5104,7 +5022,6 @@ button.thread-where {
   white-space: nowrap;
 }
 
-/* Finish your review: the comments it holds, to reread before they go, and the keys that end it. */
 .outbox {
   display: grid;
   max-height: 220px;
@@ -5170,7 +5087,6 @@ span.outbox-tools[aria-hidden] {
 }
 
 @media (max-width: 720px) {
-  /* The gutter gives its two number columns up to the code, and a thread hangs closer in. */
   .thread-hang::before {
     left: 6px;
   }
@@ -5183,7 +5099,6 @@ span.outbox-tools[aria-hidden] {
   .since-figure {
     padding: 14px;
   }
-  /* A row's reason goes under its path, where there's no room beside it. */
   .since-figure .file-row {
     flex-wrap: wrap;
     gap: 2px 10px;
@@ -5201,7 +5116,6 @@ span.outbox-tools[aria-hidden] {
   }
 }
 
-/* A walkthrough as its author writes it. */
 .guide-text {
   margin: 0;
   padding: 16px;
@@ -5213,13 +5127,10 @@ span.outbox-tools[aria-hidden] {
   font-size: inherit;
 }
 
-/* The switcher's menu has a third row, All Accounts, and its box in the figure holds it. */
 .accounts-picker {
   min-height: 228px;
 }
 
-/* The review's bar: the way out to the forge is its icon alone, and once comments are held
-   Review is the filled button, its count on the accent. */
 .bar-actions .forge-btn .act-label {
   display: none;
 }

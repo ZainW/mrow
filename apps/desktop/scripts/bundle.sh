@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Builds "Mrow.app" into dist/. Nothing is uploaded anywhere.
 #   PROFILE=dev scripts/bundle.sh    # faster, unoptimised build
 #   MROW_UPDATES=1                   # set by the release workflow: the app updates itself
 #   MROW_SIGN_IDENTITY="Developer ID Application: …"

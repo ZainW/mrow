@@ -24,7 +24,6 @@ export const Route = createFileRoute('/')({
 
 function Home() {
   const [provider, setProvider] = useState<Provider>('github')
-  // With both accounts in one list the app says "requests", the noun that fits either.
   const [combined, setCombined] = useState(false)
   useIntroPlayed()
   return (
@@ -85,10 +84,6 @@ function useIntroPlayed() {
   }, [])
 }
 
-/**
- * A word that changes in place: the old one rises out as the new one rises in, and the width
- * between them eases so the text after it doesn't jump.
- */
 function Swap({ word }: { word: string }) {
   const [shown, setShown] = useState(word)
   const [leaving, setLeaving] = useState<string>()

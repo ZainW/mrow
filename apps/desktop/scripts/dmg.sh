@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Wraps dist/Mrow.app (from scripts/bundle.sh) in a disk image: the app beside a link to
-# /Applications, to drag across. Nothing is uploaded anywhere.
 #   scripts/dmg.sh [out.dmg]         # default dist/mrow-macos-aarch64.dmg
 #   APP=path/to/Mrow.app             # wrap another copy of the app
 #   MROW_SIGN_IDENTITY="Developer ID Application: …"

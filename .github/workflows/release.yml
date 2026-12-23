@@ -1,12 +1,3 @@
-# A release, run by hand (Actions → Release → Run workflow, or apps/desktop/scripts/release.sh).
-# Nothing here runs on push or merge.
-#
-#   plan     picks the version and checks there's something to release
-#   build    macOS (Apple silicon: an archive and a zipped disk image) and Linux (x86_64, arm64) archives,
-#            from the planned commit
-#   publish  only once every build passed: bumps the version, writes CHANGELOG.md, tags, signs
-#            latest.json and publishes the GitHub release that installed apps update from
-#   site     deploys mrow.wania.app, whose download links name the new version
 name: Release
 
 on:
@@ -61,7 +52,6 @@ jobs:
           if [[ -n "$EXACT" ]]; then
             next="${EXACT#v}"
           elif [[ -z "$last" ]]; then
-            # The first release ships the version already in Cargo.toml.
             next="$(sed -n 's/^version = "\(.*\)"/\1/p' apps/desktop/Cargo.toml | head -1)"
           else
             IFS=. read -r major minor patch <<<"${last#v}"
@@ -114,7 +104,6 @@ jobs:
         working-directory: apps/desktop
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      # Release builds update themselves (src/data/update.rs).
       MROW_UPDATES: "1"
     steps:
       - uses: actions/checkout@v7
@@ -177,8 +166,6 @@ jobs:
           test "$(dist/Mrow.app/Contents/MacOS/Mrow --version)" = "mrow $VERSION"
           # Notarizes the image once, stapling its ticket to the image and to dist/Mrow.app.
           scripts/dmg.sh "dist/Mrow-$VERSION.dmg"
-          # The archive is what installed copies and the install script fetch. People who
-          # download in a browser get the disk image, zipped under a name that says its version.
           COPYFILE_DISABLE=1 tar -C dist -czf "dist/mrow-${{ matrix.key }}.tar.gz" Mrow.app
           ditto -c -k --norsrc "dist/Mrow-$VERSION.dmg" "dist/mrow-$VERSION-${{ matrix.key }}.zip"
       - name: Forget the certificate (macOS)
@@ -194,8 +181,6 @@ jobs:
           test -f "dist/mrow-${{ matrix.key }}.tar.gz"
       - name: What's New notes (Linux x86_64)
         if: matrix.key == 'linux-x86_64'
-        # The GIF of its demo comes after the release, from scripts/release-demo.sh on the machine
-        # that ran release.sh: release builds have no recorder.
         run: |
           mkdir -p dist/notes
           target/release/mrow --release-notes "$VERSION" >dist/notes/highlights.md
@@ -263,8 +248,6 @@ jobs:
           if ! grep -q '^- ' "$RUNNER_TEMP/changes.md"; then
             echo "Maintenance release: no new features or fixes." >>"$RUNNER_TEMP/changes.md"
           fi
-          # The What's New sheet's words and demo lead (src/data/releases.rs); every change
-          # follows, under its own heading in place of the version line.
           if [[ -s dist/highlights.md ]]; then
             { cat dist/highlights.md; printf '## Every change\n\n'; sed '1{/^## /d}' "$RUNNER_TEMP/changes.md"; } >"$RUNNER_TEMP/notes.md"
           else
@@ -312,8 +295,6 @@ jobs:
             --verify-tag \
             --latest
 
-  # The site links to the release it was built for (it reads the version from Cargo.toml, which
-  # publish just bumped), so it's rebuilt and deployed straight after.
   site:
     needs: publish
     uses: ./.github/workflows/deploy-web.yml

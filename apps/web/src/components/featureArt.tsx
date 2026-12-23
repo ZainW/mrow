@@ -6,7 +6,6 @@ import type { Review } from './mockData'
 import type { Visual } from '../lib/changelog'
 import { MEASURED_MB, MEASURED_MONTH, MEASURED_ON } from '../lib/memory'
 
-// Small illustrations for the home page's feature cards, drawn from the same fictional queue as the window.
 const github = reviews.github
 const need = (id: string): Review => {
   const r = github.find((x) => x.id === id)
@@ -14,7 +13,6 @@ const need = (id: string): Review => {
   return r
 }
 
-/** Wraps a card's illustration: a picture with a label, not content to read or click. */
 export function Art({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="feat-art" role="img" aria-label={label}>
@@ -203,15 +201,12 @@ export function StackArt() {
   )
 }
 
-// The What's New sheet's card pictures (apps/desktop/src/ui/whats_new.rs), for /changelog's releases.
 const STEPS = [
   ['Edit', 'src/feeder.rs'],
   ['Edit', 'tests/feeder.rs'],
   ['Run', 'cargo test'],
 ] as const
 
-// porcelain-morning, abyssal-trench, terracotta-noon, velvet-dusk, glacier-mint from rex_themes.rs
-// (bg, sidebar, text, accent).
 const THEMES = [
   { name: 'Porcelain Morning', bg: '#F7F9FA', bar: '#EDEFF0', text: '#2E3A42', accent: '#176DBF' },
   { name: 'Abyssal Trench', bg: '#06101A', bar: '#0D1720', text: '#B8CDD9', accent: '#4FE3C1' },
@@ -220,33 +215,28 @@ const THEMES = [
   { name: 'Glacier Mint', bg: '#F0F9F6', bar: '#E7EFEC', text: '#2F4640', accent: '#007961' },
 ]
 
-// A reviewer picker with two favourites starred at its top; the first is the default.
 const PICKED = [
   { name: 'Maya Lindqvist', starred: true, isDefault: true },
   { name: 'Robin Okafor', starred: true, isDefault: false },
   { name: 'Devika Rao', starred: false, isDefault: false },
 ]
 
-// The Shape tab's ledger: one projection open on a file, another closed below it.
 const SHAPE = [
   { glyph: '⌄', name: 'Repository map', added: '+12', removed: '−3' },
   { glyph: '›', name: 'Imports', added: '+6', removed: '−2' },
 ]
 
-// Two hunks of a diff with the keys that move between them; the reader is on the second.
 const HUNKS = [
   { range: '−12,8 +12,9', key: 'H', on: false },
   { range: '−27,6 +28,9', key: 'L', on: true },
 ]
 
-// Rows of the inbox, a request each: what happened to it, and which it is.
 const INBOX = [
   { kind: 'ready', glyph: '✓', what: 'Ready to merge', reference: 'cli#40' },
   { kind: 'failed', glyph: '✕', what: 'Pipeline failed', reference: 'hooks!92' },
   { kind: 'reply', glyph: '↩', what: 'Ines replied to you', reference: 'cli#42' },
 ]
 
-// What the palette found, from the header's Search field: a request of each forge, and the list it's in.
 const FOUND = [
   { forge: 'GL', reference: '!214', title: 'Stream ledger exports', list: 'To review' },
   { forge: 'GH', reference: '#39', title: 'Export the config', list: 'Done' },
@@ -455,7 +445,6 @@ export function ReleaseArt({ visual }: { visual: Visual }) {
       </Art>
     )
   }
-  // One window cut into a strip per theme: the same app, five ways.
   return (
     <Art label={`One window drawn in five of the themes, side by side: ${THEMES.map((t) => t.name).join(', ')}.`}>
       <div className="rel-window">
