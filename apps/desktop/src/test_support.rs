@@ -20,3 +20,13 @@ pub fn with_heads(accounts: &mut std::collections::BTreeMap<crate::data::forge::
         item.head_sha = Some("a".repeat(40));
     }
 }
+
+/// The changes on hand of every request, loaded at the commit its queue has.
+pub fn read_at_their_heads(store: &mut crate::data::store::Store) {
+    let zero = "0".repeat(40);
+    for id in store.diffs.keys().cloned().collect::<Vec<_>>() {
+        if let Some(head_sha) = store.item(&id).and_then(|m| m.head_sha.clone()) {
+            store.diff_refs.insert(id, crate::data::models::DiffRefs { base_sha: zero.clone(), start_sha: zero.clone(), head_sha });
+        }
+    }
+}

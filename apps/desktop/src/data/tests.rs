@@ -701,6 +701,7 @@ mod mine_list {
         crate::test_support::with_heads(&mut accounts);
         let mut store = Store::default();
         store.load_fixture(accounts, diffs, threads);
+        crate::test_support::read_at_their_heads(&mut store);
         store.forge = Forge::Gitlab;
         store.mode = QueueMode::Mine;
         store
@@ -1724,6 +1725,7 @@ mod shown_on_success {
         crate::test_support::with_heads(&mut accounts);
         let mut store = Store::default();
         store.load_fixture(accounts, diffs, threads);
+        crate::test_support::read_at_their_heads(&mut store);
         let item = store.visible_items()[0].clone();
         assert_eq!(item.my_state, ReviewState::Unreviewed);
         // Its changes are on screen, at a commit: there's no approving what hasn't loaded.
@@ -3927,7 +3929,7 @@ mod line_ranges {
 mod approving_what_was_read {
     use crate::data::forge::Forge;
     use crate::data::models::{DiffRefs, MergeRequest, ReviewState, Verdict};
-    use crate::data::store::{AUTO_MERGE_MOVED, HEAD_MOVED, MERGE_MOVED, NO_HEAD, Store};
+    use crate::data::store::{AUTO_MERGE_MOVED, HEAD_MOVED, Loadable, MERGE_MOVED, NO_HEAD, Store};
     use crate::data::{github, gitlab, prefs};
 
     fn store() -> (Store, MergeRequest) {
@@ -4034,10 +4036,36 @@ mod approving_what_was_read {
         let _serial = crate::test_support::serial();
         let (mut store, item) = ready();
         store.diff_refs.clear();
+        store.diffs.clear();
         store.answer = Some(Ok(()));
         store.merge(&item);
         assert!(store.busy.is_none());
         assert_eq!(store.toast.as_deref(), Some(NO_HEAD));
+    }
+
+    #[test]
+    fn a_merge_over_files_whose_commit_isnt_known_isnt_sent() {
+        let _serial = crate::test_support::serial();
+        for (act, said) in [
+            ((|s: &mut Store, m: &MergeRequest| s.merge(m)) as fn(&mut Store, &MergeRequest), MERGE_MOVED),
+            (|s, m| s.merge_stack(m), MERGE_MOVED),
+            (|s, m| s.set_auto_merge(m, true), AUTO_MERGE_MOVED),
+        ] {
+            // A push landed while the files were read, so they came without their commit. The
+            // queue has the newest one, which nobody has seen the files of.
+            let (mut store, item) = ready();
+            store.diffs.insert(item.id.clone(), Loadable::Loaded(Default::default()));
+            store.diff_refs.remove(&item.id);
+            store.set_head(&item.id, "b".repeat(40));
+            store.answer = Some(Ok(()));
+            act(&mut store, &item);
+            assert!(store.busy.is_none() && !store.walking(), "nothing was sent");
+            assert_eq!(store.toast.as_deref(), Some(said));
+            // With no files on screen it's the queue's commit, as before.
+            store.diffs.remove(&item.id);
+            act(&mut store, &item);
+            assert!(store.busy.is_some());
+        }
     }
 
     #[test]
@@ -4066,6 +4094,25 @@ mod approving_what_was_read {
         store.advance_walks();
         assert!(!store.walking() && store.busy.is_none(), "nothing was sent");
         assert_eq!(store.toast.as_deref(), Some(format!("Stopped merging the stack at !241: {MERGE_MOVED}").as_str()));
+    }
+
+    #[test]
+    fn a_stack_stops_at_a_part_whose_commit_wasnt_known_when_i_agreed() {
+        let _serial = crate::test_support::serial();
+        let (mut store, bottom) = ready();
+        store.set_head(&bottom.id, "a".repeat(40));
+        let second = store.mine().iter().find(|m| m.iid == "241").cloned().unwrap();
+        assert!(second.head_sha.is_none());
+        store.merge_stack(&bottom);
+        let mine = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine;
+        mine.retain(|m| m.iid != "240");
+        mine.iter_mut().find(|m| m.iid == "241").unwrap().target_branch = "main".into();
+        // A refresh since found one, which may hold anything pushed in the meantime.
+        store.set_head(&second.id, "d".repeat(40));
+        store.answer = Some(Ok(()));
+        store.advance_walks();
+        assert!(!store.walking() && store.busy.is_none(), "nothing was sent");
+        assert_eq!(store.toast.as_deref(), Some(format!("Stopped merging the stack at !241: {NO_HEAD}").as_str()));
     }
 
     #[test]
@@ -4381,6 +4428,7 @@ mod all_accounts {
                 let mut store = store();
                 let item = store.item_by_iid(forge, iid).unwrap();
                 store.set_head(&item.id, "b".repeat(40));
+                crate::test_support::read_at_their_heads(&mut store);
                 let tape = reached(&mut store, |s| act(s, &item));
                 let merges = tape.into_iter().map(|(_, args)| args).filter(|args| args.ends_with("/merge") || args.contains("AutoMerge("));
                 merges.collect::<Vec<_>>().join("\n")

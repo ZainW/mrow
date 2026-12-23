@@ -1003,7 +1003,9 @@ pub fn merge(item: &MergeRequest, sha: &str) -> Result<(), String> {
     item.cli().send(&format!("{}/merge", base(item)), "PUT", &json!({ "merge_method": method, "sha": sha })).map(drop)
 }
 
-/// Has GitHub merge the commit `at` once its requirements are met, or with none turns that off.
+/// Has GitHub merge it once its requirements are met, or with none turns that off. GitHub refuses
+/// when the head isn't `at` as it's turned on, but later pushes don't turn it off, unless they're
+/// by someone who can't write to the repository.
 pub fn set_auto_merge(item: &MergeRequest, at: Option<&str>) -> Result<(), String> {
     let query = if at.is_some() {
         let method = item.merge_method.as_deref().unwrap_or("merge").to_uppercase();

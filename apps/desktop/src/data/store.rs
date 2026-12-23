@@ -116,8 +116,8 @@ pub enum MineLine {
 pub struct Walk {
     /// The parts still to merge, bottom first.
     pub ids: Vec<String>,
-    /// The commit each part was at when the merge was asked for. One that has moved since has
-    /// commits nobody agreed to merge, and ends the walk.
+    /// The commit each part was at when the merge was asked for. One that has moved since, or
+    /// that isn't here, may have commits nobody agreed to merge, and ends the walk.
     heads: HashMap<String, String>,
     /// The branch the whole stack lands on.
     pub target: String,
@@ -1770,9 +1770,11 @@ impl Store {
     /// The commit a merge of `item` names: the head its changes on screen were loaded at, or with
     /// none loaded the one the last refresh found. Every merge names one, since one that doesn't
     /// takes whatever was pushed by the time it arrives. None when the request has moved past
-    /// what's on screen, which says `moved` and loads the changes, or when no head is known.
+    /// what's on screen, or a push landed while that was loading, so it came without its commit:
+    /// that says `moved` and loads the changes. None too when no head is known.
     fn head_to_merge(&mut self, item: &MergeRequest, moved: &str) -> Option<String> {
-        if self.changes_moved(item) {
+        let on_screen = self.diffs.get(&item.id).is_some_and(|d| d.value().is_some());
+        if self.changes_moved(item) || on_screen && self.read_head(item).is_none() {
             self.show(moved);
             self.reload_changes(item);
             return None;
@@ -1887,10 +1889,11 @@ impl Store {
                     return;
                 }
                 (WalkStep::Merge, Some(next)) => {
-                    let asked = walk.heads.get(&next.id).or(next.head_sha.as_ref()).cloned();
+                    // One whose commit wasn't known then can't be told from one pushed to since.
+                    let asked = walk.heads.get(&next.id).cloned();
+                    let why = if asked.is_some() { MERGE_MOVED } else { NO_HEAD };
                     let Some(sha) = asked.filter(|sha| next.head_sha.as_ref().is_none_or(|now| now == sha)) else {
                         self.walks.remove(at);
-                        let why = if next.head_sha.is_some() { MERGE_MOVED } else { NO_HEAD };
                         self.show(&format!("Stopped merging the stack at {}: {why}", next.reference()));
                         continue;
                     };

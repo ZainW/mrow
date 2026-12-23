@@ -193,7 +193,9 @@ impl Forge {
         }
     }
 
-    /// Has the forge merge the commit `at` by itself once everything passes; with none, stops that.
+    /// Has the forge merge it by itself once everything passes; with none, stops that. It's only
+    /// turned on while the head is `at`. After that GitHub goes on with what's pushed by anyone who
+    /// can write to the repository; GitLab turns it off at the next push.
     pub fn set_auto_merge(self, item: &MergeRequest, at: Option<&str>) -> Result<(), String> {
         match self {
             Forge::Gitlab => gitlab::set_auto_merge(item, at),
