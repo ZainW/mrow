@@ -4,6 +4,33 @@ The pull and merge requests waiting on your review, in a calm native app for mac
 Works with **GitLab** (through `glab`) and **GitHub** (through `gh`), with an account switcher to
 flip between them. Tokens stay in the CLIs; Mrow never sees them.
 
+## Rust and Blood, compared
+
+Mrow is written in Rust and drawn with [Rune](https://github.com/anomalyco/rune). To see how
+[Blood](https://github.com/anomalyco/blood), a new language from the same people, does on a real
+app, Mrow was rebuilt in it with nearly every feature. Both versions were then measured on the same
+Linux computer.
+
+|  | Rust | Blood | Blood is |
+|---|--:|--:|--:|
+| Release build from scratch | 94.8 s | 24.1 s | **3.9× faster** |
+| Release build after changing one line | 18.3 s | 4.6 s | **4.0× faster** |
+| Download | 30.9 MB | 12.3 MB | **60% smaller** |
+| App memory after starting | 141 MB | 67 MB | **53% less** |
+| Opening a big diff, fully coloured | 30.4 ms | 14.4 ms | **2.1× faster** |
+| Switching to another review | 8.3 ms | 3.1 ms | **2.7× faster** |
+| Typing a comment | 7.5 ms | 2.7 ms | **2.8× faster** |
+| Scrolling a big diff | 8.4 ms | 8.5 ms | about the same |
+| Starting, opened recently | 42 ms | 84 ms | 2.0× slower |
+| Starting, nothing cached | 63 ms | 153 ms | 2.4× slower |
+
+Blood builds faster, makes a smaller app, and answers key presses sooner. Rust starts twice as fast,
+and it's the version you install below: the Blood one is a test on Linux, and its source isn't
+published yet.
+
+**[Read the full comparison](docs/rust-and-blood.md)** for memory, idle use, what isn't the same and
+how it was measured.
+
 ## Install
 
 ```sh
