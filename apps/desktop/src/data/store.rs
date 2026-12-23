@@ -188,13 +188,16 @@ impl Outcome {
     }
 }
 
-/// A finished action's change to a request, laid over every queue that lands until one fetched
-/// after it (numbered `from` or later) does: a fetch already on its way when the action finished
-/// would otherwise put the request back as it was. That later one is the forge's word, kept or not.
+/// An action's change to a request, laid over every queue that lands until one fetched after it
+/// finished (numbered `from` or later) does: a fetch already on its way by then would otherwise
+/// put the request back as it was. That later one is the forge's word, kept or not.
 struct Overlay {
     key: RequestKey,
     from: u64,
     change: Rc<dyn Fn(&mut MergeRequest)>,
+    /// The ticket of an edit still being saved. It shows before the forge answers, so no queue
+    /// that lands meanwhile was fetched after it.
+    saving: Option<u64>,
 }
 
 /// How long a walk waits on a part (a pipeline, usually) before it gives up.
@@ -1506,7 +1509,7 @@ impl Store {
         // An overlay goes once a fetch started after it lands for its account, or the account goes.
         let loaded: Vec<Forge> = results.iter().filter(|(_, r)| r.is_ok()).map(|(f, _)| *f).collect();
         let accounts: Vec<Forge> = self.accounts.keys().copied().chain(loaded.iter().copied()).collect();
-        self.overlays.retain(|o| accounts.contains(&o.key.forge) && !(fetch >= o.from && loaded.contains(&o.key.forge)));
+        self.overlays.retain(|o| accounts.contains(&o.key.forge) && !(o.saving.is_none() && fetch >= o.from && loaded.contains(&o.key.forge)));
         for (forge, result) in results {
             let account = self.accounts.entry(forge).or_default();
             match result {
@@ -2428,7 +2431,7 @@ impl Store {
                 self.verdicts_owed.remove(&key.id);
             }
             self.reshape(&key, &*change);
-            self.overlays.push(Overlay { key, from: self.refresh_gen + 1, change });
+            self.overlays.push(Overlay { key, from: self.refresh_gen + 1, change, saving: None });
         }
         if let Some((id, change)) = outcome.threads
             && let Some(Loadable::Loaded(threads)) = self.discussions.get(&id)
@@ -3556,7 +3559,7 @@ impl Store {
         item: &MergeRequest,
         label: &str,
         message: String,
-        change: impl Fn(&mut MergeRequest),
+        change: impl Fn(&mut MergeRequest) + 'static,
         undo: impl Fn(&mut MergeRequest, &MergeRequest) + Send + 'static,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> u64 {
@@ -3569,7 +3572,8 @@ impl Store {
             self.finished.insert(ticket, false);
             return ticket;
         }
-        let was = self.reshape(&item.key(), change).unwrap_or_else(|| item.clone());
+        let was = self.reshape(&item.key(), &change).unwrap_or_else(|| item.clone());
+        self.overlays.push(Overlay { key: item.key(), from: self.refresh_gen + 1, change: Rc::new(change), saving: Some(ticket) });
         self.busy = Some(label.into());
         let undo: Undo = Box::new(undo);
         self.bg.spawn(move || Msg::Edited { was, undo, result: answer.unwrap_or_else(work), message, ticket });
@@ -3579,9 +3583,18 @@ impl Store {
     fn landed_edit(&mut self, was: MergeRequest, undo: Undo, result: Result<(), String>, message: String, ticket: u64) {
         self.busy = None;
         self.finished.insert(ticket, result.is_ok());
+        let from = self.refresh_gen + 1;
+        let at = self.overlays.iter().position(|o| o.saving == Some(ticket));
         match result {
-            Ok(()) => self.show(&message),
+            Ok(()) => {
+                if let Some(at) = at {
+                    let saved = &mut self.overlays[at];
+                    (saved.saving, saved.from) = (None, from);
+                }
+                self.show(&message);
+            }
             Err(e) => {
+                at.map(|at| self.overlays.remove(at));
                 self.reshape(&was.key(), |m| undo(m, &was));
                 self.show(&e);
             }
@@ -3603,7 +3616,12 @@ impl Store {
             item,
             &format!("Asking {first}…"),
             format!("Asked {first} to review"),
-            move |m| m.reviewers.push(added.clone()),
+            // A queue it's laid over may have them already.
+            move |m| {
+                if !m.reviewers.iter().any(|r| same_reviewer(r, &added)) {
+                    m.reviewers.push(added.clone());
+                }
+            },
             move |m, _| m.reviewers.retain(|r| !same_reviewer(r, &undone)),
             move || it.kind().add_reviewer(&it, &who.username),
         );
@@ -3656,7 +3674,7 @@ impl Store {
             &format!("Asking {who} again…"),
             format!("Asked {who} again"),
             move |m| {
-                m.updated_at = at;
+                m.updated_at = m.updated_at.max(at);
                 for r in m.reviewers.iter_mut().filter(|r| asked.iter().any(|a| same_reviewer(r, a))) {
                     r.state = ReviewState::Unreviewed;
                 }
@@ -3691,13 +3709,14 @@ impl Store {
     pub fn set_open(&mut self, item: &MergeRequest, open: bool) {
         let it = item.clone();
         let (label, done) = if open { ("Reopening…", "Reopened") } else { ("Closing…", "Closed") };
+        let closed_at = (!open).then(Utc::now);
         self.perform_edit(
             item,
             label,
             format!("{done} {}", item.short_reference()),
             move |m| {
                 m.state = if open { "opened" } else { "closed" }.into();
-                m.closed_at = (!open).then(Utc::now);
+                m.closed_at = closed_at;
             },
             |m, was| {
                 m.state = was.state.clone();

@@ -5396,10 +5396,10 @@ mod landing_out_of_order {
 
     use super::finishing_a_review::scripted_on;
     use crate::app::App;
-    use crate::data::forge::Forge;
-    use crate::data::models::MergeRequest;
+    use crate::data::forge::{Forge, QueueResult};
+    use crate::data::models::{MergeRequest, Person};
     use crate::data::prefs;
-    use crate::data::store::{Account, description_moved};
+    use crate::data::store::{Account, Store, Written, description_moved};
 
     type Reply<'a> = (&'static str, Result<&'a str, &'a str>);
 
@@ -5416,11 +5416,53 @@ mod landing_out_of_order {
         (app, id)
     }
 
+    fn store() -> (Store, MergeRequest) {
+        let (app, id) = app(Forge::Gitlab, "231");
+        let item = app.store.item(&id).unwrap().clone();
+        (app.store, item)
+    }
+
     /// Changes the request in `accounts`, as the forge would list it.
     fn there(accounts: &mut BTreeMap<Forge, Account>, id: &str, change: impl Fn(&mut MergeRequest)) {
         for account in accounts.values_mut() {
             account.open.iter_mut().chain(&mut account.done).chain(&mut account.mine).filter(|m| m.id == id).for_each(&change);
         }
+    }
+
+    fn queue(accounts: &BTreeMap<Forge, Account>) -> Vec<(Forge, Result<QueueResult, String>)> {
+        let result = |a: &Account| QueueResult {
+            setting: a.setting.clone(),
+            me: a.me.clone().unwrap(),
+            open: a.open.clone(),
+            done: a.done.clone(),
+            mine: a.mine.clone(),
+            mine_error: None,
+        };
+        accounts.iter().map(|(f, a)| (*f, Ok(result(a)))).collect()
+    }
+
+    fn settle(store: &mut Store) {
+        for _ in 0..400 {
+            store.poll(0.0);
+            if store.busy.is_none() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the edit never landed");
+    }
+
+    fn retitle(store: &mut Store, item: &MergeRequest, title: &str) {
+        let from = Written { title: item.title.clone(), description: item.description.clone() };
+        store.edit_request(item, &from, title, &item.description);
+    }
+
+    fn title(store: &Store, id: &str) -> String {
+        store.item(id).unwrap().title.clone()
+    }
+
+    fn asked(store: &Store, id: &str) -> Vec<String> {
+        store.item(id).unwrap().reviewers.iter().map(|r| r.person.username.clone()).collect()
     }
 
     /// What was sent to change the request, out of everything that was called.
@@ -5506,5 +5548,70 @@ mod landing_out_of_order {
         assert!(saves(&calls).is_empty(), "{calls:#?}");
         assert_eq!(app.store.toast.as_deref(), Some("offline"));
         assert_eq!(app.editing_request(&id).unwrap().description.text, "Mine.");
+    }
+
+    #[test]
+    fn a_saved_title_stands_over_lists_read_before_it() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        let before = store.accounts.clone();
+        let stale = store.start_refresh();
+        store.answer = Some(Ok(()));
+        retitle(&mut store, &item, "Mine");
+        settle(&mut store);
+        store.land_queue(stale, queue(&before));
+        assert_eq!(title(&store, &item.id), "Mine");
+        // Lists read after it are the forge's word.
+        let fresh = store.start_refresh();
+        store.land_queue(fresh, queue(&before));
+        assert_eq!(title(&store, &item.id), item.title);
+    }
+
+    #[test]
+    fn a_title_being_saved_stands_over_lists_read_before_it() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        let before = store.accounts.clone();
+        let stale = store.start_refresh();
+        store.answer = Some(Ok(()));
+        retitle(&mut store, &item, "Mine");
+        store.land_queue(stale, queue(&before));
+        assert_eq!(title(&store, &item.id), "Mine", "while it's on its way");
+        settle(&mut store);
+        assert_eq!(title(&store, &item.id), "Mine", "and once it's saved");
+    }
+
+    #[test]
+    fn a_closed_request_stays_closed_over_lists_read_before_it() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        let before = store.accounts.clone();
+        let stale = store.start_refresh();
+        store.answer = Some(Ok(()));
+        store.set_open(&item, false);
+        settle(&mut store);
+        store.land_queue(stale, queue(&before));
+        assert!(!store.item(&item.id).unwrap().is_open());
+    }
+
+    #[test]
+    fn the_second_of_two_people_asked_in_a_row_stays_asked() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = store();
+        store.answer = Some(Ok(()));
+        store.add_reviewer(&item, &Person::new("zed", "Zed Zhao"));
+        settle(&mut store);
+        // The refresh that follows has read the first of them when the second goes out.
+        let before = store.accounts.clone();
+        let stale = store.start_refresh();
+        let now = store.item(&item.id).unwrap().clone();
+        store.answer = Some(Ok(()));
+        store.add_reviewer(&now, &Person::new("ivy", "Ivy Ito"));
+        settle(&mut store);
+        store.land_queue(stale, queue(&before));
+        let names = asked(&store, &item.id);
+        for who in ["zed", "ivy"] {
+            assert_eq!(names.iter().filter(|n| *n == who).count(), 1, "{who} is asked, once: {names:?}");
+        }
     }
 }
