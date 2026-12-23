@@ -58,6 +58,16 @@ fn hunks(file: &FileDiff) -> String {
     out
 }
 
+/// Marks each changed word of a line and its pair. The kit marks one run, from the first to the
+/// last.
+fn mark(hunk: &mut kit::Hunk) {
+    for at in 0..hunk.lines.len() {
+        let Some(on) = hunk.lines[at].pair.filter(|&on| on > at) else { continue };
+        let (removed, added) = styler::changed_ranges(&hunk.lines[at].text, &hunk.lines[on].text).unwrap_or_default();
+        (hunk.lines[at].changes, hunk.lines[on].changes) = (removed, added);
+    }
+}
+
 /// `file` as Inline has it: a removed line and the added one that edits it are one unchanged line
 /// of both numbers, holding the new text.
 pub fn inline(file: &kit::FileDiff) -> kit::FileDiff {
@@ -72,7 +82,10 @@ fn merge(hunk: &mut kit::Hunk) {
     let lines = std::mem::take(&mut hunk.lines);
     let edited = |(at, was): (usize, &kit::Line)| {
         let on = was.pair.filter(|&on| on > at)?;
-        styler::edit(&was.text, &lines[on].text).map(|_| (at, on, was.old))
+        let now = &lines[on];
+        // Two lines with no marks are too unlike to be one, or the same.
+        let marked = !was.changes.is_empty() || !now.changes.is_empty();
+        styler::place(&was.text, &now.text, &was.changes, &now.changes).filter(|_| marked).map(|_| (at, on, was.old))
     };
     let edits: Vec<_> = lines.iter().enumerate().filter_map(edited).collect();
     let mut rows = Vec::with_capacity(lines.len());
@@ -108,6 +121,7 @@ pub fn file(file: &FileDiff) -> kit::FileDiff {
     }
     let mut parsed = kit::parse(&patch);
     let mut out = if parsed.len() == 1 { parsed.remove(0) } else { blank() };
+    out.hunks.iter_mut().for_each(mark);
     out.old_path = (!file.new_file).then(|| file.old_path.clone());
     out.new_path = (!file.deleted_file).then(|| file.new_path.clone());
     out.status = if file.new_file {
@@ -252,7 +266,15 @@ mod tests {
         assert_eq!(kit_lines(&kit), mrow_lines(&file));
         let last = kit.hunks[1].lines.last().unwrap();
         assert_eq!((last.kind, last.new), (kit::LineKind::Added, Some(22)));
-        assert!(!last.changes.is_empty());
+    }
+
+    #[test]
+    fn each_changed_word_has_a_mark_of_its_own_and_two_unlike_lines_have_none() {
+        let file = made("a.rs", "a.rs", "@@ -1,2 +1,2 @@\n-let total = price(count, tax);\n+let sum = price(quantity, tax);\n old\n@@ -9 +9 @@\n-old\n+new\n");
+        let kit = super::file(&file);
+        let marked = |hunk: usize| -> Vec<Vec<&str>> { kit.hunks[hunk].lines.iter().map(|l| l.changes.iter().map(|r| &l.text[r.clone()]).collect()).collect() };
+        assert_eq!(marked(0), [vec!["total", "count"], vec!["sum", "quantity"], vec![]]);
+        assert_eq!(marked(1), [Vec::<&str>::new(), vec![]]);
     }
 
     #[test]

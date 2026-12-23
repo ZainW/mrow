@@ -683,6 +683,8 @@ pub(super) fn flat(tint: Color, under: Color) -> Color {
     Color { r: mix(tint.r, under.r), g: mix(tint.g, under.g), b: mix(tint.b, under.b), a: 1.0 }
 }
 
+pub(super) const WORD_WASH: f32 = 0.30;
+
 pub(crate) fn look(p: &Pal, k: &Kit) -> DiffLook {
     let (added, removed) = (flat(p.added_line, p.paper), flat(p.removed_line, p.paper));
     let picked = flat(p.amber.alpha(if p.dark { 0.16 } else { 0.14 }), p.paper);
@@ -694,11 +696,11 @@ pub(crate) fn look(p: &Pal, k: &Kit) -> DiffLook {
         .border(p.line)
         .header(p.paper)
         .hover(p.hover)
-        .added(added, added, flat(p.added_word, added))
+        .added(added, added, flat(p.added_word.alpha(WORD_WASH), added))
         .added_bar(p.green)
         .added_number(p.secondary)
         .added_count(p.green)
-        .removed(removed, removed, flat(p.removed_word, removed))
+        .removed(removed, removed, flat(p.removed_word.alpha(WORD_WASH), removed))
         .removed_bar(p.red)
         .removed_number(p.secondary)
         .removed_count(p.removed)

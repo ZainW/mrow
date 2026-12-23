@@ -11,15 +11,13 @@ use std::ops::Range;
 use rune::{Color, El, Span, TextHighlight, text};
 use rune_kit::diff::{self as kit, DiffRowKind, DiffRowMeta, DiffState, LineRef, Side};
 
-use super::diff_view::{code_font, flat};
+use super::diff_view::{WORD_WASH, code_font, flat};
 use super::{copying, find};
 use crate::data::diff::DiffLine;
 use crate::data::models::FileDiff;
 use crate::data::patch::Lines;
 use crate::data::styler;
 use crate::ui::theme::Pal;
-
-const WORD_WASH: f32 = 0.30;
 
 /// How far a sign reaches past its number's cell: that centres it in the room the kit leaves
 /// between a number and the code, where the "+" of a line that can be commented on covers it.

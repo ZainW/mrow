@@ -13,6 +13,11 @@ pub struct Edit {
 /// `None` when the two share too little, or a removed word has no place in the new text.
 pub fn edit(old: &str, new: &str) -> Option<Edit> {
     let (removed, inserted) = changed_ranges(old, new)?;
+    place(old, new, &removed, &inserted)
+}
+
+/// As [`edit`], of two texts whose `changed_ranges` are known.
+pub fn place(old: &str, new: &str, removed: &[Range<usize>], inserted: &[Range<usize>]) -> Option<Edit> {
     let blank = |text: &str, r: &Range<usize>| text[r.clone()].trim().is_empty();
     if removed.iter().all(|r| blank(old, r)) && inserted.iter().all(|r| blank(new, r)) {
         return Some(Edit { inserted: Vec::new(), cuts: Vec::new() });
@@ -23,11 +28,11 @@ pub fn edit(old: &str, new: &str) -> Option<Edit> {
     for r in removed {
         let kept = r.start - gone;
         gone += r.len();
-        if blank(old, &r) {
+        if blank(old, r) {
             continue;
         }
         let mut added = 0;
-        for i in &inserted {
+        for i in inserted {
             if kept <= i.start - added {
                 break;
             }
@@ -38,9 +43,9 @@ pub fn edit(old: &str, new: &str) -> Option<Edit> {
             return None;
         }
         last = at;
-        cuts.push((at, r));
+        cuts.push((at, r.clone()));
     }
-    Some(Edit { inserted, cuts })
+    Some(Edit { inserted: inserted.to_vec(), cuts })
 }
 
 impl Edit {
