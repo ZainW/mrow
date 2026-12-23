@@ -1058,7 +1058,7 @@ fn step_row(s: &App, p: &Pal, k: &Kit, chat: &Chat, step: &Entry, live: bool, la
             let body = step.text.trim().to_string();
             let long = body.chars().count() > 280;
             let mut c = col().w_full().gap(4.0).child(el().h(18.0).center_y().child(text(title).font(ui(12.0, MEDIUM)).color(p.secondary))).child({
-                let t = text(body).font(ui(12.0, 400.0).lines(1.45)).color(p.tertiary).wrap().selectable(true).selection_color(p.selection());
+                let t = text(body).font(ui(12.0, 400.0).lines(1.45)).color(p.tertiary).wrap().selectable(true).selection_style(p.quiet_selection());
                 if whole { t } else { t.max_lines(4) }
             });
             if long {

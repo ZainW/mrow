@@ -332,7 +332,13 @@ pub(super) fn section(s: &App, p: &Pal, page: &Page, c: usize) -> El {
     let mut card = col().w_full().gap(10.0).px(14.0).py(12.0).fill(p.paper).radius(10.0).border(1.0, p.strong_line).selection_group(true).child(top);
     if !commit.body.is_empty() {
         card = card.child(
-            text(commit.body.clone()).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap().selectable(true).selection_color(p.selection()).max_w(760.0),
+            text(commit.body.clone())
+                .font(ui(13.0, 400.0).lines(1.45))
+                .color(p.secondary)
+                .wrap()
+                .selectable(true)
+                .selection_style(p.quiet_selection())
+                .max_w(760.0),
         );
     }
     let mut by = row()

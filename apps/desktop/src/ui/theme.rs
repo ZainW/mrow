@@ -145,6 +145,12 @@ impl Pal {
         self.accent.alpha(0.3)
     }
 
+    /// [`Self::selection`] for text in a quieter ink than `text`, which has no contrast to spare
+    /// for a highlight under it: while it's selected, it takes the ink of ordinary text.
+    pub fn quiet_selection(&self) -> rune::SelectionStyle {
+        rune::SelectionStyle::new(self.selection()).ink(self.text).inactive(self.selection(), Some(self.text))
+    }
+
     /// What dims the window behind a sheet. On a dark theme it's black, as a shadow is. On a light
     /// one it's the theme's own ink: black takes a warm paper to a green-grey, and the ink, which
     /// is the paper's hue at its darkest, dims it to a deeper shade of itself.
@@ -428,6 +434,9 @@ mod tests {
         };
         for t in rex_themes::THEMES.iter().map(Pal::from_rex).chain([Pal::new(false), Pal::new(true)]) {
             let wash = t.selection();
+            for active in [true, false] {
+                assert_eq!(t.quiet_selection().pick(active), (wash, Some(t.text)), "quieter words read as these do");
+            }
             let encode = rune::theme::srgb_encode;
             // As the window blends it: in sRGB.
             let mix = |w: f32, u: f32| rune::theme::srgb_decode(encode(w) * wash.a + encode(u) * (1.0 - wash.a));

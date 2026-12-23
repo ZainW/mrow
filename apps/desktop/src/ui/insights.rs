@@ -566,7 +566,7 @@ fn colophon(p: &Pal, r: &Reading) -> El {
         .gap(3.0)
         .child(rune::rule(1.0, p.line))
         .child(text("What’s included").font(ui(12.0, MEDIUM)).color(p.text).single_line().pt(10.0))
-        .child(text(included(r)).font(ui(12.5, 400.0).lines(1.45)).color(p.secondary).wrap().max_w(540.0).selectable(true).selection_color(p.selection()))
+        .child(text(included(r)).font(ui(12.5, 400.0).lines(1.45)).color(p.secondary).wrap().max_w(540.0).selectable(true).selection_style(p.quiet_selection()))
 }
 
 #[cfg(test)]

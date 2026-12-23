@@ -293,15 +293,10 @@ fn head(p: &Pal, release: &Release) -> El {
         .child(text(keys(&release.headline)).font(serif(27.0, SEMIBOLD).lines(1.15).tracking(-0.2)).color(p.text).wrap());
     let mut r = row().w_full().gap(32.0).items_start().child(title);
     if let Some(hero) = &release.hero {
-        r = r.child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(6.0)
-                .pt(1.0)
-                .child(text(keys(&hero.title)).font(ui(14.0, SEMIBOLD)).color(p.text).wrap())
-                .child(text(keys(&hero.body)).font(ui(13.0, 400.0).lines(1.5)).color(p.secondary).wrap().selectable(true).selection_color(p.selection())),
-        );
+        r =
+            r.child(col().grow(1.0).min_w(0.0).gap(6.0).pt(1.0).child(text(keys(&hero.title)).font(ui(14.0, SEMIBOLD)).color(p.text).wrap()).child(
+                text(keys(&hero.body)).font(ui(13.0, 400.0).lines(1.5)).color(p.secondary).wrap().selectable(true).selection_style(p.quiet_selection()),
+            ));
     }
     r
 }
@@ -376,13 +371,9 @@ fn card(p: &Pal, feature: &Feature) -> El {
         .border(1.0, p.line)
         .child(el().w_full().h(72.0).radius(6.0).fill(p.well).clip_rounded(6.0).a11y_hidden().child(visual(p, feature.visual)))
         .child(
-            col()
-                .w_full()
-                .px(10.0)
-                .pb(10.0)
-                .gap(4.0)
-                .child(text(keys(&feature.title)).font(ui(13.0, SEMIBOLD)).color(p.text).wrap())
-                .child(text(keys(&feature.body)).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap().selectable(true).selection_color(p.selection())),
+            col().w_full().px(10.0).pb(10.0).gap(4.0).child(text(keys(&feature.title)).font(ui(13.0, SEMIBOLD)).color(p.text).wrap()).child(
+                text(keys(&feature.body)).font(ui(13.0, 400.0).lines(1.45)).color(p.secondary).wrap().selectable(true).selection_style(p.quiet_selection()),
+            ),
         )
 }
 

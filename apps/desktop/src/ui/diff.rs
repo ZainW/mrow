@@ -337,7 +337,8 @@ fn whole_operators(line: El, code: &str) -> El {
 
 /// A line's text, which selects with the lines around it.
 fn selectable_code(p: &Pal, code: El, key: &'static str) -> El {
-    code_cell(code).key(key).selectable(true).selection_color(p.selection())
+    let code = code_cell(code).key(key).selectable(true);
+    if key == ASIDE { code.selection_style(p.quiet_selection()) } else { code.selection_color(p.selection()) }
 }
 
 /// Paint continuation marks beside the laid-out text, so only the side that wraps gets marks.
@@ -1023,6 +1024,30 @@ mod tests {
         assert_eq!(drag(&mut rt, start(header), end(header)), words);
         let first = cells(&rt, FIRST)[0];
         assert_eq!(drag(&mut rt, start(header), end(first)), FIRST);
+    }
+
+    #[test]
+    fn a_selected_hunk_header_takes_the_ink_of_ordinary_text() {
+        let _serial = crate::test_support::serial();
+        let mut rt = open(inline);
+        rt.set_srgb_blend(false);
+        rt.frame(1.0 / 60.0);
+        let p = Pal::new(true);
+        let (header, _) = at(&rt, "@@");
+        // Its letters in each ink.
+        let drawn = |rt: &Runtime<App>| {
+            let letters = |ink: Color| {
+                let ink = ink.premul(1.0);
+                let on_it = |r: &[f32; 4]| r[1] >= header[1] && r[1] < header[1] + header[3] && r[0] >= header[0] && r[2] < 20.0;
+                rt.core().instances.iter().filter(|i| i.fill == ink && on_it(&i.rect)).count()
+            };
+            (letters(p.text), letters(p.tertiary))
+        };
+        let (plain, quiet) = drawn(&rt);
+        assert!(plain == 0 && quiet > 0, "{plain} {quiet}");
+        drag(&mut rt, start(header), end(header));
+        let (plain, quiet) = drawn(&rt);
+        assert!(plain > 0 && quiet == 0, "{plain} {quiet}");
     }
 
     #[cfg(target_os = "linux")]
