@@ -441,5 +441,42 @@ mod tests {
         let copied = clipboard.text().expect("the code was copied").to_string();
         assert!(copied.contains(file.lines[lines[1]].text.trim()), "{copied}");
         assert!(rt.state.line_comment.is_none() && rt.state.line_range.written.is_none());
+
+        let pasted = Rc::new(std::cell::RefCell::new(None));
+        let kept = pasted.clone();
+        rt.update(move |_, tx| tx.read_primary_selection(move |_: &mut App, text, _| *kept.borrow_mut() = text));
+        frames(&mut rt, 2);
+        assert_eq!(pasted.borrow_mut().take(), Some(copied), "a middle click pastes what a copy takes");
+    }
+
+    #[test]
+    fn a_press_on_a_number_takes_a_hover_card_down_and_none_opens_while_it_is_held() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(true, |app| {
+            crate::scene_line_range_thread(app);
+            prefs::update(|p| p.experimental_hover_cards = true);
+        });
+        frames(&mut rt, 10);
+        let card = |rt: &Runtime<App>| rt.elements().into_iter().any(|e| e.key.as_deref() == Some(crate::ui::hover::SURFACE) && !e.exiting);
+        let face =
+            rt.elements().into_iter().find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("hover-person-note-t1-"))).expect("a picture in the thread").rect;
+        let face = (face[0] + face[2] / 2.0, face[1] + face[3] / 2.0);
+        rt.pointer_move(face.0, face.1);
+        frames(&mut rt, 60);
+        assert!(card(&rt), "resting on a picture opens its card");
+        let code = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_deref().is_some_and(|t| t.replace('\u{200b}', "").trim() == "out.write_rows(&rows)?;"))
+            .expect("a line on screen")
+            .rect;
+        rt.pointer_move(code[0] - 24.0, code[1] + 8.0);
+        rt.pointer_down(code[0] - 24.0, code[1] + 8.0);
+        frames(&mut rt, 3);
+        assert!(!card(&rt), "the press takes the card down");
+        rt.pointer_move(face.0, face.1);
+        frames(&mut rt, 60);
+        assert!(!card(&rt), "and none opens while the lines are being picked");
+        rt.pointer_up(face.0, face.1);
     }
 }
