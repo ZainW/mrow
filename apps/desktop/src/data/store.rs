@@ -138,6 +138,15 @@ struct Resolving {
     want: bool,
 }
 
+/// Marks a thread's notes resolved or not. False when it isn't among `threads`.
+fn mark_resolved(threads: &mut [Discussion], thread: &str, resolved: bool) -> bool {
+    let Some(found) = threads.iter_mut().find(|t| t.id == thread) else { return false };
+    for note in found.notes.iter_mut().filter(|n| n.resolvable == Some(true)) {
+        note.resolved = Some(resolved);
+    }
+    true
+}
+
 /// The fewest of my own requests a forge's query can return when it has run out of pages
 /// (GitHub's two pages of 30). At or past this, the list may be cut short.
 const MINE_PAGE_FLOOR: usize = 60;
@@ -351,6 +360,9 @@ pub struct Store {
     pub walks: Vec<Walk>,
     /// Threads whose resolving (or reopening) the forge hasn't answered, by request and thread.
     resolving: HashMap<(String, String), Resolving>,
+    /// What the forge took of them since their request's threads were last asked for: a load on
+    /// its way may have read them before that.
+    settled: HashMap<(String, String), bool>,
     pub selected_id: Option<String>,
     /// Requests showing in windows of their own (the experimental review windows). A refresh
     /// keeps and loads their changes and threads again as it does the selected one's.
@@ -485,6 +497,7 @@ impl Default for Store {
             review_stacks: HashMap::new(),
             walks: Vec::new(),
             resolving: HashMap::new(),
+            settled: HashMap::new(),
             selected_id: None,
             windowed: Vec::new(),
             tabs: p.tabs,
@@ -1586,6 +1599,7 @@ impl Store {
         self.diffs.retain(|k, _| on_screen(k));
         self.discussions.retain(|k, _| on_screen(k));
         self.pending_reviews.retain(|k| self.discussions.contains_key(k));
+        self.settled.retain(|(id, _), _| self.discussions.contains_key(id));
         self.saved.forget(selected.as_deref());
         self.forget_jobs(selected.as_deref());
         self.forget_file_texts(selected.as_deref());
@@ -1697,6 +1711,7 @@ impl Store {
             self.discussions.insert(item.id.clone(), Loadable::Loading);
         }
         let request = self.start_request(format!("threads {}", item.id));
+        self.settled.retain(|(id, _), _| *id != item.id);
         self.saved.asked.insert(format!("threads {}", item.id), item.updated_at);
         let item = item.clone();
         self.bg.spawn(move || Msg::Threads { id: item.id.clone(), request, result: item.kind().discussions(&item) });
@@ -2114,6 +2129,9 @@ impl Store {
     /// was pressed last goes out now, unless that's what the forge has already.
     fn landed_resolved(&mut self, id: String, thread: String, resolved: bool, result: Result<(), String>) {
         let Some(mut ask) = self.resolving.remove(&(id.clone(), thread.clone())) else { return };
+        if result.is_ok() {
+            self.settled.insert((id.clone(), thread.clone()), resolved);
+        }
         match result {
             Ok(()) if ask.want != resolved => {
                 ask.has = resolved;
@@ -2132,18 +2150,35 @@ impl Store {
                 self.show(&format!("Couldn’t {verb} the thread: {e}"));
             }
         }
+        self.keep_detail(&id);
     }
 
-    /// Marks a loaded thread's notes resolved or not. False when the thread isn't there.
+    /// Shows a loaded thread resolved or not. False when the thread isn't there.
     fn show_resolved(&mut self, id: &str, thread: &str, resolved: bool) -> bool {
         let Some(Loadable::Loaded(threads)) = self.discussions.get(id) else { return false };
-        let Some(at) = threads.iter().position(|t| t.id == thread) else { return false };
         let mut threads = threads.as_ref().clone();
-        for note in threads[at].notes.iter_mut().filter(|n| n.resolvable == Some(true)) {
-            note.resolved = Some(resolved);
+        let found = mark_resolved(&mut threads, thread, resolved);
+        if found {
+            self.discussions.insert(id.to_string(), Loadable::Loaded(Rc::new(threads)));
+        }
+        found
+    }
+
+    /// Shows a request's threads as just read, with what I've resolved and reopened since they
+    /// were. `fresh` from the forge, they say what a refusal of one still on its way goes back to;
+    /// from disk they don't.
+    fn show_threads(&mut self, id: &str, mut threads: Vec<Discussion>, fresh: bool) {
+        for ((_, thread), took) in self.settled.iter().filter(|((of, _), _)| of == id) {
+            mark_resolved(&mut threads, thread, *took);
+        }
+        for ((_, thread), ask) in self.resolving.iter_mut().filter(|((of, _), _)| of == id) {
+            let said = threads.iter().find(|t| t.id == *thread).and_then(|t| t.notes.iter().find(|n| n.resolvable == Some(true)));
+            if let Some(note) = said.filter(|_| fresh) {
+                ask.has = note.resolved == Some(true);
+            }
+            mark_resolved(&mut threads, thread, ask.want);
         }
         self.discussions.insert(id.to_string(), Loadable::Loaded(Rc::new(threads)));
-        true
     }
 
     // MARK: Reviews
@@ -2579,13 +2614,7 @@ impl Store {
                             }
                             personal.extend(self.thread_events(&id, &threads));
                             let threads = threads.into_iter().filter(|t| !t.notes.iter().all(|n| n.system)).collect();
-                            self.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(threads)));
-                            // They may have been read before a change that's still on its way.
-                            let on_their_way: Vec<_> =
-                                self.resolving.iter().filter(|((of, _), _)| *of == id).map(|((_, t), ask)| (t.clone(), ask.want)).collect();
-                            for (thread, want) in on_their_way {
-                                self.show_resolved(&id, &thread, want);
-                            }
+                            self.show_threads(&id, threads, true);
                             self.saved.landed(format!("threads {id}"));
                             self.keep_detail(&id);
                         }
@@ -3967,7 +3996,7 @@ impl Store {
             self.saved.basis.insert(format!("diffs {id}"), detail.updated_at);
         }
         if threads {
-            self.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(detail.threads)));
+            self.show_threads(&id, detail.threads, false);
             self.saved.basis.insert(format!("threads {id}"), detail.updated_at);
         }
         if diffs && threads {
@@ -3976,7 +4005,8 @@ impl Store {
     }
 
     /// Keeps a request's changes and threads for the next launch, once both have loaded for it
-    /// as it stands now (a load asked before it last changed doesn't count).
+    /// as it stands now (a load asked before it last changed doesn't count). A thread whose
+    /// resolving is still on its way is kept as the forge has it.
     fn keep_detail(&mut self, id: &str) {
         if self.offline || self.saved.disk.is_none() || self.selected_id.as_deref() != Some(id) {
             return;
@@ -3987,13 +4017,17 @@ impl Store {
             return;
         }
         let (Some(Loadable::Loaded(files)), Some(Loadable::Loaded(threads))) = (self.diffs.get(id), self.discussions.get(id)) else { return };
+        let mut threads = threads.as_ref().clone();
+        for ((_, thread), ask) in self.resolving.iter().filter(|((of, _), _)| of == id) {
+            mark_resolved(&mut threads, thread, ask.has);
+        }
         let refs = self.diff_refs.get(id);
-        let print = cache::fingerprint(updated_at, files, refs, threads);
+        let print = cache::fingerprint(updated_at, files, refs, &threads);
         if self.saved.kept.get(id) == Some(&print) {
             return;
         }
         if let Some(disk) = &self.saved.disk {
-            disk.write_detail(id, updated_at, files, refs, threads);
+            disk.write_detail(id, updated_at, files, refs, &threads);
         }
         self.saved.kept.insert(id.to_string(), print);
     }

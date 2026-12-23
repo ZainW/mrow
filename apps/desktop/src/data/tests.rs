@@ -2493,6 +2493,35 @@ mod saved {
         assert_eq!(kept().title, "Mine");
     }
 
+    #[test]
+    fn a_resolve_the_forge_hasnt_taken_isnt_kept() {
+        for answer in [Ok(()), Err("no".to_string())] {
+            let dir = Dir::new("unresolved");
+            let (accounts, diffs, _) = crate::fixtures::load();
+            let mut store = live(&dir);
+            fetch(&mut store, &accounts);
+            let id = store.selected_id.clone().unwrap();
+            let item = store.item(&id).unwrap().clone();
+            let mut thread = crate::fixtures::inbox_reply();
+            thread.notes.iter_mut().for_each(|n| (n.resolvable, n.resolved) = (Some(true), Some(false)));
+            load(&mut store, &id, diffs[&id].clone(), vec![thread.clone()]);
+            let kept = || dir.disk().read_detail(&id, item.updated_at).unwrap().threads[0].notes[0].resolved == Some(true);
+            assert!(!kept());
+
+            store.set_resolved(&item, &thread, true);
+            // Its changes load again meanwhile, and are kept with the threads.
+            fetch(&mut store, &accounts);
+            store.bg.send(Msg::Threads { id: id.clone(), request: 2, result: Ok((vec![thread.clone()], false)) });
+            store.bg.send(Msg::Diffs { id: id.clone(), request: 2, result: Ok((diffs[&id][..1].to_vec(), None)) });
+            store.poll(0.0);
+            assert!(!kept(), "it shows resolved, and the forge hasn't said so");
+            let took = answer.is_ok();
+            store.bg.send(Msg::Resolved { id: id.clone(), thread: thread.id.clone(), resolved: true, result: answer });
+            store.poll(0.0);
+            assert_eq!(kept(), took);
+        }
+    }
+
     /// Three launches: the first refresh, a launch that finds the same, and one after a review
     /// was asked while Mrow was closed. Returns what the last found.
     fn three_launches(dir: &Dir) -> Vec<(String, Kind)> {
@@ -4558,7 +4587,7 @@ mod resolving_threads {
     use crate::data::cli::TAPE;
     use crate::data::models::{Discussion, MergeRequest};
     use crate::data::prefs;
-    use crate::data::store::{Loadable, Store};
+    use crate::data::store::{Loadable, Msg, Store};
 
     /// A request with one open thread on screen.
     fn store() -> (Store, MergeRequest, Discussion) {
@@ -4622,6 +4651,69 @@ mod resolving_threads {
             assert_eq!(resolved(&store, &item), stands);
             assert_eq!(store.toast.as_deref(), Some(said));
         }
+    }
+
+    /// Starts a load of the request's threads, the `n`th here, that `read` lands.
+    fn ask(store: &mut Store, item: &MergeRequest) {
+        let shown = store.discussions.remove(&item.id).unwrap();
+        store.load_details_if_needed(item);
+        store.discussions.insert(item.id.clone(), shown);
+    }
+
+    fn read(store: &mut Store, item: &MergeRequest, n: u64, resolved: bool) {
+        let mut threads = store.discussions[&item.id].value().unwrap().as_ref().clone();
+        threads[0].notes.iter_mut().for_each(|n| n.resolved = Some(resolved));
+        store.bg.send(Msg::Threads { id: item.id.clone(), request: n, result: Ok((threads, false)) });
+        store.poll(0.0);
+    }
+
+    fn answered(store: &mut Store, item: &MergeRequest, thread: &Discussion, resolved: bool, result: Result<(), String>) {
+        store.bg.send(Msg::Resolved { id: item.id.clone(), thread: thread.id.clone(), resolved, result });
+        store.poll(0.0);
+    }
+
+    #[test]
+    fn refused_it_stands_as_a_load_meanwhile_found_it() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item, thread) = store();
+        store.bg.inert = true;
+        store.set_resolved(&item, &thread, true);
+        ask(&mut store, &item);
+        // Someone else resolved it first.
+        read(&mut store, &item, 1, true);
+        assert!(resolved(&store, &item));
+        answered(&mut store, &item, &thread, true, Err("no".into()));
+        assert!(resolved(&store, &item), "the forge has it resolved");
+    }
+
+    #[test]
+    fn threads_read_before_it_was_resolved_dont_open_it_again() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item, thread) = store();
+        store.bg.inert = true;
+        ask(&mut store, &item);
+        store.set_resolved(&item, &thread, true);
+        answered(&mut store, &item, &thread, true, Ok(()));
+        read(&mut store, &item, 1, false);
+        assert!(resolved(&store, &item), "asked for before it was resolved");
+        // Threads asked for after it are the forge's word.
+        ask(&mut store, &item);
+        read(&mut store, &item, 2, false);
+        assert!(!resolved(&store, &item));
+    }
+
+    #[test]
+    fn a_refused_reopening_goes_back_to_resolved_over_threads_read_before_that() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item, thread) = store();
+        store.bg.inert = true;
+        ask(&mut store, &item);
+        store.set_resolved(&item, &thread, true);
+        answered(&mut store, &item, &thread, true, Ok(()));
+        store.set_resolved(&item, &thread, false);
+        read(&mut store, &item, 1, false);
+        answered(&mut store, &item, &thread, false, Err("no".into()));
+        assert!(resolved(&store, &item));
     }
 
     #[test]
