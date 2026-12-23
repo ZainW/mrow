@@ -5,7 +5,7 @@ Start site, pnpm).
 
 ## Commands
 
-- App (`apps/desktop`): `cargo build`, `cargo test`.
+- App (`apps/desktop`): `cargo build`, `scripts/test.sh [part of a name]` (`cargo test` over several processes, since tests that share the settings wait on one lock).
   - Install on macOS: `scripts/install.sh` builds `dist/Mrow.app` (bundle id `com.zain.mrow`) and
     replaces `~/Applications/Mrow.app`. `scripts/dmg.sh` wraps that bundle in the disk image
     releases ship, zipped as `mrow-<version>-macos-aarch64.zip`, beside the archive (the archive is what the updater and `get.sh` fetch).
