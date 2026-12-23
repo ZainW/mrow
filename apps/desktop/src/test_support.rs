@@ -13,3 +13,10 @@ pub(crate) fn serial() -> MutexGuard<'static, ()> {
     // it needs, so there's nothing to lose by carrying on.
     SHARED.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// Puts each of my own requests at a commit, as a forge's queue does: a merge names it.
+pub fn with_heads(accounts: &mut std::collections::BTreeMap<crate::data::forge::Forge, crate::data::store::Account>) {
+    for item in accounts.values_mut().flat_map(|account| &mut account.mine) {
+        item.head_sha = Some("a".repeat(40));
+    }
+}

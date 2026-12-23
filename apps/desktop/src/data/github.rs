@@ -969,10 +969,14 @@ pub(super) fn review_of(verdict: Verdict, body: &str, sha: Option<&str>) -> Valu
 }
 
 /// Whether GitHub refused a review because its commit isn't one of the pull request's any more
-/// (a force-push drops it): a 422 about `commit_id`.
+/// (a force-push drops it), a 422 about `commit_id`, or a merge because the head isn't the
+/// commit's: "Head branch was modified. Review and try the merge again."
 pub(super) fn head_moved(error: &str) -> bool {
     let error = error.to_lowercase();
-    error.contains("commit_id") || error.contains("commit sha") && error.contains("not part of")
+    error.contains("commit_id")
+        || error.contains("commit sha") && error.contains("not part of")
+        || error.contains("head branch was modified")
+        || error.contains("expected head")
 }
 
 fn post_review(item: &MergeRequest, review: &Value) -> Result<(), String> {
@@ -992,21 +996,24 @@ pub fn unapprove(item: &MergeRequest) -> Result<(), String> {
     item.cli().send(&format!("{}/reviews/{}/dismissals", base(item), mine.id), "PUT", &json!({ "message": "Approval revoked.", "event": "DISMISS" })).map(drop)
 }
 
-/// Merges it the way the repository merges for me (a merge commit when that's unknown).
-pub fn merge(item: &MergeRequest) -> Result<(), String> {
+/// Merges the commit `sha` the way the repository merges for me (a merge commit when that's
+/// unknown). GitHub refuses with a 409 when it isn't the head any more.
+pub fn merge(item: &MergeRequest, sha: &str) -> Result<(), String> {
     let method = item.merge_method.as_deref().unwrap_or("merge");
-    item.cli().send(&format!("{}/merge", base(item)), "PUT", &json!({ "merge_method": method })).map(drop)
+    item.cli().send(&format!("{}/merge", base(item)), "PUT", &json!({ "merge_method": method, "sha": sha })).map(drop)
 }
 
-/// Turns auto-merge on or off: GitHub merges it once its requirements are met.
-pub fn set_auto_merge(item: &MergeRequest, on: bool) -> Result<(), String> {
-    let query = if on {
+/// Has GitHub merge the commit `at` once its requirements are met, or with none turns that off.
+pub fn set_auto_merge(item: &MergeRequest, at: Option<&str>) -> Result<(), String> {
+    let query = if at.is_some() {
         let method = item.merge_method.as_deref().unwrap_or("merge").to_uppercase();
-        format!("mutation($id: ID!) {{ enablePullRequestAutoMerge(input: {{ pullRequestId: $id, mergeMethod: {method} }}) {{ clientMutationId }} }}")
+        format!(
+            "mutation($id: ID!, $head: GitObjectID!) {{ enablePullRequestAutoMerge(input: {{ pullRequestId: $id, mergeMethod: {method}, expectedHeadOid: $head }}) {{ clientMutationId }} }}"
+        )
     } else {
         "mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }".to_string()
     };
-    item.cli().graphql::<Value>(&query, &[("id", Some(item.id.clone()))], &[]).map(drop)
+    item.cli().graphql::<Value>(&query, &[("id", Some(item.id.clone())), ("head", at.map(String::from))], &[]).map(drop)
 }
 
 pub fn mark_ready(item: &MergeRequest) -> Result<(), String> {
@@ -1244,9 +1251,10 @@ pub(super) fn file_args(project: &str, path: &str, rev: &str) -> Vec<String> {
 
 // MARK: Managing my own
 
-const PEOPLE: &str = "query($owner: String!, $name: String!, $query: String) {
+/// What's typed goes in `$search`: `gh` takes the query itself as `query`, and refuses a second.
+const PEOPLE: &str = "query($owner: String!, $name: String!, $search: String) {
       repository(owner: $owner, name: $name) {
-        assignableUsers(query: $query, first: 100) { nodes { login name avatarUrl } }
+        assignableUsers(query: $search, first: 100) { nodes { login name avatarUrl } }
       }
     }";
 
@@ -1265,7 +1273,7 @@ struct PeopleRepo {
 pub fn find_people(item: &MergeRequest, query: &str) -> Result<Vec<Person>, String> {
     let (owner, name) = item.project_path.split_once('/').ok_or("GitHub didn’t say whose repository this is.")?;
     let query = query.trim();
-    let vars = [("owner", Some(owner.to_string())), ("name", Some(name.to_string())), ("query", (!query.is_empty()).then(|| query.to_string()))];
+    let vars = [("owner", Some(owner.to_string())), ("name", Some(name.to_string())), ("search", (!query.is_empty()).then(|| query.to_string()))];
     let payload: PeoplePayload = item.cli().graphql(PEOPLE, &vars, &[])?;
     Ok(people_of(payload))
 }

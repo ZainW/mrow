@@ -697,7 +697,8 @@ mod mine_list {
 
     fn store() -> Store {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
-        let (accounts, diffs, threads) = crate::fixtures::load();
+        let (mut accounts, diffs, threads) = crate::fixtures::load();
+        crate::test_support::with_heads(&mut accounts);
         let mut store = Store::default();
         store.load_fixture(accounts, diffs, threads);
         store.forge = Forge::Gitlab;
@@ -1719,7 +1720,8 @@ mod shown_on_success {
 
     fn store() -> (Store, MergeRequest) {
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
-        let (accounts, diffs, threads) = crate::fixtures::load();
+        let (mut accounts, diffs, threads) = crate::fixtures::load();
+        crate::test_support::with_heads(&mut accounts);
         let mut store = Store::default();
         store.load_fixture(accounts, diffs, threads);
         let item = store.visible_items()[0].clone();
@@ -3925,7 +3927,7 @@ mod line_ranges {
 mod approving_what_was_read {
     use crate::data::forge::Forge;
     use crate::data::models::{DiffRefs, MergeRequest, ReviewState, Verdict};
-    use crate::data::store::{HEAD_MOVED, Store};
+    use crate::data::store::{AUTO_MERGE_MOVED, HEAD_MOVED, MERGE_MOVED, NO_HEAD, Store};
     use crate::data::{github, gitlab, prefs};
 
     fn store() -> (Store, MergeRequest) {
@@ -3996,6 +3998,74 @@ mod approving_what_was_read {
         store.answer = Some(Ok(()));
         store.submit_review(&item, Verdict::Comment, "A thought".into());
         assert!(store.busy.is_some());
+    }
+
+    /// A request of mine that's ready to merge, its changes on screen at one commit.
+    fn ready() -> (Store, MergeRequest) {
+        let (mut store, _) = store();
+        let item = store.mine().iter().find(|m| m.iid == "240").unwrap().clone();
+        store.diff_refs.insert(item.id.clone(), DiffRefs { base_sha: "0".into(), start_sha: "0".into(), head_sha: "a".repeat(40) });
+        (store, item)
+    }
+
+    #[test]
+    fn a_merge_over_commits_i_havent_seen_isnt_sent() {
+        let _serial = crate::test_support::serial();
+        for (act, said) in [
+            ((|s: &mut Store, m: &MergeRequest| s.merge(m)) as fn(&mut Store, &MergeRequest), MERGE_MOVED),
+            (|s, m| s.merge_stack(m), MERGE_MOVED),
+            (|s, m| s.set_auto_merge(m, true), AUTO_MERGE_MOVED),
+        ] {
+            let (mut store, item) = ready();
+            store.set_head(&item.id, "b".repeat(40));
+            store.answer = Some(Ok(()));
+            act(&mut store, &item);
+            assert!(store.busy.is_none() && !store.walking(), "nothing was sent");
+            assert_eq!(store.toast.as_deref(), Some(said));
+            // At the head on screen, it goes.
+            store.set_head(&item.id, "a".repeat(40));
+            act(&mut store, &item);
+            assert!(store.busy.is_some());
+        }
+    }
+
+    #[test]
+    fn a_merge_that_can_name_no_commit_isnt_sent() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item) = ready();
+        store.diff_refs.clear();
+        store.answer = Some(Ok(()));
+        store.merge(&item);
+        assert!(store.busy.is_none());
+        assert_eq!(store.toast.as_deref(), Some(NO_HEAD));
+    }
+
+    #[test]
+    fn a_forge_refusing_a_merge_over_a_newer_head_says_so() {
+        assert!(Forge::Github.head_moved("gh: Head branch was modified. Review and try the merge again. (HTTP 409)"));
+        assert!(Forge::Gitlab.head_moved("glab: SHA does not match HEAD of source branch (HTTP 409)"));
+        assert!(!Forge::Github.head_moved("gh: Pull Request is not mergeable (HTTP 405)"));
+    }
+
+    #[test]
+    fn a_stack_stops_at_a_part_pushed_to_since_i_agreed() {
+        let _serial = crate::test_support::serial();
+        let (mut store, bottom) = ready();
+        let part = |store: &Store, iid: &str| store.mine().iter().find(|m| m.iid == iid).cloned();
+        store.set_head(&bottom.id, "a".repeat(40));
+        let second = part(&store, "241").unwrap();
+        store.set_head(&second.id, "c".repeat(40));
+        store.merge_stack(&bottom);
+        assert!(store.walking());
+        // The bottom merged, and the second is on main and ready, at another commit.
+        let mine = &mut store.accounts.get_mut(&Forge::Gitlab).unwrap().mine;
+        mine.retain(|m| m.iid != "240");
+        mine.iter_mut().find(|m| m.iid == "241").unwrap().target_branch = "main".into();
+        store.set_head(&second.id, "d".repeat(40));
+        store.answer = Some(Ok(()));
+        store.advance_walks();
+        assert!(!store.walking() && store.busy.is_none(), "nothing was sent");
+        assert_eq!(store.toast.as_deref(), Some(format!("Stopped merging the stack at !241: {MERGE_MOVED}").as_str()));
     }
 
     #[test]
@@ -4294,6 +4364,49 @@ mod all_accounts {
     }
 
     #[test]
+    fn the_name_i_type_is_a_field_of_its_own_to_the_cli() {
+        let _serial = crate::test_support::serial();
+        let mut store = store();
+        let item = store.item_by_iid(Forge::Github, "44").unwrap();
+        let tape = reached(&mut store, |s| s.find_people(&item, "ze"));
+        let (_, asked) = tape.iter().find(|(_, args)| args.contains("assignableUsers")).expect("it asks who can review");
+        assert_eq!(asked.matches("-f query=").count(), 1, "`gh` refuses a second `query`: {asked}");
+        assert!(asked.contains("-f search=ze"), "{asked}");
+    }
+
+    /// The calls a merge made, on the request each account has ready.
+    fn merging(act: impl Fn(&mut Store, &MergeRequest)) -> Vec<String> {
+        [(Forge::Gitlab, "231"), (Forge::Github, "44")]
+            .map(|(forge, iid)| {
+                let mut store = store();
+                let item = store.item_by_iid(forge, iid).unwrap();
+                store.set_head(&item.id, "b".repeat(40));
+                let tape = reached(&mut store, |s| act(s, &item));
+                let merges = tape.into_iter().map(|(_, args)| args).filter(|args| args.ends_with("/merge") || args.contains("AutoMerge("));
+                merges.collect::<Vec<_>>().join("\n")
+            })
+            .into()
+    }
+
+    #[test]
+    fn a_merge_names_the_commit_i_was_shown() {
+        let _serial = crate::test_support::serial();
+        let head = "b".repeat(40);
+        for merge in merging(|s, m| s.merge(m)) {
+            assert!(merge.contains(&format!("\"sha\":\"{head}\"")), "{merge}");
+        }
+        let auto = merging(|s, m| s.set_auto_merge(m, true));
+        assert!(auto[0].contains(&format!("\"sha\":\"{head}\"")) && auto[0].contains("\"auto_merge\":true"), "{}", auto[0]);
+        assert!(auto[1].contains("expectedHeadOid: $head") && auto[1].contains(&format!("-f head={head}")), "{}", auto[1]);
+        // Turning it off merges nothing, so it goes whatever the head.
+        let off = merging(|s, m| {
+            s.set_head(&m.id, String::new());
+            s.set_auto_merge(m, false);
+        });
+        assert!(off[1].contains("disablePullRequestAutoMerge") && !off[1].contains("head="), "{}", off[1]);
+    }
+
+    #[test]
     fn what_a_request_shows_is_read_from_its_own_forge() {
         let _serial = crate::test_support::serial();
         // Opening one loads its changes and threads; the jobs come with the Overview.
@@ -4313,6 +4426,93 @@ mod all_accounts {
         assert_eq!(store.me_of(Forge::Gitlab).map(|p| p.username.as_str()), Some("robin"));
         let github = store.item_by_iid(Forge::Github, "44").unwrap();
         assert!(store.is_mine(&github), "mine is told by the request's own account");
+    }
+}
+
+/// A thread shows what I pressed at once, and what the forge has once it answers.
+mod resolving_threads {
+    use std::rc::Rc;
+
+    use crate::data::cli::TAPE;
+    use crate::data::models::{Discussion, MergeRequest};
+    use crate::data::prefs;
+    use crate::data::store::{Loadable, Store};
+
+    /// A request with one open thread on screen.
+    fn store() -> (Store, MergeRequest, Discussion) {
+        prefs::set_ephemeral(Some(prefs::Prefs::default()));
+        let (accounts, diffs, threads) = crate::fixtures::load();
+        let mut store = Store::default();
+        store.load_fixture(accounts, diffs, threads);
+        let item = store.visible_items()[0].clone();
+        let mut thread = crate::fixtures::inbox_reply();
+        thread.notes.iter_mut().for_each(|n| (n.resolvable, n.resolved) = (Some(true), Some(false)));
+        store.discussions.insert(item.id.clone(), Loadable::Loaded(Rc::new(vec![thread.clone()])));
+        // Nothing is left to read ahead: the thread's own calls are all that go out.
+        for id in store.every_id() {
+            store.diffs.entry(id.clone()).or_insert_with(|| Loadable::Loaded(Rc::new(vec![])));
+            store.discussions.entry(id).or_insert_with(|| Loadable::Loaded(Rc::new(vec![])));
+        }
+        *TAPE.lock().unwrap() = Some(Vec::new());
+        store.hold_refreshes();
+        (store, item, thread)
+    }
+
+    fn resolved(store: &Store, item: &MergeRequest) -> bool {
+        store.discussions[&item.id].value().unwrap()[0].notes[0].resolved == Some(true)
+    }
+
+    /// Lands every answer on its way, the forge saying `then` to any the first one sets off.
+    fn land(store: &mut Store, then: Option<Result<(), String>>) {
+        store.answer = then;
+        for _ in 0..40 {
+            store.poll(0.0);
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        let reached = TAPE.lock().unwrap().take().unwrap_or_default();
+        assert!(reached.is_empty(), "every answer was the test's own: {reached:#?}");
+    }
+
+    #[test]
+    fn pressed_twice_and_refused_it_stands_as_the_forge_has_it() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item, thread) = store();
+        store.answer = Some(Err("no".into()));
+        store.set_resolved(&item, &thread, true);
+        store.answer = Some(Err("no".into()));
+        store.set_resolved(&item, &thread, false);
+        land(&mut store, Some(Err("no".into())));
+        assert!(!resolved(&store, &item), "the forge never resolved it");
+        assert_eq!(store.toast.as_deref(), Some("Couldn’t resolve the thread: no"));
+    }
+
+    #[test]
+    fn what_i_pressed_last_goes_out_once_the_first_lands() {
+        let _serial = crate::test_support::serial();
+        for (second, stands) in [(Ok(()), false), (Err("no".to_string()), true)] {
+            let (mut store, item, thread) = store();
+            store.answer = Some(Ok(()));
+            store.set_resolved(&item, &thread, true);
+            store.set_resolved(&item, &thread, false);
+            assert!(!resolved(&store, &item), "it shows what I pressed last");
+            let said = if second.is_ok() { "Reopened the thread" } else { "Couldn’t reopen the thread: no" };
+            land(&mut store, Some(second));
+            assert_eq!(resolved(&store, &item), stands);
+            assert_eq!(store.toast.as_deref(), Some(said));
+        }
+    }
+
+    #[test]
+    fn pressed_three_times_it_asks_the_forge_once() {
+        let _serial = crate::test_support::serial();
+        let (mut store, item, thread) = store();
+        store.answer = Some(Ok(()));
+        for want in [true, false, true] {
+            store.set_resolved(&item, &thread, want);
+        }
+        land(&mut store, Some(Err("asked twice".into())));
+        assert!(resolved(&store, &item));
+        assert_eq!(store.toast.as_deref(), Some("Resolved the thread"));
     }
 }
 

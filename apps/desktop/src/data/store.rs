@@ -116,6 +116,9 @@ pub enum MineLine {
 pub struct Walk {
     /// The parts still to merge, bottom first.
     pub ids: Vec<String>,
+    /// The commit each part was at when the merge was asked for. One that has moved since has
+    /// commits nobody agreed to merge, and ends the walk.
+    heads: HashMap<String, String>,
     /// The branch the whole stack lands on.
     pub target: String,
     pub forge: Forge,
@@ -124,6 +127,15 @@ pub struct Walk {
     merged: Vec<String>,
     /// When it last did something; a walk that only waits gives up after `WALK_PATIENCE_MINUTES`.
     moved_at: Date,
+}
+
+/// A thread being resolved, or reopened: one change on its way, and what was pressed since.
+struct Resolving {
+    item: MergeRequest,
+    thread: Discussion,
+    /// What the forge last said it is, which a refusal puts back.
+    has: bool,
+    want: bool,
 }
 
 /// The fewest of my own requests a forge's query can return when it has run out of pages
@@ -228,12 +240,11 @@ pub enum Msg {
         request: u64,
         result: Result<(Vec<Discussion>, bool), String>,
     },
-    /// A thread was resolved or reopened, already shown so; `was` is how it stood before, to
-    /// go back to if the forge said no.
+    /// A thread was resolved or reopened, already shown so (see `Resolving`).
     Resolved {
         id: String,
         thread: String,
-        was: bool,
+        resolved: bool,
         result: Result<(), String>,
     },
     /// An approve, comment or reply finished. `reload` names a merge request whose threads to reload.
@@ -327,6 +338,8 @@ pub struct Store {
     pub(crate) review_stacks: HashMap<RequestKey, (Date, Vec<super::stack::Part>)>,
     /// Stacks being merged part by part.
     pub walks: Vec<Walk>,
+    /// Threads whose resolving (or reopening) the forge hasn't answered, by request and thread.
+    resolving: HashMap<(String, String), Resolving>,
     pub selected_id: Option<String>,
     /// Requests showing in windows of their own (the experimental review windows). A refresh
     /// keeps and loads their changes and threads again as it does the selected one's.
@@ -458,6 +471,7 @@ impl Default for Store {
             open_stacks: HashSet::new(),
             review_stacks: HashMap::new(),
             walks: Vec::new(),
+            resolving: HashMap::new(),
             selected_id: None,
             windowed: Vec::new(),
             tabs: p.tabs,
@@ -1753,15 +1767,39 @@ impl Store {
         });
     }
 
+    /// The commit a merge of `item` names: the head its changes on screen were loaded at, or with
+    /// none loaded the one the last refresh found. Every merge names one, since one that doesn't
+    /// takes whatever was pushed by the time it arrives. None when the request has moved past
+    /// what's on screen, which says `moved` and loads the changes, or when no head is known.
+    fn head_to_merge(&mut self, item: &MergeRequest, moved: &str) -> Option<String> {
+        if self.changes_moved(item) {
+            self.show(moved);
+            self.reload_changes(item);
+            return None;
+        }
+        let head = self.read_head(item).or_else(|| self.item(&item.id).unwrap_or(item).head_sha.clone());
+        if head.is_none() {
+            self.show(NO_HEAD);
+        }
+        head
+    }
+
     /// Merges one of my merge requests, if nothing blocks it.
     pub fn merge(&mut self, item: &MergeRequest) {
         if !self.is_mine(item) || self.status_of(item).standing != Standing::Ready {
             self.show("It isn’t ready to merge.");
             return;
         }
+        let Some(sha) = self.head_to_merge(item, MERGE_MOVED) else { return };
+        self.send_merge(item, sha);
+    }
+
+    fn send_merge(&mut self, item: &MergeRequest, sha: String) {
         let it = item.clone();
         let label = format!("Merging {}…", item.reference());
-        self.perform(&label, format!("Merged {}", item.short_reference()), true, None, Outcome::item(item, merged), move || it.kind().merge(&it));
+        self.perform(&label, format!("Merged {}", item.short_reference()), true, None, Outcome::item(item, merged), move || {
+            it.kind().merge(&it, &sha).map_err(|e| said_moved(it.kind(), e, MERGE_MOVED))
+        });
     }
 
     /// Merges a stack from its bottom part up: `bottom` now, then each of my parts above it
@@ -1772,9 +1810,13 @@ impl Store {
             self.show("Start from the bottom of the stack, once it’s ready to merge.");
             return;
         }
-        let ids: Vec<String> = parts.iter().take_while(|m| self.is_mine(m)).map(|m| m.id.clone()).collect();
+        let mine: Vec<&MergeRequest> = parts.iter().take_while(|m| self.is_mine(m)).collect();
+        let ids: Vec<String> = mine.iter().map(|m| m.id.clone()).collect();
+        let mut heads: HashMap<String, String> = mine.iter().filter_map(|m| Some((m.id.clone(), m.head_sha.clone()?))).collect();
+        let Some(sha) = self.head_to_merge(bottom, MERGE_MOVED) else { return };
+        heads.insert(bottom.id.clone(), sha);
         self.walks.retain(|w| !w.ids.iter().any(|id| ids.contains(id)));
-        self.walks.push(Walk { ids, target: bottom.target_branch.clone(), forge: bottom.forge, merged: vec![], moved_at: Utc::now() });
+        self.walks.push(Walk { ids, heads, target: bottom.target_branch.clone(), forge: bottom.forge, merged: vec![], moved_at: Utc::now() });
         self.advance_walks();
     }
 
@@ -1845,11 +1887,16 @@ impl Store {
                     return;
                 }
                 (WalkStep::Merge, Some(next)) => {
+                    let asked = walk.heads.get(&next.id).or(next.head_sha.as_ref()).cloned();
+                    let Some(sha) = asked.filter(|sha| next.head_sha.as_ref().is_none_or(|now| now == sha)) else {
+                        self.walks.remove(at);
+                        let why = if next.head_sha.is_some() { MERGE_MOVED } else { NO_HEAD };
+                        self.show(&format!("Stopped merging the stack at {}: {why}", next.reference()));
+                        continue;
+                    };
                     self.walks[at].moved_at = Utc::now();
                     self.walks[at].merged.push(next.id.clone());
-                    let label = format!("Merging {}…", next.reference());
-                    let shown = Outcome::item(&next, merged);
-                    self.perform(&label, format!("Merged {}", next.short_reference()), true, None, shown, move || next.kind().merge(&next));
+                    self.send_merge(&next, sha);
                     return;
                 }
             }
@@ -1858,10 +1905,18 @@ impl Store {
 
     /// Has the forge merge it by itself once everything passes, or stops that.
     pub fn set_auto_merge(&mut self, item: &MergeRequest, on: bool) {
+        let at = if on {
+            let Some(sha) = self.head_to_merge(item, AUTO_MERGE_MOVED) else { return };
+            Some(sha)
+        } else {
+            None
+        };
         let it = item.clone();
         let (label, done) =
             if on { ("Turning auto-merge on…", "It merges once everything passes") } else { ("Turning auto-merge off…", "Auto-merge is off") };
-        self.perform(label, done.into(), true, None, Outcome::item(item, move |m| m.auto_merge = on), move || it.kind().set_auto_merge(&it, on));
+        self.perform(label, done.into(), true, None, Outcome::item(item, move |m| m.auto_merge = on), move || {
+            it.kind().set_auto_merge(&it, at.as_deref()).map_err(|e| said_moved(it.kind(), e, AUTO_MERGE_MOVED))
+        });
     }
 
     /// Marks a draft ready, then asks `reviewer` if there is one. They're asked only once it's
@@ -2003,9 +2058,49 @@ impl Store {
         if self.offline || !self.show_resolved(&item.id, &thread.id, resolved) {
             return;
         }
-        let (it, th) = (item.clone(), thread.clone());
-        let (id, thread) = (item.id.clone(), thread.id.clone());
-        self.bg.spawn(move || Msg::Resolved { id, thread, was: !resolved, result: it.kind().set_resolved(&it, &th, resolved) });
+        // One at a time: the forge could take two in either order, and a refusal has to go back
+        // to what the forge has, which a change still on its way isn't.
+        if let Some(on_its_way) = self.resolving.get_mut(&(item.id.clone(), thread.id.clone())) {
+            on_its_way.want = resolved;
+            return;
+        }
+        self.send_resolved(Resolving { item: item.clone(), thread: thread.clone(), has: !resolved, want: resolved });
+    }
+
+    fn send_resolved(&mut self, ask: Resolving) {
+        let (it, th, resolved) = (ask.item.clone(), ask.thread.clone(), ask.want);
+        let (id, thread) = (it.id.clone(), th.id.clone());
+        self.resolving.insert((id.clone(), thread.clone()), ask);
+        #[cfg(test)]
+        if let Some(result) = self.answer.take() {
+            self.bg.spawn(move || Msg::Resolved { id, thread, resolved, result });
+            return;
+        }
+        self.bg.spawn(move || Msg::Resolved { id, thread, resolved, result: it.kind().set_resolved(&it, &th, resolved) });
+    }
+
+    /// The forge's answer to resolving a thread (or reopening it). Pressed again meanwhile, what
+    /// was pressed last goes out now, unless that's what the forge has already.
+    fn landed_resolved(&mut self, id: String, thread: String, resolved: bool, result: Result<(), String>) {
+        let Some(mut ask) = self.resolving.remove(&(id.clone(), thread.clone())) else { return };
+        match result {
+            Ok(()) if ask.want != resolved => {
+                ask.has = resolved;
+                self.send_resolved(ask);
+            }
+            Ok(()) => {
+                self.show(if resolved { "Resolved the thread" } else { "Reopened the thread" });
+                // My own list counts the open threads.
+                if self.item(&id).is_some_and(|m| self.is_mine(m)) {
+                    self.refresh();
+                }
+            }
+            Err(e) => {
+                self.show_resolved(&id, &thread, ask.has);
+                let verb = if resolved { "resolve" } else { "reopen" };
+                self.show(&format!("Couldn’t {verb} the thread: {e}"));
+            }
+        }
     }
 
     /// Marks a loaded thread's notes resolved or not. False when the thread isn't there.
@@ -2454,6 +2549,12 @@ impl Store {
                             personal.extend(self.thread_events(&id, &threads));
                             let threads = threads.into_iter().filter(|t| !t.notes.iter().all(|n| n.system)).collect();
                             self.discussions.insert(id.clone(), Loadable::Loaded(Rc::new(threads)));
+                            // They may have been read before a change that's still on its way.
+                            let on_their_way: Vec<_> =
+                                self.resolving.iter().filter(|((of, _), _)| *of == id).map(|((_, t), ask)| (t.clone(), ask.want)).collect();
+                            for (thread, want) in on_their_way {
+                                self.show_resolved(&id, &thread, want);
+                            }
                             self.saved.landed(format!("threads {id}"));
                             self.keep_detail(&id);
                         }
@@ -2465,20 +2566,7 @@ impl Store {
                         }
                     }
                 }
-                Msg::Resolved { id, thread, was, result } => match result {
-                    Ok(()) => {
-                        self.show(if was { "Reopened the thread" } else { "Resolved the thread" });
-                        // My own list counts the open threads.
-                        if self.item(&id).is_some_and(|m| self.is_mine(m)) {
-                            self.refresh();
-                        }
-                    }
-                    Err(e) => {
-                        self.show_resolved(&id, &thread, was);
-                        let verb = if was { "reopen" } else { "resolve" };
-                        self.show(&format!("Couldn’t {verb} the thread: {e}"));
-                    }
-                },
+                Msg::Resolved { id, thread, resolved, result } => self.landed_resolved(id, thread, resolved, result),
                 Msg::Done { result, message, refresh, reload, ticket } => {
                     self.busy = None;
                     let ok = result.is_ok();
@@ -2522,6 +2610,14 @@ impl Store {
                                 && let Some(item) = &reload
                             {
                                 self.reload_changes(item);
+                            }
+                            // So with a merge, whose changes are on screen when it's the open one.
+                            if (e == MERGE_MOVED || e == AUTO_MERGE_MOVED)
+                                && let Some(id) = outcome.as_ref().and_then(|o| o.item.as_ref()).map(|(key, _)| key.id.clone())
+                                && self.diffs.contains_key(&id)
+                                && let Some(item) = self.item(&id).cloned()
+                            {
+                                self.reload_changes(&item);
                             }
                             // The way on from this one is in the review panel: it stays said there.
                             if let Some(item) = reload.as_ref().filter(|item| e == pending_elsewhere(item.kind())) {
@@ -3040,6 +3136,15 @@ pub const NO_COMMIT: &str = "The changes moved while loading, so your approval w
 /// Said when an approval is stopped because the request has commits the reviewer hasn't read.
 pub const HEAD_MOVED: &str = "New changes arrived, so your approval wasn’t sent. Read them, then approve again.";
 
+/// Said when a merge is stopped because the request has commits I haven't seen.
+pub const MERGE_MOVED: &str = "New changes arrived, so it wasn’t merged. Read them, then merge again.";
+
+/// The same for turning auto-merge on, which would merge them by itself.
+pub const AUTO_MERGE_MOVED: &str = "New changes arrived, so auto-merge wasn’t turned on. Read them, then try again.";
+
+/// Said when a merge is stopped because neither the queue nor the changes say what the head is.
+pub const NO_HEAD: &str = "Mrow doesn’t know which commit it would merge. Refresh, then try again.";
+
 /// Said when an approval is stopped because the comments pending in my review were started on
 /// a commit other than the one being approved, and the forge would put the approval on theirs.
 pub fn pending_elsewhere(forge: Forge) -> String {
@@ -3052,13 +3157,12 @@ pub fn pending_elsewhere(forge: Forge) -> String {
 /// A forge's refusal of an approval in the reviewer's words when it's one Mrow knows: the head
 /// moved (`HEAD_MOVED`), or the pending review is on another commit.
 fn head_moved_or(forge: Forge, error: String) -> String {
-    if forge.head_moved(&error) {
-        HEAD_MOVED.into()
-    } else if forge.pending_elsewhere(&error) {
-        pending_elsewhere(forge)
-    } else {
-        error
-    }
+    if forge.pending_elsewhere(&error) { pending_elsewhere(forge) } else { said_moved(forge, error, HEAD_MOVED) }
+}
+
+/// A forge's refusal, or `moved` when it's that the head isn't the commit it was sent for.
+fn said_moved(forge: Forge, error: String, moved: &str) -> String {
+    if forge.head_moved(&error) { moved.into() } else { error }
 }
 
 /// Keeps what a verdict was given on: the diff that was on screen when it was sent, whichever
