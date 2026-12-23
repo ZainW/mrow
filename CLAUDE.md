@@ -243,8 +243,13 @@ Start site, pnpm).
   hunk's header by `decorate_row`, and so is `more` put under a file's last line: the kit draws
   nothing for the lines after the last hunk until it has the file's text, so "Show more" stands
   there, wherever `goes_on` says the file may go on, and reads it. A place in Changes is a file and a row within it
-  (`row_in_file`). The kit writes zero-width spaces into long lines, so a test comparing drawn code
-  strips them.
+  (`row_in_file`). A file's index `f` means nothing without its list: a comparison between
+  checkpoints has fewer files than All Changes, and commits have others again. `Jump::File` is a
+  place among the files on show and `Jump::Whole` one in All Changes, which is what threads, the
+  review panel and Since your review go by. `order::Rank` is a place in the order files are drawn
+  in, `App`'s `FoldKey` says which of the three lists a fold is of, `guide::viewed` reads the marks
+  of the list on show, and `Spy::follow` moves the marks when the list changes. The kit writes
+  zero-width spaces into long lines, so a test comparing drawn code strips them.
 - Inline is the kit's unified layout of other lines: `patch::inline` makes a removed line and the
   added one the kit paired it with, when `styler::edit` reads one as an edit of the other, one
   unchanged line holding the new text. So the kit gives the row both numbers, one cursor stop, the
