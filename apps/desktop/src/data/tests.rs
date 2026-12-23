@@ -1,6 +1,6 @@
 use chrono::Utc;
 
-use super::diff::{DiffLine, DiffMode, LineKind};
+use super::diff::{DiffLine, LineKind};
 use super::forge::Forge;
 use super::gitlab::{ActivityNote, request_notes};
 use super::models::*;
@@ -3047,20 +3047,6 @@ mod comes_back {
 }
 
 #[test]
-fn a_settings_file_that_says_inline_opens_as_unified_and_keeps_the_rest() {
-    let mut p = super::prefs::Prefs { diff_mode: DiffMode::Split, dark_theme: "abyssal-trench".into(), ask_model: "sonnet".into(), ..Default::default() };
-    p.viewed_files.insert("gitlab:a/b!1".into(), Default::default());
-    let mut file = serde_json::to_value(&p).unwrap();
-    assert_eq!(file["diffMode"], "split");
-    file["diffMode"] = "inline".into();
-    file["experimentalKitDiff"] = true.into();
-    let back: super::prefs::Prefs = serde_json::from_value(file).unwrap();
-    assert_eq!(back.diff_mode, DiffMode::Unified);
-    let told = |p: &super::prefs::Prefs| serde_json::to_value(super::prefs::Prefs { diff_mode: DiffMode::Unified, ..p.clone() }).unwrap();
-    assert_eq!(told(&back), told(&p));
-}
-
-#[test]
 fn prefs_round_trip_theme_ids() {
     let d = super::prefs::Prefs::default();
     assert_eq!((d.light_theme.as_str(), d.dark_theme.as_str()), ("mrow", "mrow"));
@@ -3158,6 +3144,58 @@ fn commit_marks_persist_by_request_and_sha() {
     assert!(back.commits_mode);
     assert_eq!(back.commit_marks["gitlab:a/b!1"]["abc"], CommitMark::Skipped);
     assert!(!super::prefs::Prefs::default().commits_mode);
+}
+
+#[test]
+fn one_changed_word_on_each_side() {
+    use super::styler::changed_ranges;
+    let marks = changed_ranges("let total = price * count;", "let total = price * quantity;").unwrap();
+    assert_eq!((marks.0.len(), marks.1.len()), (1, 1));
+    assert_eq!(&"let total = price * count;"[marks.0[0].clone()], "count");
+    assert_eq!(&"let total = price * quantity;"[marks.1[0].clone()], "quantity");
+    assert!(changed_ranges("abc", "xyz completely different").is_none());
+    assert!(changed_ranges("    return file.url;", "    // The export runs in the background now; poll until the file is there.").is_none());
+    assert!(changed_ranges("    cursor: Option<RowId>,", "    cursor: Cursor,").is_some(), "half its words kept is still an edit");
+}
+
+#[test]
+fn a_pure_insertion_has_only_added_words() {
+    let b = "pub fn new(ledger: LedgerId, batch: Batch) -> Self {";
+    let (old, new) = super::styler::changed_ranges("pub fn new(ledger: LedgerId) -> Self {", b).unwrap();
+    assert!(old.is_empty(), "nothing was removed");
+    assert_eq!(&b[new[0].clone()], ", batch: Batch");
+}
+
+/// `old` edited into `new`, each word taken out in brackets before what replaced it.
+fn edited(old: &str, new: &str) -> String {
+    let edit = super::styler::edit(old, new).expect("the two share enough");
+    let mut out = String::new();
+    let mut last = 0;
+    for ((at, _), word) in edit.cuts.iter().zip(edit.struck(old)) {
+        out.push_str(&format!("{}[{word}]", &new[last..*at]));
+        last = *at;
+    }
+    out + &new[last..]
+}
+
+#[test]
+fn removed_words_go_back_just_before_their_replacement() {
+    assert_eq!(edited("    cursor: Option<RowId>,", "    cursor: Cursor,"), "    cursor: [Option<RowId>]Cursor,");
+    assert_eq!(edited("new(a: A) -> Self {", "new(a: A, b: B) -> Self {"), "new(a: A, b: B) -> Self {");
+    assert_eq!(edited("😀 é a", "😀 é b"), "😀 é [a]b");
+    assert_eq!(
+        edited("let count = old_total + 1;", "let count = new_total - 1;"),
+        "let count = [old_total +]new_total - 1;",
+        "the space between changed words goes with them"
+    );
+    assert_eq!(edited("a =é=", " é"), "[a] [=]é[=]");
+    assert_eq!(edited(" =é", "ab é é"), "ab [=]é é");
+}
+
+#[test]
+fn a_change_of_spacing_alone_has_nothing_to_mark() {
+    let edit = super::styler::edit("    return x;", "  return x;").unwrap();
+    assert!(edit.inserted.is_empty() && edit.cuts.is_empty());
 }
 
 fn commit_file(path: &str) -> FileDiff {

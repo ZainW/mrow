@@ -79,7 +79,7 @@ roughly by value.
 - **Exported changes** marks files whose `pub` or `export` declarations changed, expands under a file header to jump to those lines, and filters Changes to those files.
 - Changes gives code more room, sets hunk ranges and their context apart, makes changed words and file names easier to read, and puts the viewed progress beside its count.
 - Wrapped code is indented with a continuation mark in the gutter, gutters fit the line numbers, and long lines fade at the side they scroll past.
-- Rune's own diff view draws every diff in Changes, as Unified or Split; the Inline layout and the experiment's switch are gone. The file list stays over the diff in a scroller of its own, and **Hide Files** folds it to its toolbar.
+- Rune's own diff view draws every diff in Changes, as Unified, Inline or Split; the experiment's switch is gone. The file list stays over the diff in a scroller of its own, and **Hide Files** folds it to its toolbar.
 
 ### Keyboard and accessibility
 

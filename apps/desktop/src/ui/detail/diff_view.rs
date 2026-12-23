@@ -8,7 +8,8 @@ use rune_kit::diff::{self as kit, Annotation, DiffAction, DiffLook, DiffRowKind,
 
 use super::{
     CHANGES_INSET, CHANGES_TOP, Head, PAGE_WIDTH, Page, PageRows, Row, Tab, changed_files, commits, composer, exports, file_bar, find, guide, hunks,
-    image_diff, is_here, list_hidden, page_rows, ranges, row_content, show_diff, slot, takes_replies, thread_card, threads, unshown, waits_for_click, walk,
+    image_diff, is_here, line_rows, list_hidden, page_rows, ranges, row_content, show_diff, slot, takes_replies, thread_card, threads, unshown,
+    waits_for_click, walk,
 };
 use crate::app::{App, DraftKey};
 use crate::data::diff::DiffMode;
@@ -16,6 +17,7 @@ use crate::data::models::{CommitSet, Discussion, FileDiff, MergeRequest, fnv1a};
 use crate::data::patch::{self, Lines};
 use crate::data::prefs;
 use crate::data::store::Loadable;
+use crate::data::styler;
 use crate::ui::theme::{MEDIUM, Pal, mono, ui};
 
 const FILES_ROOM: f32 = 234.0;
@@ -79,6 +81,7 @@ struct Shown {
     entries: Rc<Entries>,
     lines: Rc<Vec<Lines>>,
     keys: Vec<String>,
+    mode: DiffMode,
     head: Option<String>,
     diff: DiffState,
     parsed: HashMap<usize, kit::FileDiff>,
@@ -147,7 +150,7 @@ impl Shown {
         from
     }
 
-    fn lay_out(&mut self, files: &Rc<Vec<FileDiff>>, entries: &Rc<Entries>, mode: kit::DiffMode, folded: &[bool], tx: &mut Tx, id: &str) {
+    fn lay_out(&mut self, files: &Rc<Vec<FileDiff>>, entries: &Rc<Entries>, mode: DiffMode, folded: &[bool], tx: &mut Tx, id: &str) {
         let fresh = !Rc::ptr_eq(&self.files, files);
         let (old_files, old) = (self.files.clone(), self.entries.clone());
         let was_folded: Vec<bool> = (0..old.0.len()).map(|e| self.diff.collapsed(e)).collect();
@@ -175,10 +178,12 @@ impl Shown {
         }
         let taken = self.diff.take_files();
         if fresh {
-            self.parsed.clear();
             self.lines = Rc::new(files.iter().map(Lines::of).collect());
             self.asked.clear();
-        } else {
+        }
+        if fresh {
+            self.parsed.clear();
+        } else if self.mode != DiffMode::Inline {
             self.parsed.extend(old.0.iter().zip(taken).filter_map(|(entry, file)| match entry {
                 Entry::File(f) => Some((*f, file)),
                 Entry::Section(_) => None,
@@ -189,13 +194,14 @@ impl Shown {
             .iter()
             .map(|entry| match entry {
                 Entry::Section(_) => patch::blank(),
+                Entry::File(f) if mode == DiffMode::Inline => patch::inline(self.parsed.entry(*f).or_insert_with(|| patch::file(&files[*f]))),
                 Entry::File(f) => self.parsed.remove(f).unwrap_or_else(|| patch::file(&files[*f])),
             })
             .collect();
         // The kit lays every row out again at each fold, and only one file's while it shows one:
         // the folds are set over the shortest file, and everything is laid out once after them.
         let shortest = (0..next.len()).min_by_key(|&e| next[e].hunks.iter().map(|h| h.lines.len()).sum::<usize>());
-        self.diff.adopt_prepared(PreparedDiff::with_options(next, mode, true, shortest).with_attached_texts(texts));
+        self.diff.adopt_prepared(PreparedDiff::with_options(next, kit_mode(mode), true, shortest).with_attached_texts(texts));
         for (e, _) in folded.iter().enumerate().filter(|(_, folded)| **folded) {
             self.diff.set_collapsed(e, true);
         }
@@ -203,7 +209,7 @@ impl Shown {
             self.diff.expand(e, gap, kit::Expand::All);
         }
         self.diff.show_only(None);
-        (self.files, self.entries) = (files.clone(), entries.clone());
+        (self.files, self.entries, self.mode) = (files.clone(), entries.clone(), mode);
 
         if let Some(meta) = place {
             tx.instant();
@@ -250,6 +256,15 @@ impl Shown {
     }
 }
 
+/// Inline is the kit's unified view of `patch::inline`'s lines, an edited one written once.
+pub(crate) fn kit_mode(mode: DiffMode) -> kit::DiffMode {
+    if mode == DiffMode::Split { kit::DiffMode::Split } else { kit::DiffMode::Unified }
+}
+
+fn rewrites(was: DiffMode, now: DiffMode) -> bool {
+    was != now && (was == DiffMode::Inline || now == DiffMode::Inline)
+}
+
 fn fold_key(id: &str, file: &FileDiff) -> String {
     format!("{id}|{}", file.id())
 }
@@ -285,7 +300,7 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
     };
     let outside = outside(s, &item);
     let threaded = !commits::on() && !s.store.scoped(id);
-    let mode = if prefs::read(|p| p.diff_mode) == DiffMode::Split { kit::DiffMode::Split } else { kit::DiffMode::Unified };
+    let mode = prefs::read(|p| p.diff_mode);
     let mut said = None;
     let App { store, diff_view, collapsed, expanded_large, line_comment, line_range, spies, .. } = s;
     let head = store.diff_refs.get(id).map(|refs| refs.head_sha.as_str());
@@ -314,7 +329,7 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
         })
         .collect();
     let turned: Vec<usize> = (0..folded.len()).filter(|&e| shown.diff.collapsed(e) != folded[e]).collect();
-    if moved || turned.len() > 1 {
+    if moved || turned.len() > 1 || rewrites(shown.mode, mode) {
         shown.lay_out(&files, &entries, mode, &folded, tx, id);
         shown.threads = None;
         shown.composing = None;
@@ -326,8 +341,9 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
         shown.fold(e, folded[e], tx, id);
         changed = true;
     }
-    if shown.diff.mode() != mode {
-        shown.diff.set_mode(mode);
+    if shown.mode != mode {
+        shown.mode = mode;
+        shown.diff.set_mode(kit_mode(mode));
         changed = true;
     }
     if shown.head.as_deref() != head {
@@ -518,7 +534,7 @@ pub(super) fn to_found(s: &mut App, tx: &mut Tx, id: &str, f: usize, site: find:
     let Some(shown) = ready(s, tx, id) else { return };
     let Some(e) = shown.entries.of(Entry::File(f)) else { return };
     let at = match site {
-        find::Site::Line(l) => shown.line(e, l),
+        find::Site::Line(l) | find::Site::Struck(l) => shown.line(e, l),
         find::Site::Shown(new) => Some(LineRef::new(Side::New, new)),
     };
     let Some(at) = at else { return };
@@ -559,6 +575,15 @@ pub(super) fn cells(s: &App, id: &str, f: usize) -> Option<Vec<Cell>> {
     for (row, meta) in rows.filter(|(_, m)| m.kind == DiffRowKind::Line) {
         let old = meta.old_line.and_then(|n| shown.lines[f].index(LineRef::new(Side::Old, n)));
         let new = meta.new_line.and_then(|n| shown.lines[f].index(LineRef::new(Side::New, n)));
+        if let (Some(was), Some(now), DiffMode::Inline) = (old, new, shown.mode)
+            && was != now
+        {
+            let lines = &shown.files[f].lines;
+            let struck = styler::edit(&lines[was].text, &lines[now].text).map(|edit| edit.struck(&lines[was].text).join(find::BETWEEN));
+            cells.push(Cell { row, site: find::Site::Struck(was), shown: struck });
+            cells.push(Cell { row, site: find::Site::Line(now), shown: None });
+            continue;
+        }
         cells.extend(old.into_iter().chain(new.filter(|_| new != old)).map(|l| Cell { row, site: find::Site::Line(l), shown: None }));
         if let (None, None, Some(n)) = (old, new, meta.new_line) {
             let text = shown.diff.line_text(e, LineRef::new(Side::New, n)).map(str::to_string);
@@ -631,7 +656,7 @@ pub(super) fn scroll_key(id: &str) -> String {
 /// A translucent `tint` over `under`, as the renderer blends one: in sRGB's own encoding. The
 /// kit flattens a tint itself, but in linear light, which comes out brighter than the same tint
 /// painted anywhere else in the app.
-fn flat(tint: Color, under: Color) -> Color {
+pub(super) fn flat(tint: Color, under: Color) -> Color {
     let encode = |c: f32| if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
     let decode = |c: f32| if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
     let mix = |over: f32, under: f32| decode(encode(under) + (encode(over) - encode(under)) * tint.a);
@@ -700,7 +725,7 @@ pub(super) fn page(s: &App, page: &Rc<Page>, lists: &PageRows, open: Tab) -> Opt
         .children((0..list.start).map(row_at))
         .children((!list_hidden(page)).then_some(files))
         .child(row_at(end))
-        .child(card(s, page));
+        .child(card(s, page, shown));
     let body = row().w_full().grow(1.0).min_h(0.0).px(CHANGES_INSET).pt(CHANGES_TOP).pb(CHANGES_TOP).justify_center().child(body);
     if open != Tab::Changes {
         return Some(panel.hidden(true).child(body));
@@ -714,7 +739,7 @@ pub(super) fn list_rows(rows: &[Row]) -> Option<std::ops::Range<usize>> {
     Some(head + 1..end)
 }
 
-fn card(s: &App, page: &Rc<Page>) -> El {
+fn card(s: &App, page: &Rc<Page>, shown: &Shown) -> El {
     let p = &page.look.p;
     let k = &*page.look.k;
     let item = &page.item;
@@ -747,7 +772,7 @@ fn card(s: &App, page: &Rc<Page>) -> El {
             move |s: &App, e, side, line| s.diff_view.shown.get(&id).is_some_and(|shown| shown.marked.contains(&(e, side, line)))
         })
         .decorate_row({
-            let page = page.clone();
+            let (page, lines) = (page.clone(), shown.lines.clone());
             move |s, meta, row| {
                 let over = (meta.file > 0).then(|| rule(1.0, page.look.p.strong_line).w_full());
                 match page.entries.at(meta.file) {
@@ -760,6 +785,8 @@ fn card(s: &App, page: &Rc<Page>) -> El {
                             let under = if alone { under_header(s, &page, f) } else { Vec::new() };
                             return col().w_full().children(over).child(row).children(under);
                         }
+                        let struck = |l| find::on_line(s, &page, f, find::Site::Struck(l));
+                        let row = line_rows::dress(&page.look.p, &page.files[f], &lines[f], diff, meta, struck, row);
                         let row = hunk_header(s, &page, f, meta, row);
                         // The kit pins a file's header once the header's row has scrolled away whole,
                         // so what stands under it is on the row after.
@@ -789,7 +816,7 @@ fn card(s: &App, page: &Rc<Page>) -> El {
     if commentable(s, item) {
         let on = id.clone();
         let outside = outside(s, item);
-        let (entries, lines) = (page.entries.clone(), s.diff_view.shown.get(&id).map(|shown| shown.lines.clone()).unwrap_or_default());
+        let (entries, lines) = (page.entries.clone(), shown.lines.clone());
         if ranges::enabled() {
             let on = id.clone();
             view = view.on_select(move |s: &mut App, picked, tx: &mut Tx| {
@@ -1133,7 +1160,7 @@ fn spied(s: &mut App, id: &str, rows: std::ops::Range<usize>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::atomic::Ordering;
 
     use rune::{Env, Mods, Runtime};
@@ -1141,7 +1168,7 @@ mod tests {
     use super::*;
     use crate::data::diff::LineKind;
 
-    fn window_at(width: f32, scene: fn(&mut App)) -> Runtime<App> {
+    pub fn window_at(width: f32, scene: fn(&mut App)) -> Runtime<App> {
         crate::HEADLESS.store(true, Ordering::Relaxed);
         prefs::set_ephemeral(Some(prefs::Prefs::default()));
         let mut rt = crate::window_app().headless_runtime((width, 820.0), Env::new(true, 1.0));
@@ -1150,25 +1177,25 @@ mod tests {
         rt
     }
 
-    fn window(scene: fn(&mut App)) -> Runtime<App> {
+    pub fn window(scene: fn(&mut App)) -> Runtime<App> {
         window_at(1240.0, scene)
     }
 
-    fn frames(rt: &mut Runtime<App>) {
+    pub fn frames(rt: &mut Runtime<App>) {
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
     }
 
-    fn id(rt: &Runtime<App>) -> String {
+    pub fn id(rt: &Runtime<App>) -> String {
         rt.state.store.selected_id.clone().expect("a request is open")
     }
 
-    fn diff(rt: &Runtime<App>) -> &DiffState {
+    pub fn diff(rt: &Runtime<App>) -> &DiffState {
         rt.state.diff_view.of(&id(rt)).expect("the kit's view shows the request")
     }
 
-    fn files(rt: &Runtime<App>) -> Rc<Vec<FileDiff>> {
+    pub fn files(rt: &Runtime<App>) -> Rc<Vec<FileDiff>> {
         rt.state.store.diffs.get(&id(rt)).and_then(Loadable::value).cloned().expect("its changes")
     }
 
@@ -1178,7 +1205,7 @@ mod tests {
         text.is_some_and(|t| t.replace('\u{200b}', "").starts_with(start))
     }
 
-    fn text_at(rt: &Runtime<App>, start: &str) -> Option<[f32; 4]> {
+    pub fn text_at(rt: &Runtime<App>, start: &str) -> Option<[f32; 4]> {
         rt.elements().into_iter().find(|e| starts(e.text.as_deref(), start)).map(|e| e.rect)
     }
 
@@ -1186,12 +1213,12 @@ mod tests {
         rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
     }
 
-    fn press(rt: &mut Runtime<App>, key: Key) {
+    pub fn press(rt: &mut Runtime<App>, key: Key) {
         rt.key(KeyEvent::from(key));
         frames(rt);
     }
 
-    fn letter(rt: &mut Runtime<App>, c: &str) {
+    pub fn letter(rt: &mut Runtime<App>, c: &str) {
         press(rt, Key::Text(c.into()));
     }
 
@@ -1299,7 +1326,7 @@ mod tests {
         assert_eq!(folded.of(Entry::File(1)), None);
     }
 
-    fn notes(rt: &Runtime<App>) -> Vec<(usize, Side, u32, String)> {
+    pub fn notes(rt: &Runtime<App>) -> Vec<(usize, Side, u32, String)> {
         let mut notes: Vec<_> = diff(rt).annotations().iter().map(|a| (a.file, a.at.side, a.at.line, a.id.clone())).collect();
         notes.sort();
         notes
@@ -1335,7 +1362,7 @@ mod tests {
         }
     }
 
-    fn press_plus(rt: &mut Runtime<App>, start: &str, right: bool) {
+    pub fn press_plus(rt: &mut Runtime<App>, start: &str, right: bool) {
         let line = rt
             .elements()
             .into_iter()
@@ -1386,7 +1413,7 @@ mod tests {
         rt.elements().into_iter().find(|e| e.focused && !e.exiting).map(|e| e.path)
     }
 
-    fn pick(rt: &mut Runtime<App>, thread: &'static str) {
+    pub fn pick(rt: &mut Runtime<App>, thread: &'static str) {
         rt.update(move |s, tx| {
             let jump = super::super::pick_thread(s, Tab::Changes, thread).expect("the thread is on a line");
             super::super::go(s, tx, jump);
@@ -1484,32 +1511,29 @@ mod tests {
     #[test]
     fn several_lines_get_one_comment_while_the_experiment_is_on() {
         let _serial = crate::test_support::serial();
-        let mut rt = window(crate::scene_changes);
-        let (id, all) = (id(&rt), files(&rt));
-        let range = LineRange { file: 0, start: LineRef::new(Side::New, 24), end: LineRef::new(Side::New, 27) };
-        let line = |n: i64| all[0].lines.iter().position(|l| l.new_number == Some(n) && l.kind == LineKind::Added).unwrap();
-        rt.update({
-            let id = id.clone();
-            move |s, tx| comment(s, tx, &id, range)
-        });
-        frames(&mut rt);
-        assert_eq!(rt.state.line_comment, Some(DraftKey::Line(id.clone(), all[0].id(), line(27))));
-        assert!(rt.state.line_range.written.is_none());
-        rt.update({
-            let id = id.clone();
-            move |s, tx| {
-                prefs::update(|p| p.experimental_line_ranges = true);
-                comment(s, tx, &id, range)
+        // In Inline line 15 is an edited line, with line 15 of the old side in its row.
+        for (scene, from, to) in [(crate::scene_changes as fn(&mut App), 24, 27), (crate::scene_diff_inline, 14, 16)] {
+            let mut rt = window(scene);
+            let (id, all) = (id(&rt), files(&rt));
+            let range = LineRange { file: 0, start: LineRef::new(Side::New, from), end: LineRef::new(Side::New, to) };
+            let last = all[0].lines.iter().position(|l| l.new_number == Some(to.into()) && l.kind == LineKind::Added).unwrap();
+            let key = DraftKey::Line(id.clone(), all[0].id(), last);
+            for on in [false, true] {
+                let id = id.clone();
+                rt.update(move |s, tx| {
+                    prefs::update(|p| p.experimental_line_ranges = on);
+                    comment(s, tx, &id, range)
+                });
+                frames(&mut rt);
+                assert_eq!(rt.state.line_comment, Some(key.clone()));
+                assert_eq!(rt.state.line_range.written.is_some(), on);
             }
-        });
-        frames(&mut rt);
-        let key = DraftKey::Line(id.clone(), all[0].id(), line(27));
-        assert_eq!(rt.state.line_comment, Some(key.clone()));
-        let written = rt.state.line_range.written(&key).expect("the lines are the comment's");
-        assert_eq!((written.span.from, written.span.to), (24, 27));
-        let posted = ranges::posting(&rt.state, &key, &all[0]).expect("the range still stands").expect("a range");
-        assert_eq!(posted.first.new_number, Some(24));
-        assert!(text_at(&rt, "Lines 24–27").is_some());
+            let written = rt.state.line_range.written(&key).expect("the lines are the comment's");
+            assert_eq!((written.span.from, written.span.to), (from.into(), to.into()));
+            let posted = ranges::posting(&rt.state, &key, &all[0]).expect("the range still stands").expect("a range");
+            assert_eq!(posted.first.new_number, Some(from.into()));
+            assert!(text_at(&rt, &format!("Lines {from}–{to}")).is_some());
+        }
     }
 
     #[test]
@@ -1672,13 +1696,13 @@ mod tests {
             let mut shown = Shown::default();
             let mut timed = |folded: bool| {
                 let started = std::time::Instant::now();
-                shown.lay_out(&files, &entries, kit::DiffMode::Unified, &vec![folded; count], &mut Tx::default(), "mr");
+                shown.lay_out(&files, &entries, DiffMode::Unified, &vec![folded; count], &mut Tx::default(), "mr");
                 (ms(started), shown.diff.row_count())
             };
             let (open, rows) = timed(false);
             let (folded, heads) = timed(true);
             assert_eq!(heads, count);
-            let mut st = PreparedDiff::with_options(files.iter().map(patch::file).collect(), kit::DiffMode::Unified, true, None).into_state();
+            let mut st = PreparedDiff::with_options(files.iter().map(|file| patch::file(file)).collect(), kit::DiffMode::Unified, true, None).into_state();
             let started = std::time::Instant::now();
             (0..count).for_each(|f| st.set_collapsed(f, true));
             eprintln!(

@@ -15,6 +15,7 @@ use rune::{AppSpec, Chrome, Tx, Waker};
 
 use app::App;
 use data::ask;
+use data::diff::DiffMode;
 use data::forge::Forge;
 use data::prefs;
 use data::snooze::Hold;
@@ -404,15 +405,20 @@ fn scene_insights_quiet(s: &mut App) {
     s.store.accounts.entry(Forge::Gitlab).or_default().last_refreshed = Some(chrono::Utc::now());
 }
 
-fn split() {
+fn laid_out(mode: DiffMode) {
     let mut p = prefs::get();
-    p.diff_mode = data::diff::DiffMode::Split;
+    p.diff_mode = mode;
     prefs::set_ephemeral(Some(p));
+}
+
+fn scene_diff_inline(s: &mut App) {
+    scene_changes(s);
+    laid_out(DiffMode::Inline);
 }
 
 fn scene_diff_split(s: &mut App) {
     scene_changes(s);
-    split();
+    laid_out(DiffMode::Split);
 }
 
 fn scene_hunk_mark(s: &mut App) {
@@ -422,7 +428,7 @@ fn scene_hunk_mark(s: &mut App) {
 
 fn scene_hunk_mark_split(s: &mut App) {
     scene_changes(s);
-    split();
+    laid_out(DiffMode::Split);
     s.pending_jump = Some(Jump::Hunk(0, 0));
 }
 
@@ -520,14 +526,24 @@ fn scene_thread_fold(s: &mut App) {
     s.pending_jump = Some(Jump::File(Some(1)));
 }
 
+fn scene_thread_fold_inline(s: &mut App) {
+    scene_thread_fold(s);
+    laid_out(DiffMode::Inline);
+}
+
 fn scene_thread_fold_split(s: &mut App) {
     scene_thread_fold(s);
-    split();
+    laid_out(DiffMode::Split);
+}
+
+fn scene_thread_line_inline(s: &mut App) {
+    scene_thread_line(s);
+    laid_out(DiffMode::Inline);
 }
 
 fn scene_thread_line_split(s: &mut App) {
     scene_thread_line(s);
-    split();
+    laid_out(DiffMode::Split);
 }
 
 fn scene_thread_keys(s: &mut App) {
@@ -1591,11 +1607,23 @@ fn scene_whats_new_latest(s: &mut App) {
 
 fn scene_whats_new_at(s: &mut App, demo: data::releases::Demo, chapter: usize) {
     fixture(s);
-    if let Some(release) = data::releases::RELEASES.iter().find(|r| r.hero.as_ref().is_some_and(|hero| hero.demo == Some(demo))) {
+    if let Some(release) = data::releases::RELEASES.iter().find(|r| r.hero.as_ref().is_some_and(|hero| hero.demo == demo)) {
         let mut tour = ui::whats_new::Tour::new(release, 0.0);
         tour.hold_at(chapter);
         s.whats_new = Some(tour);
     }
+}
+
+fn scene_whats_new_inline(s: &mut App) {
+    scene_whats_new_at(s, data::releases::Demo::CommitByCommit, 1);
+}
+
+fn scene_whats_new_split(s: &mut App) {
+    scene_whats_new_at(s, data::releases::Demo::CommitByCommit, 2);
+}
+
+fn scene_whats_new_commits(s: &mut App) {
+    scene_whats_new_at(s, data::releases::Demo::CommitByCommit, 3);
 }
 
 fn scene_whats_new_revisit(s: &mut App) {
@@ -1805,6 +1833,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("functions", scene_functions),
     ("guide-ask", scene_guide_ask),
     ("impact", scene_impact),
+    ("diff-inline", scene_diff_inline),
     ("diff-split", scene_diff_split),
     ("hunk-mark", scene_hunk_mark),
     ("hunk-mark-split", scene_hunk_mark_split),
@@ -1817,8 +1846,10 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("approve-failed", scene_approve_failed),
     ("start-file", scene_start_file),
     ("thread-line", scene_thread_line),
+    ("thread-line-inline", scene_thread_line_inline),
     ("thread-line-split", scene_thread_line_split),
     ("thread-fold", scene_thread_fold),
+    ("thread-fold-inline", scene_thread_fold_inline),
     ("thread-fold-split", scene_thread_fold_split),
     ("thread-keys", scene_thread_keys),
     ("talk-keys", scene_talk_keys),
@@ -1937,6 +1968,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     ("pipeline-log-search", scene_pipeline_log_search),
     ("whats-new", scene_whats_new),
     ("whats-new-latest", scene_whats_new_latest),
+    ("whats-new-inline", scene_whats_new_inline),
+    ("whats-new-split", scene_whats_new_split),
+    ("whats-new-commits", scene_whats_new_commits),
     ("whats-new-revisit", scene_whats_new_revisit),
     ("whats-new-threads", scene_whats_new_threads),
     ("whats-new-finish", scene_whats_new_finish),

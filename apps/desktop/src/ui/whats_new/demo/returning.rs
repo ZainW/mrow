@@ -1,17 +1,16 @@
-use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use rune::text::Span;
 use rune::{El, Transition, col, el, icon, rich, row, text};
 use rune_kit::Kit;
-use rune_kit::diff::{Annotation, DiffState, DiffView, LineRef, Side};
+use rune_kit::diff::{Annotation, LineRef, Side};
 
-use super::{ROWS, card, file, frame, key_tag};
+use super::{Drawn, RETURNING, ROWS, card, file, frame, key_tag};
 use crate::app::App;
+use crate::data::diff::DiffMode;
 use crate::data::forge::Forge;
 use crate::data::models::{FileDiff, PipelineStatus, Verdict};
-use crate::data::patch;
 use crate::data::since::{File as Revisit, Patch, Reason, Since, Update};
 use crate::data::store::Viewed;
 use crate::ui::actions;
@@ -254,37 +253,22 @@ fn file_box(p: &Pal) -> El {
     col().w_full().radius(10.0).clip_rounded(10.0).border(1.0, p.strong_line).fill(p.paper)
 }
 
-pub type Diffs = OnceCell<Vec<DiffState>>;
-
 const THREADED: usize = 3;
 
-fn built(diffs: &Diffs) -> &Vec<DiffState> {
-    diffs.get_or_init(|| {
-        let made = |f: usize| DiffState::new(vec![patch::file(&FILES[f].file)]);
-        let mut threaded = made(JOB);
-        threaded.set_annotations(vec![Annotation::new(0, LineRef::new(Side::New, THREAD_LINE), "thread")]);
-        vec![made(0), made(1), made(2), threaded]
+pub(super) fn diffs() -> impl Iterator<Item = Drawn> {
+    [0, 1, 2, JOB].into_iter().enumerate().map(|(at, f)| {
+        let mut drawn = Drawn::new(&FILES[f].file, DiffMode::Unified);
+        if at == THREADED {
+            drawn.diff.set_annotations(vec![Annotation::new(0, LineRef::new(Side::New, THREAD_LINE), "thread")]);
+        }
+        drawn
     })
 }
 
 fn code(s: &App, p: &Pal, k: &Kit, at: usize, state: Viewed, thread: Option<bool>, under: fn(&Pal) -> El) -> El {
-    let (pal, file) = (*p, &FILES[if at == THREADED { JOB } else { at }].file);
-    let view = DiffView::new(
-        move |s: &App| &built(&s.demo_diffs)[at],
-        move |s: &mut App| {
-            built(&s.demo_diffs);
-            &mut s.demo_diffs.get_mut().expect("built just above")[at]
-        },
-    );
-    let view = view
-        .key(format!("demo-diff-{at}"))
-        .look(diff_view::look(p, k))
-        .code_font(diff_view::code_font())
-        .header_height(diff_view::HEADER)
-        .whole(true)
-        .file_header(move |_: &App, _, _| diff_view::headed(&pal, file_bar(&pal, file, state, thread)))
-        .annotation(move |_: &App, _| under(&pal));
-    file_box(p).child(view.build(s, k))
+    let pal = *p;
+    let header = move |file: &FileDiff| diff_view::headed(&pal, file_bar(&pal, file, state, thread));
+    file_box(p).child(super::code(s, p, k, RETURNING + at, Some(Box::new(header)), under))
 }
 
 fn file_bar(p: &Pal, file: &FileDiff, state: Viewed, thread: Option<bool>) -> El {

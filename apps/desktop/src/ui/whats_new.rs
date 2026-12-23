@@ -36,7 +36,7 @@ impl Tour {
     }
 
     fn demo(&self) -> Option<Demo> {
-        self.release.hero.as_ref().and_then(|h| h.demo)
+        self.release.hero.as_ref().map(|h| h.demo)
     }
 
     fn chapters(&self) -> &'static [Chapter] {
@@ -126,7 +126,7 @@ impl Tour {
 }
 
 pub fn timing(release: &Release) -> Option<String> {
-    let timing = demo::timing(release.hero.as_ref()?.demo?);
+    let timing = demo::timing(release.hero.as_ref()?.demo);
     let hundredths = |seconds: f64| (seconds * 100.0).round() / 100.0;
     Some(serde_json::json!({ "version": release.version, "seconds": hundredths(timing.seconds), "poster": hundredths(timing.poster) }).to_string())
 }
@@ -213,10 +213,8 @@ pub fn sheet(s: &App, p: &Pal, k: &Kit, tour: &Tour, reduced: bool) -> Vec<El> {
     tour.reduced.set(reduced);
     let release = tour.release;
     let mut content = col().w_full().gap(20.0).px(PAD).pt(PAD).pb(8.0).child(head(p, release));
-    if let Some(hero) = &release.hero
-        && let Some(demo) = hero.demo
-    {
-        content = content.child(stage_block(s, p, k, tour, demo, &hero.title, reduced));
+    if let Some(hero) = &release.hero {
+        content = content.child(stage_block(s, p, k, tour, hero.demo, &hero.title, reduced));
     }
     if !release.features.is_empty() {
         let across = match release.features.len() {
@@ -676,7 +674,7 @@ mod tests {
     use super::*;
 
     fn tours() -> Vec<Tour> {
-        RELEASES.iter().map(|r| Tour::new(r, 10.0)).filter(|t| t.demo().is_some()).collect()
+        RELEASES.iter().filter(|r| r.hero.is_some()).map(|r| Tour::new(r, 10.0)).collect()
     }
 
     #[test]
@@ -729,8 +727,7 @@ mod tests {
     #[test]
     fn the_recorder_is_told_how_long_a_demo_is() {
         let timed = |version: &str| timing(releases::entry(version).unwrap());
-        let told = timed("0.7.0").expect("0.7.0 has a demo");
-        assert!(told.starts_with(r#"{"poster":"#) && told.ends_with(r#","version":"0.7.0"}"#), "{told}");
+        assert_eq!(timed("0.4.0").as_deref(), Some(r#"{"poster":6.4,"seconds":15.0,"version":"0.4.0"}"#));
         assert_eq!(timed("0.6.0"), None, "an entry with no demo has nothing to record");
     }
 
@@ -761,8 +758,9 @@ mod tests {
         let _serial = crate::test_support::serial();
         crate::HEADLESS.store(true, std::sync::atomic::Ordering::Relaxed);
         crate::data::prefs::set_ephemeral(Some(crate::data::prefs::Prefs::default()));
-        for release in RELEASES.iter() {
-            let Some((hero, demo)) = release.hero.as_ref().and_then(|hero| Some((hero, hero.demo?))) else { continue };
+        for release in RELEASES.iter().filter(|r| r.hero.is_some()) {
+            let hero = release.hero.as_ref().unwrap();
+            let demo = hero.demo;
             let mut rt = crate::window_app().headless_runtime((1240.0, 820.0), rune::Env::new(true, 1.0));
             rt.update(|s, _| {
                 crate::fixture(s);

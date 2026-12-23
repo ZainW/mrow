@@ -2,24 +2,26 @@
 #[serde(rename_all = "lowercase")]
 pub enum DiffMode {
     #[default]
-    #[serde(alias = "inline")]
     Unified,
+    Inline,
     Split,
 }
 
 impl DiffMode {
-    pub const ALL: [DiffMode; 2] = [DiffMode::Unified, DiffMode::Split];
+    pub const ALL: [DiffMode; 3] = [DiffMode::Unified, DiffMode::Inline, DiffMode::Split];
 
     pub fn name(self) -> &'static str {
         match self {
             DiffMode::Unified => "Unified",
+            DiffMode::Inline => "Inline",
             DiffMode::Split => "Split",
         }
     }
 
-    pub fn other(self) -> DiffMode {
+    pub fn next(self) -> DiffMode {
         match self {
-            DiffMode::Unified => DiffMode::Split,
+            DiffMode::Unified => DiffMode::Inline,
+            DiffMode::Inline => DiffMode::Split,
             DiffMode::Split => DiffMode::Unified,
         }
     }

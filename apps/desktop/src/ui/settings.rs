@@ -558,7 +558,7 @@ fn appearance(p: &Pal, k: &Kit, prefs: &Prefs) -> Vec<El> {
             prefs::update(|p| p.diff_mode = DiffMode::ALL[index]);
         })
         .build(k);
-    let mut out = vec![group(p, None, vec![line(p, "Mode", None, control), line(p, "Diff view", None, diff)])];
+    let mut out = vec![group(p, None, vec![line(p, "Mode", None, control), line(p, "Diff view", Some("Inline marks changed words in place."), diff)])];
     let order = if p.dark { [true, false] } else { [false, true] };
     for dark in order {
         out.push(theme_group(p, prefs, dark, dark == p.dark));

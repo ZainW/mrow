@@ -7,6 +7,10 @@
 //! wrote there, and the paths and the kind of change are put on the result afterwards, so no
 //! path has to survive git's quoting.
 //!
+//! For Inline, a removed line and the added one that edits it are made one unchanged line
+//! holding the new text, so the kit gives them one row with both numbers. Which lines pair is the
+//! kit's to say, as it is for Split.
+//!
 //! One thing the kit's parser does that Mrow's doesn't: it strips terminal escape sequences from
 //! the patch, so a changed line holding a raw ESC byte reads differently here.
 
@@ -16,6 +20,7 @@ use rune_kit::diff::{self as kit, FileStatus, LineRef, Side};
 
 use super::diff::{DiffLine, LineKind, hunk_range};
 use super::models::FileDiff;
+use super::styler;
 
 const HEADER: &str = "diff --git a/f b/f\n";
 
@@ -23,14 +28,13 @@ pub fn has_lines(file: &FileDiff) -> bool {
     !(file.too_large || (file.diff.is_empty() && file.collapsed) || file.lines.is_empty())
 }
 
-pub fn hunks(file: &FileDiff) -> String {
+fn hunks(file: &FileDiff) -> String {
     let mut out = String::with_capacity(file.diff.len() + 64);
-    let lines = &file.lines;
-    for (at, line) in lines.iter().enumerate() {
+    for (at, line) in file.lines.iter().enumerate() {
         match line.kind {
             LineKind::Hunk => {
                 let (old_start, _, new_start, _) = hunk_range(&line.text).unwrap_or((0, 0, 0, 0));
-                let body = lines[at + 1..].iter().take_while(|l| l.kind != LineKind::Hunk);
+                let body = file.lines[at + 1..].iter().take_while(|l| l.kind != LineKind::Hunk);
                 let (old, new) = body.fold((0u32, 0u32), |(old, new), l| match l.kind {
                     LineKind::Context => (old + 1, new + 1),
                     LineKind::Removed => (old + 1, new),
@@ -45,20 +49,54 @@ pub fn hunks(file: &FileDiff) -> String {
                 }
                 out.push('\n');
             }
-            LineKind::Context => push(&mut out, ' ', &line.text),
-            LineKind::Added => push(&mut out, '+', &line.text),
-            LineKind::Removed => push(&mut out, '-', &line.text),
-            LineKind::Note => {
-                out.push_str("\\ No newline at end of file\n");
-            }
+            LineKind::Context => push(&mut out, ' ', line),
+            LineKind::Added => push(&mut out, '+', line),
+            LineKind::Removed => push(&mut out, '-', line),
+            LineKind::Note => out.push_str("\\ No newline at end of file\n"),
         }
     }
     out
 }
 
-fn push(out: &mut String, sign: char, text: &str) {
+/// `file` as Inline has it: a removed line and the added one that edits it are one unchanged line
+/// of both numbers, holding the new text.
+pub fn inline(file: &kit::FileDiff) -> kit::FileDiff {
+    let mut file = file.clone();
+    file.hunks.iter_mut().for_each(merge);
+    file
+}
+
+/// What's left of a block goes between its edited lines by where it stood on its own side, so
+/// each side's numbers still run down the hunk.
+fn merge(hunk: &mut kit::Hunk) {
+    let lines = std::mem::take(&mut hunk.lines);
+    let edited = |(at, was): (usize, &kit::Line)| {
+        let on = was.pair.filter(|&on| on > at)?;
+        styler::edit(&was.text, &lines[on].text).map(|_| (at, on, was.old))
+    };
+    let edits: Vec<_> = lines.iter().enumerate().filter_map(edited).collect();
+    let mut rows = Vec::with_capacity(lines.len());
+    for (at, mut line) in lines.into_iter().enumerate() {
+        let removed = line.kind == kit::LineKind::Removed;
+        let over = edits.partition_point(|&(old, new, _)| if removed { old < at } else { new < at });
+        let edit = edits.get(over).filter(|&&(old, new, _)| old == at || new == at);
+        if removed && edit.is_some() {
+            continue;
+        }
+        if let Some(&(_, _, old)) = edit {
+            (line.kind, line.old) = (kit::LineKind::Context, old);
+        }
+        line.pair = None;
+        line.changes.clear();
+        rows.push((2 * over + usize::from(edit.is_some()), line));
+    }
+    rows.sort_by_key(|&(place, _)| place);
+    hunk.lines = rows.into_iter().map(|(_, line)| line).collect();
+}
+
+fn push(out: &mut String, sign: char, line: &DiffLine) {
     out.push(sign);
-    out.push_str(text);
+    out.push_str(&line.text);
     out.push('\n');
 }
 
@@ -302,5 +340,77 @@ mod tests {
         assert_eq!(lines.index(LineRef::new(Side::New, 6)), None);
         assert_eq!(at(&file.lines[1]), Some(LineRef::new(Side::New, 7)));
         assert_eq!(at(&file.lines[2]), Some(LineRef::new(Side::Old, 6)));
+    }
+
+    fn inline_rows(file: &FileDiff) -> Vec<(char, Option<u32>, Option<u32>, String)> {
+        let sign = |kind| match kind {
+            kit::LineKind::Context => ' ',
+            kit::LineKind::Added => '+',
+            kit::LineKind::Removed => '-',
+        };
+        let kit = inline(&super::file(file));
+        kit.hunks.iter().flat_map(|h| h.lines.iter().map(|l| (sign(l.kind), l.old, l.new, l.text.clone()))).collect()
+    }
+
+    fn row(sign: char, old: u32, new: u32, text: &str) -> (char, Option<u32>, Option<u32>, String) {
+        (sign, (old > 0).then_some(old), (new > 0).then_some(new), text.into())
+    }
+
+    #[test]
+    fn inline_writes_an_edited_line_once_with_both_its_numbers() {
+        let file = made("a.rs", "a.rs", "@@ -5,3 +7,3 @@\n keep\n-let total = price * count;\n+let total = price * quantity;\n tail\n");
+        assert_eq!(inline_rows(&file), [row(' ', 5, 7, "keep"), row(' ', 6, 8, "let total = price * quantity;"), row(' ', 7, 9, "tail")]);
+    }
+
+    #[test]
+    fn inline_leaves_a_pair_that_shares_little_as_two_rows() {
+        let file = made("a.rs", "a.rs", "@@ -1 +1 @@\n-abc\n+xyz completely different\n");
+        assert_eq!(inline_rows(&file), [row('-', 1, 0, "abc"), row('+', 0, 1, "xyz completely different")]);
+    }
+
+    #[test]
+    fn inline_keeps_the_extras_of_a_block_on_either_side() {
+        let removed = made("a.rs", "a.rs", "@@ -1,4 +1,3 @@\n-let a = 1;\n-let b = 2;\n-let c = 3;\n+let a = 10;\n+let b = 20;\n end\n");
+        assert_eq!(inline_rows(&removed), [row(' ', 1, 1, "let a = 10;"), row(' ', 2, 2, "let b = 20;"), row('-', 3, 0, "let c = 3;"), row(' ', 4, 3, "end")]);
+        let added = made("a.rs", "a.rs", "@@ -1,2 +1,3 @@\n-let a = 1;\n+let a = 10;\n+let b = 20;\n end\n");
+        assert_eq!(inline_rows(&added), [row(' ', 1, 1, "let a = 10;"), row('+', 0, 2, "let b = 20;"), row(' ', 2, 3, "end")]);
+        let apart = made("a.rs", "a.rs", "@@ -1,3 +1,3 @@\n-let a = 1;\n-abc\n-let c = 3;\n+let a = 10;\n+xyz completely different\n+let c = 30;\n");
+        assert_eq!(
+            inline_rows(&apart),
+            [row(' ', 1, 1, "let a = 10;"), row('-', 2, 0, "abc"), row('+', 0, 2, "xyz completely different"), row(' ', 3, 3, "let c = 30;")]
+        );
+        let shifted = made("a.rs", "a.rs", "@@ -1 +1,3 @@\n-let total = 1;\n+// what it comes to\n+// in cents\n+let total = 10;\n");
+        assert_eq!(inline_rows(&shifted), [row('+', 0, 1, "// what it comes to"), row('+', 0, 2, "// in cents"), row(' ', 1, 3, "let total = 10;")]);
+    }
+
+    #[test]
+    fn inline_keeps_every_line_and_its_number_whatever_the_fixture() {
+        let mut all = changes();
+        all.extend(fixtures::big_diff(4, 300));
+        let mut merged = 0;
+        for file in &all {
+            let kit = inline(&super::file(file));
+            let numbered = |old: bool| {
+                let mut lines: Vec<(u32, String)> =
+                    file.lines.iter().filter_map(|l| Some((u32::try_from(if old { l.old_number } else { l.new_number }?).ok()?, l.text.clone()))).collect();
+                lines.sort();
+                lines
+            };
+            let rows = kit_lines(&kit);
+            let on_new: Vec<(u32, String)> = rows.iter().filter_map(|(_, _, new, text)| Some(((*new)?, text.clone()))).collect();
+            assert_eq!(on_new, numbered(false), "{}", file.path());
+            assert_eq!(rows.iter().filter_map(|(_, old, ..)| *old).collect::<Vec<_>>(), numbered(true).iter().map(|(n, _)| *n).collect::<Vec<_>>());
+            merged += file.lines.iter().filter(|l| at(l).is_some()).count() - rows.len();
+        }
+        assert!(merged > 3, "the fixtures have edited lines: {merged}");
+    }
+
+    #[test]
+    fn inline_merges_a_last_line_with_no_newline_after_it() {
+        let both = made("a.rs", "a.rs", "@@ -1 +1 @@\n-let a = 1;\n\\ No newline at end of file\n+let a = 10;\n\\ No newline at end of file\n");
+        assert_eq!(inline_rows(&both), [row(' ', 1, 1, "let a = 10;")]);
+        let new = made("a.rs", "a.rs", "@@ -1 +1 @@\n-let a = 1;\n+let a = 10;\n\\ No newline at end of file\n");
+        assert_eq!(inline_rows(&new), [row(' ', 1, 1, "let a = 10;")]);
+        assert!(inline(&super::file(&new)).hunks[0].lines[0].no_newline);
     }
 }

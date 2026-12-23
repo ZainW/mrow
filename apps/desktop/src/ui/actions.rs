@@ -373,9 +373,9 @@ pub fn unmute(s: &mut App, tx: &mut Tx) {
     hold_selected(s, tx, "unmute");
 }
 
-pub fn switch_diff_view(_: &mut App, tx: &mut Tx) {
+pub fn cycle_diff_view(_: &mut App, tx: &mut Tx) {
     tx.instant();
-    prefs::update(|p| p.diff_mode = p.diff_mode.other());
+    prefs::update(|p| p.diff_mode = p.diff_mode.next());
 }
 
 pub fn toggle_drafts(_: &mut App, _: &mut Tx) {
@@ -475,7 +475,7 @@ const COMMANDS: &[Command] = &[
     cmd(V, "toasts", "Go to the Message", None, crate::ui::toasts::focus),
     cmd(V, "insights", "Insights", None, crate::ui::insights::show),
     cmd(V, "drafts", "Show Drafts", None, toggle_drafts),
-    cmd(V, "diff-view", "Switch Diff View", None, switch_diff_view),
+    cmd(V, "diff-view", "Cycle Diff View", None, cycle_diff_view),
     cmd(V, "refresh", "Refresh", Some("cmd+r"), refresh),
     cmd(R, "next", "Next Review", Some("cmd+alt+bracketright"), next_item),
     cmd(R, "previous", "Previous Review", Some("cmd+alt+bracketleft"), previous_item),

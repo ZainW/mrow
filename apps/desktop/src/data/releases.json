@@ -122,7 +122,8 @@
     "headline": "Read a request the way it was written",
     "hero": {
       "title": "Review commit by commit",
-      "body": "The Changes tab can list a request’s commits, oldest first. Step through them with [ and ], and the ones you’ve read fold away. Diffs now come three ways: Unified, Inline with changed words marked in place, or Split, old beside new."
+      "body": "The Changes tab can list a request’s commits, oldest first. Step through them with [ and ], and the ones you’ve read fold away. Diffs now come three ways: Unified, Inline with changed words marked in place, or Split, old beside new.",
+      "demo": "commit-by-commit"
     },
     "features": [
       {

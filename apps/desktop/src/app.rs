@@ -120,7 +120,7 @@ pub struct App {
     pub palette: crate::ui::palette::Palette,
     pub popup: Option<crate::ui::popup::Open>,
     pub whats_new: Option<crate::ui::whats_new::Tour>,
-    pub demo_diffs: crate::ui::whats_new::demo::returning::Diffs,
+    pub demo_diffs: crate::ui::whats_new::demo::Diffs,
     pub lightbox: crate::ui::lightbox::Lightbox,
     pub toasts: crate::ui::toasts::Toasts,
     pub snooze_date: crate::ui::snooze_date::State,

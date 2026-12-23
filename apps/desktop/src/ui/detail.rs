@@ -51,6 +51,7 @@ pub(crate) mod guide;
 pub(crate) mod history;
 pub(crate) mod hunks;
 pub(crate) mod image_diff;
+pub(crate) mod line_rows;
 mod moved;
 pub(crate) mod outbox;
 pub(crate) mod ranges;
@@ -417,10 +418,10 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
 type Rows = (Rc<Vec<String>>, Rc<Vec<Row>>, Option<u64>);
 
 const PAGE_BOTTOM: f32 = 60.0;
-/// The toolbar's two switches as the kit draws them, Files and Commits and the diff's two
+/// The toolbar's two switches as the kit draws them, Files and Commits and the diff's three
 /// views, rounded up; and between the toolbar's things in the Wide room.
 const MODE_SWITCH: f32 = 157.0;
-const DIFF_SWITCH: f32 = 141.0;
+const DIFF_SWITCH: f32 = 205.0;
 const TOOLBAR_GAP: f32 = 12.0;
 const PROGRESS_BAR: f32 = 54.0;
 const PROGRESS_GAP: f32 = 8.0;
@@ -439,6 +440,13 @@ fn status_font() -> rune::TextStyle {
 enum OnToolbar {
     Whole,
     Tight,
+    /// Tight, and the diff's layout is the menu a narrow card has.
+    Menu,
+}
+
+/// How wide a button that opens a menu is, as `ChromeButton` draws one with a chevron.
+fn menu_width(name: &str) -> f32 {
+    rune::text::measure(name, &[], ui(13.0, MEDIUM).features("'tnum' 1"), None).0 + 37.0
 }
 
 fn chips_on_toolbar(s: &App, page: &Page) -> Option<OnToolbar> {
@@ -447,7 +455,7 @@ fn chips_on_toolbar(s: &App, page: &Page) -> Option<OnToolbar> {
     }
     let room = (s.card_width.get() - 2.0 * CHANGES_INSET).min(PAGE_WIDTH) - 2.0 - 2.0 * 12.0;
     let measure = |words: &str, font: rune::TextStyle| rune::text::measure(words, &[], font, None).0;
-    let mut held = MODE_SWITCH + TOOLBAR_GAP + measure(&viewed_status(s, page, false).1, status_font()) + TOOLBAR_GAP + DIFF_SWITCH;
+    let mut held = MODE_SWITCH + TOOLBAR_GAP + measure(&viewed_status(s, page, false).1, status_font()) + TOOLBAR_GAP;
     if files::on() && !page.files.is_empty() && !list_hidden(page) {
         held += files::FIELD_WIDTH + TOOLBAR_GAP;
     }
@@ -457,10 +465,13 @@ fn chips_on_toolbar(s: &App, page: &Page) -> Option<OnToolbar> {
         let toggle = if short { CHROME_HEIGHT } else { measure(list_toggle_name(page), ui(13.0, MEDIUM)) + 2.0 * 10.0 };
         order.map_or(0.0, |menu| menu + 4.0) + toggle + 4.0
     };
-    if held + PROGRESS_GAP + PROGRESS_BAR + menu(false) <= room {
+    let layouts = DiffMode::ALL.iter().map(|mode| menu_width(mode.name())).fold(0.0, f32::max);
+    if held + PROGRESS_GAP + PROGRESS_BAR + menu(false) + DIFF_SWITCH <= room {
         Some(OnToolbar::Whole)
-    } else if held + menu(true) <= room {
+    } else if held + menu(true) + DIFF_SWITCH <= room {
         Some(OnToolbar::Tight)
+    } else if held + menu(true) + layouts <= room {
+        Some(OnToolbar::Menu)
     } else {
         None
     }
@@ -1902,7 +1913,7 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
     let (viewed, status) = viewed_status(s, page, compact);
     let done = viewed == files.len() && viewed > 0;
     let inline = chips_on_toolbar(s, page);
-    let tight = inline == Some(OnToolbar::Tight);
+    let tight = matches!(inline, Some(OnToolbar::Tight | OnToolbar::Menu));
     let order = since::marks_files(page.since.as_deref()).then(|| guide::order_menu(s, p, page, narrow || tight)).flatten();
     let bar = (!tight && (!narrow || order.is_none()))
         .then(|| progress_bar(p, viewed as f32 / files.len().max(1) as f32, if narrow { 36.0 } else { PROGRESS_BAR }).a11y_hidden());
@@ -1918,7 +1929,7 @@ fn list_head(s: &App, p: &Pal, page: &Page) -> El {
         .child(progress)
         .children((!list_hidden(page)).then(|| files::field(s, p, &page.look.k, page)).flatten())
         .children(inline.and_then(|_| filter::chips(p, page)));
-    let mode = if narrow { diff_menu(p) } else { diff_switch(&page.look.k) };
+    let mode = if narrow || inline == Some(OnToolbar::Menu) { diff_menu(p) } else { diff_switch(&page.look.k) };
     let toggle = list_toggle(p, page, narrow || tight);
     let toolbar = toolbar.child(row().grow(1.0).gap(4.0).center_y().justify_end().children(order).children(toggle).child(mode));
     let mut head = list_edge(p, true).child(toolbar);

@@ -23,6 +23,8 @@ const CURRENT: &str = "find-current";
 const TOP: f32 = 52.0;
 const RIGHT: f32 = 16.0;
 pub(super) const ROOM: f32 = 48.0;
+/// What parts the words taken out of a line where they're searched as one text.
+pub(super) const BETWEEN: &str = "\n";
 
 pub struct Find {
     item: String,
@@ -54,6 +56,8 @@ enum Found {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Site {
     Line(usize),
+    /// The words Inline strikes in the row of the line that replaced this removed one.
+    Struck(usize),
     Shown(u32),
 }
 
@@ -67,14 +71,14 @@ struct Hay {
     version: (u64, u64),
     files: Rc<Vec<FileDiff>>,
     cells: Vec<Cell>,
-    texts: HashMap<(usize, u32), String>,
+    texts: HashMap<(usize, Site), String>,
 }
 
 impl Hay {
     fn text(&self, cell: &Cell) -> &str {
         match cell.site {
             Site::Line(l) => &self.files[cell.f].lines[l].text,
-            Site::Shown(new) => self.texts.get(&(cell.f, new)).map_or("", String::as_str),
+            site => self.texts.get(&(cell.f, site)).map_or("", String::as_str),
         }
     }
 }
@@ -339,9 +343,7 @@ fn hay(s: &App, item: &MergeRequest, version: (u64, u64)) -> Hay {
         match diff_view::cells(s, &item.id, f) {
             Some(rows) => {
                 for cell in rows {
-                    if let (Site::Shown(new), Some(text)) = (cell.site, cell.shown) {
-                        texts.insert((f, new), text);
-                    }
+                    texts.extend(cell.shown.map(|text| ((f, cell.site), text)));
                     cells.push(Cell { f, site: cell.site, place: cell.row });
                 }
             }
@@ -438,7 +440,7 @@ fn aim(s: &mut App, tx: &mut Tx, reveal: bool) {
                 }
                 super::open_file(s, &id, &files, f);
             }
-            if let Site::Line(l) = site
+            if let Site::Line(l) | Site::Struck(l) = site
                 && reveal
             {
                 super::hunks::aim_at_line(s, &id, &files, f, l);

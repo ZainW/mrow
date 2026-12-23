@@ -335,7 +335,7 @@ pub(super) fn order_menu_width(s: &App, page: &Page, short: bool) -> Option<f32>
     } else {
         "As the Forge Lists Them"
     };
-    orders(s, page).then(|| rune::text::measure(now, &[], ui(13.0, MEDIUM).features("'tnum' 1"), None).0 + 37.0)
+    orders(s, page).then(|| super::menu_width(now))
 }
 
 pub(super) fn order_menu(s: &App, p: &Pal, page: &Page, short: bool) -> Option<El> {
