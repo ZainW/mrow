@@ -752,10 +752,22 @@ fn card(s: &App, page: &Rc<Page>) -> El {
                 let over = (meta.file > 0).then(|| rule(1.0, page.look.p.strong_line).w_full());
                 match page.entries.at(meta.file) {
                     Some(Entry::Section(c)) => col().w_full().children(over).child(commits::section(s, &page.look.p, &page, c)),
-                    Some(Entry::File(f)) if meta.kind == DiffRowKind::FileHeader => {
-                        col().w_full().children(over).child(row).children(under_header(s, &page, f))
+                    Some(Entry::File(f)) => {
+                        let diff = s.diff_view.diff(&page.item.id);
+                        let beside = |r: Option<usize>| r.and_then(|r| diff.row_meta(r)).filter(|m| m.file == meta.file);
+                        if meta.kind == DiffRowKind::FileHeader {
+                            let alone = beside(meta.index.checked_add(1)).is_none();
+                            let under = if alone { under_header(s, &page, f) } else { Vec::new() };
+                            return col().w_full().children(over).child(row).children(under);
+                        }
+                        let row = hunk_header(s, &page, f, meta, row);
+                        // The kit pins a file's header once the header's row has scrolled away whole,
+                        // so what stands under it is on the row after.
+                        match beside(meta.index.checked_sub(1)) {
+                            Some(above) if above.kind == DiffRowKind::FileHeader => col().w_full().children(under_header(s, &page, f)).child(row),
+                            _ => row,
+                        }
                     }
-                    Some(Entry::File(f)) => hunk_header(s, &page, f, meta, row),
                     None => row,
                 }
             }
@@ -1007,7 +1019,7 @@ pub(super) fn next_stop(s: &App, id: &str, from: &str, back: bool) -> Option<Sto
             stops.push((place, Stop::Thread(thread.id.clone())));
         }
     }
-    let here = here.unwrap_or((shown.first_row(e), 0));
+    let here = here.unwrap_or((shown.first_row(e), usize::from(row.contains('.'))));
     stops.sort_by_key(|(place, _)| *place);
     let mut stops = stops.into_iter();
     let next = if back { stops.rfind(|(place, _)| *place < here) } else { stops.find(|(place, _)| *place > here) };
@@ -1057,13 +1069,12 @@ fn last_under_header(s: &App, id: &str, e: usize, f: usize) -> (String, String) 
         return header;
     }
     let file = &shown.files[f];
-    let row = format!("df{e}");
     if waits_for_click(file) && !file.lines.is_empty() && !s.expanded_large.contains(key) {
-        return (row, "show-diff".to_string());
+        return (format!("df{e}"), "show-diff".to_string());
     }
     match crate::data::exports::by_file(&shown.files)[f].last() {
-        Some(l) if s.expanded_exports.contains(key) => (row, format!("export-jump-{f}-{l}")),
-        Some(_) => (row, format!("exports-{f}-trigger")),
+        Some(l) if s.expanded_exports.contains(key) => (CARD.to_string(), format!("export-jump-{f}-{l}")),
+        Some(_) => (CARD.to_string(), format!("exports-{f}-trigger")),
         None => header,
     }
 }
@@ -1217,6 +1228,27 @@ mod tests {
         let code = text_at(&rt, "pub struct ExportJob").expect("the first file's code");
         assert!(list[1] < code[1]);
         assert!(rt.elements().iter().any(|e| e.role == "checkbox" && e.label.as_deref() == Some("Viewed")));
+    }
+
+    #[test]
+    fn a_files_header_is_pinned_once_its_own_height_has_scrolled_away() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_changes);
+        let header = |rt: &Runtime<App>| {
+            let card = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(CARD)).expect("the diff").rect;
+            let tops = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("file-0")).map(|e| e.rect[1] - card[1]);
+            tops.fold(f32::MIN, f32::max)
+        };
+        assert!(header(&rt) < 3.0 && header(&rt) >= 0.0, "{}", header(&rt));
+        for _ in 0..10 {
+            rt.wheel(800.0, 600.0, -(HEADER / 10.0 + 0.1));
+            frames(&mut rt);
+        }
+        for _ in 0..20 {
+            assert!((0.0..3.0).contains(&header(&rt)), "its exports are still scrolling by under it: {}", header(&rt));
+            rt.wheel(800.0, 600.0, -4.0);
+            frames(&mut rt);
+        }
     }
 
     #[test]
