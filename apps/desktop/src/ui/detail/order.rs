@@ -350,4 +350,24 @@ pub(super) mod tests {
         key(&mut rt, "j");
         assert_eq!(marked(&rt).as_deref(), Some("src/d.png"), "J goes on from it");
     }
+
+    #[test]
+    fn the_overview_counts_and_names_the_files_of_all_changes_during_a_comparison() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| {
+            compared(s, &[1, 2]);
+            prefs::update(|p| p.quick_filter_hidden = vec!["tests".into()]);
+            s.store.discussions.clear();
+        });
+        assert!(rt.state.store.scoped(&id(&rt)));
+        rt.update(|s, tx| {
+            let id = s.store.selected_id.clone().unwrap();
+            s.store.viewed_files.remove(&id);
+            s.store.accounts.values_mut().flat_map(|account| account.open.iter_mut()).find(|m| m.id == id).unwrap().description.clear();
+            go(s, tx, Jump::Tab(Tab::Overview));
+        });
+        frames(&mut rt);
+        let said = rt.elements().into_iter().filter_map(|e| e.text).find(|text| text.contains("hidden by"));
+        assert_eq!(said.as_deref(), Some("Starts with src/a.rs  ·  1 hidden by the quick filter"));
+    }
 }

@@ -393,14 +393,18 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         mine,
         commits: None,
         entries: lists.entries.clone(),
-        filter: lists.filter.clone(),
+        filter: lists.overview_filter.clone(),
         kept: lists.kept.clone(),
     });
     let changes_page = match commits {
         Some(Loadable::Loaded(set)) => Rc::new(page.with_commits(set)),
-        _ if scoped => {
-            Rc::new(Page { files: active.and_then(Loadable::value).unwrap().clone(), placed: lists.placed.clone(), threads: Rc::default(), ..(*page).clone() })
-        }
+        _ if scoped => Rc::new(Page {
+            files: active.and_then(Loadable::value).unwrap().clone(),
+            placed: lists.placed.clone(),
+            filter: lists.filter.clone(),
+            threads: Rc::default(),
+            ..(*page).clone()
+        }),
         _ => page.clone(),
     };
     let open = s.tab(&item.id);
@@ -818,6 +822,8 @@ struct PageRows {
     version: u64,
     entries: Rc<Entries>,
     filter: Rc<Filtered>,
+    /// Over the files of All Changes, which the Overview goes by during a comparison too.
+    overview_filter: Rc<Filtered>,
     kept: Option<Rc<Vec<bool>>>,
 }
 
@@ -1029,11 +1035,11 @@ fn page_rows(s: &App, item: &MergeRequest) -> PageRows {
         v.get()
     });
     let placed = Rc::new(placed);
-    let conversation = if scoped {
-        let full = inputs.full.as_ref().and_then(Loadable::value).map_or(&[][..], |f| f.as_slice());
-        Rc::new(Placed::new(threads, inputs.head.as_deref(), full))
+    let (conversation, overview_filter) = if scoped {
+        let full = inputs.full.as_ref().and_then(Loadable::value).cloned().unwrap_or_default();
+        (Rc::new(Placed::new(threads, inputs.head.as_deref(), &full)), Rc::new(filter::current(s, item, &full)))
     } else {
-        placed.clone()
+        (placed.clone(), filter.clone())
     };
     let made = PageRows {
         rows: Rc::new(rows),
@@ -1050,6 +1056,7 @@ fn page_rows(s: &App, item: &MergeRequest) -> PageRows {
         version,
         entries: Rc::new(entries),
         filter,
+        overview_filter,
         kept,
     };
     let on_screen = crate::ui::windows::on_screen(s);
