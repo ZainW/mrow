@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use rune::text::Span;
 use rune::{Cursor, El, FileDialogOptions, GrowthSpec, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
-use rune_kit::{Callout, Collapsible, ControlSize, Kit, Link, TextArea};
+use rune_kit::{Callout, Collapsible, ControlSize, Kit, Link};
 
 use crate::app::{App, DraftKey, ProposalState, ProposalTarget};
 use crate::data::ask::agents::{AgentKind, Reach};
@@ -17,7 +17,7 @@ use crate::data::ask::model::{AgentModel, MAKERS, aliases, featured};
 use crate::data::ask::proposals::{self, Proposal, Segment};
 use crate::data::ask::{Chat, Entry, EntryKind, Phase, Roster, wall};
 use crate::data::models::MergeRequest;
-use crate::ui::components::{ChromeButton, action_button, copy_button, keys, reach, rule};
+use crate::ui::components::{ChromeButton, action_button, copy_button, keys, reach, rule, writing_area};
 use crate::ui::detail::ReviewAction;
 use crate::ui::icons as I;
 use crate::ui::markdown::{self, Doc};
@@ -649,8 +649,7 @@ fn proposal_card(s: &App, p: &Pal, k: &Kit, item: &MergeRequest, key: &str, prop
         let hint = if adds { "⌘↩ to add to your review" } else { "⌘↩ to post" };
         // A comment for people to read, so its spelling is checked as theirs is. The question
         // box below isn't: what's asked of an agent is mostly names and paths.
-        let field = TextArea::new(edit)
-            .width(None)
+        let field = writing_area(edit)
             .placeholder("The comment, as it will be posted")
             .auto_grow(4, 16)
             .on_edit(move |s: &mut App| s.proposal_edits.entry(edit_key.clone()).or_insert_with(|| rune::TextEdit::new("")))
@@ -2078,8 +2077,12 @@ mod tests {
         assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.ends_with("to add to your review · esc to finish"))));
         rt.key(KeyEvent::from(Key::Text("!".into())));
         settle(&mut rt);
-        let typed = rt.state.proposal_edits[&card].text.clone();
+        let mut typed = rt.state.proposal_edits[&card].text.clone();
         assert!(typed.contains('!'), "{typed}");
+        rt.key(KeyEvent::from(Key::Enter));
+        settle(&mut rt);
+        let before = std::mem::replace(&mut typed, rt.state.proposal_edits[&card].text.clone());
+        assert_eq!(typed.matches('\n').count(), before.matches('\n').count() + 1, "Return is a new line: {typed}");
         rt.key(KeyEvent::from(Key::Escape));
         settle(&mut rt);
         assert!(!rt.state.proposal_editing.contains(&card), "Escape ends the editing");

@@ -20,7 +20,7 @@ use std::rc::Rc;
 use rune::text::Span;
 use rune::{El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
 use rune_kit::headless::{TabItem, Tabs};
-use rune_kit::{Callout, Kit, Placement, SegmentedControl, Skeleton, Spinner, TextArea};
+use rune_kit::{Callout, Kit, Placement, SegmentedControl, Skeleton, Spinner};
 
 use crate::app::{App, DraftKey};
 use crate::data::diff::{DiffLine, DiffMode, Gap, Item, LineKind, REVEAL_STEP, Reveal};
@@ -31,7 +31,7 @@ use crate::data::prefs;
 use crate::data::store::{Loadable, Viewed, relative};
 use crate::ui::components::{
     Chrome, ChromeButton, action_button, action_button_waiting, action_icon_button, action_icon_button_waiting, avatar, chip, comment_count, filled_mark, keys,
-    long_date, month_day, pipeline_dot, progress_bar, reach, reach_within, rule, state_icon,
+    long_date, month_day, pipeline_dot, progress_bar, reach, reach_within, rule, state_icon, writing_area,
 };
 use crate::ui::diff;
 use crate::ui::icons as I;
@@ -1073,8 +1073,7 @@ pub fn review_panel(s: &App, p: &Pal, k: &Kit) -> Option<Vec<El>> {
     let edit_key = key.clone();
     // The window's height under the review button, which is all the panel has to grow into.
     let room = rune::memo::layout_size("root").zip(rune::memo::window_layout(REVIEW_BUTTON)).map(|(window, [_, y, _, h])| window[1] - (y + h));
-    let field = TextArea::new(summary)
-        .width(None)
+    let field = writing_area(summary)
         .placeholder("Sum up your review, if you like. Markdown works.")
         .auto_grow(3, outbox::summary_lines(room.map(|room| room - if note.is_some() { outbox::NOTE_ROOM } else { 0.0 }), pending > 0))
         .on_edit(move |s: &mut App| s.draft_mut(&edit_key))
@@ -3811,8 +3810,7 @@ pub fn composer(s: &App, p: &Pal, k: &Kit, key: DraftKey, placeholder: &str, sub
     let post_key = key.clone();
     let hold_key = key.clone();
     let key_key = key.clone();
-    let field = TextArea::new(edit)
-        .width(None)
+    let field = writing_area(edit)
         .placeholder(placeholder)
         .auto_grow(if compact { 3 } else { 4 }, 12)
         .on_edit(move |s: &mut App| s.draft_mut(&edit_key))
@@ -4241,6 +4239,30 @@ mod tests {
         press(&mut rt, "quick-filter-show-all");
         assert!(shows(&rt, "tests/export_paging.rs"));
         assert!(prefs::get().quick_filter_hidden.is_empty());
+    }
+
+    #[test]
+    fn return_is_a_new_line_in_a_comment_box() {
+        let _serial = crate::test_support::serial();
+        let mut rt = changes(crate::fixtures::exported_changes(), |app, item| {
+            app.detail_tabs.insert(item.id.clone(), Tab::Conversation);
+        });
+        let key = DraftKey::Comment(rt.state.store.selected_id.clone().unwrap());
+        let to = key.clone();
+        rt.update(move |s, tx| focus_draft(s, tx, &to));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let shift = rune::Mods { shift: true, ..Default::default() };
+        let alt = rune::Mods { alt: true, ..Default::default() };
+        for (word, mods) in [("one", rune::Mods::default()), ("two", shift), ("three", alt)] {
+            rt.key(rune::KeyEvent::from(rune::Key::Text(word.into())));
+            rt.key(rune::KeyEvent { key: rune::Key::Enter, mods });
+        }
+        rt.key(rune::KeyEvent::from(rune::Key::Text("four".into())));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.draft_text(&key), "one\ntwo\nthree\nfour");
+        assert!(rt.state.store.busy.is_none(), "and nothing is posted");
     }
 
     #[test]
