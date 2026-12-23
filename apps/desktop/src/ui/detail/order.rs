@@ -370,4 +370,52 @@ pub(super) mod tests {
         let said = rt.elements().into_iter().filter_map(|e| e.text).find(|text| text.contains("hidden by"));
         assert_eq!(said.as_deref(), Some("Starts with src/a.rs  ·  1 hidden by the quick filter"));
     }
+
+    #[test]
+    fn v_in_a_comparison_goes_on_to_the_files_not_viewed_there() {
+        let _serial = crate::test_support::serial();
+        for reading_order in [true, false] {
+            let mut rt = window(|s| compared(s, &[0, 2, 4]));
+            rt.update(move |s, tx| {
+                prefs::update(|p| p.reading_order = reading_order);
+                let id = s.store.selected_id.clone().unwrap();
+                s.store.viewed_files.remove(&id);
+                s.store.scoped_marks.clear();
+                let mut later: Vec<FileDiff> = s.store.review_files(&id).and_then(Loadable::value).unwrap().as_ref().clone();
+                for file in &mut later {
+                    file.digest += 1;
+                }
+                s.store.scoped_files = Some(Loadable::Loaded(Rc::new(later)));
+                go(s, tx, Jump::File(Some(1)));
+            });
+            frames(&mut rt);
+            let mut went = vec![marked(&rt)];
+            for _ in 0..2 {
+                key(&mut rt, "v");
+                went.push(marked(&rt));
+            }
+            let went: Vec<&str> = went.iter().map(|path| path.as_deref().unwrap()).collect();
+            assert_eq!(went, ["src/c.rs", "src/e.rs", "src/a.rs"], "reading order: {reading_order}");
+            key(&mut rt, "v");
+            let open: Vec<usize> = (0..3).filter(|&e| !diff(&rt).collapsed(e)).collect();
+            assert_eq!((rt.state.store.scoped_marks.len(), open), (3, vec![]), "reading order: {reading_order}");
+        }
+    }
+
+    #[test]
+    fn a_folder_in_a_comparison_counts_the_files_viewed_there() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(|s| {
+            compared(s, &[0]);
+            prefs::update(|p| p.reading_order = false);
+            let paths: Vec<String> = (0..9).map(|n| format!("src/{n}.rs")).collect();
+            let files = crate::fixtures::filter_files(&paths.iter().map(String::as_str).collect::<Vec<_>>());
+            s.store.viewed_files.clear();
+            s.store.scoped_marks = files[..4].iter().map(FileDiff::id).collect();
+            s.store.scoped_files = Some(Loadable::Loaded(Rc::new(files)));
+        });
+        frames(&mut rt);
+        let folder = rt.elements().into_iter().filter_map(|e| e.label).find(|label| label.starts_with("src/,"));
+        assert_eq!(folder.as_deref(), Some("src/, 4 of 9 viewed"));
+    }
 }

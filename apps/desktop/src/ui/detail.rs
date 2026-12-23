@@ -1412,7 +1412,7 @@ pub fn toggle_viewed(s: &mut App, tx: &mut Tx) -> bool {
         return true;
     }
     set_viewed(s, &item, &files[f], now);
-    let viewed: Vec<bool> = shown.iter().map(|&o| s.store.viewed(&files[o], &item) == Viewed::Yes).collect();
+    let viewed: Vec<bool> = shown.iter().map(|&o| guide::viewed(s, &files[o], &item) == Viewed::Yes).collect();
     let next = if now { next_unviewed(&viewed, at).map(|i| shown[i]) } else { Some(f) };
     go(s, tx, Jump::File(Some(next.unwrap_or(f))));
     if next.is_none() {
@@ -1485,7 +1485,7 @@ pub fn first_unviewed(s: &App, item: &MergeRequest) -> Option<usize> {
     if guide::applies(s, item, files) {
         return guide::plan(s, item, files, &filter).first();
     }
-    files.iter().enumerate().position(|(f, file)| !filter.is_hidden(f) && s.store.viewed(file, item) != Viewed::Yes)
+    files.iter().enumerate().position(|(f, file)| !filter.is_hidden(f) && guide::viewed(s, file, item) != Viewed::Yes)
 }
 
 fn threads_loading(p: &Pal, k: &Kit) -> El {
@@ -2072,7 +2072,7 @@ fn folder_row(s: &App, p: &Pal, page: &Page, d: usize, seat: files::Seat) -> El 
     let (id, path) = (item.id.clone(), folder.path.clone());
     let open = folder_open(s, item, &page.tree, d);
     let listed = files::folder(page, d);
-    let states: Vec<Viewed> = listed.files.iter().map(|&f| s.store.viewed(&page.files[f], item)).collect();
+    let states: Vec<Viewed> = listed.files.iter().map(|&f| guide::viewed(s, &page.files[f], item)).collect();
     let viewed = states.iter().filter(|v| **v == Viewed::Yes).count();
     let total = listed.files.len();
     let state = if viewed == total {
