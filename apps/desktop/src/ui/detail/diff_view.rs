@@ -170,7 +170,27 @@ impl Shown {
         from
     }
 
-    fn lay_out(&mut self, files: &Rc<Vec<FileDiff>>, entries: &Rc<Entries>, mode: DiffMode, folded: &[bool], tx: &mut Tx, id: &str) {
+    /// The steps that open the unchanged lines before hunk `gap` as far as they're open now.
+    fn steps(&self, e: usize, gap: usize) -> Vec<kit::Expand> {
+        match self.diff.hidden(e, gap) {
+            None => return Vec::new(),
+            Some(0) => return vec![kit::Expand::All],
+            Some(_) => {}
+        }
+        let hunks = &self.diff.files()[e].hunks;
+        let end = |line: Option<&kit::Line>| line.and_then(|l| l.new.map(|n| (Side::New, n)).or(l.old.map(|n| (Side::Old, n))));
+        let above = end(gap.checked_sub(1).and_then(|h| hunks[h].lines.last()));
+        let below = end(hunks.get(gap).and_then(|h| h.lines.first()));
+        let open = |line: Option<(Side, u32)>, step: usize, at: fn(u32, u32) -> Option<u32>| {
+            let line = line.and_then(|(side, n)| Some((side, at(n, step as u32 * kit::EXPAND_STEP + 1)?)));
+            line.is_some_and(|(side, n)| self.diff.row_of_line(e, side, n).is_some())
+        };
+        let down = (0..).take_while(|&step| open(above, step, u32::checked_add)).map(|_| kit::Expand::Down);
+        down.chain((0..).take_while(|&step| open(below, step, u32::checked_sub)).map(|_| kit::Expand::Up)).collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lay_out(&mut self, files: &Rc<Vec<FileDiff>>, entries: &Rc<Entries>, mode: DiffMode, folded: &[bool], same_head: bool, tx: &mut Tx, id: &str) {
         let fresh = !Rc::ptr_eq(&self.files, files);
         let (old_files, old) = (self.files.clone(), self.entries.clone());
         let was_folded: Vec<bool> = (0..old.0.len()).map(|e| self.diff.collapsed(e)).collect();
@@ -192,9 +212,13 @@ impl Shown {
         let mut texts: Vec<(usize, Arc<str>)> = Vec::new();
         let mut opened = Vec::new();
         for e in 0..old.0.len() {
-            let (Some(now), Some(text)) = (now(e).filter(|_| !fresh), self.diff.attached_text(e)) else { continue };
-            texts.push((now, text.clone()));
-            opened.extend((0..=self.diff.files()[e].hunks.len()).filter(|&gap| self.diff.hidden(e, gap) == Some(0)).map(|gap| (now, gap)));
+            let digest = |files: &[FileDiff], entries: &Entries, e| entries.file(e).map(|f| files[f].digest);
+            let same = |now: &usize| (!fresh || same_head) && digest(&old_files, &old, e) == digest(files, entries, *now);
+            let (Some(now), Some(text)) = (now(e).filter(same), self.diff.attached_text(e).cloned()) else { continue };
+            texts.push((now, text));
+            // A folded file has no rows to read how far its gaps are open from.
+            self.diff.set_collapsed(e, false);
+            opened.extend((0..=self.diff.files()[e].hunks.len()).flat_map(|gap| self.steps(e, gap).into_iter().map(move |how| (now, gap, how))));
         }
         let taken = self.diff.take_files();
         if fresh {
@@ -225,8 +249,8 @@ impl Shown {
         for (e, _) in folded.iter().enumerate().filter(|(_, folded)| **folded) {
             self.diff.set_collapsed(e, true);
         }
-        for (e, gap) in opened {
-            self.diff.expand(e, gap, kit::Expand::All);
+        for (e, gap, how) in opened {
+            self.diff.expand(e, gap, how);
         }
         self.diff.show_only(None);
         (self.files, self.entries, self.mode) = (files.clone(), entries.clone(), mode);
@@ -350,7 +374,7 @@ pub(super) fn sync(s: &mut App, tx: &mut Tx, id: &str) -> bool {
         .collect();
     let turned: Vec<usize> = (0..folded.len()).filter(|&e| shown.diff.collapsed(e) != folded[e]).collect();
     if moved || turned.len() > 1 || rewrites(shown.mode, mode) {
-        shown.lay_out(&files, &entries, mode, &folded, tx, id);
+        shown.lay_out(&files, &entries, mode, &folded, shown.head.as_deref() == head, tx, id);
         shown.threads = None;
         shown.composing = None;
         shown.marked.clear();
@@ -1664,6 +1688,64 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_fold_opened_part_of_the_way_stays_as_it_is_when_the_diff_is_laid_out_again() {
+        let _serial = crate::test_support::serial();
+        let mut rt = window(crate::scene_diff_context);
+        let (id, all) = (id(&rt), files(&rt));
+        let made = |digest: i64| {
+            let lines = |from: u32| format!("@@ -{from},3 +{from},3 @@\n line\n-old {from}\n+new {from}\n line\n");
+            let (diff, mut file) = ([lines(200), lines(400)].concat(), all[0].clone());
+            (file.lines, file.diff, file.digest) = (crate::data::diff::DiffLine::parse(&diff), diff, digest);
+            Rc::new(vec![file])
+        };
+        let show = |rt: &mut Runtime<App>, digest: i64| {
+            let (id, files) = (id.clone(), made(digest));
+            rt.update(move |s, _| {
+                s.store.diffs.insert(id, Loadable::Loaded(files));
+            });
+            frames(rt);
+        };
+        show(&mut rt, 1);
+        rt.update({
+            let id = id.clone();
+            move |s, tx| {
+                let head = s.store.diff_refs[&id].head_sha.clone();
+                let path = changed_files(s, &id).unwrap()[0].new_path.clone();
+                s.store.insert_file_text(&head, &path, &"line\n".repeat(600));
+                let gaps = [(0, kit::Expand::Up), (1, kit::Expand::Up), (1, kit::Expand::Up), (1, kit::Expand::Down), (2, kit::Expand::Up)];
+                reveal_context(s, tx, &id, 0, &gaps[..1]);
+                sync(s, tx, &id);
+                reveal_context(s, tx, &id, 0, &gaps[1..]);
+            }
+        });
+        frames(&mut rt);
+        let opened = |rt: &Runtime<App>| -> Vec<(u32, u32)> {
+            let ends = [180..=199, 203..=222, 360..=399, 403..=422];
+            ends.into_iter().map(|run| (run.clone().filter(|&n| diff(rt).row_of_line(0, Side::New, n).is_some()).count() as u32, *run.start())).collect()
+        };
+        let hidden = |rt: &Runtime<App>| (0..3).map(|gap| diff(rt).hidden(0, gap).unwrap()).collect::<Vec<_>>();
+        let was = (opened(&rt), hidden(&rt));
+        assert_eq!(was.0, [(20, 180), (20, 203), (40, 360), (20, 403)], "{was:?}");
+        for mode in [DiffMode::Inline, DiffMode::Split, DiffMode::Unified] {
+            rt.update(move |_, _| prefs::update(|p| p.diff_mode = mode));
+            frames(&mut rt);
+            assert_eq!((opened(&rt), hidden(&rt)), was, "{mode:?}");
+        }
+        let file = all[0].id();
+        let fold = |rt: &mut Runtime<App>| {
+            let (id, file) = (id.clone(), file.clone());
+            rt.update(move |s, _| s.toggle_collapsed(&id, &file));
+            frames(rt);
+        };
+        fold(&mut rt);
+        show(&mut rt, 1);
+        fold(&mut rt);
+        assert_eq!((opened(&rt), hidden(&rt)), was, "a refresh that finds the same lines, the file folded meanwhile");
+        show(&mut rt, 2);
+        assert_eq!(opened(&rt).iter().map(|(n, _)| n).sum::<u32>(), 0, "the file has changed");
+    }
+
+    #[test]
     fn a_file_whose_text_cannot_be_had_folds_back_instead_of_waiting() {
         let _serial = crate::test_support::serial();
         let mut rt = window(crate::scene_changes);
@@ -1726,7 +1808,7 @@ pub(super) mod tests {
             let mut shown = Shown::default();
             let mut timed = |folded: bool| {
                 let started = std::time::Instant::now();
-                shown.lay_out(&files, &entries, DiffMode::Unified, &vec![folded; count], &mut Tx::default(), "mr");
+                shown.lay_out(&files, &entries, DiffMode::Unified, &vec![folded; count], true, &mut Tx::default(), "mr");
                 (ms(started), shown.diff.row_count())
             };
             let (open, rows) = timed(false);

@@ -235,8 +235,8 @@ Start site, pnpm).
   (`e`) and what it stands for (`Entry::File(f)`, or `Entry::Section(c)`, a commit's head, which is
   a kit file with no lines); functions other modules call take `f`. `data/patch.rs` turns Mrow's
   files into the kit's. `follow` (in `poll`) builds and lays out a request's `DiffState` when its
-  files, order, or two folds or more change, and keeps its threads, comment box and lit lines in
-  step; `detail::go` drives it for every jump. What stands under a file's header (exports, an SVG's
+  files, order, or two folds or more change, opening again whatever unchanged lines were open, and
+  keeps its threads, comment box and lit lines in step; `detail::go` drives it for every jump. What stands under a file's header (exports, an SVG's
   pictures, the author's note, "Show the diff") is `under_header`, drawn on the row after it, since
   the kit pins a header only once its whole row has scrolled away. Ask and Explain are laid over the
   hunk's header by `decorate_row`. A place in Changes is a file and a row within it
