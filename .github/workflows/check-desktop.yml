@@ -6,6 +6,12 @@ on:
       - apps/desktop/**
       - .github/workflows/check-desktop.yml
       - .github/scripts/linux-packages.sh
+  push:
+    branches: [main]
+    paths:
+      - apps/desktop/**
+      - .github/workflows/check-desktop.yml
+      - .github/scripts/linux-packages.sh
   workflow_dispatch:
 
 concurrency:
@@ -38,6 +44,10 @@ jobs:
         with:
           workspaces: apps/desktop
           shared-key: check
+          # A pull request's cache is scoped to its own branch, so a copy saved there is unreadable
+          # by the next pull request: every check compiled the whole workspace from scratch. Main
+          # saves instead, and every pull request restores it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Compiles
         # The macros run once here, so optimising them (Cargo.toml) costs more than it saves.
         run: cargo check --locked --all-targets --config 'profile.dev.package."*".opt-level=0'
