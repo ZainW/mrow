@@ -67,6 +67,10 @@ for f in .github/workflows/*.yml; do
   fi
 done
 
+if ! apps/blood/tools/embed.sh --print | cmp -s - apps/blood/data/embedded.blood; then
+  problem apps/blood/data/embedded.blood 1 "The Blood app has the version and the release notes of the Rust one built in: run apps/blood/tools/embed.sh and commit what it writes."
+fi
+
 if [[ -n "$BASE" ]] && git rev-parse -q --verify "$BASE^{commit}" >/dev/null; then
   if ! git diff --quiet "$BASE"...HEAD -- apps/desktop/packaging/update-key.hex; then
     problem apps/desktop/packaging/update-key.hex 1 "Installed copies trust only the old key: changing this strands every one of them unless the UPDATE_SIGNING_KEY secret still signs with it."

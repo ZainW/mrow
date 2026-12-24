@@ -46,8 +46,10 @@ if [ -n "${MROW_UPDATES:-}" ]; then
 fi
 version=$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' data/embedded.blood)
 build=$(sed -n 's/^pub const BUILD: u64 = //p' data/embedded.blood)
-# The version macOS shows is three numbers, and the build goes in the other one a bundle has.
+# The version macOS shows is three numbers. It reads only three of the bundle's own version too, so
+# the build goes in the last of them: 0.7.1-2 is 0.7.1002.
 short=$version
+bundle=${version%.*}.$((${version##*.} * 1000 + build))
 [ "$build" = 0 ] || version=$version-$build
 name=mrow-blood-$version-macos-aarch64
 
@@ -58,7 +60,7 @@ blood build app --release --opt=s -o "$work/mrow-blood"
 xcrun vtool -set-build-version macos 15.0 "$(xcrun --sdk macosx --show-sdk-version)" -replace -output "$inside/MacOS/mrow-blood" "$work/mrow-blood"
 chmod 755 "$inside/MacOS/mrow-blood"
 cp packaging/macos/Info.plist "$inside/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $short" -c "Set :CFBundleVersion ${version/-/.}" "$inside/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $short" -c "Set :CFBundleVersion $bundle" "$inside/Info.plist"
 printf 'APPL????' >"$inside/PkgInfo"
 install -m 644 ../desktop/Resources/AppIcon.icns "$inside/Resources/"
 install -m 644 ../desktop/assets/fonts/*.ttf kit/assets/mrow-icons.ttf "$inside/Resources/fonts/"

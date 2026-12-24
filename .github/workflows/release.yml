@@ -256,9 +256,10 @@ jobs:
           rm -f dist/highlights.md
           git-cliff --config cliff.toml --tag "v$VERSION" -o CHANGELOG.md
           apps/desktop/scripts/set-version.sh "$VERSION"
+          apps/blood/tools/embed.sh
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md apps/desktop/Cargo.toml apps/desktop/Cargo.lock
+          git add CHANGELOG.md apps/desktop/Cargo.toml apps/desktop/Cargo.lock apps/blood/data/embedded.blood
           git commit -q -m "chore(release): v$VERSION"
           git tag -a "v$VERSION" -m "Mrow $VERSION"
       - name: Manifest and signature

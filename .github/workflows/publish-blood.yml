@@ -45,19 +45,14 @@ jobs:
           # An installed copy takes only a higher version, so each publish of the same one counts its build up.
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' apps/desktop/Cargo.toml | head -1)"
           files="$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .assets[].name")"
+          # Their names say what was published, even when a publish broke off halfway.
+          last="$(sed -n 's/^mrow-blood-\([0-9.]*-[0-9]*\)-linux-x86_64\.tar\.gz$/\1/p' <<<"$files" | sort -V | tail -1)"
           build=1
-          if grep -qx latest.json <<<"$files"; then
-            last="$(curl -fsSL "https://github.com/$REPO/releases/download/$TAG/latest.json" | jq -er .version)"
-            if [[ ! "$last" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]]; then
-              echo "::error::The published version reads '$last'."
-              exit 1
-            fi
-            if [[ "${last%-*}" == "$version" ]]; then
-              build=$((${last##*-} + 1))
-            elif [[ "$(printf '%s\n' "${last%-*}" "$version" | sort -V | tail -1)" != "$version" ]]; then
-              echo "::error::$last is published already, and $version is older."
-              exit 1
-            fi
+          if [[ "${last%-*}" == "$version" ]]; then
+            build=$((${last##*-} + 1))
+          elif [[ -n "$last" && "$(printf '%s\n' "${last%-*}" "$version" | sort -V | tail -1)" != "$version" ]]; then
+            echo "::error::$last is published already, and $version is older."
+            exit 1
           fi
           echo "version=$version-$build" >>"$GITHUB_OUTPUT"
           echo "build=$build" >>"$GITHUB_OUTPUT"
@@ -220,10 +215,21 @@ jobs:
           else
             gh release create "$TAG" "${about[@]}" --verify-tag
           fi
-          # The list of files goes up after the files it names, and the last build's files go after that.
           gh release upload "$TAG" dist/mrow-blood-* --clobber
-          gh release upload "$TAG" dist/latest.json.sig --clobber
-          gh release upload "$TAG" dist/latest.json --clobber
+          # The list of files and its signature go up beside the old ones and then take their names, so
+          # an upload that fails leaves installed copies what they could read before.
+          for file in latest.json.sig latest.json; do
+            cp "dist/$file" "$RUNNER_TEMP/new-$file"
+            gh release upload "$TAG" "$RUNNER_TEMP/new-$file" --clobber
+          done
+          assets="$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | "\(.name) \(.id)"')"
+          id_of() { awk -v name="$1" '$1 == name { print $2 }' <<<"$assets"; }
+          for file in latest.json.sig latest.json; do
+            old="$(id_of "$file")"
+            [[ -z "$old" ]] || gh api -X DELETE "repos/$GH_REPO/releases/assets/$old"
+            gh api -X PATCH "repos/$GH_REPO/releases/assets/$(id_of "new-$file")" -f name="$file" --silent
+          done
+          # The last build's archives, now that nothing names them.
           gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r file; do
             [[ -e "dist/$file" ]] || gh release delete-asset "$TAG" "$file" --yes
           done

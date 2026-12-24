@@ -2,6 +2,7 @@
 # Writes data/embedded.blood: what the Rust app compiles in with `include_str!` and `env!`, which
 # Blood has no form of. Run it when one of those files changes; `blood test data` fails until then.
 #   tools/embed.sh                  # an ordinary build, which never updates itself
+#   tools/embed.sh --print          # what it would write
 #   MROW_UPDATES=1 MROW_BUILD=2 tools/embed.sh
 #                                   # a published build, which does: the second one of this version
 #                                   # (never commit what this writes)
@@ -18,7 +19,7 @@ if [ -n "${MROW_UPDATES+set}" ]; then updates=true; fi
 fence='#'
 while grep -qF "\"$fence" "$desktop/src/data/releases.json"; do fence="$fence#"; done
 out="$here/data/embedded.blood"
-{
+write() {
   cat <<BLOOD
 /// Written by tools/embed.sh from the Rust app's own files. Don't edit it: run that again.
 namespace data.embedded
@@ -40,5 +41,7 @@ BLOOD
   printf 'pub const RELEASES: str = r%s"' "$fence"
   cat "$desktop/src/data/releases.json"
   printf '"%s\n' "$fence"
-} >"$out.tmp"
+}
+if [ "${1:-}" = --print ]; then write; exit; fi
+write >"$out.tmp"
 mv "$out.tmp" "$out"

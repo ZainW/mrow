@@ -7,8 +7,8 @@
 #   bgpu           The one Mrow uses. Built from this repository (pkg/webgpu over pkg/bgpu), always
 #                  static, with no network. Run this again when either changes.
 #   wgpu-native    The fallback. The official v29 build, a shared library, pinned by digest, kept
-#                  under ~/.local/opt and shared by every worktree. `--small` is built from source
-#                  (tools/wgpu.sh).
+#                  under ~/.local/opt and shared by every worktree. `--small`, and any machine but an
+#                  x86_64 one, builds it from source (tools/wgpu.sh).
 set -eu
 here=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 link="$here/pkg/ui/linux/third_party/wgpu"
@@ -29,7 +29,7 @@ wgpu-native) ;;
 *) echo "MROW_GPU is bgpu or wgpu-native, not $MROW_GPU" >&2; exit 2 ;;
 esac
 
-if [ -n "$small" ]; then
+if [ -n "$small" ] || [ "$(uname -m)" != x86_64 ]; then
   root=$("$here/tools/wgpu.sh")
   rm -rf "$link"; mkdir -p "$link"
   cp -R "$root/include" "$root/lib" "$link/"
