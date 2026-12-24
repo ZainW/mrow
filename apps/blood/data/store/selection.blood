@@ -138,6 +138,7 @@ pub fn Store.close_tab(mut store: Store, id: str, now: Date) {
         drop_at(mut store.tabs, i)
         save_tabs(mut store)
     }
+    store.closed.push(id.clone())
     if !store.is_selected(id) { return }
     if store.tabs.is_empty() {
         store.selected_id = .None
@@ -148,6 +149,8 @@ pub fn Store.close_tab(mut store: Store, id: str, now: Date) {
 }
 
 pub fn Store.close_other_tabs(mut store: Store, id: str, now: Date) {
+    for t in store.tabs { if t != id { store.closed.push(t.clone()) } }
+    if store.selected_id is .Some(on) && on != id { store.closed.push(on.clone()) }
     let kept: Vec<str> = if store.tabs.contains(id) { [id.clone()] } else { [] }
     store.tabs = kept
     save_tabs(mut store)

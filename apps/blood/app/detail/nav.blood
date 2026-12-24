@@ -201,6 +201,7 @@ pub fn open_diff_line(mut app: mrow.App, id: str, f: u64, l: u64) {
 }
 
 pub fn land(mut app: mrow.App, id: str, tab: Tab, to: Landed, at: f32) {
+    mrow.detail.history.let_go(mut app, id, tab)
     app.pages.landing = .Some(Landing { id: id.clone(), tab, to, at })
     app.pages.job = .None
 }

@@ -531,6 +531,7 @@ priv fn seat_of(app: mrow.App, id: str, f: u64) -> Option<u64> {
 pub fn settle(mut app: mrow.App, id: str) { let _ = ready(mut app, id) }
 
 pub fn go(mut app: mrow.App, id: str, aim: Aim) {
+    mrow.detail.history.let_go(mut app, id, .Changes)
     if !ready(mut app, id) { app.kit_diff.aims.insert(id.clone(), aim); return }
     let _ = app.kit_diff.aims.remove(id)
     arrive(mut app, id, aim)
@@ -548,6 +549,59 @@ priv fn arrive(mut app: mrow.App, id: str, aim: Aim) {
             .Line(f, _) => if s.seat(f) is .Some(e) { near(mut s.diff, e, at) }
             .Hunk(f, l) => if s.seat(f) is .Some(e) { over_hunk(mut s, e, l) }
         }
+    }
+}
+
+/// A row by what it shows, so another layout, or the same diff read again, has it too.
+struct Spot { commit: str, file: str, line: Option<kit.DiffAt>, note: bool, head: Option<str> }
+
+/// The first line under the pinned header, or what covers the view when no line starts in it, and how far under the view's top it is.
+fn spot(app: mrow.App, id: str) -> Option<(Spot, f32)> {
+    let s = app.kit_diff.shown.get_view(id)?
+    if s.diff.offset() <= 0.0 { return .None }
+    let (top, end) = s.diff.on_screen()
+    let at: Option<u64> = .None
+    for r in top..end {
+        let .Some(row) = s.diff.row(r) else { continue }
+        if at.is_none() && s.diff.top_of(r) - s.diff.offset() >= HEADER - 0.5 && (row.is_line() || row is .File(_)) && s.file(row.file()).is_some() { at = .Some(r) }
+    }
+    let r = at ?? top
+    let row = s.diff.row(r)?
+    let f = s.file(row.file())?
+    let line: Option<kit.DiffAt> = if row.is_line() { s.diff.at_of(row) } else { .None }
+    .Some((Spot { commit: commit_of(app, id, f), file: s.names[f].0.clone(), line, note: row is .Note(_), head: s.head.clone() }, s.diff.top_of(r) - s.diff.offset()))
+}
+
+priv fn commit_of(app: mrow.App, id: str, f: u64) -> str {
+    if !app.store.prefs.commits_mode { return "" }
+    let .Some(set) = data.loaded(app.store.commits, id) else { return "" }
+    if f < set.owner.len() { set.commits[set.owner[f]].sha.clone() } else { "" }
+}
+
+fn to_spot(mut app: mrow.App, id: str, spot: Spot, under: f32) {
+    let to: Option<u64> = .None
+    if app.kit_diff.shown.get_view(id) is .Some(s) {
+        for f in 0..s.names.len() {
+            if s.names[f].0 != spot.file || s.seat(f).is_none() { continue }
+            let same = commit_of(app, id, f) == spot.commit
+            if to.is_none() || same { to = s.seat(f) }
+            if same { break }
+        }
+    }
+    change(mut app, id) { mut s =>
+        let .Some(e) = to else { s.diff.hold(0); return }
+        let (first, end) = s.diff.file_rows(e)
+        let same = s.head == spot.head && !s.diff.collapsed(e)
+        let .Some(at) = spot.line else {
+            s.diff.hold(if spot.note && same && s.diff.row(first + 1) is .Some(.Note(_)) { first + 1 } else { first }, under)
+            return
+        }
+        let row = s.diff.row_of(e, at)
+        for i in first..end {
+            let r = end - 1 - (i - first)
+            if row.is_none() && same && s.diff.row(r) is .Some(over) && over.is_line() && s.diff.line_of(over, at.side) is .Some(n) && n <= at.line { row = .Some(r) }
+        }
+        if row is .Some(r) { s.diff.hold(r, under) } else { s.diff.hold(first) }
     }
 }
 

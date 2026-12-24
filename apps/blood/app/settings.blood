@@ -544,7 +544,7 @@ pub fn laid(mut s: mrow.App, mut scene: ui.Scene<mrow.Msg>) -> bool {
     bring(mut scene, pane, r)
 }
 
-priv fn within(scene: ui.Scene<mrow.Msg>, id: ui.Id, pane: ui.Id) -> bool {
+pub fn within(scene: ui.Scene<mrow.Msg>, id: ui.Id, pane: ui.Id) -> bool {
     let d: view ui.engine.Decl = scene.slab.v.decl
     let .Some(node) = d.find(id) else { return false }
     let i = node.to_u64()
