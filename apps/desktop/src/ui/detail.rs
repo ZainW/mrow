@@ -432,7 +432,11 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open));
     if s.review_history.waits(&item.id, open) {
         let id = item.id.clone();
-        pages = pages.on_any_press(move |s: &mut App, _: PointerButton, _: PointerEvent, _: &mut Tx| history::let_go(s, &id, open));
+        pages = pages.on_any_press(move |s: &mut App, _: PointerButton, _: PointerEvent, tx: &mut Tx| {
+            if tx.is_hovered("pages") {
+                history::let_go(s, &id, open);
+            }
+        });
     }
     let mut review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
     if let Some(notice) = moved::notice(s, &page.look.p, &page) {
