@@ -2,7 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import { Chapter, PageHead } from '../components/Chapter'
 import { BloodDownloadList, BuildTerminal, DownloadList, InstallTerminal, ReleasesLink } from '../components/Download'
 import { Page } from '../components/Layout'
-import { REPO, seo, VERSION } from '../lib/site'
+import { RELEASES, REPO, seo, VERSION } from '../lib/site'
 
 export const Route = createFileRoute('/download')({
   head: () =>
@@ -84,10 +84,16 @@ function Download() {
           beside Mrow. Expect faults.
         </p>
         <p>
-          On Linux it needs Wayland and glibc 2.38 or later, which Ubuntu 24.04 and Debian 13 have.{' '}
+          It needs macOS 15 or later, or Linux with Wayland, a Vulkan driver and glibc 2.38 or later, which Ubuntu 24.04
+          and Debian 13 have. Its{' '}
+          <a className="text-link inline" href={`${RELEASES}/tag/blood-experimental`}>
+            release page
+          </a>{' '}
+          lists the libraries. You can also read{' '}
           <a className="text-link inline" href={`${REPO}/blob/main/docs/rust-and-blood.md`}>
-            How the two compare
+            how the two compare
           </a>
+          .
         </p>
       </Chapter>
 
