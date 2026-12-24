@@ -8,7 +8,9 @@ export const VERSION = __MROW_VERSION__
 
 export type Build = 'macos-aarch64' | 'linux-x86_64' | 'linux-aarch64'
 
-export const DOWNLOADS: { build: Build; system: string; arch: string; file: string; how: string }[] = [
+export type Download = { build: Build; system: string; arch: string; file: string; how: string }
+
+export const DOWNLOADS: Download[] = [
   {
     build: 'macos-aarch64',
     system: 'macOS',
@@ -33,6 +35,32 @@ export const DOWNLOADS: { build: Build; system: string; arch: string; file: stri
 ]
 
 export const downloadUrl = (file: string) => `${RELEASES}/download/v${VERSION}/${file}`
+
+/** Each run of publish-blood.yml replaces these files, so their names and tag stay the same. */
+export const BLOOD_DOWNLOADS: Download[] = [
+  {
+    build: 'macos-aarch64',
+    system: 'macOS',
+    arch: 'Apple silicon',
+    file: 'mrow-blood-macos-aarch64.dmg',
+    how: 'Open the disk image and drag Mrow (Blood) into Applications.',
+  },
+  {
+    build: 'linux-x86_64',
+    system: 'Linux',
+    arch: 'x86_64',
+    file: 'mrow-blood-linux-x86_64.tar.gz',
+    how: 'A folder with bin/mrow-blood, a desktop entry and an icon.',
+  },
+  {
+    build: 'linux-aarch64',
+    system: 'Linux',
+    arch: 'arm64',
+    file: 'mrow-blood-linux-aarch64.tar.gz',
+    how: 'A folder with bin/mrow-blood, a desktop entry and an icon.',
+  },
+]
+export const bloodUrl = (file: string) => `${RELEASES}/download/blood-experimental/${file}`
 
 export const OG_IMAGE = { url: `${SITE}/og.png`, width: 1200, height: 630 }
 

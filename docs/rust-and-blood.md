@@ -11,7 +11,8 @@ the screen when scrolling.
 This compares two whole sets of tools, not only two languages. Rune is written in Rust, so the Blood version draws
 with Blood's own interface library instead.
 
-The version you can install is the Rust one. The Blood version's source is in [`apps/blood`](../apps/blood).
+The version to install is the Rust one. The Blood version is an experiment you can keep beside it: here are its
+[builds](https://mrow.wania.app/download#experimental) and its [source](../apps/blood).
 
 ## At a glance
 

@@ -1,8 +1,8 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { Chapter, PageHead } from '../components/Chapter'
-import { BuildTerminal, DownloadList, InstallTerminal, ReleasesLink } from '../components/Download'
+import { BloodDownloadList, BuildTerminal, DownloadList, InstallTerminal, ReleasesLink } from '../components/Download'
 import { Page } from '../components/Layout'
-import { seo, VERSION } from '../lib/site'
+import { RELEASES, REPO, seo, VERSION } from '../lib/site'
 
 export const Route = createFileRoute('/download')({
   head: () =>
@@ -66,6 +66,34 @@ function Download() {
           Every few hours Mrow checks for a new release and downloads it in the background, checked against the signature
           and checksum in that release. It goes in place when you click Restart to Update. Turn that off in Settings →
           Updates, or run <code>mrow --update</code> from a terminal.
+        </p>
+      </Chapter>
+
+      <Chapter
+        id="experimental"
+        title="Experimental builds"
+        figureWidth="text"
+        figure={<BloodDownloadList />}
+      >
+        <p>
+          This is the same app written again in{' '}
+          <a className="text-link inline" href="https://github.com/anomalyco/blood">
+            Blood
+          </a>
+          , a new language from the people who make Rune. It has its own name, settings and updates, so you can keep it
+          beside Mrow. Expect faults.
+        </p>
+        <p>
+          It needs macOS 15 or later, or Linux with Wayland, a Vulkan driver and glibc 2.38 or later, which Ubuntu 24.04
+          and Debian 13 have. Its{' '}
+          <a className="text-link inline" href={`${RELEASES}/tag/blood-experimental`}>
+            release page
+          </a>{' '}
+          lists the libraries. You can also read{' '}
+          <a className="text-link inline" href={`${REPO}/blob/main/docs/rust-and-blood.md`}>
+            how the two compare
+          </a>
+          .
         </p>
       </Chapter>
 
