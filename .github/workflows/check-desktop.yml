@@ -39,4 +39,5 @@ jobs:
           workspaces: apps/desktop
           shared-key: check
       - name: Compiles
-        run: cargo check --locked --all-targets
+        # The macros run once here, so optimising them (Cargo.toml) costs more than it saves.
+        run: cargo check --locked --all-targets --config 'profile.dev.package."*".opt-level=0'
