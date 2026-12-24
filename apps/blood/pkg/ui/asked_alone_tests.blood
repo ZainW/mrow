@@ -5,14 +5,16 @@ priv enum Msg {
 }
 
 priv struct App {
-    /// 0: the pad is asked with everything declared, 1: it says it may be asked alone, 2: it says
-    /// so and is only there when the side's body ran, 3: it said so and a later handler hears first.
+    /// 0: the pad says nothing, 1: it says it may be asked alone, 2: it says so and is only there
+    /// when the side's body ran, 3: it said so before its last handler, 4: a handler inside the pad
+    /// hears the pointer first, 5: it says so in a draw that reads what the pointer is over.
     pad: u8
     heard: Vec<u8> = []
 }
 
 priv fn draw(s: App, mut v: ui.View<Msg>) {
     let pad = s.pad
+    if pad == 5u8 { let _ = v.hovered() }
     v.col("root", ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }, |mut v| {
         let side: u8 = 0u8
         v.col("side", ui.Box { w: .Fixed(200.0), h: .Fixed(20.0) }, |mut v| {
@@ -28,12 +30,14 @@ priv fn draw(s: App, mut v: ui.View<Msg>) {
                         inner += 8u8
                         v.text("t", "a row", ui.StyleId.none())
                     })
+                    if pad == 4u8 { v.on_input(|move e| if e.kind is .Move { .Send(.Heard { tag: if e.inner { 3u8 } else { 2u8 } }) } else { .Pass }) }
                 })
                 v.on_input(|move e| match e.kind {
                     .Wheel { .. } => .Send(.Heard { tag: 16u8 + side + inner })
+                    .Move if pad == 4u8 => .Send(.Heard { tag: if e.inner { 9u8 } else { 8u8 } })
                     _ => .Pass
                 })
-                if pad >= 1u8 { v.asked_alone() }
+                if pad == 1u8 || pad == 2u8 || pad == 3u8 || pad == 5u8 { v.asked_alone() }
                 if pad == 3u8 { v.on_input(|move _e| .Send(.Heard { tag: 64u8 + side + inner })) }
             })
         }
@@ -45,30 +49,41 @@ priv fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     cmds
 }
 
-priv fn wheeled(pad: u8) -> Vec<u8> {
+priv fn heard(pad: u8, input: ui.Input, after_move: bool = false) -> Vec<u8> {
     let text = ui.OutlineText {}
     let sh = ui.Window.headless(.Dark)
     let app = App { pad }
     let w = ui.Scene.open<Msg>(32u64, 200.0, 100.0)
     w.prefer(.Instant)
     let _ = w.step_with(app, mut sh, text, draw)
-    w.input_with(mut app, .Wheel { x: 50.0, y: 30.0, dy: 30.0, precise: true }, draw, on)
+    if after_move { w.input_with(mut app, .Move { x: 50.0, y: 30.0 }, draw, on) }
+    w.input_with(mut app, input, draw, on)
     app.heard.clone()
 }
 
-test "a node asked with everything declared answers from all of it" {
-    assert wheeled(0u8) == [16u8 + 1u8 + 12u8]
+priv fn wheeled(pad: u8) -> Vec<u8> { heard(pad, .Wheel { x: 50.0, y: 30.0, dy: 30.0, precise: true }) }
+
+test "a node is asked with everything in it declared, and nothing beside it" {
+    assert wheeled(0u8) == [16u8 + 12u8]
 }
 
-test "a node asked alone is asked with its own body and the ones it is in, and nothing beside or under those" {
-    // The side's body did not run; the pad's did, the row's in it did not.
-    assert wheeled(1u8) == [16u8 + 0u8 + 4u8]
+test "a node asked alone is asked with the bodies it is in, and neither its own nor what is beside them" {
+    assert wheeled(1u8) == [16u8]
 }
 
 test "a node that was not come to alone is asked again with everything declared" {
     assert wheeled(2u8) == [16u8 + 1u8 + 12u8]
 }
 
-test "a handler declared after the saying is asked with everything declared" {
-    assert wheeled(3u8) == [16u8 + 1u8 + 12u8]
+test "a node asked alone is asked alone though the pointer came over it since the draw that reads where it is" {
+    assert heard(5u8, .Wheel { x: 50.0, y: 30.0, dy: 30.0, precise: true }, true) == [16u8]
+}
+
+test "a handler declared after the saying takes it back" {
+    assert wheeled(3u8) == [16u8 + 12u8]
+}
+
+test "a pointer over a handler inside another moves over both, and the outer one is told it came second" {
+    assert heard(4u8, .Move { x: 50.0, y: 30.0 }) == [2u8, 9u8]
+    assert heard(4u8, .Move { x: 50.0, y: 50.0 }) == [8u8]
 }

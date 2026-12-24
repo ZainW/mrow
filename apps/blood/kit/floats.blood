@@ -297,7 +297,7 @@ pub fn tip<Msg>(mut v: ui.View<Msg>, t: kit.Tips, text: str, keys: [str], wrap: 
 pub fn Tips.heard(t: kit.Tips, id: u64, e: ui.InputEvent, text: str, keys: [str], keyboard: bool) -> Option<kit.TipAct> {
     let mine = t.target == id
     match e.kind {
-        .Move if !mine => .Some(kit.TipAct.Show { id, anchor: e.rect, text: text.clone(), keys: caps_of(keys), at_ns: e.time_ns, focus: false })
+        .Move if !mine && !e.inner => .Some(kit.TipAct.Show { id, anchor: e.rect, text: text.clone(), keys: caps_of(keys), at_ns: e.time_ns, focus: false })
         .Focus if !mine && keyboard && !e.quiet => .Some(kit.TipAct.Show { id, anchor: e.rect, text: text.clone(), keys: caps_of(keys), at_ns: e.time_ns, focus: true })
         .Leave if mine && !t.by_focus => .Some(kit.TipAct.Hide { id, at_ns: e.time_ns })
         .Blur if mine && keyboard => .Some(kit.TipAct.Hide { id, at_ns: e.time_ns })

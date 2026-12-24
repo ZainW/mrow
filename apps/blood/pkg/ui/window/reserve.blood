@@ -825,6 +825,8 @@ pub fn reserve_frame_data(mut f: FrameData, cap: u64) {
     grow_vec(mut f.scrolls, ui.engine.frame_scrolls_cap(cap))
     grow_vec(mut f.editors, ui.engine.frame_editors_cap(cap))
     grow_vec(mut f.fields, ui.engine.frame_fields_cap(cap))
+    grow_vec(mut f.drags, ui.engine.frame_occluded_cap(cap))
+    grow_vec(mut f.inputs, ui.engine.frame_occluded_cap(cap))
     grow_vec(mut f.keys, ui.engine.frame_keys_cap(cap))
     grow_vec(mut f.occluded, ui.engine.frame_occluded_cap(cap))
 }

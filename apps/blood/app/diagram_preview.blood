@@ -57,18 +57,20 @@ priv fn stamp(p: kit.Pal, source: str, width: f32) -> ui.Id {
 pub fn preview(mut v: ui.View<mrow.Msg>, p: kit.Pal, source: str, room: ui.Size, zoom: f32, hot: ui.Id = ui.Id.none()) -> Option<ui.Size> {
     let first = v.node_count()
     let key = stamp(p, source, room.w).index(room.h.to_bits().to_u64())
-    v.memo("preview", key.bits) { v =>
-        let .Some(scene) = layout(mut v, p, source, (room.w-56.0).max(240.0)) else { return }
-        let natural = scene.size()
-        let w = natural.width + 56.0
-        let h = natural.height + 56.0
-        let fit = (room.w/w).min(room.h/h).min(2.0)
-        let box = ui.Size { w:w*fit, h:h*fit }
-        let st = v.style(ui.Style { bg:.Some(p.paper), border:.Some(kit.on(p.text, 0.08, p.paper)),
-            border_w:1.0, radius:8.0, clip_children:true })
-        v.stack("drawing", ui.Box { style:st, ..ui.Box.fixed(box.w, box.h) }) { v =>
-            draw(mut v, scene, source, box, 28.0*fit, fit)
+    if v.begin_memo("preview", key.bits) is .Some(g) {
+        if layout(mut v, p, source, (room.w-56.0).max(240.0)) is .Some(scene) {
+            let natural = scene.size()
+            let w = natural.width + 56.0
+            let h = natural.height + 56.0
+            let fit = (room.w/w).min(room.h/h).min(2.0)
+            let box = ui.Size { w:w*fit, h:h*fit }
+            let st = v.style(ui.Style { bg:.Some(p.paper), border:.Some(kit.on(p.text, 0.08, p.paper)),
+                border_w:1.0, radius:8.0, clip_children:true })
+            v.stack("drawing", ui.Box { style:st, ..ui.Box.fixed(box.w, box.h) }) { v =>
+                draw(mut v, scene, source, box, 28.0*fit, fit)
+            }
         }
+        v.end_memo(move g)
     }
     if first >= v.node_count() { return .None }
     let .Fixed { pt:w } = v.decl.w[first] else { return .None }

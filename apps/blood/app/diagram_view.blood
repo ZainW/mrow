@@ -147,17 +147,19 @@ pub fn diagram(mut v: ui.View<mrow.Msg>, app: mrow.App, p: kit.Pal, window: u64,
     let key = stamp(p, source, width).child(doc).index(window).index(size.to_bits().to_u64())
         .index(if in_thread { 1 } else { 0 })
     let first = v.node_count()
-    v.memo("diagram", key.bits) { v =>
-        let .Some(scene) = layout(mut v,p,source,width,parsed) else { return }
-        let h = scene.size().height + 32.0
-        let st = v.style(ui.Style { bg:.Some(p.paper), border:.Some(ink(scene.palette.surface_border)),
-            border_w:0.5, radius:6.0, clip_children:true })
-        v.stack(entry.id, ui.Box { style:st, ..ui.Box.fixed(width, h) }) { v =>
-            let home = v.last_id()
-            kit.press(mut v, .Lightbox(window, .OpenDiagram(mrow.lightbox.tag(entry.id), in_thread, home)), "Open Diagram", 0, "")
-            v.shared(entry.id, true)
-            draw(mut v, scene, source, ui.Size { w:width, h }, 16.0, 1.0)
+    if v.begin_memo("diagram", key.bits) is .Some(g) {
+        if layout(mut v,p,source,width,parsed) is .Some(scene) {
+            let h = scene.size().height + 32.0
+            let st = v.style(ui.Style { bg:.Some(p.paper), border:.Some(ink(scene.palette.surface_border)),
+                border_w:0.5, radius:6.0, clip_children:true })
+            v.stack(entry.id, ui.Box { style:st, ..ui.Box.fixed(width, h) }) { v =>
+                let home = v.last_id()
+                kit.press(mut v, .Lightbox(window, .OpenDiagram(mrow.lightbox.tag(entry.id), in_thread, home)), "Open Diagram", 0, "")
+                v.shared(entry.id, true)
+                draw(mut v, scene, source, ui.Size { w:width, h }, 16.0, 1.0)
+            }
         }
+        v.end_memo(move g)
     }
     if first < v.node_count() && v.decl.h[first] is .Fixed { pt } {
         if away {

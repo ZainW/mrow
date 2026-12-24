@@ -35,6 +35,8 @@ priv fn InstanceBox.close(move b: InstanceBox) needs { bgpu_hal.Gpu, std.Log } {
     bgpu_core.Instance.close(move it)
 }
 
+priv fn InstanceBox.forget(mut b: InstanceBox, device: u64) { b.devices.retain(|d| d != device) }
+
 @export("wgpuInstanceRelease")
 pub fn release_instance(h: u64) {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
@@ -129,6 +131,17 @@ pub fn free_adapter_info(move i: AdapterFacts) {
     } }
 }
 
+@export("wgpuAdapterGetLimits")
+pub fn adapter_limits(h: u64, out: u64) -> u32 {
+    provide { std.Unsafe } {
+        let next = load<DeviceLimits>(out).next
+        let found = with_box(h, ADAPTER, |mut b: AdapterBox| -> DeviceLimits { limits_out(next, b.it.limits()) })
+        let .Some(l) = found else { return 2 }
+        store(out, l)
+        1
+    }
+}
+
 @export("wgpuAdapterRequestDevice")
 pub fn request_device(h: u64, desc: u64, move info: CallbackInfo) -> u64 {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
@@ -136,19 +149,21 @@ pub fn request_device(h: u64, desc: u64, move info: CallbackInfo) -> u64 {
         let lost = Callback {}
         let label = ""
         let asks_more = false
+        let limits = bgpu_types.Limits.defaults()
         if desc != 0 {
             let d = load<DeviceDesc>(desc)
             error = Callback { f: d.error.callback, user1: d.error.user1, user2: d.error.user2 }
             lost = Callback { f: d.lost.callback, user1: d.lost.user1, user2: d.lost.user2 }
             label = text(d.label)
-            asks_more = d.feature_count != 0 || d.limits != 0
+            asks_more = d.feature_count != 0
+            if d.limits != 0 { limits = limits_in(load<DeviceLimits>(d.limits)) }
         }
         if asks_more {
-            call_made(info, 3, 0, "features and limits aren't carried to bgpu")
+            call_made(info, 3, 0, "features aren't carried to bgpu")
             return 0
         }
         let wanted = bgpu_types.DeviceDescriptor {
-            label, required_limits: bgpu_types.Limits.defaults(), memory_hints: .Manual { suballocated_device_memory_block_size: bgpu_types.U64Range { start: BLOCK, end: BLOCK } },
+            label, required_limits: move limits, memory_hints: .Manual { suballocated_device_memory_block_size: bgpu_types.U64Range { start: BLOCK, end: BLOCK } },
         }
         let instance: u64 = 0
         let why = "the adapter is gone"
@@ -162,7 +177,7 @@ pub fn request_device(h: u64, desc: u64, move info: CallbackInfo) -> u64 {
         let made: u64 = 0
         if move device is .Some(given) { if move given is .Some(d) {
             d.keep_uncaptured_errors(true)
-            made = box_device(move DeviceBox { it: move d, error, lost, waiting: [] })
+            made = box_device(move DeviceBox { instance, it: move d, error, lost, waiting: [] })
             if made != 0 { let _ = with_box(instance, INSTANCE, |mut b: InstanceBox| { b.devices.push(made) }) }
         } }
         call_made(info, if made == 0 { 3 } else { 1 }, made, why)
@@ -185,14 +200,79 @@ priv fn DeviceBox.close(move b: DeviceBox) needs { bgpu_hal.Gpu, std.Log } {
 @export("wgpuDeviceRelease")
 pub fn release_device(h: u64) {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
-        if move std.hot.try_box_into_inner<DeviceBox>(h) is .Some(b) { DeviceBox.close(move b) }
+        if move std.hot.try_box_into_inner<DeviceBox>(h) is .Some(b) {
+            let _ = with_box(b.instance, INSTANCE, |mut i: InstanceBox| { i.forget(h) })
+            DeviceBox.close(move b)
+        }
     } }
+}
+
+@export("wgpuDeviceGetLimits")
+pub fn device_limits(h: u64, out: u64) -> u32 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let .Some(d) = move use_device(h) else { return 2 }
+        let l = limits_out(load<DeviceLimits>(out).next, d.it.limits())
+        d.drop()
+        store(out, l)
+        1
+    } }
+}
+
+/// From here to the pop that answers it, this thread's errors of one kind are that pop's to tell of.
+@export("wgpuDevicePushErrorScope")
+pub fn push_scope(h: u64, filter: u32) {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let .Some(d) = move use_device(h) else { return }
+        let kind: bgpu_types.ErrorFilter = match filter {
+            2 => .OutOfMemory,
+            3 => .Internal,
+            _ => .Validation,
+        }
+        let _ = d.it.push_error_scope(kind)
+        d.drop()
+    } }
+}
+
+/// The callback comes before this returns, as wgpu-native's does.
+@export("wgpuDevicePopErrorScope")
+pub fn pop_scope(h: u64, move info: CallbackInfo) -> u64 {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null, C } {
+        let .Some(d) = move use_device(h) else {
+            call_scope(info, 3, 1, "the device is gone")
+            return 0
+        }
+        let got = move try { d.it.pop_error_scope()? }
+        d.drop()
+        match move got {
+            .Ok(found) => match move found {
+                .Some(e) => {
+                    let kind: u32 = match e.error_type() {
+                        .Validation => 2,
+                        .OutOfMemory => 3,
+                        .Internal => 4,
+                        .DeviceLost => 5,
+                    }
+                    call_scope(info, 1, kind, e.text())
+                }
+                .None => call_scope(info, 1, 1, ""),
+            },
+            .Err(_) => call_scope(info, 3, 1, "there is no error scope to pop"),
+        }
+    } }
+    0
+}
+
+priv fn call_scope(info: CallbackInfo, status: u32, kind: u32, why: str) needs { C } {
+    if info.callback == 0 { return }
+    let message = heap_text(why)
+    C.call_scope(info.callback, status, kind, move message, info.user1, info.user2)
+    C.free(message.data)
 }
 
 @export("wgpuDeviceGetQueue")
 pub fn device_queue(h: u64) -> u64 {
     provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
-        let copy = with_box(h, DEVICE, |mut b: DeviceBox| -> DeviceBox { DeviceBox { it: b.it.share(), error: b.error, lost: Callback {}, waiting: [] } })
+        let copy = with_box(h, DEVICE, |mut b: DeviceBox| -> DeviceBox { DeviceBox { instance: 0, it: b.it.share(), error: b.error, lost: Callback {}, waiting: [] } })
         if move copy is .Some(q) { box_device(move q) } else { 0 }
     } }
 }

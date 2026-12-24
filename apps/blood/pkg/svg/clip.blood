@@ -186,7 +186,7 @@ priv fn clip_child(
         apply_element(data, node, attrs, mut st, mut ctx)
         if st.display_none || !st.transform.is_finite() { return true }
         if kind is .Use {
-            let .Some(raw) = find_attr(data, attrs, "href") else { return true }
+            let .Some(raw) = find_href_attr(data, attrs) else { return true }
             let href = trim_span(data, raw)
             if href.is_empty() || data[href.start] != '#' { return true }
             let id = Span { start: href.start + 1, end: href.end }

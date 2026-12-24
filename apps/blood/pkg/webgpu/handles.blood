@@ -17,6 +17,7 @@ extern service C {
     @indirect fn call_with(f: u64, status: u32, made: u64, move message: StringView, user1: u64, user2: u64)
     @indirect fn call_mapped(f: u64, status: u32, move message: StringView, user1: u64, user2: u64)
     @indirect fn call_error(f: u64, device: u64, kind: u32, move message: StringView, user1: u64, user2: u64)
+    @indirect fn call_scope(f: u64, status: u32, kind: u32, move message: StringView, user1: u64, user2: u64)
 }
 
 fn load<T: std.Copy>(at: u64) -> T needs { std.Unsafe } { std.ffi.Ptr.from_raw<T>(at).read() }
@@ -63,8 +64,9 @@ fn named<I: std.Copy>(device: u64, id: I) -> u64 needs { std.Unsafe, C } {
 
 fn id_at<I: std.Copy>(handle: u64) -> I needs { std.Unsafe } { load<Named<I>>(handle).id }
 
-/// A buffer, with what C asks of it without a call to the device.
-@derive(Copy) struct NamedBuffer { device: u64, id: bgpu_core.BufferId, size: u64, mapped: u64 }
+/// A buffer, with what C asks of it without a call to the device. `mapped` is C's copy of what it reads; `filled` is
+/// what it writes, `filled_size` bytes for the buffer from `filled_at`, taken when it unmaps.
+@derive(Copy) struct NamedBuffer { device: u64, id: bgpu_core.BufferId, size: u64, mapped: u64, filled: u64, filled_at: u64, filled_size: u64 }
 
 /// A texture, and the surface that gave it, if one did.
 @derive(Copy) struct NamedTexture { device: u64, id: bgpu_core.TextureId, surface: u64 }
@@ -77,7 +79,7 @@ fn id_at<I: std.Copy>(handle: u64) -> I needs { std.Unsafe } { load<Named<I>>(ha
 linear struct InstanceBox { it: bgpu_core.Instance, devices: Vec<u64> }
 linear struct AdapterBox { it: bgpu_core.Adapter, instance: u64 }
 /// A device, or its queue: that one has a device of its own, whose `lost` and `waiting` are unused.
-linear struct DeviceBox { it: bgpu_core.Device, error: Callback, lost: Callback, waiting: Vec<Waiting> }
+linear struct DeviceBox { instance: u64, it: bgpu_core.Device, error: Callback, lost: Callback, waiting: Vec<Waiting> }
 linear struct SurfaceBox { it: bgpu_core.Surface, device: u64, has_frame: bool }
 linear struct EncoderBox { it: bgpu_core.CommandEncoder, device: u64 }
 linear struct PassBox { it: bgpu_core.RenderPass, encoder: u64 }

@@ -10,6 +10,14 @@ struct or the 59 host calls, and the Windows host is as vendored. The Mac's has 
 Mac's host", and sections written before it that say the Mac's is untouched mean by that patch.
 "The tests", at the end, says what the suite's verdict is.
 
+The base is Blood v0.0.21. The copy was taken at `987f515b`, five commits after v0.0.19, and
+brought to v0.0.21 by a three-way merge of each file. What was never vendored stays out (Android,
+the web, the terminal, the examples, `desktop`, and 0.0.21's `linux/a11y_linux.c`). A patch that
+0.0.21 does for itself is gone from here and from this file: the pointer leaving a window,
+modifiers on presses and the wheel, cursor shapes, Compose and dead keys, a hidden Wayland
+window's swapchain, and the frame's ceiling on triangles and strokes. "What 0.0.21 brought that
+was changed or left out", near the end, is the rest of that merge.
+
 - `view.blood`: `on_input` passes an event down the handlers of the same node in
   declaration order. A menu opener can pass pointer motion to a tip. The first
   `Send` or `Take` ends delivery; a node still has one input mark.
@@ -66,18 +74,13 @@ Mac's host", and sections written before it that say the Mac's is untouched mean
 - `app/runner.blood`, `linux/shell_linux.{c,h}`, `linux/wayland_linux.c`: `Runner.idle_ms`, and
   `blood_ui_sleep_begin` and `blood_ui_sleep_end`, the host's Wayland wait in two halves with the
   wait itself left to the caller. `app/nest.blood` waits there with Blood's own `Poll`, so that the
-  task pool knows the window's thread sleeps (`PORTING.md`, "At rest"). Between the two the display
+  task pool knows the window's thread sleeps (`README.md` of `apps/blood`, "At rest"). Between the two the display
   is held for reading, so every begin that isn't zero needs its end. It waits on every window at once,
   so `idle_ms` leaves out the 16 ms that `compute_wait_ms` allows the host with more than one window.
   Waits the host must time itself (a held key, an animation) stay in `blood_linux_poll`.
 - `routing/routes.blood`, `step.blood`: `Scene.pick_turn_below`. When several turns of the wheel come
   before a picture, the row under the pointer may have been scrolled away by the first of them. A
   press there still does nothing; a turn now goes on to the list, where it was dropped.
-- `linux/wgpu_linux.c`: allow 65,536 triangles and as many strokes per frame. At 4,096
-  the large Sankey lost its nodes after the ribbons, even though every canvas fit.
-  The large ER diagram declares 53,914 triangles and 36,764 strokes before clipping.
-  At 64 bytes per instance this reserves 7.5 MiB more GPU buffer space per window.
-  The frame still has a finite ceiling.
 - `routing/projection.blood`: admit clickable images as focus destinations when closing
   a viewer. `view.blood`, `slab/slab.blood` and `slab/motion.blood` let shared thumbnails
   travel outside their list's clip until they land.
@@ -102,8 +105,9 @@ Mac's host", and sections written before it that say the Mac's is untouched mean
   `WindowInfo.stands`, which is none on a host that doesn't say. The runner takes a batch's last one before
   it routes the batch, whose resizes all carry the last size. `WindowKind.Standard` opens `maximized`
   or `full_screen`, and a compositor that leaves the size to the window as it stops filling the screen
-  gives it back the one it had before. Shown again after being hidden, it is a new toplevel at that size
-  which asks to fill the screen as it did. `window_host_tests.blood` and `app/runner_internal_tests.blood`
+  gives it back the one it had before. Blood 0.0.21 makes a new toplevel for a window shown again after
+  being hidden; here it is made at that size and asks to fill the screen as the hidden one did, a
+  full screen asked for while it was hidden included (`open_as`). `window_host_tests.blood` and `app/runner_internal_tests.blood`
   check the constants and the event.
 
 - `app/runner.blood`: `Runner.next` lends the draw callback mutable state so Mrow can
@@ -122,8 +126,7 @@ Mac's host", and sections written before it that say the Mac's is untouched mean
 - `app/runner.blood`, `linux/shell_linux.c`: an explicitly hidden standard window keeps its
   wake handle but skips drawing, animation ticks and scene deadlines. `blood_ui_disconnected`
   distinguishes a lost display from closing a window. `blood_ui_window_diagnostic` sends
-  display and window errors through the same pipe as GPU errors. Wayland drops the GPU swapchain
-  on hide because unmapping can discard the frame callback Mesa waits for on the next present.
+  display and window errors through the same pipe as GPU errors.
 - `linux_shell_tests.blood`: the two tests that compile `key_down_sym_repeat` on its own declare
   the quit switch above.
 - Tests of files that aren't vendored are gone: `android_vk_tests.blood`, and the lines about
@@ -429,10 +432,6 @@ is still loaded unhinted, since light hinting rounds it to a whole pixel.
 
 ## Pointer
 
-**The pointer leaving the window** (`linux/wayland_linux.c`). The Linux host kept it to itself, so
-a tip stayed up and a hover stayed lit. It now sends the move to (-16, -16) the Mac's host sends.
-In C.
-
 **A key heard before the field** (`view.blood`, `step.blood`). `View.key_first` is `View.key` ahead
 of the control that has the keyboard, so Escape takes down a card over the page and leaves the
 field being typed in alone.
@@ -497,12 +496,6 @@ button in bits 16 and 17 (0 left, 1 right, 2 middle). The Blood side already dec
 (`ui.engine.button_from_mods`). Wayland: `BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`. X11: buttons 1, 3
 and 2. Side buttons are still ignored.
 
-### Modifiers on presses and on the wheel
-
-Presses and wheel events carried no modifier keys on Linux, so Shift-click (extend a selection,
-pick a range of lines) and Ctrl-click were ordinary clicks. They now carry Cmd, Shift, Alt and
-Ctrl as key events do.
-
 ### The horizontal wheel
 
 Wayland's horizontal axis and X11's buttons 6 and 7 were ignored. They now arrive as the wheel's
@@ -514,7 +507,7 @@ containers still scroll only vertically: `kit` moves the tab strip and wide code
 Wayland is the one Linux target. The X11 backend still compiles and keeps the pointer patch above;
 nothing below was added to it.
 
-The four protocols here, and the primary selection's ("The primary selection", below), are `wayland-scanner` 1.26 output in `linux/third_party/`, and their code
+The protocols here (fractional scale with the viewporter, text input, pointer gestures, activation), and the primary selection's ("The primary selection", below), are `wayland-scanner` 1.26 output in `linux/third_party/`, and their code
 is compiled into `wayland_linux.c`, their one user, not `protocols_linux.c`: the vendored tests
 link the shell with a fixed list of files, so a protocol that needed its own would break them.
 Each is used only when its headers are there and the compositor offers it.
@@ -528,15 +521,6 @@ round(points x scale) pixels at buffer scale 1 and a viewport says how large it 
 scale (the window moved to another screen, the setting changed) resizes the buffer and sends the
 app a resize, so text is drawn again at the new scale. Without both globals the old whole-number
 path runs.
-
-### Cursor shapes (`wayland_linux.c`, `shell_linux.c`)
-
-`Window.set_cursor` returned 0 for every real window and no cursor was ever named, so the pointer
-kept whatever the last window under it had left: often a resize arrow, over the whole window. With
-`wp_cursor_shape_v1` the host names its cursor each time the pointer enters and whenever the app
-asks for another (arrow, hand, I-beam, the two resize arrows). A compositor without that protocol
-still gets none: there is no `libwayland-cursor` fallback, which would add a library to every
-link line.
 
 ### Typing through an input method (`wayland_linux.c`, `shell_linux.c`, `third_party/`)
 
@@ -691,8 +675,10 @@ held to one while they run and `malloc_trim` is called after they join, so the t
 an arena or stack cache behind.
 
 The instance and clip buffers start small (`INIT_QUADS`, `INIT_GLYPHS`, `INIT_CLIPS`, `INIT_TRIS`,
-`INIT_STROKES`, `INIT_IMAGES`) and grow in powers of two up to their `MAX_*` caps when a frame needs
-more, rebuilding the frame bind group when a GPU buffer changes. A frame that overflows the glyph
+`INIT_STROKES`, `INIT_IMAGES`) and grow in powers of two when a frame needs more, rebuilding the
+frame bind group when a GPU buffer changes: glyphs, clips and images up to their `MAX_*` caps, and
+quads, triangles and strokes as 0.0.21 grows them (`reserve_frame`), up to what the device allows
+one storage buffer. A frame that overflows the glyph
 buffer is shaped again at the larger size; the triangle and stroke GPU buffers are only 64 and 128
 instances until a canvas uses them. The colour glyph atlas is a 1×1 RGBA placeholder until the first
 colour glyph is drawn, when the 1,024² atlas is made and the bind group rebuilt; the coverage atlas
@@ -713,7 +699,8 @@ thread also configures the surface once `ui_gpu_set_blend_srgb` has chosen its f
 installs fonts and lays out its first frame. The thread is joined before the first frame reads the
 surface, shader or pipelines (and on resize, hide and destroy), so a window whose first frame needs
 other pipelines, or that never draws, still makes only what it uses. Headless windows and X11 keep
-their synchronous setup; X11 does not configure its surface off the main thread.
+their synchronous setup; X11 does not configure its surface off the main thread. A window opened while another
+has the shared instance starts none.
 
 ## The focus ring's look (`slab/slab.blood`, `gpu/encode.blood`, `step.blood`)
 
@@ -896,8 +883,10 @@ too (Mrow scrolls the page with them). See `step.blood` and `app/paging_tests.bl
 `Scene.presses` counts keys, button presses and committed words. The app uses it to cancel
 a pending focus change when the reader moves on.
 
-`linux/keys_linux.h`, `linux/shell_linux.{c,h}` and `linux/wayland_linux.c` use xkbcommon
-for Compose and dead keys and keep the physical position for Ctrl chords on other layouts.
+`linux/keys_linux.h`, `linux/shell_linux.{c,h}` and `linux/wayland_linux.c` keep the physical
+position for Ctrl chords on other layouts, and send a key's release (`UI_EV_KEY_UP`). Compose and
+dead keys are Blood's own since 0.0.21, which differs from what was here in one thing: a key that
+breaks a dead-key sequence types nothing, where it used to type itself.
 Keypad navigation works with Num Lock off. Shift turns a wheel sideways. A notch is 120
 points and a touchpad point is twelve. Each Wayland pointer frame gives one scroll event.
 Value120 wins over discrete notches, then axis distance. Finger and continuous frames
@@ -918,13 +907,17 @@ editors and pipeline logs, without moving the pointer or starting a gesture.
 
 ## A probe that replays what it isn't looking for (`slab/memo.blood`, `step.blood`, `view.blood`)
 
-To offer an event to an `on_input` node the toolkit draws the whole window again and hears the
-one closure the event is for. That draw had no memo: every memoised region was built again to
-learn it wasn't the one asked, which on a page of a diff is most of the draw, twice for every
-turn of the wheel. A probe for an input now borrows the live memo book (`View.probe_memo`) and
-replays a region that this frame's build claimed, is still fresh by the rule a build uses, and
-doesn't hold the node asked. Nothing is recorded during a probe, and a probe for a press's
-message or a drag is as it was. In Blood.
+To offer an event to an `on_input` node the toolkit draws the window again and hears the one
+closure the event is for. Blood 0.0.21 leaves out of that draw the containers the node isn't in
+(`probe_enter`), and draws everything when it can't: a rebuild is pending, the hover changed, or
+the pruned draw never came to the node. A draw of everything had no memo, so every memoised
+region was built again to learn it wasn't the one asked, which on a page of a diff is most of
+the draw. A probe for an input borrows the live memo book (`View.probe_memo`) and replays a
+region that this frame's build claimed, is still fresh by the rule a build uses, and doesn't hold
+the node asked (`memo_in_probe`). A pruned probe replays only inside the node it is asking, where
+it declares everything; outside it the region is left out, which costs less than appending it.
+Nothing is recorded during a probe, and a probe for a press's message or a drag is as it was. In
+Blood.
 
 ## A node that only watches (`View.watch`; `view.blood`, `step.blood`)
 
@@ -999,25 +992,30 @@ to ask a handler is to draw. A list that hears a wheel, a press and a key was dr
 time the pointer came to rest on one of its rows with no handler of its own, and again when it
 left, to be told "pass" both times. `v.passes_hover()`, said after the node's last `on_input`,
 promises its handlers pass a `Move` while the node holds no press and every `Leave`: those two
-go on to the next node with no draw (`InputDriver.skips_draw`, as for `View.watch`). A captured
+go on to the next node with no draw (`InputDriver.skips_draw`, as for `View.watch`). So does the
+`Move` that 0.0.21 offers each handler around the one under the pointer (`.Ancestor`). A captured
 move, a press, a wheel and a key are asked as before, and an `on_input` declared later takes the
 promise back. A mark keeps it beside `watch`'s in one byte (`Mark.passes`).
 `passes_hover_tests.blood`. In Blood.
 
-## A node asked alone (`View.asked_alone`; `view.blood`, `step.blood`)
+## What a probe declares of the node it asks (`View.asked_alone`; `view.blood`, `step.blood`)
 
-A handler is a closure of the draw, so the toolkit asks one by drawing the whole window: for
-a wheel over a list, the sidebar, the header and every row, to run one closure declared at the
-list. `v.asked_alone()`, said after a node's last `on_input`, promises its handlers answer from
-the event and from what the draw had in hand before any container was declared, never from
-something a container's body worked out. A draw made to ask that node a wheel (the pointer's
-or a wheel port's) then declares every container whose node is neither that node nor one it
-is in, empty: `View.row`, `col`, `stack`, `list`, `scroll` and their keyed and `_ctx` forms skip
-their body (`View.left_out`, against the node's ancestors in the declaration on show). The
-node's own body and its ancestors' run as ever. If the node isn't come to that way, the probe
-is begun again with nothing left out (`probe_missed`), so the worst case is the old cost. An
-`on_input` declared after the saying takes it back, with `watch`'s and `passes_hover`'s bits
-(`Mark.passes`). `asked_alone_tests.blood`. In Blood.
+A handler is a closure of the draw, so the toolkit asks one by drawing. 0.0.21's pruned draw
+declares the containers on the way to the node and, of the node itself, only what the first pass
+through its body reaches. Mrow's handlers read what their node's body worked out (a list's rows,
+a field's lines), so here a probe declares the whole of the node asked: `View.probe_whole`, with
+`probe_inside` letting every container inside it run. `v.asked_alone()`, said after a node's last
+`on_input`, promises its handlers answer from the event and from what the draw had in hand before
+the node was declared, and gives 0.0.21's draw back: the diff's list says it (`app/detail/kit_diff.blood`),
+and a wheel over a big diff declares 24 nodes instead of about 1,300.
+
+For a node that said so, 0.0.21's two reasons to draw everything are skipped (`begin_probe_draw`,
+`alone`): a rebuild is pending and the hover has changed on nearly every frame of a scroll, and
+neither can change an answer made from the event alone. Without that a wheel frame cost 17% more
+than before the merge. A pruned draw that never comes to the node is still begun again with
+nothing left out. An `on_input` declared after the saying takes it back, with `watch`'s and
+`passes_hover`'s bits (`Mark.passes`). `asked_alone_tests.blood`; 0.0.21's own
+`probe_prune_tests.blood` says `asked_alone()` after each handler it prunes for. In Blood.
 
 ## Every loop that pumps a window asks `skips_draw` (`window/core.blood`, `window/run.blood`, `app/runner.blood`)
 
@@ -1038,7 +1036,55 @@ wheel that landed on it: one scrolled frame in eight on the made-up huge diff, 2
 each. `v.passes_wheel()`, said after the node's last `on_input`, promises its handlers pass every
 wheel: the wheel goes on to the next node with no draw (`InputDriver.skips_draw`), a pinch, a
 press, a move and a key are asked as before, and an `on_input` declared later takes the promise
-back (`Mark.passes`, with the others). `passes_wheel_tests.blood`. In Blood.
+back (`Mark.passes`, with the others). 0.0.21 begins an unanswered pruned probe again with
+nothing left out; a probe that was never drawn because its node passes is not begun again
+(`step.blood`, `.AfterInputProbe`), which was one more draw for every turn of the wheel.
+`passes_wheel_tests.blood`. In Blood.
+
+## What 0.0.21 brought that was changed or left out
+
+- **A move reaches the handlers around the one under the pointer** (`bb9898c6`; `view.blood`,
+  `step.blood`). Taken. `InputEvent.inner` is true for a `Move` that a handler inside the node was
+  asked first, so a node that opens something under the pointer can tell its own ground from a
+  control's on it (`kit/floats.blood`, `kit/tabs.blood`, `app/detail/parts.blood`).
+- **Whose hover a move changes** (`routing/routes.blood`, `routing/authority.blood`).
+  `collect_hover_path` climbed the tree from every control on screen for each pointer event, 2% of
+  a scrolled frame. It first looks the control up among the keys of the hit node's ancestors
+  (`owners_above`, `key_among`, 64 deep) and climbs only for one that is there.
+- **A node's hover state** (`f8bd5f6f`; `routing/projection.blood`). 0.0.21 moved it into
+  `resolve_hover_node`, which takes a `Style` by value and answers through `mut` parameters: 1.1%
+  of a scrolled frame. `commit` and `sync_hover_effects` keep it in line, as before.
+- **Modifiers belong to the container they close** (`f2abc060`). Taken; `app/ask/rows.blood` says
+  its description inside the row it is for.
+- **`Rev<T>`, `Stamp` and the checked `View.memo`** (`cf096555`). Taken as they are.
+  `app/diagram_preview.blood` and `app/diagram_view.blood` use `begin_memo` and `end_memo`.
+- **Room for a frame's drags and inputs** (`window/reserve.blood`). They are reserved as the
+  occluded list is (`frame_occluded_cap`), not at the node count: a page of 1,300 nodes has a
+  handful of each.
+- **The GPU on Linux** (`linux/wgpu_linux.c`, `pkg/webgpu`). The quicker start above stays, with
+  0.0.21's device limits, lost-device handling, shared instance, transparency, atlas retry,
+  growing instance buffers and staged uploads in it. The staged uploads are no quicker than a
+  queue write and hold 4 MB more of the GPU's memory (46.7 MB against 42.8 in a window on the
+  made-up big diff); they stay because running out of memory in one then costs a frame its
+  shapes, where a queue write lost the device. `pkg/webgpu` declares the seven calls those
+  need (`wgpuAdapterGetLimits`, `wgpuDeviceGetLimits`, `wgpuDevicePushErrorScope`,
+  `wgpuDevicePopErrorScope`, `wgpuBufferGetMappedRange`, `wgpuCommandEncoderCopyBufferToBuffer`,
+  `wgpuCommandEncoderCopyBufferToTexture`).
+- **Wayland and X11** (`linux/wayland_linux.c`, `linux/x11_linux.c`, `linux/shell_linux.c`).
+  0.0.21's cursor shapes, pointer leaving, hide and show, Compose and modifiers replace the ones
+  that were here. A key that breaks a dead-key sequence now types nothing (`linux_keys_tests.blood`, "dead
+  broken").
+- **A cache of shaped runs** (`af5e8be0`; `linux/text_linux.c`). Left out. HarfBuzz is 0.3 to
+  1.5% of the samples of a scrolled frame here, so the cache would hold memory for nothing that
+  can be measured. 0.0.21's two fixes to the file are in. A slot that falls back to slot 0 has
+  that face matched before it is read (`get_font`), which was a mistake of the lazy matching
+  under "Font startup and memory".
+- **Colour emoji on the Mac** (`52118a04`; `mac/metal_mac.m`, `mac/shaders.metal.inc`). Left out.
+  The host here already draws a colour glyph in its colours, from a texture of its own that the
+  CPU writes, on Rune's subpixel steps; 0.0.21's atlas and pipeline would replace that with
+  another way to the same picture, and the shaders are unchanged, so `shaders.metallib` is too.
+- **A screen reader on Linux** (`linux/a11y_linux.c`). Not taken: see `kit/README.md`,
+  "Accessibility".
 
 ## Looked at, not patched
 
@@ -1058,7 +1104,7 @@ back (`Mark.passes`, with the others). `passes_wheel_tests.blood`. In Blood.
 
 ## The Mac's host (`mac/`)
 
-It is there to answer what the app asks of the Linux host. "macOS" in `PORTING.md` says what has been
+It is there to answer what the app asks of the Linux host. "macOS" in `README.md` of `apps/blood` says what has been
 tried on a Mac.
 
 - `shell_mac.m`: the calls the app names in its own services (`Native`, `app/platform.blood`), which
@@ -1098,10 +1144,18 @@ tried on a Mac.
 The macOS halves of `mac_shell_tests`, `mac_smoke_tests`, `mac_display_link_tests`, `round21_*` and
 `window_host_tests` link the host's files by name, so they name `desk_mac.m` too.
 
+Two of 0.0.21's checks of the face it now gives an unbound monospace slot (SF Mono) say what this
+host doesn't do. `smoke_mac.m`'s `verify_system_mono` no longer asks that ⇧⏎ be two cells wide: ⇧
+is the system font's here. `mac_smoke_tests`, "RUN_TRIM_CAP", lets a line's ink be 2 pixels off
+centre where it let 1: the line is on the same rows as 0.0.21 puts it, and the row above its caps
+carries 172 of 255 of ink under this host's smoothing where 0.0.21's has 10, which the test reads
+as the line's edge. On a Mac the merged tree passes 1,524 of `pkg/ui`'s 1,525; the one that
+fails, `theme_scope_tests` "ThemeScopeStack handles nesting…", fails the same way before the merge.
+
 ## The tests
 
 `tools/test.sh pkg/ui` runs the vendored suite (plain `blood test` can't link or load it here; the
-script says why). It passes: 1,311 of 1,311 (letter spacing, the finer advances and small text
+script says why). It passes on Linux: 1,525 of 1,525 (letter spacing, the finer advances and small text
 are checked from `kit`, against Rune's own numbers), nine of them the planner's own (`text_plan_tests.blood`),
 one the blend mode's (`blend_srgb_tests.blood`), five the pointer's shape and the copy
 (`style_cursor_tests.blood`), two the measure cache's room (`measure_room_tests.blood`) and three
@@ -1134,3 +1188,10 @@ The sizing test in `linux_shell_tests.blood` expects type to go down to 4 points
 `pkg/ui/linux_shell_tests.blood` compiles the Linux host with `-Wall -Wextra -Wshadow -Werror` and
 links it with a fixed list of files; it passes (26 of 26), which is why new protocol code is
 included from `wayland_linux.c`.
+
+Tests the move to 0.0.21 changed: its own `probe_prune_tests.blood` says `asked_alone()` wherever
+it expects a pruned draw, and its two tests of a stale tree ask a node that didn't say it;
+`linux_keys_tests.blood` expects a broken dead-key sequence to type nothing; and the two Mac
+checks under "The Mac's host". Two are new: in `asked_alone_tests.blood`, a pending rebuild doesn't
+widen the draw that asks a node alone, and in `passes_wheel_tests.blood`, a wheel a node passes
+isn't asked of it a second time.

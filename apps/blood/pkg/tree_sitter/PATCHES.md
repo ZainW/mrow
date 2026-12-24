@@ -1,6 +1,6 @@
 # Local changes
 
-Blood 0.0.19's own `pkg/tree_sitter`, with what Mrow needs of it added. Each change is listed here.
+Blood 0.0.21's own `pkg/tree_sitter`, with what Mrow needs of it added. The copy was taken at 0.0.19; what 0.0.21 changed since (UTF-8 decoding from `std.bytes` in the scanner and the query strings, doc comments) merged with no conflict. Each change is listed here.
 
 - `scanner_rust.blood`, `scanner_typescript.blood` and the kinds in `scanner.blood`: the external
   scanners of tree-sitter-rust and tree-sitter-typescript (TypeScript and TSX), beside JavaScript's.

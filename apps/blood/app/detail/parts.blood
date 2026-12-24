@@ -88,7 +88,7 @@ pub fn pointer_tip(mut v: ui.View<mrow.Msg>, app: mrow.App, at: At, words: str, 
     v.on_input { move e =>
         let id = e.rect.x.to_i64().to_u64().hash() ^ e.rect.y.to_i64().to_u64().hash().rotate_left(7) ^ words.hash()
         match e.kind {
-            .Move => if up == id { ui.Reply.Pass } else {
+            .Move => if up == id || e.inner { ui.Reply.Pass } else {
                 ui.Reply.Send(.Frame(window, .Tip(kit.TipAct.Show { id, anchor: e.rect, text: words.clone(), keys: keys.clone(), at_ns: e.time_ns, focus: false })))
             }
             .Leave => if up == id { ui.Reply.Send(.Frame(window, .Tip(kit.TipAct.Hide { id, at_ns: e.time_ns }))) } else { ui.Reply.Pass }

@@ -1,4 +1,4 @@
-/// The Wayland keyboard and wheel (`linux/keys_linux.h`) run against libxkbcommon's own layouts and
+/// The Linux keyboard (`linux/shell_linux.c`) and the Wayland wheel (`linux/keys_linux.h`) run against libxkbcommon's own layouts and
 /// compose tables: what a dead key, the Compose key, AltGr, a Russian Ctrl chord and each kind of
 /// wheel put on the window's inbox. Skipped off Linux and where the headers aren't installed.
 namespace ui.linux_keys_tests
@@ -19,8 +19,10 @@ priv const HOST: str = r##"#include <stdbool.h>
 #include <string.h>
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-compose.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include "pkg/ui/ui_host_abi.h"
+#include "pkg/ui/ui_ime.h"
 #define UI_LINUX_INTERNAL static inline
 #define MOD_PRIMARY 1u
 #define MOD_SHIFT 2u
@@ -39,6 +41,7 @@ typedef struct LinuxShell {
     struct xkb_context *xkb_ctx;
     struct xkb_state *xkb_st;
     struct xkb_compose_state *compose;
+    bool compose_held;
     struct ui_axis axis_v, axis_h;
     bool axis_fine, axis_active, axis_wheel;
     uint32_t axis_ms, axis_prev_ms;
@@ -69,10 +72,11 @@ static void layout(const char *l, const char *v, const char *opt) {
     struct xkb_keymap *m = xkb_keymap_new_from_names(sh.xkb_ctx, &n, XKB_KEYMAP_COMPILE_NO_FLAGS);
     if (!m) exit(3);
     sh.xkb_st = xkb_state_new(m);
+    compose_close(&sh);
     compose_open(&sh);
 }
 static void hold(uint32_t k, bool on) { xkb_state_update_key(sh.xkb_st, k + 8u, on ? XKB_KEY_DOWN : XKB_KEY_UP); }
-static void tap(uint32_t k) { if (!compose_key(&sh, k + 8u)) key_down(&sh, k + 8u); }
+static void tap(uint32_t k) { key_down(&sh, k + 8u); }
 static void with(uint32_t m, uint32_t k) { hold(m, true); tap(m); tap(k); hold(m, false); }
 static void say(const char *what) { printf("\n%s:", what); }
 int main(void) {
@@ -133,7 +137,7 @@ test "the Linux keyboard composes, and a wheel turns by its notches" {
 dead shift: tc9+2
 dead twice: tb4
 dead space: t27
-dead broken: t78 t65
+dead broken: t65
 dead given up: k27
 dead then chord: k107+1 t65
 compose: tb0

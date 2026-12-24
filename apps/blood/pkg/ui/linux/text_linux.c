@@ -241,7 +241,7 @@ struct UiText {
     // the glyph map has any entry: what a reset has to clear, so an untouched atlas stays lazy.
     uint32_t     atlas_max_y;
     bool         glyphs_used;
-    // Set when a glyph did not fit: the next frame starts the atlas over before it shapes.
+    // Set when a glyph did not fit: ui_text_begin_frame starts the atlas over.
     bool         atlas_full;
     // Colour glyphs (emoji) as premultiplied RGBA, made when the first one is drawn.
     uint8_t     *color;
@@ -451,8 +451,10 @@ void ui_text_set_scale(UiText *t, float scale) {
     t->atlas_full = true;
 }
 
-void ui_text_begin_frame(UiText *t) {
-    if (t && t->atlas_full) forget_glyphs(t);
+bool ui_text_begin_frame(UiText *t) {
+    if (!t || !t->atlas_full) return false;
+    forget_glyphs(t);
+    return true;
 }
 
 bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
@@ -551,8 +553,8 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
         if (!t->fallback.set) return NULL;
         path = t->fallback.path; index = t->fallback.index; st = &t->fallback.st;
     } else {
-        if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) slot = 0;
         if (slot < UI_FACE_USER) ensure_system_slot(t, slot);
+        if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) { slot = 0; ensure_system_slot(t, slot); }
         if (!t->faces[slot].set) return NULL;
         path = t->faces[slot].path; index = t->faces[slot].index; st = &t->faces[slot].st;
     }
@@ -787,7 +789,7 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t 
         if (!t->glyphs[i].used) { ix = i; break; }
         if (t->glyphs[i].key == key) return &t->glyphs[i];
     }
-    // 64 occupied probes is a saturated map, not a missing glyph: start over on the next frame.
+    // 64 occupied probes is a saturated map, not a missing glyph: start over.
     if (ix == t->glyph_cap) { t->atlas_full = true; return NULL; }
     GlyphEntry *e = &t->glyphs[ix];
     t->glyphs_used = true;
@@ -818,7 +820,7 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t 
         t->shelf_h = 0u;
     }
     if (t->shelf_y + gh + 1u >= UI_ATLAS_DIM) {
-        // Never wipe mid-frame: glyphs this frame already placed name these texels.
+        // Never wipe here: glyphs this frame already placed name these texels.
         t->atlas_full = true;
         return NULL;
     }
@@ -1132,8 +1134,13 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
             uint32_t i = start, brk = UINT32_MAX;
             while (i < n) {
                 float a = t->shaped[i].adv;
-                if (w + a > box_w && i > start) break;
-                if (s[p0 + t->shaped[i].cluster] == ' ') brk = i;
+                bool space = s[p0 + t->shaped[i].cluster] == ' ';
+                if (w + a > box_w && i > start) {
+                    // HostText.wrap consumes the first space if none in this run fit.
+                    if (space && brk != i - 1u) brk = i;
+                    break;
+                }
+                if (space) brk = i;
                 w += a;
                 i++;
             }
@@ -1392,8 +1399,9 @@ void ui_text_set_scale(UiText *t, float scale) {
     (void)t; (void)scale;
 }
 
-void ui_text_begin_frame(UiText *t) {
+bool ui_text_begin_frame(UiText *t) {
     (void)t;
+    return false;
 }
 
 bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {

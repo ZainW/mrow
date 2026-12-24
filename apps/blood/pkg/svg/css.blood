@@ -147,7 +147,7 @@ priv fn collect_css(data: [u8], mut out: std.bytes.Bytes, mut blocks: Vec<Span>)
 
 priv fn is_css(data: [u8], token: xml.Token) -> bool {
     let attrs: Vec<XmlAttr> = []
-    collect_token_attrs(token, data, mut attrs)
+    if !((try collect_token_attrs(token, data, mut attrs)) is .Ok(_)) { return false }
     let .Some(kind) = find_attr(data, attrs, "type") else { return true }
     let k = trim_span(data, kind)
     k.is_empty() || span_eq_ascii_lower(data, k, "text/css")

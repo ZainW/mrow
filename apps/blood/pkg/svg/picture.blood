@@ -176,7 +176,7 @@ priv fn rect_box(r: ClipRect) -> BBox { BBox { valid: true, min_x: r.x, min_y: r
 
 /// Draws an `<image>`.
 priv fn draw_image(data: [u8], attrs: [XmlAttr], st: RenderState, op: f64, mut canvas: Canvas, mut ctx: Context) {
-    let .Some(href) = find_attr(data, attrs, "href") else { return }
+    let .Some(href) = find_href_attr(data, attrs) else { return }
     let kept = ctx.pictures.len()
     for i in 0..kept {
         if ctx.pictures[i].at == href.start { kept = i }
@@ -264,6 +264,9 @@ priv fn run_sub_svg(bytes: [u8], vp: Viewport, mut canvas: Canvas, mut ctx: Cont
     sub.sub_svgs = ctx.sub_svgs
     sub.work = ctx.work
     sub.visit_count = ctx.visit_count
+    sub.path_commands = ctx.path_commands
+    sub.outline_commands = ctx.outline_commands
+    sub.raster_sc.curve_steps = ctx.raster_sc.curve_steps
     sub.nesting = ctx.nesting
     sub.layer_bytes = ctx.layer_bytes
     sub.layer_alloc_bytes = ctx.layer_alloc_bytes
@@ -272,6 +275,9 @@ priv fn run_sub_svg(bytes: [u8], vp: Viewport, mut canvas: Canvas, mut ctx: Cont
     ctx.sub_svgs = sub.sub_svgs
     ctx.work = sub.work
     ctx.visit_count = sub.visit_count
+    ctx.path_commands = sub.path_commands
+    ctx.outline_commands = sub.outline_commands
+    ctx.raster_sc.curve_steps = sub.raster_sc.curve_steps
     ctx.layer_alloc_bytes = sub.layer_alloc_bytes
     if sub.dirty_min < sub.dirty_max { mark_dirty(mut ctx, sub.dirty_min, sub.dirty_max) }
 }

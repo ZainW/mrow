@@ -84,7 +84,7 @@ priv fn spend(mut ctx: Context, n: u64) -> bool {
     ctx.work < MAX_WORK
 }
 
-priv fn spent(ctx: Context) -> bool { ctx.work >= MAX_WORK || ctx.visit_count >= MAX_ELEMENT_VISITS }
+priv fn spent(ctx: Context) -> bool { ctx.work >= MAX_WORK || render_budget_spent(ctx) }
 
 /// A canvas as large as the ones in use, clear, from the pool when it has one.
 priv fn take_canvas(w: u64, h: u64, mut ctx: Context) -> Option<Canvas> {
@@ -104,8 +104,7 @@ priv fn take_canvas(w: u64, h: u64, mut ctx: Context) -> Option<Canvas> {
     }
     if bytes > MAX_RENDER_LAYER_ALLOC_BYTES - ctx.layer_alloc_bytes { return .None }
     let c = try { canvas_try_new(w, h)? } catch {
-        Error.CanvasTooLarge { width: _, height: _ } => return .None
-        Error.InvalidDimension => return .None
+        Error.CanvasTooLarge { .. } | Error.InvalidDimension | Error.LimitExceeded => return .None
     }
     ctx.layer_alloc_bytes += bytes
     ctx.layer_bytes += bytes
