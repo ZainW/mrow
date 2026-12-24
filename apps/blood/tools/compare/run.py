@@ -194,6 +194,7 @@ def main():
                 if os.getloadavg()[0] < 1:
                     break
                 time.sleep(5)
+            before = (os.getloadavg()[0], pressure())
             apps = [live.App("rust", rust, "mrow"), live.App("blood", blood, "mrow-blood", str(HERE / "bin/lib"))]
             noted(part, live.measure(apps, work, a.runs, a.starts, a.minutes, a.rest, control, say) | {"rounds": {"sittings": a.runs, "starts": a.starts}}, before)
     page = kept.with_suffix(".md")

@@ -31,7 +31,8 @@ The version to install is the Rust one. The Blood version is an experiment you c
 
 *Faster* and *slower* compare times, so 2× faster takes half as long. *Smaller* and *less* compare amounts, so 60%
 smaller is 40% of the size. Bold is where Blood comes out ahead. *About the same* means less than 5% apart, or that
-repeated runs of the two overlapped.
+repeated runs of the two overlapped. Starts were timed 40 times each, enough to compare their middle figures even
+where the runs overlap.
 
 ## Building
 

@@ -90,7 +90,8 @@ class Tree:
         assert LINE in self.edits.read_text()
         # What another commit left isn't this one's.
         if not self.stamp.exists() or self.stamp.read_text() != commit:
-            shutil.rmtree(self.dir / "bin", ignore_errors=True)
+            for made in ("bin", "dist"):
+                shutil.rmtree(self.dir / made, ignore_errors=True)
             self.forget()
             self.stamp.write_text(commit)
 

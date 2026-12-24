@@ -120,7 +120,8 @@ def write(r, suites, highlights):
         "## At a glance", "", *table(reel),
         "*Faster* and *slower* compare times, so 2× faster takes half as long. *Smaller* and *less* compare amounts, so 60%",
         "smaller is 40% of the size. Bold is where Blood comes out ahead. *About the same* means less than 5% apart, or that",
-        "repeated runs of the two overlapped.", "",
+        "repeated runs of the two overlapped. Starts were timed 40 times each, enough to compare their middle figures even",
+        "where the runs overlap.", "",
         "## Building", "", *table([
             release, again,
             ("Development build from scratch", *make("dev, from nothing", "wall"), "s", speed),
