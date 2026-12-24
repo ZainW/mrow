@@ -11,14 +11,14 @@ tree-sitter = "0.27.3"
 tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
 tree-sitter-javascript = "0.25.0"
-rune = { git = "https://github.com/anomalyco/rune", rev = "ebedb253f7053833a1dc6d0c00513977654bf944" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ebedb253f7053833a1dc6d0c00513977654bf944", features = ["markdown", "mermaid"] }
-rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "ebedb253f7053833a1dc6d0c00513977654bf944" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "ebedb253f7053833a1dc6d0c00513977654bf944" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "6b78eef30f5d8a981656457d204fd4df2e324006" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "6b78eef30f5d8a981656457d204fd4df2e324006", features = ["markdown", "mermaid"] }
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "6b78eef30f5d8a981656457d204fd4df2e324006" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "6b78eef30f5d8a981656457d204fd4df2e324006" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rune-sha = { git = "https://github.com/anomalyco/rune", rev = "ebedb253f7053833a1dc6d0c00513977654bf944" }
+rune-sha = { git = "https://github.com/anomalyco/rune", rev = "6b78eef30f5d8a981656457d204fd4df2e324006" }
 ed25519-dalek = { version = "3", default-features = false }
 
 [features]
