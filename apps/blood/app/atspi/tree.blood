@@ -57,7 +57,7 @@ fn Tree.push(mut t: Tree, move n: Node) {
     t.nodes.push(move n)
 }
 
-fn span(bytes: Vec<u8>, part: (u32,u32)) -> str {
+fn span(bytes: [u8], part: (u32,u32)) -> str {
     std.text.from_utf8_lossy(bytes[part.0.to_u64()..part.0.to_u64()+part.1.to_u64()])
 }
 
@@ -113,7 +113,7 @@ fn details(mut n: Node) {
     }
 }
 
-fn node(s: ui.engine.Sem, bytes: Vec<u8>, rect: ui.Rect, focus: ui.Id) -> Node {
+fn node(s: ui.engine.Sem, bytes: [u8], rect: ui.Rect, focus: ui.Id) -> Node {
     let n = Node { id: s.id.bits, parent: s.parent.bits, role: s.role, name: span(bytes,(s.label_at,s.label_len)),
         flags: s.flags, aria: s.aria, selection: s.selection, pos: s.pos_in_set, size: s.set_size, focusable: s.focusable,
         focused: s.id == focus, showing: !s.offscreen, rect, shortcut: span(bytes,s.shortcut),
@@ -182,7 +182,7 @@ pub fn snapshot(window: u64, access: ui.engine.Access, bounds: ui.Rect, active: 
     let sem = access.curr
     let modal = ui.Id.none()
     let targets = Set.new<u64>()
-    for s in sem.nodes {
+    for s in sem.nodes_slice() {
         if s.role == .Dialog || s.aria.modal { modal = s.id }
         for id in [s.aria.controls,s.aria.active_descendant,s.aria.labelled_by,s.aria.described_by] {
             if !id.is_none() { let _ = targets.insert(id.bits) }
@@ -190,7 +190,7 @@ pub fn snapshot(window: u64, access: ui.engine.Access, bounds: ui.Rect, active: 
     }
     let rects: Vec<ui.Rect> = []
     let parents: Vec<u64> = []
-    for s in sem.nodes {
+    for s in sem.nodes_slice() {
         let rect = s.bounds
         let parent: u64 = 0
         if sem.find(s.parent) is .Some(i) && i < rects.len() {
@@ -204,7 +204,7 @@ pub fn snapshot(window: u64, access: ui.engine.Access, bounds: ui.Rect, active: 
             if s.id != kit.toasts_id() || !t.by_id.contains(modal.bits) { continue }
             parent = modal.bits
         }
-        let n = node(s, sem.bytes, rect, if active { access.focus } else { ui.Id.none() })
+        let n = node(s, sem.name_bytes(), rect, if active { access.focus } else { ui.Id.none() })
         if n.role == .Presentation { continue }
         let p = t.by_id.lookup(parent) ?? 0
         let owner = t.nodes[p].role

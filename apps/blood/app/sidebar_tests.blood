@@ -100,13 +100,13 @@ priv fn Desk.option(d: Desk, id: str) -> Element fails { Invalid } {
 priv fn Desk.standing(d: Desk, id: str) -> (u64, u64) {
     let sem = d.w.a11y.curr
     let .Some(i) = sem.find(mrow.sidebar.row_id(d.app, id)) else { return (0, 0) }
-    (sem.nodes[i].pos_in_set, sem.nodes[i].set_size)
+    (sem.nodes_slice()[i].pos_in_set, sem.nodes_slice()[i].set_size)
 }
 priv fn Desk.heard_under(d: Desk, id: str) -> Vec<str> {
     let out: Vec<str> = []
     let sem = d.w.a11y.curr
     for e in move d.under(mrow.sidebar.row_id(d.app, id)) {
-        for n in sem.nodes { if e.path.ends_with("#${n.id.bits}") && n.role is .Label { out.push(e.text.clone()) } }
+        for n in sem.nodes_slice() { if e.path.ends_with("#${n.id.bits}") && n.role is .Label { out.push(e.text.clone()) } }
     }
     out
 }
@@ -330,8 +330,8 @@ test "a row reads as an option with its place in the list" {
         assert title.any({ e => e.role == "group" && (e.label == "Today" || e.label == "Yesterday") })
         let sem = d.w.a11y.curr
         let titles: u64 = 0
-        for n in sem.nodes {
-            let name = span(sem.bytes, n.label_at, n.label_len)
+        for n in sem.nodes_slice() {
+            let name = span(sem.name_bytes(), n.label_at, n.label_len)
             if !(n.role is .Group) || !(name == "Today" || name == "Yesterday") { continue }
             titles += 1
             assert n.pos_in_set == 0 && n.set_size == 0
@@ -706,9 +706,9 @@ test "a screen reader is never given a shortened tab name" {
                 if std.text.join(d.texts(modes.child("mode-0")), " ").starts_with("Review ") { shortened += 1 }
                 for i in 0..4u64 { assert d.node(modes.child("mode-$i")) is .Some(e) && e.label == whole[i] }
                 let sem = d.w.a11y.curr
-                for n in sem.nodes {
-                    let said = span(sem.bytes, n.label_at, n.label_len)
-                    let more = span(sem.bytes, n.value_at, n.value_len)
+                for n in sem.nodes_slice() {
+                    let said = span(sem.name_bytes(), n.label_at, n.label_len)
+                    let more = span(sem.name_bytes(), n.value_at, n.value_len)
                     for words in [said, more] { assert words != "Review" && !words.starts_with("Review ") }
                     for i in 0..4u64 { assert n.parent != modes.child("mode-$i") }
                 }
@@ -753,7 +753,7 @@ test "the filters keys are on its face while it is empty and the caret is elsewh
         assert shown.x + shown.w <= field.x + field.w && shown.x > field.x + field.w / 2.0
         assert !d.under(filter_box_id().child("filter-keys")).any({ e => e.focusable || e.role == "button" })
         let sem = d.w.a11y.curr
-        for n in sem.nodes { assert span(sem.bytes, n.label_at, n.label_len) != here("Ctrl", "⌘") }
+        for n in sem.nodes_slice() { assert span(sem.name_bytes(), n.label_at, n.label_len) != here("Ctrl", "⌘") }
         assert d.node(mrow.sidebar.filter_id()) is .Some(e) && e.label == "Filter merge requests" && e.shortcut == here("Ctrl+K", "⌘K")
 
         d.click(shown)

@@ -309,8 +309,8 @@ priv fn shot(path: str, name: str, dark: bool, args: [str]) -> u8 needs { ui.Win
     if sh.screenshot(path) { 0 } else { 5 }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost } {
-    provide { Offline } {
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Offline, ui.WindowHost } {
         let args = std.os.args()
         if args.is_empty() { return 1 }
         let name = if args.len() > 1 { args[1].clone() } else { "gallery" }

@@ -510,6 +510,9 @@ pub fn Store.show(mut store: Store, move message: str) { store.said.push(Said { 
 
 pub fn Store.take_said(mut store: Store) -> Vec<Said> { std.mem.replace(mut store.said, []) }
 
+/// The messages waiting to be shown, in the order they were said.
+pub fn Store.said_messages(store: Store) -> [Said] from { store } { store.said.view_of() }
+
 priv fn new_ticket(mut store: Store) -> u64 {
     store.next_ticket += 1
     store.next_ticket

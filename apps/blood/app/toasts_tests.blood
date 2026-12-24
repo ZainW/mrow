@@ -179,7 +179,7 @@ test "the keyboard reaches a message dismisses it and leaves" {
         let d = quiet(1240.0, 820.0)?
         talk(mut d, ["Copied link", "Approved", "Refreshed"])
         let .Some(said) = d.w.a11y.node(pill(3)) else { assert false; return }
-        assert said.role == .Status && span(d.w.a11y.curr.bytes, said.custom.0, said.custom.1) == "Dismiss"
+        assert said.role == .Status && span(d.w.a11y.curr.name_bytes(), said.custom.0, said.custom.1) == "Dismiss"
         assert reader_action(mut d.app, mut d.w, mrow.atspi.Request { window: MAIN, revision: d.w.a11y.revision, id: pill(3).bits, op: .Click })
         d.settle()
         assert told(d) == ["Copied link", "Approved"]

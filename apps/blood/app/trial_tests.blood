@@ -82,8 +82,8 @@ fn Trial.copied(t: Trial) -> str {
 }
 
 fn Trial.told(t: Trial) -> str {
-    let n = t.app.store.said.len()
-    if n > 0 { return t.app.store.said[n - 1].text.clone() }
+    let n = t.app.store.said_messages().len()
+    if n > 0 { return t.app.store.said_messages()[n - 1].text.clone() }
     let m = t.app.toasts.stack.items.len()
     if m > 0 { t.app.toasts.stack.items[m - 1].text.clone() } else { "" }
 }

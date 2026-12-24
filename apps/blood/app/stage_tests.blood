@@ -141,14 +141,14 @@ fn Stage.close(mut d: Stage) needs { ui.WindowHost } {
 }
 
 fn Stage.place_of(d: Stage, e: Element) -> (u64, u64) {
-    for n in d.w.a11y.curr.nodes { if e.path.ends_with("#${n.id.bits}") { return (n.pos_in_set, n.set_size) } }
+    for n in d.w.a11y.curr.nodes_slice() { if e.path.ends_with("#${n.id.bits}") { return (n.pos_in_set, n.set_size) } }
     (0, 0)
 }
 fn Stage.inside(d: Stage, of: Element) -> Vec<str> {
     let out: Vec<str> = []
     for e in move d.elements() {
         if !e.path.starts_with("${of.path}/") { continue }
-        for n in d.w.a11y.curr.nodes { if e.path.ends_with("#${n.id.bits}") {
+        for n in d.w.a11y.curr.nodes_slice() { if e.path.ends_with("#${n.id.bits}") {
             let says = if e.label.is_empty() { e.text.clone() } else { e.label.clone() }
             if !says.is_empty() { out.push(move says) }
         } }

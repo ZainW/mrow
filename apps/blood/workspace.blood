@@ -33,5 +33,5 @@ Workspace {
         "tools/tables",
     ]
     default: ["app"]
-    toolchain: "0.0.21"
+    toolchain: "0.0.22"
 }

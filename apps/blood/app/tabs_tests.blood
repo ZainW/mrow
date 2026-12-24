@@ -77,11 +77,11 @@ test "movable tabs expose their full name once even when the strip overflows" {
                 let id = ids[i]
                 let item = d.app.store.item(id).get()?
                 let ix = sem.find(tab_node(id)).get()?
-                let n = sem.nodes[ix]
+                let n = sem.nodes_slice()[ix]
                 assert n.role == .Tab
                 assert n.pos_in_set == i + 1 && n.set_size == ids.len()
                 assert ((n.flags & ui.SELECTED) != 0) == d.app.store.is_selected(id)
-                assert span(sem.bytes, n.label_at, n.label_len) == "${item.full_reference()}, ${item.title}"
+                assert span(sem.name_bytes(), n.label_at, n.label_len) == "${item.full_reference()}, ${item.title}"
                 let label = tab_node(id).child("in").child("label")
                 assert sem.find(label.child("lead")).is_none() && sem.find(label.child("title")).is_none()
                 assert sem.find(label.child("title").child("words")).is_none()

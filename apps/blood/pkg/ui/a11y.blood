@@ -272,6 +272,18 @@ pub fn SemTree.new(cap: u64) -> ui.engine.SemTree {
     }
 }
 
+/// Packed UTF-8 text referenced by the current semantic nodes.
+@inline
+pub fn SemTree.name_bytes(t: ui.engine.SemTree) -> [u8] from { t } { t.bytes.view_of() }
+
+/// The semantic nodes, in the tree's order.
+@inline
+pub fn SemTree.nodes_slice(t: ui.engine.SemTree) -> [ui.engine.Sem] from { t } { t.nodes.view_of() }
+
+/// The node ids, parallel to `nodes_slice`.
+@inline
+pub fn SemTree.ids_slice(t: ui.engine.SemTree) -> [ui.Id] from { t } { t.ids.view_of() }
+
 @budget(max_heap_allocs: 0)
 priv fn clear_tree(mut t: ui.engine.SemTree) {
     t.nodes.clear()

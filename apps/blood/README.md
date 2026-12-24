@@ -1,20 +1,20 @@
 # Mrow in Blood
 
 `apps/blood` is Mrow, the desktop app for reviewing GitLab merge requests and GitHub pull requests,
-written again in Blood 0.0.21. The Rust app in `apps/desktop` is the reference for behaviour. There
+written again in Blood 0.0.22. The Rust app in `apps/desktop` is the reference for behaviour. There
 is no Rune for Blood: views use Blood's `ui` toolkit, vendored and patched under `pkg/ui` (patches in
 `pkg/ui/PATCHES.md`). Data modules follow the Rust source closely; views are rebuilt with the same
 tree, sizes, words and colours.
 
 ## Build and run
 
-Install Blood 0.0.21, the version `workspace.blood` pins:
+Install Blood 0.0.22, the version `workspace.blood` pins:
 
 ```sh
-blood toolchain install 0.0.21
+blood toolchain install 0.0.22
 ```
 
-Blood's source is https://github.com/anomalyco/blood, tag `v0.0.21`. On Linux it needs clang 19 or
+Blood's source is https://github.com/anomalyco/blood, tag `v0.0.22`. On Linux it needs clang 19 or
 later and the headers of the libraries the window uses. On Ubuntu 24.04:
 
 ```sh

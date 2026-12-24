@@ -92,10 +92,10 @@ priv fn words(w: ui.Scene<mrow.Msg>) -> str {
 priv fn said(w: ui.Scene<mrow.Msg>, id: ui.Id, description: bool = false) -> str {
     let tree = w.a11y.curr
     let .Some(i) = tree.find(id) else { return "" }
-    let n = tree.nodes[i]
+    let n = tree.nodes_slice()[i]
     let at = if description { n.value_at } else { n.label_at }
     let len = if description { n.value_len } else { n.label_len }
-    std.text.from_utf8_lossy(tree.bytes[at.to_u64()..at.to_u64()+len.to_u64()])
+    std.text.from_utf8_lossy(tree.name_bytes()[at.to_u64()..at.to_u64()+len.to_u64()])
 }
 priv fn point(mut w: ui.Scene<mrow.Msg>,mut s: mrow.App,id: ui.Id,click: bool = false) {
     let .Some(r) = w.rect_of(id) else { assert false; return }

@@ -327,8 +327,8 @@ test "a review letter with nothing to do here says nothing" {
         let _ = mrow.scenes.prepare(mut s, scene)?
         let fx = mrow.Fx {}
         on(mut s, .Letter(cmd), mut fx)
-        assert s.store.said.is_empty()
+        assert s.store.said_messages().is_empty()
         on(mut s, .Run(cmd), mut fx)
-        assert s.store.said.is_empty() && not_now(s, cmd).is_some()
+        assert s.store.said_messages().is_empty() && not_now(s, cmd).is_some()
     }
 }

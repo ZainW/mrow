@@ -58,9 +58,9 @@ test "the stage holds under the pointer and chapter picks and arrows work while 
 priv fn name(w: ui.Scene<mrow.Msg>, id: ui.Id) -> str {
     let tree = w.a11y.curr
     let .Some(i) = tree.find(id) else { return "" }
-    let n = tree.nodes[i]
+    let n = tree.nodes_slice()[i]
     let from = n.label_at.to_u64()
-    std.text.from_utf8_lossy(tree.bytes[from..from+n.label_len.to_u64()])
+    std.text.from_utf8_lossy(tree.name_bytes()[from..from+n.label_len.to_u64()])
 }
 
 test "each entry is drawn with a card for every feature" {
@@ -114,7 +114,7 @@ test "each demo is drawn at every beat" {
                 assert name(w,stage) == "${h.title}: ${chapters[i].caption}"
                 let chapter = content().child("demo").child("controls").child("whats-new-chapters").child("chapter-$i")
                 let sem = w.a11y.curr
-                assert (sem.nodes[sem.find(chapter).get()?].flags & ui.SELECTED) != 0
+                assert (sem.nodes_slice()[sem.find(chapter).get()?].flags & ui.SELECTED) != 0
                 let ids = Set.new<ui.Id>()
                 for id in w.slab.v.decl.id {
                     assert !ids.contains(id)

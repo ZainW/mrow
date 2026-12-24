@@ -342,7 +342,7 @@ priv fn declared(w: ui.Scene<Msg>, label: str) -> u8 {
     let flags: u8 = 0
     for m in d.marks {
         let .Some(n) = m.name else { continue }
-        if span(d.bytes, n.0, n.1) != label { continue }
+        if span(d.bytes.view_of(), n.0, n.1) != label { continue }
         for other in d.marks { if other.node == m.node { flags = flags | other.flags } }
     }
     flags

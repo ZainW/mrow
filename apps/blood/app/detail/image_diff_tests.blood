@@ -78,9 +78,9 @@ priv fn Window.says(w: Window, what: str) -> bool {
 priv fn Window.controls(w: Window, role: str) -> Vec<ui.Id> {
     let ids: Vec<ui.Id> = []
     let sem: view ui.engine.SemTree = w.scene.a11y.curr
-    for i in 0..sem.ids.len() {
-        let node = sem.nodes[i]
-        if node.role.token() == role { ids.push(sem.ids[i]) }
+    for i in 0..sem.ids_slice().len() {
+        let node = sem.nodes_slice()[i]
+        if node.role.token() == role { ids.push(sem.ids_slice()[i]) }
     }
     ids
 }
@@ -88,7 +88,7 @@ priv fn Window.controls(w: Window, role: str) -> Vec<ui.Id> {
 priv fn Window.label(w: Window, id: ui.Id) -> str {
     let .Some(node) = w.scene.a11y.node(id) else { return "" }
     let at = node.label_at.to_u64()
-    std.text.from_utf8_lossy(w.scene.a11y.curr.bytes[at..at + node.label_len.to_u64()])
+    std.text.from_utf8_lossy(w.scene.a11y.curr.name_bytes()[at..at + node.label_len.to_u64()])
 }
 
 fn column_id(app: mrow.App, id: str, i: u64) -> ui.Id {
@@ -347,7 +347,7 @@ test "a press on a side opens both in the viewer the old a step from the new" {
     defer w.scene.close()
     let sides: Vec<ui.Id> = []
     let labels: Vec<str> = []
-    for node in w.scene.a11y.curr.nodes {
+    for node in w.scene.a11y.curr.nodes_slice() {
         if node.role == .Button && w.label(node.id).starts_with("Open Image: logo.png") {
             sides.push(node.id)
             labels.push(w.label(node.id))
