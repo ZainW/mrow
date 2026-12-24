@@ -2,7 +2,9 @@
 
 Each is built in a copy of its commit with caches of its own: this machine's `cargo` may be a wrapper
 that shares builds between checkouts, and Blood keeps finished objects for every workspace, so a build
-"from nothing" with either in reach is no such thing. Sources are fetched beforehand and not timed."""
+"from nothing" with either in reach is no such thing. Sources are fetched beforehand and not timed.
+Both make their graphics library in a build from nothing: Rust as one of its crates, Blood with
+tools/setup.sh before the app."""
 
 import os
 from pathlib import Path
@@ -75,6 +77,7 @@ class Tree:
         out("git", "-C", self.at, "fetch", "-q", repo, commit)
         out("git", "-C", self.at, "checkout", "-qf", "--detach", commit)
         self.log = work / f"build-{name}.log"
+        self.stamp = work / f"built-{name}.commit"
         home = os.environ["HOME"]
         self.env = {"HOME": home, "LANG": "C.UTF-8", "PATH": f"{home}/.cargo/bin:{home}/.blood/bin:/usr/bin"}
         if name == "rust":
@@ -83,8 +86,13 @@ class Tree:
         else:
             self.dir, self.edits = self.at / "apps/blood", self.at / "apps/blood/app/mod.blood"
             self.env |= {"BLOOD_CACHE_DIR": str(self.caches), "LD_LIBRARY_PATH": "/nonexistent"}
-            out("tools/setup.sh", "--small", cwd=self.dir)
+        self.library = None
         assert LINE in self.edits.read_text()
+        # What another commit left isn't this one's.
+        if not self.stamp.exists() or self.stamp.read_text() != commit:
+            shutil.rmtree(self.dir / "bin", ignore_errors=True)
+            self.forget()
+            self.stamp.write_text(commit)
 
     def binary(self, kind):
         return self.caches / {"dev": "debug"}.get(kind, kind) / "mrow" if self.name == "rust" else self.dir / f"bin/{kind}/mrow"
@@ -93,13 +101,18 @@ class Tree:
         shutil.rmtree(self.caches, ignore_errors=True)
         if self.name == "blood":
             shutil.rmtree(self.dir / ".blood", ignore_errors=True)
-            shutil.copytree(Path(os.environ["HOME"]) / ".cache/blood/pkgs", self.caches / "pkgs")
+            self.library = None
+            out("blood", "pkg", "fetch", cwd=self.dir, env=self.env)
 
     def build(self, kind):
         if self.name == "rust":
             return timed(["cargo", "build", "--locked", *{"release": ["--release"], "perf": ["--profile", "perf", "--features", "profile"]}.get(kind, [])], self.dir, self.env, self.log)
         self.binary(kind).parent.mkdir(parents=True, exist_ok=True)
-        return timed(["blood", "build", "app", "-o", self.binary(kind), "--dev" if kind == "dev" else "--release"], self.dir, self.env, self.log)
+        # As package-linux.sh builds what ships.
+        flags = "--dev" if kind == "dev" else "--release --opt=s"
+        library = "" if self.library == kind else "tools/setup.sh && " if kind == "dev" else "tools/setup.sh --small && "
+        self.library = kind
+        return timed(["sh", "-c", f'{library}blood build app -o "$0" {flags}', self.binary(kind)], self.dir, self.env, self.log)
 
     def cache(self):
         return disk(self.caches) + (disk(self.dir / ".blood") if self.name == "blood" else 0)
