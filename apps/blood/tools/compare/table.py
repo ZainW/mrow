@@ -103,7 +103,7 @@ def write(r):
             for k, name in (("wall", "wall, s"), ("cpu", "CPU, s"), ("memory_mb", "most memory at once, MB"), ("cache_mb", "caches on disk after, MB")):
                 body.append([f"{what}: {name}", a[k], b[k], ratio(a[k], b[k])])
         out += rows("Building", head, body)
-        out += ["Both without any cache shared between checkouts, and with dependencies already downloaded. wgpu is compiled along with the Rust app; Blood's is built once by tools/wgpu.sh, which isn't in these times.", ""]
+        out += ["Both without any cache shared between checkouts, and with dependencies already downloaded. Each has its graphics library in it: wgpu, and bgpu.", ""]
     if part := r.get("size"):
         out += ["## What it makes", ""]
         size = lambda n: f"{n / MB:.1f}" if n else ""

@@ -6,8 +6,10 @@ DIR holds run.py's results.json, and suites.json with how long each app's tests 
 import json
 from pathlib import Path
 import sys
+import time
 
 SAME = 0.05
+MANY = 20
 
 
 def middle(v):
@@ -15,11 +17,12 @@ def middle(v):
 
 
 def alike(a, b):
-    """Less than a twentieth apart, or each app's rounds reach into the other's."""
+    """Less than a twentieth apart, or each app's rounds reach into the other's. Out of many rounds the
+    odd one always does, and the middle one can be trusted."""
     x, y = middle(a), middle(b)
     if abs(x - y) <= SAME * max(x, y):
         return True
-    spread = isinstance(a, dict) and isinstance(b, dict) and len(a.get("runs", [])) > 1 and len(b.get("runs", [])) > 1
+    spread = isinstance(a, dict) and isinstance(b, dict) and len(a.get("runs", [])) > 1 and len(b.get("runs", [])) > 1 and len(a["runs"]) < MANY
     return spread and a["low"] <= b["high"] and b["low"] <= a["high"]
 
 
@@ -62,6 +65,11 @@ def table(rows, first=""):
     return [f"| {first} | Rust | Blood | Blood is |", "|---|--:|--:|--:|", *(f"| {name} | {' | '.join(pair(a, b, unit))} | {how(a, b)} |" for name, a, b, unit, how in rows), ""]
 
 
+def day(when):
+    at = time.strptime(when, "%Y-%m-%d %H:%M")
+    return f"{at.tm_mday} {time.strftime('%B %Y', at)}"
+
+
 def spread(v, unit):
     if not isinstance(v, dict) or len(v.get("runs", [])) < 2:
         return f"{middle(v):g} {unit}".strip()
@@ -76,6 +84,7 @@ def write(r, suites, highlights):
     act = lambda what, k: tuple(x["frames"][what]["sittings"][k] for x in (R, B))
     mem = lambda when, k: (R["memory"][when][k], B["memory"][when][k])
     make = lambda what, k: (built["rust"][what][k], built["blood"][what][k])
+    starts = r["live"]["rounds"]["starts"]
     less, smaller = amount("less"), amount("smaller", "bigger")
 
     release = ("Release build from scratch", *make("release, from nothing", "wall"), "s", speed)
@@ -100,18 +109,20 @@ def write(r, suites, highlights):
     out = [
         "# Mrow in Rust and in Blood", "",
         "Mrow is written in Rust and drawn with [Rune](https://github.com/anomalyco/rune). To see how the two languages",
-        "compare on a real app, it was rebuilt with nearly every feature in [Blood](https://github.com/anomalyco/blood) 0.0.19,",
-        "the language's first public pre-alpha. Then both were measured on the same Linux computer.", "",
-        "**In short:** the Blood version builds faster, is smaller, and answers most key presses sooner. The Rust",
-        "version starts in about half the time, holds less graphics memory, and is quieter when idle. Both keep up with",
-        "the screen when scrolling.", "",
+        "compare on a real app, it was rebuilt with nearly every feature in [Blood](https://github.com/anomalyco/blood) 0.0.21,",
+        "a pre-alpha of a new language. Then both were measured on the same Linux computer.", "",
+        "**In short:** the Blood version builds faster, is smaller, uses less memory, and answers most key presses sooner.",
+        "The Rust version starts a little sooner, uses less graphics memory, and is quieter when idle. Both keep up with the",
+        "screen when scrolling.", "",
         "This compares two whole sets of tools, not only two languages. Rune is written in Rust, so the Blood version draws",
         "with Blood's own interface library instead.", "",
-        "The version you can install is the Rust one. The Blood version's source isn't published yet.", "",
+        "The version to install is the Rust one. The Blood version is an experiment you can keep beside it: here are its",
+        "[builds](https://mrow.wania.app/download#experimental) and its [source](../apps/blood).", "",
         "## At a glance", "", *table(reel),
         "*Faster* and *slower* compare times, so 2× faster takes half as long. *Smaller* and *less* compare amounts, so 60%",
         "smaller is 40% of the size. Bold is where Blood comes out ahead. *About the same* means less than 5% apart, or that",
-        "repeated runs of the two overlapped.", "",
+        *([f"repeated runs of the two overlapped. Starts were timed {starts} times each, enough to compare their middle figures even",
+           "where the runs overlap.", ""] if starts >= MANY else ["repeated runs of the two overlapped.", ""]),
         "## Building", "", *table([
             release, again,
             ("Development build from scratch", *make("dev, from nothing", "wall"), "s", speed),
@@ -121,8 +132,8 @@ def write(r, suites, highlights):
             ("Peak memory, development after one line", *make("dev, one line changed", "memory_mb"), "MB", less),
             ("Build files on disk, development", *make("dev, from nothing", "cache_mb"), "MB", smaller),
         ]),
-        "One thing helps Blood here: its graphics library, bgpu, was built beforehand and isn't counted. Rust compiles wgpu",
-        "as part of a build from scratch. The builds after changing one line don't have that difference.", "",
+        "A build from scratch includes the graphics library: wgpu for Rust, and for Blood",
+        "[bgpu](https://github.com/Joseluk/bgpu), which is wgpu rewritten in Blood.", "",
         "## Size", "", *table([download, ("Installed", *mb("installed"), "MB", smaller), ("Compiled code in the app", *(size[a]["in_it"]["code"] / 1e6 for a in ("rust", "blood")), "MB", smaller)]),
         "Blood uses the system's text libraries (HarfBuzz, FreeType and Fontconfig), where Rust has its own built in. That's",
         "part of why it's smaller.", "",
@@ -137,8 +148,8 @@ def write(r, suites, highlights):
             ("Processor time, opened recently", *start("warm cpu"), "ms", less),
             ("Processor time, nothing cached", *start("cold cpu"), "ms", less),
         ]),
-        "Rust spreads this work over several processor cores at once. Blood does less work in total, but nearly all of it on",
-        "one core, so it finishes later.", "",
+        "Rust spreads this work over several processor cores at once. Blood does much less work in total, but nearly all of it",
+        "on one core, so it still finishes a little later.", "",
         "## Memory", "", *table([
             held,
             ("App memory after a big diff", *mem("after a big diff", "pss"), "MB", less),
@@ -159,27 +170,22 @@ def write(r, suites, highlights):
         "## Code and tests", "", "| | Rust | Blood |", "|---|--:|--:|",
         f"| Lines written for Mrow, without tests or generated code | {code['rust']['own']['Rust']:,} | {code['blood']['own']['Blood']:,} |",
         f"| Tests | {rust['tests']:,} | {blood['tests']:,} |",
-        f"| Full test run | {clock(rust['seconds'])} | {clock(blood['seconds'])} |", "",
+        f"| Running them, once built | {clock(rust['seconds'])} | {clock(blood['seconds'])} |", "",
         "- **Lines:** Rune comes with diagrams, spelling and many controls that had to be written for the Blood version.",
-        "- **Number of tests:** about 1,440 of Blood's came with Blood's own libraries.",
-        f"- **Test time:** most of Rust's tests wait for one shared lock, so they run nearly one at a time. Split over {rust['split']}",
-        f"  processes, all of them finish in {clock(rust['split_seconds'])}. This says more about how the tests are set up than about the languages.", "",
+        "- **Tests:** only Mrow's own. Those of Rune and of Blood's libraries aren't counted.", "",
         "## What isn't the same", "",
-        "- **Only in Rust:** macOS builds, extending a selection on the page with Shift and the arrows, and marking a",
-        "  favourite reviewer from a screen reader.",
-        "- **Only in Blood:** remembering the window's size on Wayland.",
-        "- **Space** presses a button as the key goes down in Blood, and as it comes up in Rust.",
-        "- **Not tried for real in Blood:** installing an update, a live GitLab, live coding agents, and a real merge.", "",
+        "- **Only in Rust:** extending a selection on the page with Shift and the arrows.",
+        "- **Not tried for real in Blood:** a live GitLab, live coding agents, and a real merge.", "",
+        "The Blood version's [README](../apps/blood/README.md#different-from-rust) lists the smaller differences.", "",
         "## How it was measured", "",
-        f"- **Computer:** {r['machine']['cpu'].split(' w/')[0].replace('AMD RYZEN AI MAX+', 'AMD Ryzen AI Max+')}, {r['machine']['threads']} threads, {r['machine']['memory_gb']} GB of memory, Linux {r['machine']['kernel'].split('-')[0]}, on 23 December 2026.",
-        f"- **Versions:** Mrow at `{r['commits']['rust'][:8]}`, built with Rust 1.100.1, and the Blood version at the same point.",
+        f"- **Computer:** {r['machine']['cpu'].split(' w/')[0].replace('AMD RYZEN AI MAX+', 'AMD Ryzen AI Max+')}, {r['machine']['threads']} threads, {r['machine']['memory_gb']} GB of memory, Linux {r['machine']['kernel'].split('-')[0]}, on {day(r['live']['when'])}.",
+        f"- **Versions:** Mrow at `{r['commits']['rust'][:8]}`, built with Rust 1.100.1, and the Blood version at the same point, built with Blood 0.0.21.",
         "- **Data:** a made-up queue of twelve pull requests, one of them with 40 files and about 4,000 changed lines.",
         f"- **Rounds:** {r['live']['rounds']['sittings']} of ordinary use and {r['live']['rounds']['starts']} starts of each kind for each app, taking turns. Every figure is the middle",
         "  one. Builds from scratch were timed once, and builds after a change five times.",
         "- **Stopwatch:** what each app sent to the display server, so neither app timed itself.",
-        "- **Interruptions:** the starts were timed right after another test, while the computer was settling. A shorter run",
-        "  of slightly older versions, hours earlier, gave start times within 3 ms of these. Another program also ran",
-        "  briefly during the fourth round, which matches the others.", "",
+        "- **Before this:** the first version of this page measured Blood 0.0.19, with an older diff viewer in both apps. Blood",
+        "  took twice as long to start then.", "",
         "On another computer the times will differ. How the two compare is the useful part.", "",
         "## Every round", "", "The middle figure, with the lowest and highest in brackets.", "", "| | Rust | Blood |", "|---|--:|--:|",
     ]

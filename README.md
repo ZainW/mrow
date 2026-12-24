@@ -13,19 +13,19 @@ Linux computer.
 
 |  | Rust | Blood | Blood is |
 |---|--:|--:|--:|
-| Release build from scratch | 94.8 s | 24.1 s | **3.9× faster** |
-| Release build after changing one line | 18.3 s | 4.6 s | **4.0× faster** |
-| Download | 30.9 MB | 12.3 MB | **60% smaller** |
-| App memory after starting | 141 MB | 67 MB | **53% less** |
-| Opening a big diff, fully coloured | 30.4 ms | 14.4 ms | **2.1× faster** |
-| Switching to another review | 8.3 ms | 3.1 ms | **2.7× faster** |
-| Typing a comment | 7.5 ms | 2.7 ms | **2.8× faster** |
-| Scrolling a big diff | 8.4 ms | 8.5 ms | about the same |
-| Starting, opened recently | 42 ms | 84 ms | 2.0× slower |
-| Starting, nothing cached | 63 ms | 153 ms | 2.4× slower |
+| Release build from scratch | 95.8 s | 33.0 s | **2.9× faster** |
+| Release build after changing one line | 18.1 s | 6.0 s | **3.0× faster** |
+| Download | 30.8 MB | 12.6 MB | **59% smaller** |
+| App memory after starting | 138 MB | 54 MB | **61% less** |
+| Opening a big diff, fully coloured | 30.6 ms | 14.4 ms | **2.1× faster** |
+| Switching to another review | 6.4 ms | 3.1 ms | **2.1× faster** |
+| Typing a comment | 4.3 ms | 2.5 ms | **1.7× faster** |
+| Scrolling a big diff | 8.3 ms | 8.3 ms | about the same |
+| Starting, opened recently | 37.6 ms | 42.7 ms | 1.1× slower |
+| Starting, nothing cached | 63 ms | 80 ms | 1.3× slower |
 
-Blood builds faster, makes a smaller app, and answers key presses sooner. Rust starts twice as fast,
-and it's the version you install below: the Blood one is an experiment, with
+Blood builds faster, makes a smaller app, uses less memory, and answers key presses sooner. Rust
+starts a little sooner, and it's the version you install below: the Blood one is an experiment, with
 [builds to try](https://mrow.wania.app/download#experimental) and its source in [`apps/blood`](apps/blood).
 
 **[Read the full comparison](docs/rust-and-blood.md)** for memory, idle use, what isn't the same and
