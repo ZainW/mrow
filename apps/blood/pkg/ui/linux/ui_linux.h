@@ -41,9 +41,6 @@ typedef uint16_t blood_f16x2 __attribute__((vector_size(4)));
       __has_include("third_party/viewporter-client-protocol.h")
 #    define UI_LINUX_HAS_FRACTIONAL_SCALE 1
 #  endif
-#  if defined(UI_LINUX_HAS_WAYLAND_PROTO) && __has_include("third_party/cursor-shape-v1-client-protocol.h")
-#    define UI_LINUX_HAS_CURSOR_SHAPE 1
-#  endif
 #  if defined(UI_LINUX_HAS_WAYLAND_PROTO) && __has_include("third_party/primary-selection-unstable-v1-client-protocol.h")
 #    define UI_LINUX_HAS_PRIMARY_SELECTION 1
 #  endif
@@ -66,9 +63,6 @@ typedef uint16_t blood_f16x2 __attribute__((vector_size(4)));
 #endif
 #ifndef UI_LINUX_HAS_FRACTIONAL_SCALE
 #  define UI_LINUX_HAS_FRACTIONAL_SCALE 0
-#endif
-#ifndef UI_LINUX_HAS_CURSOR_SHAPE
-#  define UI_LINUX_HAS_CURSOR_SHAPE 0
 #endif
 #ifndef UI_LINUX_HAS_PRIMARY_SELECTION
 #  define UI_LINUX_HAS_PRIMARY_SELECTION 0
@@ -157,6 +151,8 @@ float blood_linux_words(const uint8_t *text, uint64_t n, uint32_t part);
 // bits (clip_ix 30..31) are both set is in it, and is drawn as it is.
 #define UI_COLOR_ATLAS_DIM 1024u
 #define UI_GLYPH_COLOR     0xC0000000u
+// The most pixels a side the Linux host asks a GPU for, in an image or a window.
+#define UI_MAX_IMAGE_DIM 16384u
 #define UI_NO_CLIP      0xFFFFFFFFu
 
 // Text (text_linux.c, for wgpu_linux.c): an R8 2048x2048 glyph atlas in 4 subpixel bins, rasterized
@@ -166,8 +162,9 @@ UiText        *ui_text_create(float scale);
 void           ui_text_destroy(UiText *t);
 // A changed backing scale starts the atlas and every sized face over.
 void           ui_text_set_scale(UiText *t, float scale);
-// Starts the atlas over when the last frame filled it; call before a frame's first shape.
-void           ui_text_begin_frame(UiText *t);
+// Starts the atlas over, and answers true, when a glyph has not fit or the scale or a face has changed
+// since the last call; every glyph shaped before it must be shaped again.
+bool           ui_text_begin_frame(UiText *t);
 bool           ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
 // Comma-separated OpenType features for a registered slot ("tnum", "-liga"); empty clears them.
 bool           ui_text_face_features(UiText *t, uint32_t face, const uint8_t *features, uint64_t features_len);
@@ -230,8 +227,13 @@ uint64_t blood_linux_post_next(uint64_t host, UiLinuxPostPass fn, void *ctx);
 void     ui_gpu_precreate_instance(void);
 void     ui_gpu_discard_precreated(void);
 UiGpu   *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale);
-void     ui_gpu_unconfigure(UiGpu *g);
+// The most pixels a side this GPU makes an image or a window; UI_MAX_IMAGE_DIM before there is one.
+uint32_t ui_gpu_max_dim(const UiGpu *g);
+// Called once after the native backend chooses an alpha-capable window, before first present.
+void     ui_gpu_enable_transparency(UiGpu *g);
 void     ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
+// The next frame builds a new swapchain, even at the same size.
+void     ui_gpu_retire_swapchain(UiGpu *g);
 // Every slice is copied inside the call; answers the encode and submit time in microseconds.
 uint64_t ui_gpu_render(
     UiGpu *g,
