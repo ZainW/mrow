@@ -117,7 +117,7 @@ const CAP_H: f32 = 14.0
 const CAP_PAD: f32 = 4.0
 const CAP_GAP: f32 = 2.0
 
-fn cap_type() -> kit.Type { kit.sans(11.0, kit.MEDIUM).lh_pt(11.0) }
+fn cap_type() -> kit.Type { kit.sans(11.0, kit.MEDIUM).lh_pt(CAP_H) }
 
 priv fn cap_width<Msg>(mut v: ui.View<Msg>, cap: str, whole: bool) -> f32 {
     let w = width_of(mut v, cap, cap_type())
@@ -401,27 +401,32 @@ pub fn checkbox<Msg>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, desc
     }
 }
 
+/// Half a point outside a 28 point control, over what's behind it.
+priv fn hairline_around<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, ink: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(x - 0.5, -0.5, w + 1.0, 29.0), fill: ui.Color.clear(), radius: RADIUS_MD + 0.5, border_w: 0.5, border_color: ink
+    })
+}
+
 pub fn segmented<Msg: std.Clone>(mut v: ui.View<Msg>, p: kit.Pal, key: str, label: str, options: [str], selected: u64, pick: |u64| -> Msg) {
     let n = options.len()
     if n == 0 { return }
-    let ty = kit.sans(13.0, kit.REGULAR).lh_pt(13.0)
+    let ty = kit.sans(13.0, kit.REGULAR).lh_pt(17.0)
     let cell: f32 = 0.0
     for i in 0u64..n { cell = std.num.max<f32>(cell, width_of(mut v, options[i], ty) + 24.0) }
     let msgs: Vec<Msg> = []
     for i in 0u64..n { msgs.push(pick(i)) }
-    let track = v.style(ui.Style {
-        bg: .Some(if p.dark { p.well } else { p.layer(1u8) }), radius: RADIUS_MD, border_w: 0.5, border: .Some(p.line)
-    })
+    let track = v.style(ui.Style { bg: .Some(if p.dark { p.well } else { p.layer(1u8) }), radius: RADIUS_MD })
     let me = v.scope_id().child(key)
     v.row(key, ui.Box { w: .Fixed(cell * n.to_f32()), h: .Fixed(28.0), style: track }) { mut v =>
         kit.say(mut v, label, 0u8, "radio group")
+        hairline_around(mut v, 0.0, cell * n.to_f32(), if p.dark { alpha(p.text, 0.08) } else { p.line })
         let snap = ui.motion.Spring { duration: 0.25, bounce: 0.0 }
         let x = v.spring("mark", cell * selected.to_f32(), ui.motion.Token { enter: snap, exit: snap })
         if selected < n {
-            let _ = v.paint_rect(ui.PaintRect {
-                at: ui.Rect.new(x, 0.0, cell, 28.0), fill: if p.dark { p.elevated } else { p.paper }
-                radius: RADIUS_MD, border_w: 0.5, border_color: p.strong_line
-            })
+            if p.dark { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.5, cell, 28.0), fill: ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.25 }, radius: RADIUS_MD }) }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, cell, 28.0), fill: if p.dark { p.layer(2u8) } else { p.paper }, radius: RADIUS_MD })
+            if !p.dark { hairline_around(mut v, x, cell, p.strong_line) }
         }
         for i in 0u64..n {
             let here = i == selected
