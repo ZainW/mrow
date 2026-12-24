@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  BLOOD_VERSION: 0.0.21
+  BLOOD_VERSION: 0.0.22
   TAG: blood-experimental
 
 jobs:
@@ -67,15 +67,15 @@ jobs:
           - key: macos-aarch64
             os: macos-26
             blood: macos-arm64
-            sum: 6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a
+            sum: c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4
           - key: linux-x86_64
             os: boat-large
             blood: linux-x86_64
-            sum: d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
+            sum: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
           - key: linux-aarch64
             os: ubuntu-24.04-arm
             blood: linux-arm64
-            sum: 6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870
+            sum: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:

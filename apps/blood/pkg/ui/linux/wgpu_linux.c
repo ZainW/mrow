@@ -3247,8 +3247,12 @@ float ui_text_measure(
     pthread_mutex_lock(&g_measure_mu);
     const MeasureRegFace *reg = (!custom_family && (face == 0u || face >= UI_FACE_USER))
         ? ui_measure_find_reg_locked(t, face) : NULL;
+    // A window's own face that found the registry full has no id, so nothing tells its widths from
+    // another window's or the system's.
+    const UiFaceStyle *own = !reg && (face == 0u || face >= UI_FACE_USER) ? ui_text_face_style(t, face) : NULL;
+    if (own && own->registered) cacheable = false;
     if (cacheable) {
-        // System faces and unregistered user faces resolve to shared sys_faces entries (id 0);
+        // System faces and slots nobody filled resolve to shared sys_faces entries (id 0);
         // registered user faces (and a window's registered body face) carry a monotonic id on
         // MeasureRegFace that changes on rebind.
         owner_id = reg ? reg->id : 0uLL;

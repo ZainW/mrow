@@ -34,6 +34,8 @@ typedef struct {
     // The `wght` design coordinate, or 0 to leave the file's default.
     uint16_t     wght;
     bool         oblique;
+    // The app filled this slot itself; a system face the window looked up isn't one.
+    bool         registered;
     // Points of space after every cluster (a `track=-0.2` entry of the feature list); 0 for none.
     float        track_pt;
     uint32_t     nfeat;

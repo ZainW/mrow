@@ -71,6 +71,11 @@ if ! apps/blood/tools/embed.sh --print | cmp -s - apps/blood/data/embedded.blood
   problem apps/blood/data/embedded.blood 1 "The Blood app has the version and the release notes of the Rust one built in: run apps/blood/tools/embed.sh and commit what it writes."
 fi
 
+pinned="$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' apps/blood/workspace.blood)"
+if [[ -z "$pinned" ]] || ! grep -qx "  BLOOD_VERSION: $pinned" .github/workflows/publish-blood.yml; then
+  problem .github/workflows/publish-blood.yml 1 "Publishing installs another Blood than apps/blood/workspace.blood pins (${pinned:-none found}): set BLOOD_VERSION and the three checksums, which the release's SHA256SUMS.txt lists."
+fi
+
 if [[ -n "$BASE" ]] && git rev-parse -q --verify "$BASE^{commit}" >/dev/null; then
   if ! git diff --quiet "$BASE"...HEAD -- apps/desktop/packaging/update-key.hex; then
     problem apps/desktop/packaging/update-key.hex 1 "Installed copies trust only the old key: changing this strands every one of them unless the UPDATE_SIGNING_KEY secret still signs with it."
