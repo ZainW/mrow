@@ -210,6 +210,7 @@ pub struct Store {
     pub selected_id: Option<String>,
     pub windowed: Vec<String>,
     pub tabs: Vec<String>,
+    pub closed: Vec<String>,
     pub last_seen: BTreeMap<String, f64>,
     pub inbox: Vec<Event>,
     pub holds: BTreeMap<String, Snooze>,
@@ -290,6 +291,7 @@ impl Default for Store {
             selected_id: None,
             windowed: Vec::new(),
             tabs: p.tabs,
+            closed: Vec::new(),
             last_seen: p.last_seen,
             inbox: p.inbox,
             holds: p.snoozed,
@@ -959,6 +961,7 @@ impl Store {
             self.tabs.remove(i);
             self.save_tabs();
         }
+        self.closed.push(id.to_string());
         if self.selected_id.as_deref() != Some(id) {
             return;
         }
@@ -971,6 +974,7 @@ impl Store {
     }
 
     pub fn close_other_tabs(&mut self, id: &str) {
+        self.closed.extend(self.tabs.iter().chain(&self.selected_id).filter(|t| *t != id).cloned());
         self.tabs = if self.tabs.iter().any(|t| t == id) { vec![id.to_string()] } else { vec![] };
         self.save_tabs();
         self.select(Some(id.to_string()));

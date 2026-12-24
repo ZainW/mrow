@@ -180,6 +180,7 @@ pub fn laid(mut app: mrow.App, window: u64, scene: ui.Scene<mrow.Msg>) -> bool {
     let .Some(id) = app.store.selected_id.clone() else { return again }
     let tab = app.tab(id)
     let .Some(scroll) = app.pages.scroll(id, tab) else { return again }
+    if mrow.detail.history.waits(app, id, tab) && mrow.settings.within(scene, scene.pressed(), page_id()) { mrow.detail.history.let_go(mut app, id, tab) }
     let built = scroll.built()
     mrow.markdown.prepare_page(mut app, id, tab, built)
     if tab == .Overview && land_on_job(mut app, id, scene) { return true }

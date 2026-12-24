@@ -16,7 +16,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::text::Span;
-use rune::{El, GrowthSpec, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
+use rune::{El, GrowthSpec, PointerButton, PointerEvent, PointerPress, PopupAnchor, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, icon, rich, row, text};
 use rune_kit::diff::Expand;
 use rune_kit::headless::{TabItem, Tabs};
 use rune_kit::{Callout, Kit, Placement, SegmentedControl, Skeleton, Spinner};
@@ -419,7 +419,7 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
     }
     let overview = Rc::new(overview);
     let overview_keys = Rc::new(overview.iter().map(|r| r.key(&page.files, &page.threads)).collect::<Vec<_>>());
-    let pages = col()
+    let mut pages = col()
         .key("pages")
         .w_full()
         .grow(1.0)
@@ -430,6 +430,14 @@ pub fn detail(s: &App, p: &Pal, _k: &Kit, item: &MergeRequest, room: Room) -> El
             None => tab_page(s, &changes_page, Tab::Changes, (lists.keys, lists.rows, Some(lists.version)), open),
         })
         .child(tab_page(s, &page, Tab::Conversation, (lists.talk_keys, lists.talk_rows, Some(lists.version)), open));
+    if s.review_history.waits(&item.id, open) {
+        let id = item.id.clone();
+        pages = pages.on_any_press(move |s: &mut App, _: PointerButton, _: PointerEvent, tx: &mut Tx| {
+            if tx.is_hovered("pages") {
+                history::let_go(s, &id, open);
+            }
+        });
+    }
     let mut review = col().key("review").w_full().h_full().min_h(0.0).child(bar(s, &page, open, room));
     if let Some(notice) = moved::notice(s, &page.look.p, &page) {
         review = review.child(notice);
@@ -1125,6 +1133,9 @@ fn go_untracked(s: &mut App, tx: &mut Tx, jump: Jump) {
     if matches!(jump, Jump::File(Some(_))) && commits::on() {
         prefs::update(|p| p.commits_mode = false);
     }
+    if !matches!(jump, Jump::Tab(_)) {
+        history::let_go(s, &id, jump.tab());
+    }
     if jump.tab() == Tab::Changes {
         // Before any mark is set: it moves those there are to the files now shown.
         diff_view::sync(s, tx, &id);
@@ -1194,6 +1205,7 @@ fn open_diff_line(s: &mut App, tx: &mut Tx, id: &str, files: &Rc<Vec<FileDiff>>,
         prefs::update(|p| p.commits_mode = false);
     }
     s.detail_tabs.insert(id.to_owned(), Tab::Changes);
+    history::let_go(s, id, Tab::Changes);
     diff_view::sync(s, tx, id);
     show_line(s, tx, id, files, f, l);
 }

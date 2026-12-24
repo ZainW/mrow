@@ -3,13 +3,13 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, rule, text};
+use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollAnchor, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, rule, text};
 use rune_kit::Kit;
 use rune_kit::diff::{self as kit, Annotation, DiffAction, DiffLook, DiffRowKind, DiffRowMeta, DiffState, DiffView, LineRange, LineRef, PreparedDiff, Side};
 
 use super::copying::{self, Code};
 use super::{
-    CHANGES_INSET, CHANGES_TOP, Head, PAGE_WIDTH, Page, PageRows, Row, Tab, changed_files, commits, composer, exports, file_bar, find, guide, hunks,
+    CHANGES_INSET, CHANGES_TOP, Head, PAGE_WIDTH, Page, PageRows, Row, Tab, changed_files, commits, composer, exports, file_bar, find, guide, history, hunks,
     image_diff, is_here, line_rows, list_hidden, page_rows, ranges, row_content, show_diff, slot, takes_replies, thread_card, threads, unshown,
     waits_for_click, walk,
 };
@@ -196,6 +196,10 @@ impl Shown {
         down.chain((0..).take_while(|&step| open(below, step, u32::checked_sub)).map(|_| kit::Expand::Up)).collect()
     }
 
+    fn opened(&self, e: usize) -> Steps {
+        (0..=self.diff.files()[e].hunks.len()).flat_map(|gap| self.steps(e, gap).into_iter().map(move |how| (gap, how))).collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn lay_out(&mut self, files: &Rc<Vec<FileDiff>>, entries: &Rc<Entries>, mode: DiffMode, folded: &[bool], same_head: bool, tx: &mut Tx, id: &str) {
         let fresh = !Rc::ptr_eq(&self.files, files);
@@ -225,7 +229,7 @@ impl Shown {
             texts.push((now, text));
             // A folded file has no rows to read how far its gaps are open from.
             self.diff.set_collapsed(e, false);
-            opened.extend((0..=self.diff.files()[e].hunks.len()).flat_map(|gap| self.steps(e, gap).into_iter().map(move |how| (now, gap, how))));
+            opened.extend(self.opened(e).into_iter().map(|(gap, how)| (now, gap, how)));
         }
         let taken = self.diff.take_files();
         if fresh {
@@ -497,6 +501,128 @@ fn annotations(
 pub fn rest(s: &App) {
     for shown in s.diff_view.shown.values() {
         shown.diff.rest();
+    }
+}
+
+/// What unfolds a file's unchanged lines: the gap, and which way.
+type Steps = Vec<(usize, kit::Expand)>;
+
+/// A row by what it shows, so another layout, or the same diff read again, has it too.
+pub(super) struct Spot {
+    file: FoldKey,
+    named: String,
+    line: Option<LineRef>,
+    /// What the key of a row with no line on it ends in, after its file.
+    rest: String,
+    head: Option<String>,
+    /// How far unchanged lines were unfolded, by file and its digest.
+    opened: Vec<(String, i64, Steps)>,
+}
+
+/// Unfolds what was unfolded, and says whether that is done: a file's text may have to be read again.
+pub(super) fn unfold(s: &mut App, tx: &mut Tx, id: &str, spot: &Spot) -> bool {
+    let Some(shown) = s.diff_view.shown.get(id) else { return false };
+    let now = |(file, digest, steps): &(String, i64, Steps)| {
+        let f = shown.files.iter().position(|now| now.id() == *file && now.digest == *digest)?;
+        let e = shown.entries.of(Entry::File(f)).filter(|&e| !shown.diff.collapsed(e) && shown.opened(e) != *steps)?;
+        Some((f, e, steps.clone()))
+    };
+    let folded: Vec<_> = spot.opened.iter().filter(|_| shown.head == spot.head).filter_map(now).collect();
+    for &(f, e, _) in &folded {
+        let shown = &s.diff_view.shown[id];
+        let text = s.store.item(id).and_then(|item| s.store.file_text(item, &shown.files[f]));
+        if !shown.diff.can_expand(e) && !matches!(text, Some(Loadable::Failed(_))) {
+            fetch(s, id, f);
+        }
+    }
+    let Some(shown) = ready(s, tx, id) else { return false };
+    if folded.iter().any(|(f, ..)| shown.asked.contains(f)) {
+        return false;
+    }
+    for (e, (gap, how)) in folded.into_iter().flat_map(|(_, e, steps)| steps.into_iter().map(move |step| (e, step))) {
+        shown.diff.expand(e, gap, how);
+    }
+    true
+}
+
+/// Hands `kept` the row to come back to and how far under the view's top it is.
+pub(super) fn read_spot(s: &mut App, tx: &mut Tx, id: &str, kept: fn(&mut App, String, Spot, f64)) {
+    // Off screen from here on: the answer needs its rows, and nothing else does.
+    let leaves = !crate::ui::windows::on_screen(s).contains(&id);
+    let gone = if leaves { s.diff_view.shown.remove(id) } else { None };
+    let id = id.to_string();
+    tx.read_anchors(format!("{}/rows", scroll_key(&id)), history::ANCHORS, move |s: &mut App, rows, tx| {
+        tx.live_only();
+        let found = gone.as_ref().or(s.diff_view.shown.get(&id)).and_then(|shown| shown.spot(&rows));
+        if let Some((spot, top)) = found {
+            kept(s, id, spot, top);
+        }
+    });
+}
+
+pub(super) fn to_spot(s: &App, tx: &mut Tx, id: &str, spot: &Spot, top: f32) {
+    let Some(shown) = s.diff_view.shown.get(id) else { return };
+    let (key, top) = match shown.row_key(spot) {
+        Some(key) if key.contains('.') || spot.line.is_none() => (key, top),
+        header => (header.unwrap_or_else(|| "df0".into()), 0.0),
+    };
+    tx.scroll_key_to(format!("{}/rows/{key}", scroll_key(id)), top);
+}
+
+impl Shown {
+    /// The first line under the pinned header, or what covers the view when no line starts in it.
+    fn spot(&self, rows: &[ScrollAnchor]) -> Option<(Spot, f64)> {
+        let read = |row: &ScrollAnchor| {
+            let (e, rest) = row.key.strip_prefix("df")?.split_at(row.key[2..].find('.').unwrap_or(row.key.len() - 2));
+            let f = self.entries.file(e.parse().ok()?)?;
+            let number = rest.get(2..).and_then(|n| n.split('#').next()?.parse().ok());
+            let line = match rest.get(1..2) {
+                Some("n") => number.map(|n| LineRef::new(Side::New, n)),
+                Some("o" | "c") => number.map(|n| LineRef::new(Side::Old, n)),
+                _ => None,
+            };
+            let line = line.and_then(|at| line_at(self.diff.row_meta(self.diff.row_of_line(e.parse().ok()?, at.side, at.line)?)?));
+            let with_text = (0..self.entries.0.len()).filter(|&e| self.diff.attached_text(e).is_some());
+            let opened = with_text.filter_map(|e| Some((&self.files[self.entries.file(e)?], self.opened(e))));
+            let opened = opened.map(|(file, steps)| (file.id(), file.digest, steps)).collect();
+            let spot = Spot { file: self.keys.get(f)?.clone(), named: self.files[f].id(), line, rest: rest.to_string(), head: self.head.clone(), opened };
+            Some((spot, row.viewport_relative_start()))
+        };
+        if rows.first().is_some_and(|row| row.key == "df0" && row.viewport_relative_start() >= 0.0) {
+            return None;
+        }
+        let under = rows.iter().filter(|row| row.viewport_relative_start() >= f64::from(HEADER) - 0.5).filter_map(read);
+        under.into_iter().find(|(spot, _)| spot.line.is_some() || spot.rest.is_empty()).or_else(|| rows.iter().find_map(read))
+    }
+
+    fn row_key(&self, spot: &Spot) -> Option<String> {
+        let f = self.keys.iter().position(|key| *key == spot.file).or_else(|| self.files.iter().position(|file| file.id() == spot.named))?;
+        let e = self.entries.of(Entry::File(f))?;
+        let same = self.head == spot.head;
+        let row = spot.line.filter(|_| !self.diff.collapsed(e)).and_then(|at| {
+            let over = || {
+                let rows = (self.first_row(e)..=self.last_row(e)).rev().filter_map(|r| self.diff.row_meta(r));
+                let number = |m: &DiffRowMeta| if at.side == Side::New { m.new_line } else { m.old_line };
+                rows.into_iter().find(|m| m.kind == DiffRowKind::Line && number(m).is_some_and(|n| n <= at.line)).map(|m| m.index)
+            };
+            self.diff.row_of_line(e, at.side, at.line).or_else(|| over().filter(|_| same))
+        });
+        let rest = match row.and_then(|r| self.diff.row_meta(r)) {
+            Some(meta) => self.line_key(f, meta),
+            None if spot.line.is_none() && same && !self.diff.collapsed(e) => spot.rest.clone(),
+            None => String::new(),
+        };
+        Some(format!("df{e}{rest}"))
+    }
+
+    /// What the kit ends a line's key in: a row of Split with an old line beside another new one goes by the old.
+    fn line_key(&self, f: usize, meta: DiffRowMeta) -> String {
+        let index = |side, line| self.lines[f].index(LineRef::new(side, line));
+        match (meta.old_line, meta.new_line) {
+            (Some(old), Some(new)) if self.mode != DiffMode::Split || index(Side::Old, old) == index(Side::New, new) => format!(".c{old}"),
+            (Some(old), _) => format!(".o{old}"),
+            (None, new) => format!(".n{}", new.unwrap_or_default()),
+        }
     }
 }
 

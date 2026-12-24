@@ -11,7 +11,98 @@ pub struct Place {
     pub hunk: Option<(u64, u64)> = .None
 }
 
-pub struct State { pub past: Map<str, Vec<Place>> = Map.new<str, Vec<Place>>() }
+pub struct State {
+    pub past: Map<str, Vec<Place>> = Map.new<str, Vec<Place>>()
+    left: Map<(str, u64), Left> = Map.new<(str, u64), Left>()
+}
+
+struct Left {
+    at: LeftAt
+    /// The reader's scrolls in the tab when it came back on screen.
+    seen: Option<u64> = .None
+}
+
+enum LeftAt { Row(str, mrow.detail.list.Stand), Diff(mrow.detail.kit_diff.Spot, f32) }
+
+/// Keeps where each tab of the request going off screen is, while its rows are still there to ask.
+pub fn follow(mut app: mrow.App) {
+    if app.windows.turn.is_some() { return }
+    let closed = std.mem.replace(mut app.store.closed, [])
+    if !closed.is_empty() { app.review_history.left.retain { key, _ => !closed.contains(key.0) } }
+    let gone: Vec<str> = []
+    for (id, _) in app.pages.kept.entries() { if app.store.selected_id != .Some(id.clone()) && !closed.contains(id) { gone.push(id.clone()) } }
+    for id in gone {
+        for tab in mrow.detail.TABS {
+            let key = (id.clone(), tab.index())
+            if app.review_history.left.index_of_opt(key) is .Some(i) {
+                app.review_history.left.with_value_mut(i) { mut left => left.seen = .None }
+                continue
+            }
+            let at = if tab == .Changes { in_diff(app, id) } else { in_list(app, id, tab) }
+            if move at is .Some(at) { app.review_history.left.insert(move key, Left { at: move at }) }
+        }
+    }
+}
+
+priv fn in_diff(app: mrow.App, id: str) -> Option<LeftAt> {
+    let (spot, under) = mrow.detail.kit_diff.spot(app, id)?
+    .Some(.Diff(move spot, under))
+}
+
+priv fn in_list(app: mrow.App, id: str, tab: mrow.detail.Tab) -> Option<LeftAt> {
+    let scroll = app.pages.scroll(id, tab)?
+    let page = app.pages.page(id)?
+    if scroll.y() <= 0.0 { return .None }
+    let (at, stand) = scroll.stand()
+    let rows = page.rows[tab.index()].view_of()
+    if at >= rows.len() { return .None }
+    let threads = mrow.detail.threads_of(app, page)
+    if rows[at] is .Thread(t) && t >= threads.len() { return .None }
+    .Some(.Row(rows[at].key(page.no_files.view_of(), threads), move stand))
+}
+
+/// Puts the open tab where it was left, once what it shows is there.
+pub fn land(mut app: mrow.App) -> bool {
+    if app.windows.turn.is_some() || app.review_history.left.is_empty() { return false }
+    let .Some(id) = app.store.selected_id.clone() else { return false }
+    let tab = app.tab(id)
+    let .Some(i) = app.review_history.left.index_of_opt((id.clone(), tab.index())) else { return false }
+    let .Some(scroll) = app.pages.scroll(id, tab) else { return false }
+    let turns = scroll.turns()
+    let back = false
+    let scrolled = false
+    app.review_history.left.with_value_mut(i) { mut left =>
+        back = left.seen.is_none()
+        scrolled = left.seen.is_some() && left.seen != .Some(turns)
+        left.seen = .Some(turns)
+    }
+    if scrolled { let_go(mut app, id, tab); return false }
+    let ready = match tab {
+        .Overview => app.store.offline || (app.store.diffs.get_view(id) is .Some(.Loaded(_)) | .Some(.Failed(_)) && !mrow.detail.destination.jobs_loading(app, id))
+        .Changes => mrow.detail.kit_diff.holds(app, id) && !mrow.detail.kit_diff.unfolds(app, id)
+        .Conversation => app.store.threads(id).is_some()
+    }
+    // The Overview has its first rows before the rest of it has loaded.
+    if !ready && !(back && tab == .Overview) { return false }
+    let .Some(left) = app.review_history.left.remove((id.clone(), tab.index())) else { return false }
+    match left.at {
+        .Diff(spot, under) => mrow.detail.kit_diff.to_spot(mut app, id, spot, under)
+        .Row(key, stand) => {
+            let at: Option<u64> = .None
+            if app.pages.page(id) is .Some(page) {
+                let threads = mrow.detail.threads_of(app, page)
+                at = page.rows[tab.index()].find_index({ r => r.key(page.no_files.view_of(), threads) == key })
+            }
+            if at is .Some(i) { app.pages.change(id) { mut kept => kept.scrolls[tab.index()].land_as(i, stand) } }
+        }
+    }
+    if !ready { app.review_history.left.insert((id.clone(), tab.index()), move left) }
+    true
+}
+
+pub fn let_go(mut app: mrow.App, id: str, tab: mrow.detail.Tab) { let _ = app.review_history.left.remove((id.clone(), tab.index())) }
+
+pub fn waits(app: mrow.App, id: str, tab: mrow.detail.Tab) -> bool { app.review_history.left.contains((id.clone(), tab.index())) }
 
 pub fn State.push(mut s: State, id: str, place: Place) {
     let i = s.past.ensure_default(id.clone())

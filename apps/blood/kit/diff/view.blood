@@ -46,7 +46,7 @@ pub struct DiffView {
     within: i64 = 0
     aim: u64 = NO_ROW
     aim_foot: bool = false
-    aim_bare: bool = false
+    aim_under: Option<f32> = .None
     drawn: bool = false
     notes: Vec<kit.DiffNote> = []
     noted: Map<u64, (u32, u32)> = Map.new<u64, (u32, u32)>()
@@ -489,7 +489,7 @@ fn DiffView.cover(d: kit.DiffView, row: u64) -> f32 {
 fn DiffView.seat(mut d: kit.DiffView) -> bool {
     if d.aim >= d.lay.len() { return false }
     if d.aim_foot { d.scroll_units(ui.engine.units(d.top_of(d.aim) + d.height(d.aim) - d.view)) } else {
-        d.scroll_units(d.lay.top(d.aim) - ui.engine.units(if d.aim_bare { 0.0 } else { d.cover(d.aim) }))
+        d.scroll_units(d.lay.top(d.aim) - ui.engine.units(d.aim_under ?? d.cover(d.aim)))
     }
 }
 
@@ -497,15 +497,15 @@ pub fn DiffView.go_to(mut d: kit.DiffView, row: u64) {
     if row >= d.lay.len() { return }
     d.aim = row
     d.aim_foot = false
-    d.aim_bare = false
+    d.aim_under = .None
     let _ = d.seat()
 }
 
-pub fn DiffView.hold(mut d: kit.DiffView, row: u64) {
+pub fn DiffView.hold(mut d: kit.DiffView, row: u64, under: f32 = 0.0) {
     if row >= d.lay.len() { return }
     d.aim = row
     d.aim_foot = false
-    d.aim_bare = true
+    d.aim_under = .Some(under)
     let _ = d.seat()
 }
 

@@ -167,6 +167,7 @@ pub struct Store {
     pub into_view: bool = false,
     pub windowed: Vec<str> = [],
     pub tabs: Vec<str> = [],
+    pub closed: Vec<str> = [],
     pub last_seen: Map<str, f64> = Map.new<str, f64>(),
     pub inbox: Vec<data.inbox.Event> = [],
     pub holds: Map<str, data.snooze.Snooze> = Map.new<str, data.snooze.Snooze>(),

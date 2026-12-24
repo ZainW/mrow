@@ -148,16 +148,43 @@ priv fn share(mut app: mrow.App, id: str) {
     app.kit_opened.insert(id.clone(), move now)
 }
 
-priv fn take_opened(app: mrow.App, id: str, mut shown: Shown) -> bool {
+/// Asks for the text of the files that were unfolded, which the store drops when it refreshes while they are off screen.
+priv fn text_loading(mut app: mrow.App, id: str, head: Option<str>) -> bool {
+    let .Some(found) = app.store.item(id) else { return false }
+    let item = found.to_owned()
+    let missing: Vec<data.FileDiff> = []
+    let loading = false
+    if app.kit_opened.get_view(id) is .Some(o) && o.head == head {
+        for file in files_in(app, id) {
+            if !o.files.any({ x => x.0 == file.id() && x.1 == file.digest }) || o.asked.contains(file.id()) { continue }
+            if app.store.file_text(item, file) is .Some(load) { if load is .Loading { loading = true } } else { missing.push(file.clone()) }
+        }
+    }
+    for file in missing {
+        app.store.load_file_text(item, file)
+        if app.store.file_text(item, file).is_some() { loading = true }
+    }
+    loading
+}
+
+/// Whether what was unfolded in a request is still to be unfolded again.
+fn unfolds(app: mrow.App, id: str) -> bool {
+    if app.kit_opened.get_view(id) is .Some(o) && app.kit_diff.shown.get_view(id) is .Some(s) { o.version != s.opened } else { false }
+}
+
+priv fn take_opened(mut app: mrow.App, id: str, mut shown: Shown) -> bool {
+    let due = if app.kit_opened.get_view(id) is .Some(o) { o.version != shown.opened } else { false }
+    if !due || text_loading(mut app, id, shown.head) { return false }
     let .Some(o) = app.kit_opened.get_view(id) else { return false }
-    if o.version == shown.opened { return false }
     shown.opened = o.version
     if o.head != shown.head { return false }
+    let .Some(item) = app.store.item(id) else { return false }
     let files = files_in(app, id)
     let changed = false
     for (name, digest, open) in o.files {
         let .Some(f) = files.find_index({ x => x.digest == digest && x.id() == name }) else { continue }
         let .Some(e) = shown.seat(f) else { continue }
+        if !o.asked.contains(name) && !(app.store.file_text(item, files[f]) is .Some(.Loaded(_))) { continue }
         if shown.diff.open_in(e, open) { changed = true }
     }
     for name in o.asked { if files.find_index({ x => x.id() == name }) is .Some(f) { let _ = shown.asked.insert(f) } }
@@ -169,9 +196,10 @@ pub fn follow(mut app: mrow.App) -> bool {
     let shown = app.store.selected_id.clone()
     app.kit_diff.shown.retain { id, _ => shown == .Some(id.clone()) }
     app.kit_diff.aims.retain { id, _ => shown == .Some(id.clone()) }
-    if !app.kit_opened.is_empty() {
+    if !app.kit_opened.is_empty() && app.windows.turn.is_none() {
         let ids = mrow.windows.on_screen(app)
-        app.kit_opened.retain { id, _ => ids.contains(id) }
+        let left = [id.clone() for id in app.kit_opened.keys() if mrow.detail.history.waits(app, id, .Changes)]
+        app.kit_opened.retain { id, _ => ids.contains(id) || left.contains(id) }
     }
     let .Some(id) = shown else { return false }
     let changed = (app.tab(id) == .Changes || holds(app, id)) && sync(mut app, id)
@@ -195,7 +223,7 @@ priv fn sync(mut app: mrow.App, id: str) -> bool {
     if before is .Some(kept) && kept.names != shown.names && app.spies.contains(id) {
         mrow.detail.with_spy(mut app, id) { mut spy => spy.follow(kept.names, shown.names) }
     }
-    if take_opened(app, id, mut shown) { changed = true }
+    if take_opened(mut app, id, mut shown) { changed = true }
     let said: Option<str> = .None
     if catch_up(app, id, mut shown, mut said) { changed = true }
     if before is .Some(kept) { keep_place(mut shown, kept) }
@@ -531,6 +559,7 @@ priv fn seat_of(app: mrow.App, id: str, f: u64) -> Option<u64> {
 pub fn settle(mut app: mrow.App, id: str) { let _ = ready(mut app, id) }
 
 pub fn go(mut app: mrow.App, id: str, aim: Aim) {
+    mrow.detail.history.let_go(mut app, id, .Changes)
     if !ready(mut app, id) { app.kit_diff.aims.insert(id.clone(), aim); return }
     let _ = app.kit_diff.aims.remove(id)
     arrive(mut app, id, aim)
@@ -549,6 +578,60 @@ priv fn arrive(mut app: mrow.App, id: str, aim: Aim) {
             .Hunk(f, l) => if s.seat(f) is .Some(e) { over_hunk(mut s, e, l) }
         }
     }
+}
+
+/// A row by what it shows, so another layout, or the same diff read again, has it too.
+struct Spot { commit: str, file: str, line: Option<kit.DiffAt>, note: bool, head: Option<str> }
+
+/// The first line under the pinned header, or what covers the view when no line starts in it, and how far under the view's top it is.
+fn spot(app: mrow.App, id: str) -> Option<(Spot, f32)> {
+    let s = app.kit_diff.shown.get_view(id)?
+    if s.diff.offset() <= 0.0 { return .None }
+    let (top, end) = s.diff.on_screen()
+    let at: Option<u64> = .None
+    for r in top..end {
+        let .Some(row) = s.diff.row(r) else { continue }
+        if at.is_none() && s.diff.top_of(r) - s.diff.offset() >= HEADER - 0.5 && (row.is_line() || row is .File(_)) && s.file(row.file()).is_some() { at = .Some(r) }
+    }
+    let r = at ?? top
+    let row = s.diff.row(r)?
+    let f = s.file(row.file())?
+    let line: Option<kit.DiffAt> = if row.is_line() { s.diff.at_of(row) } else { .None }
+    .Some((Spot { commit: commit_of(app, id, f), file: s.names[f].0.clone(), line, note: row is .Note(_), head: s.head.clone() }, s.diff.top_of(r) - s.diff.offset()))
+}
+
+priv fn commit_of(app: mrow.App, id: str, f: u64) -> str {
+    if !app.store.prefs.commits_mode { return "" }
+    let .Some(set) = data.loaded(app.store.commits, id) else { return "" }
+    if f < set.owner.len() { set.commits[set.owner[f]].sha.clone() } else { "" }
+}
+
+fn to_spot(mut app: mrow.App, id: str, spot: Spot, under: f32) {
+    let to: Option<u64> = .None
+    if app.kit_diff.shown.get_view(id) is .Some(s) {
+        for f in 0..s.names.len() {
+            if s.names[f].0 != spot.file || s.seat(f).is_none() { continue }
+            let same = commit_of(app, id, f) == spot.commit
+            if to.is_none() || same { to = s.seat(f) }
+            if same { break }
+        }
+    }
+    change(mut app, id) { mut s =>
+        let .Some(e) = to else { s.diff.hold(0); return }
+        let (first, end) = s.diff.file_rows(e)
+        let same = s.head == spot.head && !s.diff.collapsed(e)
+        let .Some(at) = spot.line else {
+            s.diff.hold(if spot.note && same && s.diff.row(first + 1) is .Some(.Note(_)) { first + 1 } else { first }, under)
+            return
+        }
+        let row = s.diff.row_of(e, at)
+        for i in first..end {
+            let r = end - 1 - (i - first)
+            if row.is_none() && same && s.diff.row(r) is .Some(over) && over.is_line() && s.diff.line_of(over, at.side) is .Some(n) && n <= at.line { row = .Some(r) }
+        }
+        if row is .Some(r) { s.diff.hold(r, under) } else { s.diff.hold(first) }
+    }
+    foresee(mut app, id)
 }
 
 priv fn line_at(app: mrow.App, id: str, f: u64, l: u64) -> Option<kit.DiffAt> {

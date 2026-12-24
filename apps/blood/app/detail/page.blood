@@ -252,8 +252,10 @@ priv fn commits_version(app: mrow.App, id: str) -> u64 {
 pub fn prepare(mut app: mrow.App, window: u64) -> bool {
     let shown: Option<str> = app.store.selected_id.clone()
     let changed = if shown is .Some(id) { list_rows(mut app, id) } else { false }
+    mrow.detail.history.follow(mut app)
     app.pages.kept.retain { id, _ => shown == .Some(id.clone()) }
     if mrow.detail.kit_diff.follow(mut app) { changed = true }
+    if mrow.detail.history.land(mut app) { changed = true }
     if land_now(mut app) { changed = true }
     let .Some(id) = shown else { return changed }
     let previous = app.images.window

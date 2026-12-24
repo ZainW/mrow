@@ -71,3 +71,153 @@ test "go back after find steps to a match and keeps only sixteen places" {
     assert past.len() == mrow.detail.history.LIMIT
     assert past[0].y == 4.0 && past[past.len() - 1].y == 19.0
 }
+
+priv const CODE: str = "impl ExportJob {"
+priv const UNFOLDED: str = "    pub fn resumable(&self) -> bool {"
+priv const UNDER_HEADER: f32 = 285.0
+
+/// What the page says in view, and how far down the window. A comment is New on one visit only.
+priv fn Rig.seen(r: Rig) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    for e in tree(r.w, r.s, Options {}).elements {
+        let y = e.rect[1].to_f32()
+        let said = if e.text.is_empty() { e.label.clone() } else { e.text.clone() }
+        if e.rect[0].to_f32() > 310.0 && y > 280.0 && y < 790.0 && !said.is_empty() && said != "New" { out.push((said, std.f32.round(y).to_i64())) }
+    }
+    assert !out.is_empty()
+    out
+}
+
+priv fn Rig.select(mut r: Rig, id: str) {
+    r.s.store.select(.Some(id.clone()), r.s.wall)
+    r.frames(1)
+}
+
+/// Shows another request than `id` for a while.
+priv fn Rig.leave(mut r: Rig, id: str) {
+    let other = ""
+    for p in r.s.store.visible_items(r.s.wall) { if other.is_empty() && r.s.store.at(p).id != id { other = r.s.store.at(p).id.clone() } }
+    assert !other.is_empty()
+    r.select(other)
+    r.frames(8)
+}
+
+test "coming back to a review shows the line it was left on in every layout" {
+    let layouts: [(data.DiffMode, data.DiffMode); 3] = [(.Unified, .Inline), (.Inline, .Split), (.Split, .Unified)]
+    for (mode, next) in layouts {
+        let r = rig("changes")?
+        r.s.store.prefs.diff_mode = mode
+        r.frames(4)
+        let id = r.id()
+        r.scroll_to(500.0)
+        let .Some(found) = r.code(CODE) else { assert false; return }
+        r.scroll_to(500.0 + found.y - UNDER_HEADER)
+        let .Some(at) = r.code(CODE) else { assert false; return }
+        let was = r.seen()
+        r.leave(id)
+        r.select(id)
+        assert r.seen() == was
+        r.frames(8)
+        assert r.seen() == was
+        r.leave(id)
+        let .Some(all) = r.s.store.all_files(id) else { assert false; return }
+        let files: Vec<data.FileDiff> = [f.clone() for f in all]
+        r.s.store.put_diffs(id, move files)
+        r.s.thread_folds.insert("$id|t1", false)
+        r.s.thread_folds_version += 1
+        r.s.store.prefs.diff_mode = next
+        r.select(id)
+        let .Some(now) = r.code(CODE) else { assert false; return }
+        assert std.f32.abs(now.y - at.y) < 0.5
+    }
+    for mode in [data.DiffMode.Unified, .Inline, .Split] {
+        let r = rig("diff-context")?
+        r.s.store.prefs.diff_mode = mode
+        r.frames(4)
+        let id = r.id()
+        let .Some(found) = r.code(UNFOLDED) else { assert false; return }
+        r.scroll_to(r.offset() + found.y - UNDER_HEADER)
+        let .Some(at) = r.code(UNFOLDED) else { assert false; return }
+        let was = r.seen()
+        r.leave(id)
+        r.select(id)
+        assert r.seen() == was
+        r.leave(id)
+        let .Some(all) = r.s.store.all_files(id) else { assert false; return }
+        let files: Vec<data.FileDiff> = [f.clone() for f in all]
+        let path = files[0].new_path.clone()
+        r.s.store.diffs.insert(id.clone(), .Loading)
+        for key in r.s.store.file_texts.keys() { r.s.store.file_texts.insert(key.clone(), .Loading) }
+        r.select(id)
+        input(mut r.w, mut r.s, MAIN, .Move { x: 149.0, y: 325.0 })
+        input(mut r.w, mut r.s, MAIN, .Down { x: 149.0, y: 325.0 })
+        r.frames(1)
+        input(mut r.w, mut r.s, MAIN, .Up { x: 149.0, y: 325.0 })
+        r.frames(1)
+        assert r.id() != id
+        r.frames(8)
+        r.s.store.put_diffs(id, move files)
+        r.select(id)
+        r.frames(8)
+        r.s.store.insert_file_text(mrow.fixtures.HEAD, path, mrow.fixtures.JOB_RS)
+        r.frames(8)
+        let .Some(now) = r.code(UNFOLDED) else { assert false; return }
+        assert std.f32.abs(now.y - at.y) < 0.5
+    }
+}
+
+test "coming back to a review shows the overview and the conversation where they were left" {
+    let r = rig("discussion")?
+    let id = r.id()
+    let left: Vec<(mrow.detail.Tab, Vec<(str, i64)>)> = []
+    let places: [(mrow.detail.Tab, f32); 2] = [(.Overview, 250.0), (.Conversation, 420.0)]
+    for (tab, y) in places {
+        r.go(.Tab(tab))
+        r.scroll_to(y)
+        assert r.tab_now() == tab && std.f32.abs(r.offset() - y) < 1.0
+        left.push((tab, r.seen()))
+    }
+    r.leave(id)
+    r.select(id)
+    for i in [1u64, 0] {
+        r.s.pending_jump = .Some(.Tab(left[i].0))
+        r.frames(1)
+        assert r.tab_now() == left[i].0 && r.seen() == left[i].1
+    }
+}
+
+test "a jump asked for on the way back wins over where the review was left" {
+    let r = rig("changes")?
+    let id = r.id()
+    r.go(.File(.Some(1)))
+    let file = r.seen()
+    r.scroll_to(300.0)
+    let was = r.seen()
+    r.leave(id)
+    r.select(id)
+    assert r.seen() == was
+    r.leave(id)
+    r.s.store.select(.Some(id.clone()), r.s.wall)
+    r.go(.File(.Some(1)))
+    assert r.seen() == file
+}
+
+test "closing a reviews tab forgets where it was left" {
+    let r = rig("changes")?
+    let id = r.id()
+    let top = r.seen()
+    for on_screen in [true, false] {
+        r.scroll_to(500.0)
+        r.s.store.open_tab(id, true, r.s.wall)
+        let was = r.seen()
+        r.leave(id)
+        r.select(id)
+        assert r.seen() == was
+        if !on_screen { r.leave(id) }
+        r.s.store.close_tab(id, r.s.wall)
+        r.leave(id)
+        r.select(id)
+        r.frames(8)
+        assert r.seen() == top
+    }
+}

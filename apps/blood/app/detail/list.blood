@@ -57,6 +57,27 @@ pub fn Scroll.land(mut s: Scroll, i: u64, at: f32) {
     let _ = s.settle_held()
 }
 
+/// Where the rows in view stand and how tall they are, for a list built again to show them there in its first frame.
+pub struct Stand { priv above: u64, priv under: f32, priv tall: Vec<f32>, priv view: f32 }
+
+/// The first row starting in view, else the one that covers it.
+pub fn Scroll.stand(s: Scroll) -> (u64, Stand) {
+    let (from, end) = s.on_screen()
+    let at = from
+    for i in from..end { if s.at(at) < 0.0 && s.at(i) >= 0.0 { at = i } }
+    (at, Stand { above: at - from, under: s.at(at), tall: [s.tall(i) for i in from..end], view: s.height })
+}
+
+pub fn Scroll.land_as(mut s: Scroll, i: u64, was: Stand) {
+    if s.height == 0.0 { s.height = was.view; s.rows.set_view(was.view) }
+    for k in 0..was.tall.len() {
+        if i + k < was.above { continue }
+        let row = i + k - was.above
+        if row < s.len() && s.tall(row) == s.guess[row] { let _ = s.rows.index.resize(row, was.tall[k]) }
+    }
+    s.land(i, was.under)
+}
+
 pub fn Scroll.go_to(mut s: Scroll, y: f32) {
     s.held = .None
     s.offset = .Some(y)

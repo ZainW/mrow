@@ -91,7 +91,9 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
         snapped = true;
         changed = true;
     }
+    ui::detail::history::follow(s, tx);
     changed |= ui::detail::diff_view::follow(s, tx);
+    ui::detail::history::land(s, tx);
     changed |= ui::detail::find::poll(s, tx);
     changed |= ui::detail::files::settle(s, tx);
     if s.ask_visible {
