@@ -74,7 +74,7 @@ was changed or left out", near the end, is the rest of that merge.
 - `app/runner.blood`, `linux/shell_linux.{c,h}`, `linux/wayland_linux.c`: `Runner.idle_ms`, and
   `blood_ui_sleep_begin` and `blood_ui_sleep_end`, the host's Wayland wait in two halves with the
   wait itself left to the caller. `app/nest.blood` waits there with Blood's own `Poll`, so that the
-  task pool knows the window's thread sleeps (`PORTING.md`, "At rest"). Between the two the display
+  task pool knows the window's thread sleeps (`README.md` of `apps/blood`, "At rest"). Between the two the display
   is held for reading, so every begin that isn't zero needs its end. It waits on every window at once,
   so `idle_ms` leaves out the 16 ms that `compute_wait_ms` allows the host with more than one window.
   Waits the host must time itself (a held key, an animation) stay in `blood_linux_poll`.
@@ -1103,7 +1103,7 @@ nothing left out; a probe that was never drawn because its node passes is not be
 
 ## The Mac's host (`mac/`)
 
-It is there to answer what the app asks of the Linux host. "macOS" in `PORTING.md` says what has been
+It is there to answer what the app asks of the Linux host. "macOS" in `README.md` of `apps/blood` says what has been
 tried on a Mac.
 
 - `shell_mac.m`: the calls the app names in its own services (`Native`, `app/platform.blood`), which
