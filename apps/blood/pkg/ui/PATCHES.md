@@ -10,13 +10,14 @@ struct or the 59 host calls, and the Windows host is as vendored. The Mac's has 
 Mac's host", and sections written before it that say the Mac's is untouched mean by that patch.
 "The tests", at the end, says what the suite's verdict is.
 
-The base is Blood v0.0.21. The copy was taken at `987f515b`, five commits after v0.0.19, and
-brought to v0.0.21 by a three-way merge of each file. What was never vendored stays out (Android,
-the web, the terminal, the examples, `desktop`, and 0.0.21's `linux/a11y_linux.c`). A patch that
-0.0.21 does for itself is gone from here and from this file: the pointer leaving a window,
-modifiers on presses and the wheel, cursor shapes, Compose and dead keys, a hidden Wayland
-window's swapchain, and the frame's ceiling on triangles and strokes. "What 0.0.21 brought that
-was changed or left out", near the end, is the rest of that merge.
+The base is Blood v0.0.22. The copy was taken at `987f515b`, five commits after v0.0.19, and
+brought to v0.0.21 and then v0.0.22 by a three-way merge of each file. What was never vendored
+stays out (Android, the web, the terminal, the examples, `desktop`, and 0.0.21's
+`linux/a11y_linux.c`). A patch that 0.0.21 or 0.0.22 does for itself is gone from here and from
+this file: the pointer leaving a window, modifiers on presses and the wheel, cursor shapes, Compose
+and dead keys, a hidden Wayland window's swapchain, and the frame's ceiling on triangles and
+strokes. "What 0.0.21 brought that was changed or left out" and "What 0.0.22 brought" near the end
+are the rest of those merges.
 
 - `view.blood`: `on_input` passes an event down the handlers of the same node in
   declaration order. A menu opener can pass pointer motion to a tip. The first
@@ -247,9 +248,9 @@ from Rune's and is 0.016 pt; `kit/advances_tests.blood` holds it there.
 ### Text under 6 points (`linux/ui_linux.h`, `text_linux.c`, `wgpu_linux.c`)
 
 Every face was set at 6 points at least, so the 5 point initials on Mrow's smallest forge tiles
-drew a fifth too large. A slot the app registered now goes down to 2 points. A system face keeps
-its 6 (a vendored test pins `ui_linux_px_q4`, which is untouched; `ui_linux_px_q4_face` is beside
-it for slots).
+drew a fifth too large. A slot the app registered now goes down to 2 points and a system face to
+4 (`ui_linux.h` says why); `ui_linux_px_q4` is 4 points and `ui_linux_px_q4_face` is beside it for
+slots. The 0.0.22 width-cache test's clamp check uses 4 points (64) to match.
 
 ### One style for the shaper and the measurer
 
@@ -1066,6 +1067,27 @@ nothing left out; a probe that was never drawn because its node passes is not be
 (`step.blood`, `.AfterInputProbe`), which was one more draw for every turn of the wheel.
 `passes_wheel_tests.blood`. In Blood.
 
+## What 0.0.22 brought
+
+- **Deterministic Linux text width cache** (`9575c1ad`; `linux/wgpu_linux.c`). Taken: the width
+  cache is keyed by a monotonic id on `MeasureRegFace` rather than the `UiText` address, with
+  scale bits checked exactly. The local pending-family registration and body-slot (`face 0`)
+  registration participate in the same ids, so `ui_measure_forget_widths` clears a window's
+  registered faces by id; the local face-style, shared-face and text-plan paths stay. Its clamp
+  check in `linux_shell_tests.blood` asks for 4 points (64) rather than 6 (96), matching the host.
+- **macOS caret offsets in one pass** (`7780a5c9`; `mac/metal_mac.m`). Taken; the local Mac host
+  keeps its font, blending, smoothing and `SetLine` changes.
+- **Reuse measured text widths between frames** (`a1375e48`; `text/measure_cache.blood`). Taken
+  beside the local cache room and caret-probe changes.
+- **Bidi AN promotion fix** (`3138a1ac`; `tokens/bidi.blood`). Taken.
+- **`priv` field reads enforced across packages** (`7cd02914`). The app's tests and `kit` use new
+  public accessors (`SemTree.nodes_slice`, `SemTree.ids_slice`, `SemTree.name_bytes`,
+  `View.last_closed_node`, `Store.said_messages`) instead of reaching into private fields; the
+  gallery entry provides its services explicitly.
+- **`View.platform_field`, `Document.text`, `SemTree.name_bytes`** (`89213875`/`9c54ac25` and
+  docs); taken. Android's editor and accessibility work is not vendored, as before; the doc path
+  updates in `AGENTS.md`, `editor.blood` and the other toolkit files are taken.
+
 ## What 0.0.21 brought that was changed or left out
 
 - **A move reaches the handlers around the one under the pointer** (`bb9898c6`; `view.blood`,
@@ -1180,7 +1202,7 @@ fails, `theme_scope_tests` "ThemeScopeStack handles nesting…", fails the same 
 ## The tests
 
 `tools/test.sh pkg/ui` runs the vendored suite (plain `blood test` can't link or load it here; the
-script says why). It passes on Linux: 1,525 of 1,525 (letter spacing, the finer advances and small text
+script says why). It passes on Linux: 1,533 of 1,533 (letter spacing, the finer advances and small text
 are checked from `kit`, against Rune's own numbers), nine of them the planner's own (`text_plan_tests.blood`),
 one the blend mode's (`blend_srgb_tests.blood`), five the pointer's shape and the copy
 (`style_cursor_tests.blood`), two the measure cache's room (`measure_room_tests.blood`) and three

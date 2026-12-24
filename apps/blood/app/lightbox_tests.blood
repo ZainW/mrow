@@ -189,11 +189,11 @@ test "the copy button puts the picture on the clipboard and says so once its the
         click(mut app, mut w, mut sh, copy_button())
         let .ViewerImage(ticket, pixels) = app.pending.pop()? else { assert false; return }
         assert pixels.w == 1920 && pixels.h == 1120 && pixels.pixels.len() == 1920*1120*4
-        assert app.store.said.is_empty()
+        assert app.store.said_messages().is_empty()
         assert complete(mut app, ticket, .Copied)
         assert !complete(mut app, ticket, .Failed)
         frames(mut app, mut w, mut sh)
-        assert app.store.said.len() == 1 && app.store.said[0].text == "Copied image"
+        assert app.store.said_messages().len() == 1 && app.store.said_messages()[0].text == "Copied image"
         assert app.lightbox.shown.is_some()
     }
 }
@@ -210,7 +210,7 @@ test "a copy the clipboard refuses says so too" {
         let .ViewerImage(ticket, _) = app.pending.pop()? else { assert false; return }
         assert complete(mut app, ticket, .Failed)
         frames(mut app, mut w, mut sh)
-        assert app.store.said.len() == 1 && app.store.said[0].text == "Couldn’t copy the image"
+        assert app.store.said_messages().len() == 1 && app.store.said_messages()[0].text == "Couldn’t copy the image"
     }
 }
 
@@ -229,13 +229,13 @@ test "an encoded picture goes to the clipboard of the window it was copied in, a
         encoded(mut app, ticket, .Ok(png.clone()))
         let .CopyImage(for_ticket, bytes) = app.pending.pop()? else { assert false; return }
         assert for_ticket == ticket && bytes == png
-        assert app.store.said.is_empty()
+        assert app.store.said_messages().is_empty()
         // A window with no compositor behind it has no clipboard to give a picture to, and no window has none.
         let took = mrow.copy_png(sh.host_handle(), bytes)
         assert !took && !mrow.copy_png(0, png) && !mrow.copy_png(sh.host_handle(), [])
         assert written(mut app, ticket, took)
         frames(mut app, mut w, mut sh)
-        assert app.store.said.len() == 1 && app.store.said[0].text == "Couldn’t copy the image"
+        assert app.store.said_messages().len() == 1 && app.store.said_messages()[0].text == "Couldn’t copy the image"
         click(mut app, mut w, mut sh, copy_button())
         let .ViewerImage(next, _) = app.pending.pop()? else { assert false; return }
         encoded(mut app, ticket, .Ok(png.clone()))
@@ -245,7 +245,7 @@ test "an encoded picture goes to the clipboard of the window it was copied in, a
         assert app.pending.pop()? is .CopyImage(t, _) && t == next
         assert written(mut app, next, true)
         frames(mut app, mut w, mut sh)
-        assert app.store.said.len() == 2 && app.store.said[1].text == "Copied image"
+        assert app.store.said_messages().len() == 2 && app.store.said_messages()[1].text == "Copied image"
     }
 }
 
@@ -262,7 +262,7 @@ test "a picture too large to encode says so and asks the clipboard for nothing" 
         encoded(mut app, ticket, .Err(.TooLarge))
         assert app.pending.is_empty()
         frames(mut app, mut w, mut sh)
-        assert app.store.said.len() == 1 && app.store.said[0].text == "That image is too large to copy"
+        assert app.store.said_messages().len() == 1 && app.store.said_messages()[0].text == "That image is too large to copy"
     }
 }
 
@@ -299,7 +299,7 @@ test "a diagram copies as its source" {
         let text = data.trim(source)
         click(mut app, mut w, mut sh, copy_button())
         assert app.pending.len() == 1 && app.pending[0] is .Copy(_, s) && s == text
-        assert app.store.said.len() == 1 && app.store.said[0].text == "Copied diagram source"
+        assert app.store.said_messages().len() == 1 && app.store.said_messages()[0].text == "Copied diagram source"
     }
 }
 

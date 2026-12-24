@@ -33,7 +33,7 @@ priv struct Tree {
     priv elements: Vec<Element> = []
 }
 
-priv fn span(bytes: Vec<u8>, at: u32, len: u32) -> str {
+priv fn span(bytes: [u8], at: u32, len: u32) -> str {
     std.text.from_utf8_lossy(bytes[at.to_u64()..at.to_u64() + len.to_u64()])
 }
 
@@ -51,7 +51,7 @@ priv fn within(d: ui.engine.Decl, i: u64) -> str {
         let at = t.node.to_u64()
         while at > i { at = d.parent[at].to_u64() }
         if at != i { continue }
-        let run = span(d.bytes, t.byte_off, t.byte_len)
+        let run = span(d.bytes.view_of(), t.byte_off, t.byte_len)
         if !is_icon(run) { out.push(solid(run)) }
     }
     out
@@ -61,7 +61,7 @@ priv fn spoken_below(w: ui.Scene<Msg>, i: u64, words: str) -> bool {
     let d = w.slab.v.decl
     for child in (i + 1)..d.end[i].to_u64() {
         if d.text_len[child] == 0 || w.slab.shown.style[child].color != .Some(ui.Color.clear()) { continue }
-        if span(d.bytes, d.text_at[child], d.text_len[child]).trim() == words.trim() { return true }
+        if span(d.bytes.view_of(), d.text_at[child], d.text_len[child]).trim() == words.trim() { return true }
     }
     false
 }
@@ -117,8 +117,8 @@ priv fn tree(w: ui.Scene<Msg>, app: App, opt: Options, window: u64 = MAIN) -> Tr
         let position: u64 = 0
         let set_size: u64 = 0
         let expandable = false
-        let description = span(d.bytes, says[i].0, says[i].1)
-        let text = span(d.bytes, d.text_at[i], d.text_len[i])
+        let description = span(d.bytes.view_of(), says[i].0, says[i].1)
+        let text = span(d.bytes.view_of(), d.text_at[i], d.text_len[i])
         if sem.find(id.bits) is .Some(node) {
             role = if node.role == .Image { "img" } else { node.role.token() }
             flags = node.flags
@@ -146,7 +146,7 @@ priv fn tree(w: ui.Scene<Msg>, app: App, opt: Options, window: u64 = MAIN) -> Tr
                 description = move visual.description
             }
             if role == "group" && !hidden[i] && d.has_routes && d.msg[i] is .Some(_) && !(d.kind[i] is .Scroll) { role = "button" }
-            if (!hidden[i] || role != "group") && named[i] is .Some(n) { label = span(d.bytes, n.0, n.1) }
+            if (!hidden[i] || role != "group") && named[i] is .Some(n) { label = span(d.bytes.view_of(), n.0, n.1) }
         }
         if role == "img" && d.images.any({ image => image.node.to_u64() == i }) { role = "image" }
         if text.is_empty() && role == "list-marker" { text = std.mem.take(mut label) }
@@ -166,7 +166,7 @@ priv fn tree(w: ui.Scene<Msg>, app: App, opt: Options, window: u64 = MAIN) -> Tr
                 (if sem.find(id.bits).is_some() { within(d, i).contains(solid(label)) } else { every.contains(solid(label)) })
             for t in painted[i] {
                 let mark = d.paint_texts[t]
-                let words = span(d.bytes, mark.byte_off, mark.byte_len)
+                let words = span(d.bytes.view_of(), mark.byte_off, mark.byte_len)
                 if is_icon(words) || words.trim().is_empty() { continue }
                 if role == "group" {
                     if !label.is_empty() && label.contains(words.trim()) { own = true; continue }

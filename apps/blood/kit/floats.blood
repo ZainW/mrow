@@ -123,8 +123,8 @@ fn modal<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, tint: ui.Color, close: M
 }
 
 fn closed_id<Msg>(v: ui.View<Msg>) -> ui.Id {
-    if v.last_closed == ui.NO_NODE || v.last_closed.to_u64() >= v.decl.len() { return ui.NO_KEY }
-    v.decl.id[v.last_closed.to_u64()]
+    if v.last_closed_node() == ui.NO_NODE || v.last_closed_node().to_u64() >= v.decl.len() { return ui.NO_KEY }
+    v.decl.id[v.last_closed_node().to_u64()]
 }
 
 pub fn opens<Msg>(mut v: ui.View<Msg>, open: |ui.Rect| -> Msg) {
@@ -316,7 +316,7 @@ fn beyond(text: str, name: str) -> str {
 }
 
 fn described<Msg>(mut v: ui.View<Msg>, text: str, keys: [str]) {
-    let node = v.last_closed
+    let node = v.last_closed_node()
     if node == ui.NO_NODE { return }
     let name = ""
     let had = ""

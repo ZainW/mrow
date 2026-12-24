@@ -378,7 +378,7 @@ test "off it opens nothing" {
     let fx = Fx {}
     mrow.windows.open(mut s, request, mut fx)
     assert fx.effects.is_empty() && s.seats.len() == 1 && s.store.windowed.is_empty()
-    assert s.store.said.len() == 1 && s.store.said[0].text == "Turn on Review windows in Settings → Experimental."
+    assert s.store.said_messages().len() == 1 && s.store.said_messages()[0].text == "Turn on Review windows in Settings → Experimental."
     assert mrow.actions.not_now(s, .OpenWindow).is_some()
 }
 
@@ -661,7 +661,7 @@ test "a review windows own menus are drawn in it" {
     assert s.popup.is_none() && s.seats[1].stage.popup.is_some()
     assert page_says(w, s, "Snooze Until It Changes")
     input(mut w, mut s, id, .Key { key: .Escape, mods: ui.Mods {} })
-    assert s.seats[1].stage.popup.is_none() && s.store.said.is_empty()
+    assert s.seats[1].stage.popup.is_none() && s.store.said_messages().is_empty()
 }
 
 test "find in a review window finds in that windows review" {

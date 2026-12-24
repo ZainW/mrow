@@ -318,7 +318,7 @@ test "the Ask benchmark replays every chunk and keystroke" {
     assert counts[1] == 60 && counts[2] == 333 && counts[3] == 78 && counts[4] == 600 && counts[5] == 600 && counts[6] == 120
 }
 
-priv fn heard(d: Pane) -> Vec<str> { [d.w.a11y.speak(n.id) for n in d.w.a11y.curr.nodes] }
+priv fn heard(d: Pane) -> Vec<str> { [d.w.a11y.speak(n.id) for n in d.w.a11y.curr.nodes_slice()] }
 
 priv fn button(d: Pane, id: ui.Id, name: str) {
     assert d.w.a11y.speak(id).starts_with("$name, button")
